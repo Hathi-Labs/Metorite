@@ -72,7 +72,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [receipt, setReceipt] = useState<Ref>(null);
   const [proof, setProof] = useState<Ref>(null);
   const [out, setOut] = useState("idle");
-  const load = () => door.read({ action: "find", args: { limit: 100 } }).then(setRows, (e: Error) => setOut("read " + e.message));
+  const load = () => door.read({ action: "object:expense.list", args: { limit: 100 } }).then(setRows, (e: Error) => setOut("read " + e.message));
   useEffect(() => { void load(); }, []);
   const save = () => {
     setOut("saving");
@@ -200,11 +200,20 @@ test.beforeAll(async ({ request }) => {
   pkg = String((await made.json()).package.id);
   const files = await request.put(`${APP}/api/studio/packages/${pkg}/files`, { data: { "screens/expense.tsx": SCREEN } });
   expect(files.status(), await files.text()).toBeLessThan(300);
-  const published = await request.post(`${APP}/api/studio/packages/${pkg}/versions`, { data: {} });
+  // A publish names the hash of the draft files that it publishes (G16a), or it refuses with draft_changed.
+  const filesHash = String((await files.json()).draft_files_sha256);
+  const published = await request.post(`${APP}/api/studio/packages/${pkg}/versions`, { data: { files_based_on: filesHash } });
   expect(published.status(), await published.text()).toBeLessThan(300);
 });
 
+const handled = new WeakSet<Page>();
+
 async function openApp(page: Page): Promise<Frame> {
+  // A new member of the stack gets the first-run question of the sidebar. It covers the page, so skip it.
+  if (!handled.has(page)) {
+    handled.add(page);
+    await page.addLocatorHandler(page.getByRole("button", { name: "Skip for now" }), (b) => b.click());
+  }
   await page.goto(`${APP}/studio/package-preview?pkg=${pkg}`);
   const handle = await page.locator("[data-code-screen-cell] iframe").elementHandle({ timeout: 180_000 });
   const frame = await handle?.contentFrame();
@@ -228,7 +237,9 @@ async function saveAndApprove(page: Page, frame: Frame): Promise<void> {
   await frame.locator("[data-save]").click();
   const approve = page.locator("[data-screen-ask] [data-app-request-approve]");
   await expect(approve).toBeVisible({ timeout: 60_000 });
-  await expect(page.locator("[data-screen-ask]")).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  // The card names each file by its name, and never by its id (slice 9). Its target line names the package.
+  const card = (await page.locator("[data-screen-ask]").innerText()).split(pkg).join("");
+  expect(card).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/);
   await expect(approve).not.toHaveAttribute("aria-disabled", "true", { timeout: 5_000 });
   await approve.click();
   await expect(frame.locator("[data-out]")).toHaveAttribute("data-out", "saved", { timeout: 120_000 });
