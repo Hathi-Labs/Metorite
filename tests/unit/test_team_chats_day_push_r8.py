@@ -176,7 +176,7 @@ def test_r8_the_check_takes_the_new_kind_and_keeps_the_old(promoted) -> None:  #
 
 def _asha_day(w: Any) -> tuple[datetime, str]:
     """Asha reads two groups with 3 messages, and a third one that was quiet.
-    One group has nobody of the tests, and org A has a group too."""
+    Wendy reads a group that Asha may not read, and org A has a group too."""
     b, day = w.p.org_b, _today()
     past = day - timedelta(hours=10)  # 14:00 of yesterday
     sales = _group(w, b, "Pune sales", w.asha)
@@ -190,7 +190,7 @@ def _asha_day(w: Any) -> tuple[datetime, str]:
     _say(w, b, depot, day + timedelta(minutes=1), ("problem", True, "open"))  # today
     _say(w, b, depot, day - timedelta(hours=25), ("problem", True, "open"))  # the day before
     _group(w, b, "Quiet", w.asha)
-    _say(w, b, _group(w, b, "Board only"), past, ("problem", True, "open"))
+    _say(w, b, _group(w, b, "Board only", w.wendy), past, ("problem", True, "open"))
     _say(w, w.p.org_a, _group(w, w.p.org_a, "Other org", w.carl), past)
     return day, sales
 
