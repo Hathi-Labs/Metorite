@@ -1390,6 +1390,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # With no secret it answers 404. routes/team_chats/wa_door.py.
     "/internal/team-chats/ingest",
     "/internal/team-chats/wa-event",
+    "/internal/team-chats/voice",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.

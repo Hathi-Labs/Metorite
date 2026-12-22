@@ -2658,6 +2658,17 @@ Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
 
+`TEAM_CHATS_VOICE_ORGS` turns the voice notes of a linked WhatsApp group into
+text for each listed org (`team_chats.md` §7.11, TC-8b). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. On, the audio goes to a
+speech service, and the org pays with its AI credits. Off, no audio is asked
+for, and the door of the audio answers a signed 404. `*` lists every org, and
+the default is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_voice_allowed`. The
+gateway asks it again before it stores the words, so a reload applies at once.
+Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).

@@ -22,6 +22,12 @@ It opens the history of a group, and the flip is the owner's only
 third list of the same form. :func:`team_chats_connect_allowed` is its one
 reader, and it also needs ``TEAM_CHATS_ORGS``. It gates Connect WhatsApp, its
 routes and the door of the link service. The flip is the owner's only.
+
+``TEAM_CHATS_VOICE_ORGS`` (TC-8b, task 6464, ``team_chats.md`` §7.11) is a
+fourth list of the same form. :func:`team_chats_voice_allowed` is its one
+reader, and it also needs the two lists above. It lets the gateway send the
+voice notes of a linked group to the speech service. The flip is the owner's
+only.
 """
 
 from __future__ import annotations
@@ -61,4 +67,11 @@ def team_chats_connect_allowed(organization_id: str | None) -> bool:
     org. The door of the link service and the routes of Connect WhatsApp ask
     it (``team_chats.md`` §7.12.1)."""
     return _listed("team_chats_connect_orgs", organization_id) and team_chats_allowed(
+        organization_id)
+
+
+def team_chats_voice_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_VOICE_ORGS`` opens the org, and Connect WhatsApp
+    is open for it too (``team_chats.md`` §7.11 item 10)."""
+    return _listed("team_chats_voice_orgs", organization_id) and team_chats_connect_allowed(
         organization_id)

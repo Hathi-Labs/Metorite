@@ -3429,6 +3429,20 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
 
+    # ── The voice notes of a linked group (TC-8b, task 6464) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway asks the link service for the audio of a voice note of
+    # a linked group, and a speech service turns it into text. The org pays.
+    # Off, no audio is asked for and the door of the audio answers a signed
+    # 404. The one reader is
+    # `gateway.team_channels.flags.team_chats_voice_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_team_chats_voice_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_voice_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3779,6 +3793,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     team_channels_orgs
     team_chats_connect_orgs
     team_chats_orgs
+    team_chats_voice_orgs
     teams_orgs
     today_rule_orgs
     tool_search_orgs
