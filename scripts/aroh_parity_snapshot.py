@@ -16,7 +16,9 @@ merges each one into its env file, only when its metadata key is ``on``:
   Metorite turns on for every org (``*``), and the AI box switches of
   :data:`BOX_SWITCHES`.
 * ``workbench.env`` (key ``aroh-metorite-parity``): the switches of the
-  workbench env, merged into that file.
+  workbench env, merged into that file, and the ``NEXT_PUBLIC_*`` build
+  switches that Metorite production has on (:data:`METORITE_WEB`, task 6443).
+  ``next build`` reads that file, so a web switch needs a release.
 * ``decide.env`` (key ``aroh-decide``): ``DECIDE_ENABLED`` and the decide
   flags. It has its own key, because a decide feature in ``on`` leaves an
   email undecided while ``tier-decide`` has no binding (D-EM-8).
@@ -29,10 +31,15 @@ merges each one into its env file, only when its metadata key is ``on``:
 * :data:`EXCLUDED`: a flag that needs a separate decision on Aroh.
 * A ``*`` that the reader drops, or reads as off under sign-up
   (``NO_WILDCARD_FLAGS``, ``WILDCARD_OFF_UNDER_SIGNUP``).
+* :data:`WEB_EXCLUDED`: a web value or a switch that is Aroh's own (the
+  brand, a URL, the Aroh look).
+* :data:`WEB_WAITS`: a web switch that changes an Aroh screen and waits on
+  Ishaan's decision (task 6443).
 
 Usage::
 
     python3 scripts/aroh_parity_snapshot.py <dump file> <snapshot date>
+    python3 scripts/aroh_parity_snapshot.py --web-only <snapshot date>
 
 Fence: ``tests/unit/test_aroh_metorite_parity.py``.
 """
@@ -131,6 +138,86 @@ DECIDE_SWITCHES: dict[str, str] = {"DECIDE_ENABLED": "true"}
 #: workbench.env, under the key aroh-metorite-parity.
 WORKBENCH_SWITCHES: dict[str, str] = {"ACCOUNT_SWITCHER_ENABLED": "true"}
 
+#: The day the web build switches of :data:`METORITE_WEB` were read.
+WEB_SNAPSHOT = "2026-12-22"
+
+#: Each ``NEXT_PUBLIC_*`` switch that the web app reads, with its state on
+#: Metorite production (app.metorite.com) and the evidence. Task 6443 read
+#: the public JS of the sign-in page on 2026-12-22. Next.js inlines an on
+#: switch as a constant (``appStoreOn`` is ``function t(){return!0}``), and
+#: it leaves ``process.env.NEXT_PUBLIC_X`` in place for an off switch. A
+#: module that only a signed-in page loads cannot be read that way, so its
+#: state comes from a dated record, or it is ``unknown``. No ``.env`` file
+#: was read. ``scripts/dev_up/prod_flags.env`` (2026-10-30) is older: it
+#: lacks STUDIO_STORE and INTEGRATIONS_RESULT_CARD.
+#: Fence: test_aroh_metorite_parity.py §8.
+METORITE_WEB: dict[str, tuple[str, str]] = {
+    "NEXT_PUBLIC_AI_TIER_ROUTING": ("on", "JS: tierRoutingUiOn reads the inlined \"1\""),
+    "NEXT_PUBLIC_BRIEF_CARD": ("unknown", "signed-in chunk; core_brief.md says built dark"),
+    "NEXT_PUBLIC_CALENDAR_EVENTS": ("on", "task 6223: one of the 13 switches metorite.com has on"),
+    "NEXT_PUBLIC_CHAT_FIRST": ("on", "JS: chatFirstOn is t()&&true"),
+    "NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_DESIGN_REFRESH": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_EMAIL_DEMO": ("unknown", "signed-in chunk; a demo switch"),
+    "NEXT_PUBLIC_GET_STARTED_CARD": ("unknown", "signed-in chunk; onboarding.md says built dark"),
+    "NEXT_PUBLIC_INSTALL_NUDGE": ("off", "JS: the name stays in process.env (unset, so the nudge shows)"),
+    "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD": ("on", "JS: resultCardEnabled reads the inlined \"1\""),
+    "NEXT_PUBLIC_MY_DAY": ("on", "JS: myDayOn returns !0"),
+    "NEXT_PUBLIC_MY_DAY_FEED": ("on", "JS: myDayFeedOn returns !0"),
+    "NEXT_PUBLIC_MY_DAY_PEEK": ("unknown", "signed-in chunk; work_plan.md says dark"),
+    "NEXT_PUBLIC_PIN_SUGGEST": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_PROJECTS_CHAT": ("on", "prod_flags.env 2026-10-30; signed-in chunk"),
+    "NEXT_PUBLIC_PROJECTS_COMPACT_CHROME": ("on", "one_projects_app.md: production .env.local 2026-10-25"),
+    "NEXT_PUBLIC_PROJECTS_IMPORT": ("on", "project_import.md: I-7 live 2026-09-28"),
+    "NEXT_PUBLIC_PROJECTS_MY_WORK": ("on", "JS: myWorkEnabled reads the inlined \"1\""),
+    "NEXT_PUBLIC_SHELL_BAR": ("on", "JS: shellBarOn returns !0"),
+    "NEXT_PUBLIC_SHELL_CHAT": ("on", "JS: shellChatOn returns true"),
+    "NEXT_PUBLIC_SHELL_DOCK": ("on", "JS: shellDockOn returns !0"),
+    "NEXT_PUBLIC_SHELL_NAV": ("on", "JS: shellNavOn returns !0"),
+    "NEXT_PUBLIC_SHELL_SHEET_BACK": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_SHOW_PREVIEW_APPS": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_SIGNUP_ONE_FIELD": ("off", "task 6341: Metorite's deploy never sets it"),
+    "NEXT_PUBLIC_STUDIO_APP_FRAME": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_STUDIO_CODE_SCREENS": ("unknown", "signed-in chunk; ai_studio.md plans it for a 5 Dec release"),
+    "NEXT_PUBLIC_STUDIO_FILES": ("unknown", "signed-in chunk; ai_studio.md plans it for a 5 Dec release"),
+    "NEXT_PUBLIC_STUDIO_IDE_APP": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_STUDIO_INSTALL_WORDS": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_STUDIO_ONE_IDE": ("unknown", "signed-in chunk; ai_studio.md says dark"),
+    "NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_STUDIO_STORE": ("on", "JS: appStoreOn returns !0"),
+    "NEXT_PUBLIC_TODAY_BAND": ("unknown", "signed-in chunk; no flip record"),
+    "NEXT_PUBLIC_UPDATE_NOTICE": ("off", "JS: the name stays in process.env (unset, so the notice shows)"),
+}
+
+#: The web names that never cross, with the reason: a value of Aroh's own,
+#: or a switch that Aroh sets by its own decision.
+WEB_EXCLUDED: dict[str, str] = {
+    "NEXT_PUBLIC_BRAND": "the brand: next.config.ts sets it from BRAND",
+    "NEXT_PUBLIC_WORKBENCH_URL": "a URL of the box, not a switch",
+    "NEXT_PUBLIC_UI_LOOK": "the Aroh skin, not parity (D265, aroh_look.md)",
+    "NEXT_PUBLIC_DESIGN_REFRESH": "Aroh only: the Aroh design (task 4947), off on Metorite",
+    "NEXT_PUBLIC_SIGNUP_ONE_FIELD": "Aroh only: the one-field sign-up (task 6341)",
+    "NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE": "Aroh only: Ishaan 2026-12-17 (task 6389)",
+}
+
+#: The web switches that Metorite production has on and Aroh does not: each
+#: changes an Aroh screen, so it waits on Ishaan (task 6443). It moves out of
+#: this list only in a PR that he approves.
+WEB_WAITS: dict[str, str] = {
+    "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD": (
+        "the result card after a connect on /integrations: waits on Ishaan (task 6443)"
+    ),
+}
+
+
+def web_overlay() -> dict[str, str]:
+    """The web switches that Metorite has on and that cross to Aroh."""
+    return {
+        name: "1"
+        for name, (state, _) in METORITE_WEB.items()
+        if state == "on" and name not in WEB_EXCLUDED and name not in WEB_WAITS
+    }
+
 _ORG_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 #: Any org id, in any case, anywhere in a value.
 _ANY_ORG_ID = re.compile(_ORG_ID, re.I)
@@ -224,17 +311,36 @@ def write(values: dict[str, str | None], when: str) -> list[str]:
         ("decide.env", decide,
          "Jev decide: DECIDE_ENABLED and the decide flags of Metorite production.",
          "aroh-decide", "the gateway env"),
-        ("workbench.env", dict(WORKBENCH_SWITCHES),
-         "The workbench switches that Metorite production turns on.",
-         "aroh-metorite-parity", "the workbench env"),
     ):
-        lines = [HEADER.format(what=what, key=key, when=when, target=target)]
-        lines += [f"{k}={body[k]}\n" for k in sorted(body)]
-        (OUT / fname).write_text("".join(lines), encoding="utf-8")
+        _write_overlay(fname, body, what, key, target, when)
+    write_workbench(when)
     return skipped
 
 
+def _write_overlay(fname: str, body: dict[str, str], what: str, key: str, target: str, when: str) -> None:
+    lines = [HEADER.format(what=what, key=key, when=when, target=target)]
+    lines += [f"{k}={body[k]}\n" for k in sorted(body)]
+    (OUT / fname).write_text("".join(lines), encoding="utf-8")
+
+
+def write_workbench(when: str) -> None:
+    """workbench.env: the workbench switches and the web build switches.
+
+    ``--web-only <date>`` runs this alone, after a change to
+    :data:`METORITE_WEB`, with no gateway dump.
+    """
+    _write_overlay(
+        "workbench.env", {**WORKBENCH_SWITCHES, **web_overlay()},
+        "The workbench switches that Metorite production turns on, and its web build\n"
+        f"# switches (NEXT_PUBLIC_*, read from app.metorite.com on {WEB_SNAPSHOT}).",
+        "aroh-metorite-parity", "the workbench env", when,
+    )
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--web-only":
+        write_workbench(argv[2])
+        return 0
     if len(argv) != 3:
         print("usage: snapshot.py <dump file> <snapshot date, such as 2026-12-15>", file=sys.stderr)
         return 2
