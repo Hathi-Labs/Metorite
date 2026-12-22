@@ -262,9 +262,9 @@ jobs:
   # ── The suite, in 8 shards (CIV-4d) ───────────────────────────────────
   # The shard count is scripts/ci_unit_guard.py ALL_SHARDS, the count of
   # pr-check's full run. Fence: test_deploy_pipeline.py fails when they
-  # differ. pytest-split cuts the suite by `.test_durations` with pr-check's
-  # flags. `duration_based_chunks` keeps collection order, so tests that
-  # share a module stay together.
+  # differ. Each shard takes whole files, cut by `.test_durations`, so tests
+  # that share a module stay together. An older tested commit keeps the
+  # pytest-split cut (see the test step).
   #
   # Each shard checks out the ONE tested commit by its sha, so no shard
   # tests a newer tip that landed while the batch ran.
@@ -272,8 +272,9 @@ jobs:
   # `fail-fast: false`: one red shard does not cancel the others, so a run
   # reports the first failure of each shard. The aggregate fails anyway.
   #
-  # `timeout-minutes: 45`: the longest shard took 13 min in a simulated
-  # split of 2026-11-29, plus about 5 min of setup. A hung shard ends at 45
+  # `timeout-minutes: 45`: before CIV-4f the longest shard took 41 min. On the
+  # test times of three batches of 2026-12-22, a shard now holds at most 20 min
+  # of serial tests, and 4 workers share them. A hung shard ends at 45
   # min with the conclusion `cancelled`, and the aggregate turns red.
   shard:
     name: "Unit batch (shard ${{ matrix.shard }}/8)"
@@ -325,6 +326,9 @@ jobs:
           PYTEST_PATHS: ${{ inputs.paths }}
         run: |
           set -f
+          # On its own line, so `bash -e` stops the shard when it fails. Inside
+          # an argument it would not, and this shard would cut another list.
+          IGNORED="$(python3 scripts/fences.py pytest-ignore)"
           SPLIT="--splits 8 --group ${{ matrix.shard }} --splitting-algorithm duration_based_chunks"
           PLUGIN=""
           if [ "$PYTEST_PATHS" = "tests/unit/" ] && grep -q -e '"--no-db-list"' scripts/ci_unit_guard.py; then
@@ -332,7 +336,7 @@ jobs:
             python3 scripts/affected_tests.py --r8 > "$PICK/r8_files.txt"
             python3 scripts/ci_unit_guard.py select --full true --group "${{ matrix.shard }}" \
               --no-db-list "$PICK/r8_files.txt" \
-              "--ignored=$(python3 scripts/fences.py pytest-ignore)" > "$PICK/pick.txt"
+              "--ignored=$IGNORED" > "$PICK/pick.txt"
             sed -n 's/^paths=//p' "$PICK/pick.txt" > "$PICK/selected.txt"
             if grep -q . "$PICK/selected.txt"; then
               export SHARD_SELECTED_FILES="$PICK/selected.txt"
@@ -343,7 +347,7 @@ jobs:
           fi
           PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 \
             -n 4 --dist loadfile \
-            $(python3 scripts/fences.py pytest-ignore) \
+            $IGNORED \
             $PLUGIN $SPLIT \
             -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml
 

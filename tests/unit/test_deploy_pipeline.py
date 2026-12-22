@@ -1145,7 +1145,7 @@ SHARD_CHECK = "Every shard passed"
 REPORTS_CHECK = "Each shard left its report"
 #: The pytest command of the `test` job before CIV-4c. No flag may go.
 #: CIV-4d: PYTEST_PATHS is `tests/unit/`, the default of the input `paths`.
-UNIT_FLAGS = "PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 -n 4 --dist loadfile $(python3 scripts/fences.py pytest-ignore)"
+UNIT_FLAGS = "PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 -n 4 --dist loadfile $IGNORED"
 #: The split flags of pr-check's unit shards (CIV-4d).
 SPLIT_FLAGS = (
     "--splits {n} --group ${{{{ matrix.shard }}}} --splitting-algorithm duration_based_chunks"
@@ -1156,6 +1156,7 @@ def test_the_unit_run_keeps_its_flags_and_writes_a_report(parsed: dict) -> None:
     step = _named_step(parsed, UNIT_RUN)
     assert step in _batch_job("shard")["steps"]
     run = _flat(step["run"])
+    assert 'IGNORED="$(python3 scripts/fences.py pytest-ignore)"' in run
     assert run.startswith("set -f ") and UNIT_FLAGS + " $PLUGIN $SPLIT " in run, "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
     assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
     assert _batch_on()["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
@@ -1468,7 +1469,8 @@ def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
         assert "PYTHONHASHSEED=0 uv run python -m pytest" in text
 
 
-def _run_batch_shard(tmp_path: Path, guard_text: str | None = None, r8: str = "print('tests/unit/test_b.py')") -> tuple[int, str, str]:
+def _run_batch_shard(tmp_path: Path, guard_text: str | None = None, r8: str = "print('tests/unit/test_b.py')",
+                     ignore: str = "print('--ignore=tests/unit/test_a.py')") -> tuple[int, str, str]:
     """Run the real step for shard 2 in a small checkout. A fake `uv` prints
     its arguments. Returns the exit code, those arguments and the file list."""
     root = WORKFLOW.parents[2]
@@ -1483,7 +1485,7 @@ def _run_batch_shard(tmp_path: Path, guard_text: str | None = None, r8: str = "p
     text = (root / "scripts" / "ci_unit_guard.py").read_text(encoding="utf-8")
     (repo / "scripts" / "ci_unit_guard.py").write_text(guard_text or text, encoding="utf-8")
     (repo / "scripts" / "affected_tests.py").write_text(r8 + "\n", encoding="utf-8")
-    (repo / "scripts" / "fences.py").write_text("print('--ignore=tests/unit/test_a.py')\n", encoding="utf-8")
+    (repo / "scripts" / "fences.py").write_text(ignore + "\n", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "uv"
@@ -1525,6 +1527,13 @@ def test_a_batch_of_an_older_commit_keeps_the_old_split(tmp_path: Path) -> None:
 def test_a_failed_pick_fails_the_batch_shard(tmp_path: Path) -> None:
     """A fallback in ONE shard would mix the two cuts, and tests would be lost."""
     code, line, _ = _run_batch_shard(tmp_path, r8="raise SystemExit(1)")
+    assert code != 0 and line == ""
+
+
+@needs_bash
+def test_a_failed_fence_list_fails_the_batch_shard(tmp_path: Path) -> None:
+    """With an empty list, this shard would cut other files than the other 7."""
+    code, line, _ = _run_batch_shard(tmp_path, ignore="raise SystemExit(1)")
     assert code != 0 and line == ""
 
 
