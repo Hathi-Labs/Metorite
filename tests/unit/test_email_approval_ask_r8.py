@@ -30,7 +30,13 @@ Mutations this file catches (R7):
 * an automated write clears the mark of a held row ->
   ``test_a_held_row_keeps_its_mark``;
 * an old TRUE stays when the owner's side sent last (§26.2 item 8) ->
-  ``test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last``.
+  ``test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last``;
+* the hold of Mark done keeps the mark of a row that is not held (§26.3
+  item 6, the APR-2 review) -> ``test_a_row_that_is_not_held_loses_its_mark``;
+* ``needs_reply_threads`` or the cut of ``needs._email`` drops a marked
+  thread behind 15 older ones, or the card loses its why line (APR-3,
+  §26.7 APR-3 items 1 and 2) ->
+  ``test_a_marked_thread_newer_than_15_threads_reaches_the_feed``.
 
 Run::
 
@@ -44,8 +50,10 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -648,3 +656,140 @@ async def test_a_held_row_keeps_its_mark(db, monkeypatch) -> None:
         mark_done.MANUAL_DONE_REASON,
         True,
     )
+
+
+@pytest.mark.parametrize("held_before", ["needs_reply", "hold_ended"])
+async def test_a_row_that_is_not_held_loses_its_mark(db, monkeypatch, held_before) -> None:
+    """The twin of ``test_a_held_row_keeps_its_mark`` (APR-2 review P3). Mark
+    done is on, and the row holds TRUE, but the row is not held: a plain
+    NEEDS_REPLY, or a Mark done whose hold a newer mail ended. A plain rule
+    match then writes NEEDS_REPLY, and the column is NULL."""
+    from gateway.routes.email.automation import mark_done, replyzero
+
+    _flag(monkeypatch, db.org_b)
+    monkeypatch.setenv("EMAIL_MARK_DONE_ORGS", db.org_b)
+    _clear()
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread, mid = _thread(db, box)
+    status, reason = (
+        ("NEEDS_REPLY", "Earlier — REPLY")
+        if held_before == "needs_reply"
+        else ("DONE", mark_done.MANUAL_DONE_REASON)
+    )
+    with db.admin_engine.begin() as c:
+        # The anchor is older than the mail of the other party, so a DONE row
+        # is no longer held (`mark_done.held_sql`).
+        c.execute(
+            text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, reason, approval_ask, organization_id) "
+                "VALUES (CAST(:a AS uuid), :t, :s, CAST(:m AS uuid), now() - interval '2 hours', "
+                ":r, true, CAST(:o AS uuid))"
+            ),
+            {"a": box, "t": thread, "s": status, "m": mid, "r": reason, "o": db.org_b},
+        )
+    match = {"rule": {"system_type": "REPLY", "name": "Needs Reply"}, "reason": "rule match"}
+    async with _session(db) as s:
+        await replyzero.project_reply_status_from_matches(s, box, _message(db, mid), [match])
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)
+
+
+# ── APR-3: the read order of My Day (§26.4 items 1 to 3) ─────────────────────
+
+
+def _waiting(db, box: str, subject: str, at: datetime, *, mark: bool | None) -> str:
+    """One inbound mail and its NEEDS_REPLY row with the mark *mark*. Returns
+    the thread id."""
+    thread = f"apr3-{uuid.uuid4().hex[:10]}"
+    me = _address(db.admin_engine, box)
+    with db.admin_engine.begin() as c:
+        mid = c.execute(
+            text(
+                "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), :p, :t, 'inbox', "
+                "CAST(:frm AS jsonb), CAST(:to AS jsonb), :s, 'b', :r, CAST(:o AS uuid)) "
+                "RETURNING id"
+            ),
+            {
+                "a": box,
+                "p": f"apr3-{uuid.uuid4().hex[:10]}",
+                "t": thread,
+                "frm": json.dumps({"email": THEM, "name": "Sunrise Steel Accounts"}),
+                "to": json.dumps([{"email": me}]),
+                "s": subject,
+                "r": at,
+                "o": db.org_b,
+            },
+        ).scalar_one()
+        c.execute(
+            text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, reason, approval_ask, organization_id) "
+                "VALUES (CAST(:a AS uuid), :t, 'NEEDS_REPLY', :m, :r, 'Auto-classified', "
+                ":mark, CAST(:o AS uuid))"
+            ),
+            {"a": box, "t": thread, "m": mid, "r": at, "mark": mark, "o": db.org_b},
+        )
+    return thread
+
+
+async def test_a_marked_thread_newer_than_15_threads_reaches_the_feed(db, monkeypatch) -> None:
+    """§26.7 APR-3 items 1 and 2, with the real ``needs_reply_threads``, the
+    real ``needs._email`` and the real card builder. BOX holds 16 older
+    threads with no mark, one newer thread with the mark FALSE, and the
+    newest thread with the mark. TWO holds 15 older threads with no mark, so
+    the cut of the provider must choose too."""
+    from acb_auth.permissions import EffectiveAccess
+    from acb_auth.roles import UserContext, UserRole
+    from gateway.routes.email import digest
+    from gateway.routes.shell import feed, feed_rank
+    from gateway.routes.shell import needs as shell
+
+    monkeypatch.setattr(shell, "MAILBOX_TIMEOUT_S", 30.0)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    two = _account(db.admin_engine, org=db.org_b, owner=ME)
+    now = datetime.now(UTC)
+    for n in range(16):
+        _waiting(db, box, f"Old {n}", now - timedelta(days=20 - n), mark=None)
+    for n in range(15):
+        _waiting(db, two, f"Older {n}", now - timedelta(days=40 - n), mark=None)
+    _waiting(db, box, "Not an ask", now - timedelta(hours=3), mark=False)
+    ask = _waiting(db, box, "Approve PO 7781", now - timedelta(hours=2), mark=True)
+    user = UserContext(
+        email=ME,
+        role=UserRole.EMPLOYEE,
+        access=EffectiveAccess(role_granted=frozenset({"feature:email"})),
+    )
+    ask_id = f"email:{box}:{ask}"
+
+    async def run() -> tuple[list[dict[str, Any]], Any]:
+        async with _as_member(db, db.org_b):
+            threads = await digest.needs_reply_threads(user, box, shell.PER_APP)
+            found = await shell._email(user)
+            return threads, found
+
+    # The flag off: the read of before, the oldest first, so the mark is cut.
+    threads, found = await run()
+    assert ask not in [t["thread_id"] for t in threads]
+    assert not any("approval_ask" in t for t in threads)
+    assert ask_id not in [r["id"] for r in found.rows]
+
+    _flag(monkeypatch, db.org_b)
+    threads, found = await run()
+    assert threads[0]["thread_id"] == ask and threads[0]["approval_ask"] is True
+    assert [t["approval_ask"] for t in threads[1:]] == [False] * (shell.PER_APP - 1)
+    rows = [r["id"] for r in found.rows]
+    assert len(rows) == shell.PER_APP and ask_id in rows
+    # The needs view keeps its order: the oldest first, so the newest is last.
+    assert rows[-1] == ask_id
+    signal = next(s for s in found.signals() if s.signal_id == ask_id)
+    assert signal.facts["approval_ask"] is True
+    utc = ZoneInfo("UTC")
+    [made] = feed.build_cards([signal], now, utc, now.astimezone(utc).date())
+    at = datetime.fromisoformat(str(signal.at)).astimezone(utc)
+    when = "today" if at.date() == now.date() else "yesterday"
+    assert made["why_key"] == "approval_asked"
+    assert made["why"] == f"Asks for your approval. Asked {when} at {at:%H:%M}."
+    assert made["score"] == feed_rank.BASE["needs_reply"] + feed_rank.APPROVAL_WEIGHT == 53

@@ -8,9 +8,10 @@
 //   - drop the folder base of a problem -> "names the folder path, the line and the column".
 //   - allow each bare import in `resolveScreenImport` -> "refuses an import outside the list".
 //   - pass allowVendors true with no stamp -> "off the code-first fact, refuses a library" (PR 4172 P1-2).
+//   - drop the maps argument of `runScreenCheck` -> "a MapView screen passes only with the map stamp" (MAPS-4).
 //   - each case of tests/fixtures/studio_screen_import_parity.json -> "esbuild refuses what the fixture says"
 //     (PR 4172 P2-1). test_studio_screen_imports.py holds the gateway check to the same rows.
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -19,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import { compileWithEsbuild, resolveScreenImport } from "../screenCompile";
 import {
-  checkFolderScreens, folderScreenPath, KIT_STAMP, NO_STAMP_LINE, readKitStamp, runScreenCheck, storedScreenPath,
+  checkFolderScreens, folderScreenPath, KIT_STAMP, NO_STAMP_LINE, readKitMaps, readKitStamp, runScreenCheck, storedScreenPath,
 } from "./screenCheck";
 
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
@@ -27,7 +28,7 @@ const OK = 'import { useState } from "react";\nimport { Button } from "@cc/ui/bl
   'export default function Screen() { const [n] = useState(0); return <Button>{format(n, "PP")}</Button>; }\n';
 
 // PR 4172 review P2-1: the rows that the gateway import check must agree with. `refused` is what esbuild refuses.
-type ParityCase = { name: string; files: Record<string, string>; refused: [string, number, string | null][]; code_first?: boolean };
+type ParityCase = { name: string; files: Record<string, string>; refused: [string, number, string | null][]; code_first?: boolean; maps?: boolean };
 const PARITY = (JSON.parse(
   readFileSync(path.resolve(__dirname, "../../../../../../tests/fixtures/studio_screen_import_parity.json"), "utf-8"),
 ) as { cases: ParityCase[] }).cases;
@@ -50,7 +51,7 @@ describe("the parity of the gateway import check with esbuild", () => {
   for (const c of PARITY) {
     it(`esbuild refuses what the fixture says: ${c.name}`, async () => {
       const folder = Object.fromEntries(Object.entries(c.files).map(([p, t]) => [folderScreenPath(p), t]));
-      const out = await checkFolderScreens(node, folder, c.code_first ?? true);
+      const out = await checkFolderScreens(node, folder, c.code_first ?? true, c.maps ?? false);
       expect(out.lines.map(refusedOf)).toEqual(c.refused);
     });
   }
@@ -127,6 +128,34 @@ describe("the screen compile of the outside kit", () => {
       lines.length = 0;
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(1);
       expect(lines[0]).toBe(NO_STAMP_LINE);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a MapView screen passes only with the map stamp of the org (MAPS-4, task 6252)", async () => {
+    const example = path.resolve(__dirname, "../../../../../../packages/acb_playbook/acb_playbook/studio_examples/site-routes/screens/routes");
+    const root = mkdtempSync(path.join(os.tmpdir(), "kit-maps-"));
+    try {
+      cpSync(example, path.join(root, "pages", "routes"), { recursive: true });
+      const run = async (stamp: string) => {
+        writeFileSync(path.join(root, KIT_STAMP), stamp);
+        const lines: string[] = [];
+        return { code: await runScreenCheck(node, root, (l) => lines.push(l)), lines };
+      };
+      expect(await run('{"codeFirst": true, "maps": true}')).toEqual({ code: 0, lines: ["1 screen compiled: pages/routes/index.tsx."] });
+      // Off, missing, not a boolean, or with no code first: the import is refused, and the words name no map library.
+      for (const stamp of ['{"codeFirst": true, "maps": false}', '{"codeFirst": true}', '{"codeFirst": true, "maps": "yes"}', '{"codeFirst": false, "maps": true}']) {
+        const off = await run(stamp);
+        expect(off.code, stamp).toBe(1);
+        expect(off.lines[0], stamp).toMatch(/^pages\/routes\/index\.tsx:\d+:\d+ A screen may not import "@cc\/ui\/maps"\./);
+        expect(off.lines[0].slice(off.lines[0].indexOf(" A screen imports")), stamp).not.toContain("maplibre-gl");
+      }
+      expect(readKitMaps(path.join(root, "nowhere"))).toBe(false);
+      // A map script from a URL is refused with the fact too.
+      writeFileSync(path.join(root, "pages", "routes", "trip.ts"), 'import "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";\nexport const endsOf = () => [];\nexport const nextPick = () => [];\n');
+      const url = await run('{"codeFirst": true, "maps": true}');
+      expect(url.lines[0]).toMatch(/^pages\/routes\/trip\.ts:1:8 A screen may not import "https:\/\/unpkg\.com/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
