@@ -10,15 +10,15 @@ load the official outline. Only ``show_map`` (``map_tools.py``) draws it, from
 returns the name of India or of an Indian state that labels a drawn outline, or
 None. It finds four shapes:
 
-1. A closed SVG shape that names the place in its ``id``, ``class``,
+1. A traced outline that names the place in its ``id``, ``class``,
    ``aria-label``, ``title``, a ``data-`` or ``name`` attribute, or a ``<title>``
-   child. A closed shape is a ``<polygon>``, a ``<path>`` whose ``d`` ends in
-   ``z``, or a ``<polyline>`` whose first point is its last. An open line, such
-   as the series of a line chart, is out. The shape holds 16 numbers or more,
-   so a bar or a pie slice is out.
+   child. A traced outline (:func:`_is_outline`) is closed: a ``<polygon>``, a
+   ``<path>`` whose ``d`` ends in ``z``, or a ``<polyline>`` whose first point is
+   its last. It is made of straight lines only, so an arc or a curve (a rounded
+   bar, a donut slice, an icon) is out. It holds 20 points or more. Its x turns
+   back 4 times or more, so the area of a chart, which runs one way and back, is out.
 2. An ``<svg>``, ``<g>`` or ``<symbol>`` whose label names the place and a map
-   word ("map", "outline", "border", "boundary"), with a closed shape of 16
-   numbers or more inside.
+   word ("map", "outline", "border", "boundary"), with a traced outline inside.
 3. A canvas or a coordinate list: a name of the place, then within 400
    characters eight ``moveTo`` or ``lineTo`` calls with number arguments, or
    eight number pairs next to a shape word ("border", "outline", "path").
@@ -31,17 +31,22 @@ What it cannot catch, said plainly:
 * a label that is hidden: split, encoded, built at run time, or in another language;
 * a border drawn as an open line, such as a ``<polyline>`` that does not end at
   its first point;
+* a border of fewer than 20 points, a border with a curve or an arc in it, and a
+  simple border whose x turns back fewer than 4 times (a convex blob);
+* a state code other than the exact ISO form ``IN-KA``: "in ka" and "in-up" are words;
 * a border past the first 1 MB of text (:data:`MAX_SCAN`). The guard reads only
   that part, so the scan time stays bounded;
 * a border drawn in a file that does not go through a guarded write (see the
-  callers below).
+  callers below);
+* any border for an org where the ``maps`` pack is off (:func:`outline_refusal`).
 
 The callers: ``write_artifact.write_artifact`` (the chat document, direct and
-delegated), ``TenantFileStore.write`` (the file tools of a sandboxed run) and
+delegated, and each output file of ``compute_run``), ``TenantFileStore.write`` (the file tools of a sandboxed run) and
 ``chat_workspace_tools.edit_chat_file`` (the Save of a chat file). Each one
 refuses the write with :func:`outline_refusal`. ``write_artifact.emit_generative_ui``
-refuses an ``html`` or ``react`` node of a card the same way. The refusal names ``show_map``
-only for an org on ``MAPS_ORGS``, where the pack can be offered. Fence:
+refuses an ``html`` or ``react`` node of a card the same way. The guard acts only for an
+org where the ``maps`` pack is on (``tool_packs.maps_pack_on``), so the refusal can always
+name ``show_map``. For each other org it refuses nothing. Fence:
 ``tests/unit/test_india_outline_guard.py``.
 """
 
@@ -60,9 +65,13 @@ SUFFIXES = frozenset({
     ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".json", ".geojson",
 })
 
-#: The least count of numbers in one shape. A hand-traced border holds many
-#: points. A bar ("M0 0h10v40h-10z") and a pie slice hold fewer.
-MIN_NUMBERS = 16
+#: The least count of points in a traced outline. A hand-traced border holds many
+#: points. A bar ("M0 0h10v40h-10z") and an icon hold fewer.
+MIN_OUTLINE_POINTS = 20
+
+#: The least count of turns back in x of a traced outline. The area of a chart runs
+#: one way and comes back, so it turns back twice. A border turns back many times.
+MIN_X_TURNS = 4
 
 #: The least count of drawn points in a canvas or a coordinate list.
 MIN_POINTS = 8
@@ -95,10 +104,15 @@ def _name_pattern(name: str) -> str:
 _NAME_RE = re.compile(
     r"(?<![A-Za-z])(" + "|".join(_name_pattern(n) for n in sorted(_CANON, key=len, reverse=True))
     + r")(?-i:(?![a-z]))", re.I)
-_CODE_RE = re.compile(r"\bin[-_ ](" + "|".join(k[3:].lower() for k in STATES) + r")\b")
+#: A state code in the exact ISO form, such as ``IN-KA``. "in ka" and "slide-in-up" are words.
+_CODE_RE = re.compile(r"(?<![A-Za-z0-9])IN-(" + "|".join(k[3:] for k in STATES) + r")(?![A-Za-z0-9])")
 _MAP_WORD_RE = re.compile(r"\b(map|outline|border|borders|boundary|boundaries)\b")
+#: A word that names a shape, as a whole word or a camel case part: "india_border",
+#: "indiaOutline". A style key is out: "borderColor", "borderWidth".
 _SHAPE_WORD_RE = re.compile(
-    r"(border|outline|boundary|boundaries|path|polygon|shape|coords|coordinates|geometry)", re.I)
+    r"(?:(?<![A-Za-z])(?i:border|outline|boundary|boundaries|path|polygon|shape|coords|coordinates|geometry)"
+    r"|(?<=[a-z])(?:Border|Outline|Boundary|Path|Polygon|Shape|Coords|Coordinates|Geometry))"
+    r"(?![a-z]|Color|Colour|Width|Dash|Radius|Style|Cap|Join|Skipped)")
 
 #: One tag. Its attributes cannot hold "<" or ">", so each try stops at the next one
 #: of them, and the scan of a text is linear.
@@ -131,7 +145,7 @@ def _canon(found: str) -> str:
 
 def _place_in(text: str) -> str | None:
     """The name of India or of a state in *text*, or None."""
-    code = _CODE_RE.search(text.lower())
+    code = _CODE_RE.search(text)
     if code:
         return STATES.get(f"IN-{code.group(1).upper()}")
     hit = _NAME_RE.search(text)
@@ -142,19 +156,91 @@ def _labels(attrs: str) -> str:
     return " ".join(value[1:-1] for _, value in _ATTR_RE.findall(attrs))
 
 
-def _numbers(tag: str, attrs: str) -> tuple[int, bool]:
-    """The count of numbers in the shape *tag*, and True when the shape is closed: a
-    polygon, a path whose ``d`` ends in ``z``, or a polyline that ends at its first point."""
-    count, closed = 0, tag == "polygon"
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+class _Pen:
+    """The pen of a path of straight lines: where it is, and where the ring started."""
+
+    def __init__(self) -> None:
+        self.x = self.y = self.sx = self.sy = 0.0
+        self.points: list[tuple[float, float]] = []
+
+    def to(self, x: float, y: float) -> None:
+        self.x, self.y = x, y
+        self.points.append((x, y))
+
+    def draw(self, cmd: str, args: list[float]) -> None:
+        """Draw the arguments of one command. The pairs after a move are lines."""
+        rel = cmd.islower()
+        kind = cmd.upper()
+        if not kind:
+            return
+        if kind in "ML":
+            for k in range(0, len(args) - 1, 2):
+                self.to(self.x + args[k] if rel else args[k], self.y + args[k + 1] if rel else args[k + 1])
+                if kind == "M" and k == 0:
+                    self.sx, self.sy = self.x, self.y
+        elif kind == "H":
+            for v in args:
+                self.to(self.x + v if rel else v, self.y)
+        elif kind == "V":
+            for v in args:
+                self.to(self.x, self.y + v if rel else v)
+
+
+def _path_points(d: str) -> tuple[list[tuple[float, float]], bool] | None:
+    """The points of a path of straight lines, and True when it closes. None when the
+    path holds an arc or a curve, or a command that the guard does not read."""
+    pen = _Pen()
+    cmd, args, closed = "", [], False
+    for token in _PATH_TOKEN_RE.findall(d):
+        if not token.isalpha():
+            args.append(float(token))
+            continue
+        if token not in "MmLlHhVvZz":
+            return None  # an arc or a curve: no traced border
+        pen.draw(cmd, args)
+        args = []
+        closed = token in "Zz"
+        if closed:
+            pen.x, pen.y = pen.sx, pen.sy
+        cmd = "" if closed else token
+    pen.draw(cmd, args)
+    return pen.points, closed
+
+
+def _pairs(text: str) -> list[tuple[float, float]]:
+    numbers = [float(n) for n in _NUMBER_RE.findall(text)]
+    return list(zip(numbers[0::2], numbers[1::2], strict=False))
+
+
+def _x_turns(points: list[tuple[float, float]]) -> int:
+    """How many times x turns back, round the closed ring of *points*."""
+    signs = [1 if b[0] > a[0] else -1 for a, b in zip(points, points[1:] + points[:1], strict=True)
+             if b[0] != a[0]]
+    return sum(1 for a, b in zip(signs, signs[1:] + signs[:1], strict=True) if a != b) if signs else 0
+
+
+def _is_outline(tag: str, attrs: str) -> bool:
+    """True when the shape *tag* is a traced outline: closed, straight lines only,
+    :data:`MIN_OUTLINE_POINTS` points or more, and x that turns back
+    :data:`MIN_X_TURNS` times or more."""
     for name, value in _GEOM_RE.findall(attrs):
-        body = value[1:-1]
-        numbers = _NUMBER_RE.findall(body)
-        count += len(numbers)
-        if tag == "path" and name.lower() == "d":
-            closed = closed or bool(re.search(r"[zZ]\s*$", body))
-        elif tag == "polyline" and name.lower() == "points" and len(numbers) >= 4:
-            closed = closed or [float(n) for n in numbers[:2]] == [float(n) for n in numbers[-2:]]
-    return count, closed
+        body, name = value[1:-1], name.lower()
+        if tag == "path" and name == "d":
+            parsed = _path_points(body)
+            if parsed is None:
+                return False
+            points, closed = parsed
+        elif tag in ("polygon", "polyline") and name == "points":
+            points = _pairs(body)
+            closed = tag == "polygon" or (len(points) > 2 and points[0] == points[-1])
+        else:
+            continue
+        if closed and len(points) >= MIN_OUTLINE_POINTS and _x_turns(points) >= MIN_X_TURNS:
+            return True
+    return False
 
 
 class _Scan:
@@ -178,8 +264,7 @@ class _Scan:
                 if tag in _BOXES:
                     self.box_ends.append(m.start())
             elif tag in _SHAPES:
-                count, closed = _numbers(tag, attrs)
-                if count >= MIN_NUMBERS and closed:
+                if _is_outline(tag, attrs):
                     self.outlines.append((m.start(), m.end(), tag, attrs, attrs.rstrip().endswith("/")))
             elif tag in _BOXES:
                 self.boxes.append((m.end(), attrs))
@@ -274,37 +359,36 @@ def india_outline_label(content: str | bytes, suffix: str = "") -> str | None:
     return _svg_shape(scan) or _svg_box(scan) or _drawn_points(content) or _geojson(content)
 
 
-def refusal_text(place: str, *, maps_offered: bool) -> str:
+def refusal_text(place: str) -> str:
     """The refusal of a write that draws the border of *place* by hand."""
-    head = (f"Not written. This file draws the border of {place} by hand, and a hand-drawn "
-            "border of India is wrong.")
-    if maps_offered:
-        return (f"{head} Call show_map (load the maps tools first if you do not hold them). "
-                "It draws the official outline of India, its states and districts. Then write "
-                "the file again with no border in it.")
-    return (f"{head} Show the figures in a table or a chart with no map. Then write the file "
-            "again with no border in it.")
+    return (f"Not written. This file draws the border of {place} by hand, and a hand-drawn "
+            "border of India is wrong. Call show_map (load the maps tools first if you do not "
+            "hold them). It draws the official outline of India, its states and districts. "
+            "Then write the file again with no border in it.")
 
 
-def _maps_offered() -> bool:
-    """True when the bound org is on ``MAPS_ORGS``. The org comes from the run
-    binding, never from input (R5). A fault reads as off."""
+def _guard_on() -> bool:
+    """True when the ``maps`` pack is on for the bound org (``tool_packs.maps_pack_on``), so
+    the model can call show_map. The org comes from the run binding, never from input
+    (R5). A fault reads as off."""
     try:
         from acb_common.db import current_tenant
-        from acb_common.maps_flag import maps_on
+
+        from acb_skills.tool_packs import maps_pack_on
 
         org = current_tenant()
-        return bool(org and maps_on(str(org)))
-    except Exception:  # a fault never names a tool that the run cannot hold
+        return bool(org) and maps_pack_on(org)
+    except Exception:  # a fault refuses nothing
         return False
 
 
 def outline_refusal(content: str | bytes, suffix: str = "") -> str | None:
-    """The refusal text for a write of *content*, or None when the write may go."""
+    """The refusal text for a write of *content*, or None when the write may go. Only
+    an org where the ``maps`` pack is on is guarded (:func:`_guard_on`)."""
+    if not _guard_on():
+        return None
     try:
         place = india_outline_label(content, suffix)
     except Exception:  # a bug of the guard never blocks an ordinary write
         return None
-    if place is None:
-        return None
-    return refusal_text(place, maps_offered=_maps_offered())
+    return refusal_text(place) if place else None

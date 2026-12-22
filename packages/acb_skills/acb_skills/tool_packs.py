@@ -131,6 +131,7 @@ __all__ = [
     "hidden_packs",
     "load_tool",
     "loadable",
+    "maps_pack_on",
     "marks_chat",
     "matched_layer",
     "note_used",
@@ -3714,6 +3715,15 @@ def _file_upload_on(org: object) -> bool:
 #: also on ``MAPS_ORGS`` (:func:`pack_rules`). It IS the one text that the outside kit holds, never
 #: a copy. Each other org reads no map word, because its compile refuses the two map imports.
 _STUDIO_MAP_RULES = STUDIO_MAP_RULES
+
+
+def maps_pack_on(org: object) -> bool:
+    """True when the ``maps`` pack is on for *org*: :func:`packs_on` names it, so the
+    chat can load show_map. ``india_outline_guard`` asks it (task 6440). It fails closed."""
+    try:
+        return MAPS_PACK in packs_on(org)
+    except Exception:  # a fault reads as off
+        return False
 
 
 def _screen_maps_on(org: object) -> bool:

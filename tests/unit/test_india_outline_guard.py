@@ -16,13 +16,35 @@ Mutations this file catches (R7):
 from __future__ import annotations
 
 import inspect
+import math
 
 import pytest
 from acb_skills import india_outline_guard as g
 
-#: 12 points of a made-up border: 24 numbers, closed.
-POINTS = " ".join(f"{x},{y}" for x, y in zip(range(10, 130, 10), range(200, 80, -10), strict=True))
-D = "M" + " L".join(f"{x} {y}" for x, y in zip(range(10, 130, 10), range(200, 80, -10), strict=True)) + " Z"
+#: The real gate, kept before the fixture below replaces it.
+REAL_GUARD_ON = g._guard_on
+
+
+def _ring(n: int = 24) -> list[tuple[float, float]]:
+    """A made-up traced border: *n* straight segments that go in and out, as a coast does."""
+    return [(round(100 + (80 if k % 2 == 0 else 50) * math.cos(math.radians(k * 360 / n)), 2),
+             round(100 + (80 if k % 2 == 0 else 50) * math.sin(math.radians(k * 360 / n)), 2))
+            for k in range(n)]
+
+
+RING = _ring()
+#: 24 points of a made-up border, closed.
+POINTS = " ".join(f"{x},{y}" for x, y in RING)
+D = "M" + " L".join(f"{x} {y}" for x, y in RING) + " Z"
+#: A closed area of a chart: 24 points that run one way, then the base line back.
+AREA = ("M0 100 " + " ".join(f"L{10 * k} {60 + (k * 7) % 25}" for k in range(24)) + " L230 100 Z")
+CHART_DATA = ", ".join(f"{{x: {k}, y: {5 + k % 4}}}" for k in range(8))
+
+
+@pytest.fixture(autouse=True)
+def guard_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write paths below run as an org where the maps pack is on."""
+    monkeypatch.setattr(g, "_guard_on", lambda: True)
 LINE_TO = "\n".join(f"ctx.lineTo({x}, {y});" for x, y in zip(range(10, 130, 10), range(200, 80, -10), strict=True))
 PAIRS = ", ".join(f"[{x}.5, {y}.25]" for x, y in zip(range(68, 80), range(8, 20), strict=True))
 
@@ -45,7 +67,12 @@ CAUGHT = {
     "svg in a markdown file": (f'<svg><path id="gujarat" d="{D}"/></svg>', ".md", "Gujarat"),
     # Round 3: a closed path labelled with a state, and a polyline that ends at its first point.
     "closed path labelled kerala": (f"<svg><path class='kerala' d='{D}'/></svg>", ".svg", "Kerala"),
-    "closed polyline": (f"<svg><polyline id='india' points='{POINTS} 10,200'/></svg>", ".svg", "India"),
+    "closed polyline": (f"<svg><polyline id='india' points='{POINTS} {RING[0][0]},{RING[0][1]}'/></svg>",
+                        ".svg", "India"),
+    "relative path": ("<svg><path id='india' d='m" + " l".join(
+        f"{b[0] - a[0]:.2f} {b[1] - a[1]:.2f}" if i else f"{a[0]} {a[1]}"
+        for i, (a, b) in enumerate(zip([RING[0], *RING], [RING[0], *RING][1:], strict=False))) + "z'/></svg>",
+        ".svg", "India"),
 }
 
 #: An open line of 8 points: the series of a line chart.
@@ -77,6 +104,19 @@ NOT_CAUGHT = {
     "open line-india path": (f"<svg><path class='line-india' d='{OPEN_D}'/></svg>", ".html"),
     "open path of goa": (f"<svg><path data-state='Goa' d='{OPEN_D_18}'/></svg>", ".html"),
     "indian ocean": (f"<svg><path id='indian-ocean' d='{D}'/></svg>", ".svg"),
+    # Round 4 (the diff-reviewer): each one returned a label before.
+    "rounded bar": ('<svg><path data-state="Karnataka" d="M10 100V24a4 4 0 0 1 4-4h32a4 4 0 0 1 4 4v76z"/>'
+                    "</svg>", ".svg"),
+    "rounded bar with a title": ('<svg><path data-state="Karnataka" d="M10 100V24a4 4 0 0 1 4-4h32a4 4 0 0 1 '
+                                 '4 4v76z"><title>Kerala: 40 staff</title></path></svg>', ".svg"),
+    "donut slice": ('<svg><path data-state="Goa" d="M100,20 A80,80 0 0,1 176.08,75.28 L147.55,84.55 '
+                    'A50,50 0 0,0 100,50 Z"/></svg>', ".svg"),
+    "closed area chart": (f'<svg><path aria-label="India headcount" d="{AREA}"/></svg>', ".html"),
+    "icon slide-in-up": (f'<svg><path class="slide-in-up" d="{D}"/></svg>', ".html"),
+    "log in as admin": (f'<svg><path aria-label="Log in as admin" d="{D}"/></svg>', ".html"),
+    "check in ka samay": (f'<svg><path d="{D}"><title>check in ka samay</title></path></svg>', ".html"),
+    "chart.js dataset": (f"new Chart(c, {{data: {{datasets: [{{label: 'India', borderColor: '#36a', "
+                         f"data: [{CHART_DATA}]}}]}}}});", ".js"),
 }
 
 
@@ -92,23 +132,34 @@ def test_an_ordinary_file_is_not_caught(name: str) -> None:
     assert g.india_outline_label(text, suffix) is None, name
 
 
-def test_the_refusal_follows_the_flag() -> None:
-    on = g.refusal_text("India", maps_offered=True)
-    off = g.refusal_text("India", maps_offered=False)
-    assert "show_map" in on and "official outline" in on
-    assert "show_map" not in off and "map" in off
+def test_the_refusal_names_show_map() -> None:
+    text = g.refusal_text("India")
+    assert "show_map" in text and "official outline" in text
 
 
-def test_the_refusal_reads_the_flag_of_the_bound_org(monkeypatch: pytest.MonkeyPatch) -> None:
-    from acb_common import db, maps_flag
+def test_the_guard_acts_only_where_the_maps_pack_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 4: off the maps pack, the guard refuses nothing, so a refusal always names a
+    tool that the run can load. Mutation: drop the gate -> red. Mutation: read MAPS_ORGS
+    alone, with no TOOL_PACKS -> red."""
+    from acb_common import db, get_settings
 
-    monkeypatch.setattr(db, "current_tenant", lambda: "org-1")
-    monkeypatch.setattr(maps_flag, "maps_on", lambda org: org == "org-1")
+    monkeypatch.setattr(g, "_guard_on", REAL_GUARD_ON)
+    org = "0f0f0f0f-0000-4000-8000-0000000000c4"
+    monkeypatch.setattr(db, "current_tenant", lambda: org)
+    s = get_settings()
+    for name, value in (("tool_packs", "projects,maps"), ("tool_packs_orgs", "*"), ("maps_orgs", org)):
+        monkeypatch.setattr(s, name, value, raising=False)
     text = CAUGHT["path id"][0]
     assert "show_map" in (g.outline_refusal(text, ".html") or "")
-    monkeypatch.setattr(maps_flag, "maps_on", lambda org: False)
-    assert "show_map" not in (g.outline_refusal(text, ".html") or "x")
     assert g.outline_refusal(NOT_CAUGHT["a plain report"][0], ".md") is None
+    monkeypatch.setattr(s, "maps_orgs", "", raising=False)
+    assert g.outline_refusal(text, ".html") is None
+    monkeypatch.setattr(s, "maps_orgs", org, raising=False)
+    monkeypatch.setattr(s, "tool_packs", "projects", raising=False)
+    assert g.outline_refusal(text, ".html") is None
+    monkeypatch.setattr(db, "current_tenant", lambda: None)
+    monkeypatch.setattr(s, "tool_packs", "projects,maps", raising=False)
+    assert g.outline_refusal(text, ".html") is None
 
 
 def test_the_docstring_says_what_it_cannot_catch() -> None:
