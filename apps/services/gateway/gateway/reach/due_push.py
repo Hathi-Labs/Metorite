@@ -370,8 +370,9 @@ async def plan_org(org: str, now: datetime,
 
 async def plan_morning(push: Morning, org: str, now: datetime,
                        stopping: Callable[[], bool] | None = None) -> Counter[str]:
-    """Plan *push* for each member of *org* whose day just started. No network call. Answers the count of each outcome, and never raises: a
-    failed plan never stops the steps of the reminders.
+    """Plan *push* for each member of *org* whose day just started. No network
+    call. Answers the count of each outcome, and never raises: a failed plan
+    never stops the steps of the reminders.
 
     The gate comes first, so an org off the list costs no statement."""
     counts: Counter[str] = Counter()

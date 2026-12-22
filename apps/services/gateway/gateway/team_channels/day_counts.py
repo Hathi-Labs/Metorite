@@ -12,6 +12,9 @@ label, a name, a group or an id of a message.
 * :func:`chat_read.readable_channels` is the read rule. An admin whom no list
   names reads no group, so the admin gets None.
 * It runs in the caller's tenant session, and it logs nothing.
+* Each statement has a LOCAL time limit of :data:`TIMEOUT_MS`. The caller is the
+  one loop that sends the reminders of every org, so a slow count must not
+  hold it.
 
 Fences: ``tests/unit/test_team_chats_day_push_r8.py`` and
 ``tests/unit/test_team_chats_structure.py``.
@@ -23,10 +26,24 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
 from gateway.team_channels import chat_messages, chat_read, insights, my_day
 
 #: The kinds that wait for a person, as in My Day (§6.3).
 _WAITING = frozenset({"promise", "question", "problem"})
+
+
+#: The LOCAL ``statement_timeout`` of each read, in milliseconds.
+TIMEOUT_MS = 2_000
+_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+#: The SQLSTATE of a statement that the limit cancelled.
+_CANCELLED = "57014"
+
+
+class TooSlow(Exception):
+    """The counts did not come in :data:`TIMEOUT_MS`. The session still works."""
 
 
 @dataclass(frozen=True)
@@ -44,7 +61,21 @@ class Counts:
 
 async def read(db: Any, email: str, start: datetime, end: datetime) -> Counts | None:
     """The counts from *start* up to *end* in the groups that *email* reads.
-    None when the member reads no group."""
+    None when the member reads no group. It raises :class:`TooSlow` past the limit."""
+    before = (await db.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+    try:
+        async with db.begin_nested():  # a cancel ends this part only
+            await db.execute(text(_LIMIT_SQL), {"ms": str(TIMEOUT_MS)})
+            found = await _read(db, email, start, end)
+            await db.execute(text(_LIMIT_SQL), {"ms": before})
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _CANCELLED:
+            raise
+        raise TooSlow from None
+    return found
+
+
+async def _read(db: Any, email: str, start: datetime, end: datetime) -> Counts | None:
     channels = await chat_read.readable_channels(db, email)
     if not channels:
         return None

@@ -30,11 +30,14 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common import get_logger
 from acb_common.db import current_tenant
 
 from gateway.reach import due_push, outbox, push_channel, push_message
 from gateway.team_channels import day_counts
 from gateway.team_channels.flags import team_chats_day_push_allowed
+
+_log = get_logger("reach.groups_push")
 
 KIND = push_message.GROUPS_SUMMARY
 
@@ -49,8 +52,13 @@ async def _yesterday(db: Any, member: str, day: Any, today: date) -> day_counts.
 async def _found(db: Any, slot: due_push.Slot, _now: datetime) -> bool:
     from gateway.reminders.loop import member_day
 
-    counts = await _yesterday(
-        db, slot.member, await member_day(db, slot.member), slot.local_date)
+    try:
+        counts = await _yesterday(
+            db, slot.member, await member_day(db, slot.member), slot.local_date)
+    except day_counts.TooSlow:
+        # No push today. A retry would hold the loop again on each tick.
+        _log.warning("reach.groups.too_slow")
+        return False
     return counts is not None and counts.messages > 0
 
 
@@ -79,7 +87,10 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> push_channe
     day = await member_day(db, row.member)
     if push_channel.too_late(KIND, day.at(row.local_date, day.start_hour), now):
         return push_channel.Facts("expired")
-    counts = await _yesterday(db, row.member, day, row.local_date)
+    try:
+        counts = await _yesterday(db, row.member, day, row.local_date)
+    except day_counts.TooSlow:
+        return push_channel.Facts("too_slow")
     if counts is None:
         return push_channel.Facts("gone")  # no longer a reader of a group
     if not counts.messages:

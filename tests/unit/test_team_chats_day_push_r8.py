@@ -24,8 +24,11 @@ Run (real Postgres)::
 | M5 | ``groups_push.read_facts`` does not read the counts again | ``test_r8_a_change_after_the_plan_stops_the_push`` |
 | M6 | ``team_chats_day_push_allowed`` does not ask ``team_chats_allowed`` | ``test_r8_each_switch_closes_the_plan`` |
 | M7 | ``_plan_one`` checks ``feature:projects`` for the groups | ``test_r8_the_counts_are_the_ones_of_the_groups_of_the_member`` |
-| M8 | ``_next_start`` and the marks have one key for both kinds | ``test_r8_the_two_pushes_stay_apart`` |
+| M8 | the marks have one key for both kinds | ``test_r8_the_two_pushes_stay_apart`` |
 | M9 | the org leaves the tag or the link | ``test_r8_the_push_holds_counts_and_nothing_else`` |
+| M10 | ``_next_start`` has one key for both kinds | ``test_each_push_keeps_its_own_turn`` |
+| M11 | a groups row sorts with the due rows | ``test_r8_a_due_push_goes_before_the_groups`` |
+| M12 | the counts have no time limit | ``test_r8_a_slow_count_holds_nothing`` |
 
 It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -43,7 +46,8 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
-from gateway.reach import due_push, groups_push
+from gateway.reach import due_push, groups_push, outbox
+from gateway.team_channels import day_counts
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -305,3 +309,65 @@ def test_r8_the_two_pushes_stay_apart(groups) -> None:
     assert [r.kind for r in _rows(w, w.asha)] == ["groups_summary"]
     assert [r.kind for r in _rows(w, w.nima)] == ["due_summary"]
     assert [p["title"] for p in _pushes(w, w.nima)] == ["1 due today"]
+
+
+def test_each_push_keeps_its_own_turn(monkeypatch) -> None:
+    monkeypatch.setattr(due_push, "_next_start", {})
+    today = _today().date()
+
+    def take(kind: str) -> str:
+        slots = [due_push.Slot(m, today, kind) for m in ("a", "b", "c")]
+        return due_push._take("org", slots, 1)[0].member
+
+    assert [take(k) for k in (due_push.KIND, groups_push.KIND, due_push.KIND,
+                              groups_push.KIND)] == ["a", "a", "b", "b"]
+
+
+def test_r8_a_due_push_goes_before_the_groups(groups) -> None:
+    w, b = groups, groups.p.org_b
+    for who, kind in (("aaa", "groups_summary"), ("mmm", "due_summary"), ("zzz", "reminder_due")):
+        _seed(w, b, "INSERT INTO reach_outbox (organization_id, member_email, channel, kind, "
+                    "dedupe_key, body) VALUES (CAST(:o AS uuid), :m, 'web_push', :k, :key, 'x')",
+              m=f"{who}@rx5.test", k=kind, key=f"{kind}:{who}")
+    got = _in_org(w, b, lambda: outbox.planned_pushes(b, limit=10))
+    assert [kind for _, kind in got] == ["reminder_due", "due_summary", "groups_summary"]
+
+
+def test_r8_a_slow_count_holds_nothing(groups, monkeypatch) -> None:
+    """The database cancels the count. The plan marks the day, and the claim ends
+    the row, so no tick waits for the same count again."""
+    w, b = groups, groups.p.org_b
+    day, _ = _asha_day(w)
+    at = day + timedelta(hours=8)
+    real = day_counts._read
+
+    async def slow(db: Any, *args: Any) -> Any:
+        await db.execute(text("SELECT pg_sleep(5)"))
+        return await real(db, *args)
+
+    assert _plan(w, b, at) == {"groups_planned": 1}
+    monkeypatch.setattr(day_counts, "TIMEOUT_MS", 50)
+    monkeypatch.setattr(day_counts, "_read", slow)
+    _ticks(w, at)
+    assert [(r.state, r.reason) for r in _rows(w, w.asha)] == [("skipped", "too_slow")]
+    _seed(w, b, "DELETE FROM reach_outbox WHERE organization_id = CAST(:o AS uuid)")
+    assert _plan(w, b, at) == {"groups_nothing": 1}
+    monkeypatch.setattr(day_counts, "_read", real)
+    assert _plan(w, b, at) == {}, "the mark keeps the day quiet"
+
+
+def test_r8_the_limit_ends_with_the_count(groups) -> None:
+    w, b = groups, groups.p.org_b
+    day, _ = _asha_day(w)
+
+    async def work() -> tuple[str, str]:
+        from acb_common.db import tenant_session
+
+        async with tenant_session(b) as db:
+            ask = text("SELECT current_setting('statement_timeout')")
+            before = (await db.execute(ask)).scalar_one()
+            await day_counts.read(db, w.asha, day - timedelta(days=1), day)
+            return before, (await db.execute(ask)).scalar_one()
+
+    before, after = _in_org(w, b, work)
+    assert before == after
