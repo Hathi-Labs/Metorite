@@ -38,12 +38,12 @@ _OF_TOTAL = re.compile(
     rf"(?!\s+{_STATE_WORD}\s+tasks?\b)", _FLAGS)
 #: "5 tasks" with no word that says which tasks: "5 tasks, ...", "5 tasks in Website ...".
 _N_TASKS = re.compile(
-    rf"\b({_NUM})\s+tasks?\b(?=\s*(?:[,:;.(-]|$)|\s+(?:in|on)\s+(?!progress|review|total|to\b)"
-    r"|\s+and\b)", _FLAGS)
+    rf"\b({_NUM})\s+tasks?\b(?=\s*(?:[,:;.(-]|$)|\s+(?:are\s+)?(?:in|on)\s+(?!progress|review|total|to\b)"
+    rf"|\s+(?:and|of which|where)\b|\s+with\s+{_NUM})", _FLAGS)
 #: "5 tasks in total" and "Total: 5". The first form comes before the second, so
-#: "5 tasks in total: 3 done" gives 5. The second form stays on one line.
+#: "5 tasks in total: 3 done" gives 5. Each form stays on one line.
 _SAID_TOTAL = re.compile(
-    rf"\b({_NUM})\s+(?:tasks?\s+)?(?:in\s+)?total\b"
+    rf"\b({_NUM})[ \t]+(?:tasks?[ \t]+)?(?:in[ \t]+)?total\b"
     rf"|\btotal(?:[ \t]+tasks?)?[ \t]*[:=|]?[ \t]*({_NUM})(?![ \t]+(?:tasks?[ \t]+)?{_STATE_WORD})",
     _FLAGS)
 _TOKEN = re.compile(
@@ -115,11 +115,10 @@ def read(text: str) -> tuple[dict[str, list[int]], set[int], set[int]]:
     text = _NOISE.sub(" ", _flat_tables((text or "").translate(_PLAIN)))
     text = _LABELLED.sub(lambda m: f" = {m.group(1) or m.group(2)} ; ", text)
     totals = {_value(n) for n in _OF_TOTAL.findall(text)}
-    # The first "N tasks" of the answer is the size of the project. "Done: 3 tasks" is not.
-    first = next((m for m in _N_TASKS.finditer(text)
-                  if not re.search(rf"\b{_STATE_WORD}[\s:=|]*$", text[:m.start()], re.IGNORECASE)),
-                 None)
-    if first:
+    # The first "N tasks" is the size of the project, when no state comes before it. So
+    # "Done: 3 tasks" and "3 done, 2 open. You own 2 tasks: ..." give no total.
+    first = _N_TASKS.search(text)
+    if first and not re.search(rf"\b{_STATE_WORD}", text[:first.start()], re.IGNORECASE):
         totals.add(_value(first.group(1)))
     text = _OF_TOTAL.sub(" ", text)
     totals |= {_value(a or b) for a, b in _SAID_TOTAL.findall(text)}
