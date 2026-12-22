@@ -1102,11 +1102,12 @@ They have the same gates, the same `start` and `end`, and the same 422s.
 - The columns are `CSV_HEADINGS`: the six headings of `USAGE_COLUMNS`, in the
   order of the tab. A hermetic test holds the two equal.
 - Member is the name, else the email. An invited or a suspended member has
-  the status after the name. The lines come in the default order of the tab
-  for the letters that NFKD splits, and for the letters of `_LETTER_FOLD`
-  (Ł, Ø, Đ, Ħ, Æ, Œ and the dotless ı). The dotless ı sorts after each i, as
-  ICU sorts it. Other scripts, digits and punctuation can sort in another
-  order.
+  the status after the name. In an English locale, the lines come in the
+  default order of the tab for Latin letters with accents and for the letters
+  of `_LETTER_FOLD` (Ł, Ø, Đ, Ħ, Æ, Œ and the dotless ı). The dotless ı sorts
+  after each i, as ICU sorts it. A non-Latin script, digits, punctuation, or a
+  browser in another locale can sort in another order. For example, Danish
+  and Swedish sort Ø and Æ after z.
 - Apps used is the count. Last active is the ISO India day, or "Not in 90
   days". AI used is the credits as the JSON gives them.
 - A credit that the Console did not give is an empty cell, never 0.

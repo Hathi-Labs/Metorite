@@ -634,10 +634,12 @@ _LETTER_FOLD = str.maketrans({
 def _name_key(name: str) -> str:
     """A sort key that folds case and accents, so "Émile" sorts as "emile".
 
-    The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU).
-    This key gives the tab's order for the letters that NFKD splits into a
-    base letter and marks, and for the letters of ``_LETTER_FOLD``. It is
-    not an ICU collation. Other scripts, digits and punctuation can sort in
+    The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU),
+    in the locale of the browser. In an English locale, this key gives the
+    tab's order for Latin letters with accents and for the letters of
+    ``_LETTER_FOLD``. The test pins that scope. It is not an ICU collation.
+    A non-Latin script, digits, punctuation, or a browser in another locale
+    (for example Danish or Swedish, which sort Ø and Æ after z) can sort in
     another order.
     """
     decomposed = unicodedata.normalize("NFKD", name)
@@ -648,8 +650,8 @@ def _name_key(name: str) -> str:
 def _csv_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The default order of the tab: the members of the set by name, then the
     invited and suspended rows by name (§12.5 rule 4, one set of people).
-    The order is the tab's for the letters that ``_name_key`` folds. Other
-    scripts, digits and punctuation can sort in another order."""
+    The order is the tab's in an English locale, for the Latin letters that
+    ``_name_key`` folds. See ``_name_key`` for what can differ."""
 
     def key(row: dict[str, Any]) -> tuple[bool, str, str]:
         name = str(row.get("name") or "").strip() or str(row["email"])
