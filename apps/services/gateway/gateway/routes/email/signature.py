@@ -31,6 +31,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.linear_text import unescape
 from acb_skills.reply_card import visible_spacing as _visible_spacing
 from email_ingestion.body_backfill import html_text
 from gateway.routes.email.quoting import (
@@ -161,7 +162,7 @@ def _is_formatted(seen: str) -> bool:
     of a bare address by itself, so such a link does not count."""
     if _FORMATTED.search(seen):
         return True
-    return any(text_.strip().rstrip("/").lower() not in _html.unescape(attrs).lower()
+    return any(unescape(text_).strip().rstrip("/").lower() not in unescape(attrs).lower()
                for attrs, text_ in _LINK.findall(seen))
 
 
@@ -187,7 +188,8 @@ def sign_live_html(
     seen = seen_html(live_html or "")
     if not _is_formatted(seen):
         return signed
-    if signed[0] == unsigned:
+    # A signature with no words adds none to the text, so the text cannot tell.
+    if signature_text(signature) and signed[0] == unsigned:
         return unsigned, live_html
     split = _split_at_trailing_quote if above_quote else split_quoted_text
     cut = live_html_cut(live_html, split(unsigned)[0])
@@ -197,7 +199,6 @@ def sign_live_html(
     pictures = _IMG_SRC.findall(sig_html)
     if not signature_text(signature) and pictures and all(
             src in seen[:cut] for src in pictures):
-        # A signature with no words. The text cannot show that it is there.
         return unsigned, live_html
     return signed[0], f"{live_html[:cut]}<br><br>{sig_html}{live_html[cut:]}"
 

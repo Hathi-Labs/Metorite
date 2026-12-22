@@ -1443,12 +1443,29 @@ def test_a_picture_signature_goes_once() -> None:
     assert _signed_live(again, sig)[1] == again
 
 
+def test_a_picture_signature_goes_under_a_draft_that_is_a_picture() -> None:
+    sig = '<img src="https://contoso.example/logo.png">'
+    out = _signed_live("<body><div><img src=cid:1></div></body>", sig)[1]
+    assert out == f"<body><div><img src=cid:1></div><br><br>{sig}</body>"
+
+
 @pytest.mark.parametrize("html", [
+    f"<p>Hi</p><p><b>Von:</b> Ravi</p><p>Alt &#{'9' * 5000};</p>",
+    f'<p>Hi <a href="https://x.example/&#{"9" * 5000};">us</a></p>',
+], ids=["thread", "link"])
+def test_a_long_number_code_never_stops_the_send(html) -> None:
+    """``html.unescape`` raises on it, and a stranger can write it."""
+    _signed_live(html)
+
+
+@pytest.mark.parametrize("html", [
+    "<body><div>Hi<br>Asha Rao<br>Contoso<br>"
+    '<a href="https://x.example/?a=1&amp;b=2">https://x.example/?a=1&amp;b=2</a></div></body>',
     "<body><div>Hi</div><div>Asha Rao</div><div>Contoso</div></body>",
     '<body><font size="2"><span style="font-size:11pt"><div class="PlainText">Hi<br><br>Asha Rao'
     '<br>Contoso<br><a href="http://www.contoso.example">www.contoso.example</a></div></span>'
     "</font></body>",
-], ids=["plain", "server-link"])
+], ids=["server-link-with-two-fields", "plain", "server-link"])
 def test_html_with_no_formatting_goes_as_main_sends_it(html) -> None:
     assert "<b>Asha Rao</b>" in _signed_live(html)[1]
 

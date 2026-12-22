@@ -35,8 +35,9 @@ sync stays as it is. Fence:
 from __future__ import annotations
 
 import re
-from html import unescape
 from typing import Any
+
+from acb_common.linear_text import unescape
 
 #: The folder keys of an unsent draft. ``canonical_folder`` gives ``drafts``,
 #: and an old row can hold ``draft``.
@@ -246,8 +247,6 @@ def live_html_cut(html: str, new_text: str) -> int | None:
     ``None`` when the HTML does not agree with the text. The caller then sends
     the HTML of the text, as main does."""
     want = _ink(new_text)
-    if not want:
-        return None
     seen = seen_html(html)
     tags = list(_TAG.finditer(seen))
     count = at = 0
