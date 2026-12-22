@@ -10,7 +10,7 @@ Make it again from a base sha, from the root of a checkout of the branch:
 
     mkdir /tmp/apr4-base && git archive <sha> | tar -x -C /tmp/apr4-base
     cp tests/unit/test_email_approval_filter.py /tmp/apr4-base/tests/unit/
-    (cd /tmp/apr4-base && uv run python -m tests.unit.test_email_approval_filter tests/unit/_email_before_apr4.py <sha>)
+    (cd /tmp/apr4-base && EMAIL_APPROVAL_ASK_ORGS= uv run python -m tests.unit.test_email_approval_filter tests/unit/_email_before_apr4.py <sha>)
     cp /tmp/apr4-base/tests/unit/_email_before_apr4.py tests/unit/
 
 Remove this file and the two tests that read it after the flag flips
