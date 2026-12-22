@@ -2327,9 +2327,15 @@ def _is_address(expr: str) -> str:
 
 
 def _of_the_members_side(expr: str) -> str:
-    """*expr* is an address of the member (``:self``) or on a domain of the
-    organization (``:own``), as ``identity.sender_scope`` decides it."""
+    """*expr* is an address of the member (``:self``), an alias that the member
+    sent from (the CTE ``alias_of``), or an address on a domain of the
+    organization (``:own``).
+
+    It tests one ADDRESS. The folder goes first: a mail in Sent is the
+    member's own whatever its From says, as ``replyzero._msg_scope`` decides
+    it. The CTE ``sided`` asks the folder before it asks this."""
     return (f"({expr} = ANY(CAST(:self AS text[])) "
+            f"OR {expr} = ANY(ARRAY(SELECT a.addr FROM alias_of a)) "
             f"OR COALESCE({_domain_of_sql(expr)}, '') = ANY(CAST(:own AS text[])))")
 
 
@@ -2340,6 +2346,11 @@ def _of_the_members_side(expr: str) -> str:
 #:
 #: * ``pick`` is the first mail that names an outside party in From or To. A
 #:   Cc address is never read, so a Cc contact is never the counterpart.
+#: * ``alias_of`` holds each From address of a Sent mail of this mailbox: an
+#:   alias, a second domain, ``me+x@``. A reply to all names it, and an inbox
+#:   copy comes from it. A Sent mail that is addressed to the member proves
+#:   nothing: it can be a received mail that somebody moved to Sent, and its
+#:   sender would then stop being a customer in the whole mailbox.
 #: * ``edge`` is the one record that the ``participant`` edge of THAT mail
 #:   names, and the record must hold the address. With two holders of the
 #:   address, only a row that a person kept counts (KG-23a), so an EXTRACTED
@@ -2351,12 +2362,21 @@ def _of_the_members_side(expr: str) -> str:
 THREAD_COUNTERPARTS_SQL = (
     "WITH mail AS MATERIALIZED ("
     "SELECT em.id, COALESCE(em.thread_id, em.id::text) AS thread_key, em.received_at, "
-    + _address_key("em.from_address->>'email'") + " AS sender, em.to_addresses "
+    + _address_key("em.from_address->>'email'") + " AS sender, em.to_addresses, "
+    "LOWER(COALESCE(em.folder, '')) = 'sent' AS sent, "
+    "CASE WHEN LOWER(COALESCE(em.folder, '')) = 'sent' THEN "
+    + recipient_lists_sql("em") + " END AS sent_to "
     "FROM email_messages em WHERE em.organization_id = CAST(:org AS uuid) "
     "AND em.account_id = CAST(:aid AS uuid) "
     f"AND LOWER(COALESCE(em.folder, '')) NOT IN {_NOT_COUNTERPART_FOLDERS}"
+    "), alias_of AS MATERIALIZED ("
+    "SELECT DISTINCT m.sender AS addr FROM mail m "
+    f"WHERE m.sent AND {_is_address('m.sender')} AND NOT EXISTS ("
+    "SELECT 1 FROM jsonb_array_elements(m.sent_to) AS r(v) "
+    f"WHERE {_address_key("r.v->>'email'")} = ANY(CAST(:self AS text[])))"
     "), sided AS ("
-    f"SELECT m.*, CASE WHEN NOT {_is_address('m.sender')} THEN 'unknown' "
+    "SELECT m.id, m.thread_key, m.received_at, m.sender, m.to_addresses, "
+    f"CASE WHEN m.sent THEN 'ours' WHEN NOT {_is_address('m.sender')} THEN 'unknown' "
     f"WHEN {_of_the_members_side('m.sender')} THEN 'ours' ELSE 'theirs' END AS side "
     "FROM mail m"
     "), party AS ("

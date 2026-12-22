@@ -326,6 +326,52 @@ async def test_r8_the_side_is_the_one_of_sender_scope(w) -> None:
         assert (w.rows()[s][2] == "internal") == (scope != "external"), s
 
 
+async def test_r8_a_sent_mail_is_ours_whatever_its_from_says(w) -> None:
+    client, own = w.company("client"), w.company("alias")
+    alias, a, ravi = w.at("alias", "mia"), w.at("client"), w.me.replace("sales", "ravi")
+    host = a.split("@")[1]
+    w.mail("sent", alias, a, folder="SENT")
+    # A reply to all that names the alias first, an inbox copy of a mail from
+    # the alias, and a thread with only the alias.
+    w.mail("to-all", ravi, [alias, a])
+    w.mail("copy", alias, [w.me, a])
+    w.mail("only-us", ravi, alias)
+    await w.go()
+    rows = w.rows()
+    assert own not in {r[0] for r in rows.values()}, "the member's alias is no customer"
+    assert rows.pop("only-us") == (None, None, "internal")
+    assert rows == {t: (client, host, "domain") for t in ("sent", "to-all", "copy")}
+
+
+async def test_r8_a_sent_mail_with_no_sender_reads_its_recipient(w) -> None:
+    client, a = w.company("client"), w.at("client")
+    w.mail("no-from", "", a, folder="sent")
+    await w.go()
+    assert w.rows() == {"no-from": (client, a.split("@")[1], "domain")}
+
+
+async def test_r8_a_plus_address_of_a_free_mail_member_is_ours(w) -> None:
+    w.me = f"mia-{w.tag}@gmail.com"
+    w.aid = w.box(w.me)
+    plus, a, client = f"mia-{w.tag}+shop@gmail.com", w.at("client"), w.company("client")
+    w.mail("out", plus, a, folder="sent")
+    w.mail("in", a, plus)
+    w.mail("note", plus, plus, folder="sent")
+    await w.go()
+    host = a.split("@")[1]
+    assert w.rows() == {"out": (client, host, "domain"), "in": (client, host, "domain"),
+                        "note": (None, None, "internal")}
+
+
+async def test_r8_a_received_mail_moved_to_sent_makes_no_alias(w) -> None:
+    client, a = w.company("client"), w.at("client")
+    w.mail("moved", a, w.me, folder="sent")
+    w.mail("in", a, w.me)
+    await w.go()
+    assert w.rows()["in"][::2] == (client, "domain"), "the client stays a client"
+    assert w.rows()["moved"] == (None, None, "internal")
+
+
 async def test_r8_a_free_mail_mailbox_keeps_its_free_mail_customers(w) -> None:
     w.me = f"mia-{w.tag}@gmail.com"
     w.aid = w.box(w.me)
