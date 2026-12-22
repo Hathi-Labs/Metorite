@@ -8,8 +8,8 @@ ONE module that runs SQL on that table, except the storage meter.
 reads ``EMAIL_ATTACHMENT_TEXT_ORGS`` and ``JOB_QUEUE`` FIRST, and with one of
 them off it opens no session. Then it queues one job of :data:`KIND` for each
 mail that has a file with no final row. It takes the mail of the last
-:data:`NEW_HOURS` hours only, and never history (``history_sql``). Older mail is
-MIQ-3. The payload holds the message id only.
+:data:`NEW_HOURS` hours only, and never history (``history_sql``). It leaves out
+Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). Older mail is MIQ-3. The payload holds the message id only.
 
 **The job** (:func:`store_texts`). A ``detached`` kind with
 ``idempotent=True`` and ``effect="own_rows"``. It reads one file at a time:
@@ -160,14 +160,20 @@ class _Result:
 #: The file has no final row: none, or a ``failed`` one with a try left.
 _DUE = ("(t.id IS NULL OR (t.status = 'failed' AND t.tries < CAST(:max_tries AS integer)))")
 
-#: The new mails of one mailbox that have a file to read. A draft is no new
-#: mail, and its files change.
+#: The mail whose files the job reads: no draft, no junk and no trash (§5.1).
+#: The queue and the job both ask it, so a mail that moves to the trash after
+#: the enqueue is not read. It reads ``em``. It is not
+#: ``storage.KEPT_FOLDERS_SQL``, which names the drafts that a removal keeps.
+_READ_FOLDERS_SQL = ("LOWER(COALESCE(em.folder, '')) NOT IN "
+                     "('drafts', 'draft', 'junk', 'spam', 'trash', 'deleted')")
+
+#: The new mails of one mailbox that have a file to read.
 _NEW_MAIL_SQL = text(
     "SELECT em.id, a.stored_bytes FROM email_messages em "
     "JOIN email_accounts a ON a.id = em.account_id "
     "WHERE em.account_id = CAST(:account AS uuid) "
     f"AND em.received_at >= now() - interval '{NEW_HOURS} hours' "
-    f"AND NOT {history_sql('em')} AND {storage.KEPT_FOLDERS_SQL} "
+    f"AND NOT {history_sql('em')} AND {_READ_FOLDERS_SQL} "
     "AND EXISTS (SELECT 1 FROM email_attachments ea "
     " LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id "
     f" WHERE ea.message_id = em.id AND {_DUE}) "
@@ -180,7 +186,7 @@ _FILES_SQL = text(
     "FROM email_attachments ea JOIN email_messages em ON em.id = ea.message_id "
     "JOIN email_accounts a ON a.id = em.account_id "
     "LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id "
-    f"WHERE ea.message_id = CAST(:mid AS uuid) AND {_DUE} "
+    f"WHERE ea.message_id = CAST(:mid AS uuid) AND {_READ_FOLDERS_SQL} AND {_DUE} "
     "ORDER BY COALESCE(t.tries, 0), ea.created_at, ea.id")
 
 _METER_SQL = text(

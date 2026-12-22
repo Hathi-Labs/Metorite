@@ -1917,8 +1917,9 @@ class FlagRegistry(BaseSettings):
     # `email_attachment_text_orgs` lists the organization ids whose new mail
     # gets the text of each file stored once, in `email_attachment_texts`
     # (mail_intelligence.md §5.1). The text route reads the stored text first.
-    # `*` lists each org. Empty means off, the default: no job, no row, no SQL
-    # on the table, and the route is as before. The job also needs `JOB_QUEUE`.
+    # `*` lists each org. Empty means off, the default: no job and no row, and
+    # the route is as before. Only the storage meter reads the empty table.
+    # The job also needs `JOB_QUEUE`.
     # The one reader is
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change

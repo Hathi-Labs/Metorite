@@ -150,12 +150,13 @@ The migration takes the next free number at build time (R1). It is expand-only (
 
 **The writer.** The job `email.attachment_text` on `jobs/queue.py` runs for each new mail with a file (`routes/email/transport/attachment_texts.py`). The hook of each sync cycle queues it, and it needs `JOB_QUEUE`.
 
-- **New mail** has a `received_at` in the last 24 hours, and `history_sql` does not match it. Junk, Trash and Drafts are not new mail. All other mail is MIQ-3.
+- **New mail** has a `received_at` in the last 24 hours, and `history_sql` does not match it. Junk, Trash and Drafts are not new mail. The job asks the folder again, so a mail that moves to Trash after the enqueue is not read. All other mail is MIQ-3.
 - The bytes come from `attachments.fetch_file_for_account`, with no session open across the provider call (R-MIQ-5).
 - The text comes from `acb_skills.attachment_tools.parse_bounded`, the confined reader. It sends a scanned PDF to `acb_skills.attachment_ocr` under its existing slot, only while `ATTACHMENT_OCR` is on. With it off, the row is `skipped` with the reason `scan_ocr_off`, and a later pass can find it.
 - The job keeps no bytes. It writes the text and drops the file.
 - A busy reader, a rate limit, a sign-in fault and an outage wait, with no row and no try. A file that fails gets three tries.
 - A mailbox at its storage limit gets no row.
+- ⚠️ **Before a flip to `*`:** add a limit for this kind, in jobs or in seconds, for each org and tick. The job worker is serial. It takes up to 20 jobs of one org in a tick, and one job of this kind can take 200 seconds. So one busy mailbox can hold back the other kinds and the other orgs. A flip for one org needs a watch on the age of the queue.
 
 **Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images are `skipped` with the reason `image`, and they get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
 

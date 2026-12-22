@@ -152,22 +152,40 @@ async def test_r8_the_queue_holds_one_job_for_a_mail(box, monkeypatch) -> None:
     assert len(jobs) == 1 and jobs[0].payload == {"message_id": w.mid}
 
 
+_UNREAD_FOLDERS = ("drafts", "draft", "junk", "spam", "trash", "deleted",
+                   "Drafts", "JUNK", "SPAM", "TRASH", "Deleted")
+
+
 async def test_r8_only_new_mail_is_queued(box) -> None:
-    """N2: a first import and history mail wait for MIQ-3, and a draft is no
-    new mail."""
+    """N2: a first import and history mail wait for MIQ-3. A draft, a junk mail
+    and a mail in the trash are no new mail, in any case of the folder name."""
     w = box
     older = h.mail(w.p, w.org, w.aid, age=timedelta(hours=25))
-    draft = h.mail(w.p, w.org, w.aid, folder="drafts")
+    out = [h.mail(w.p, w.org, w.aid, folder=name) for name in _UNREAD_FOLDERS]
     past = h.account(w.p, w.org, f"hana-{uuid.uuid4().hex[:8]}{h.SUFFIX}", history=True)
     history = h.mail(w.p, w.org, past, age=timedelta(hours=5))
     fresh = h.mail(w.p, w.org, past, age=timedelta(hours=1))
-    for mid in (older, draft, history, fresh):
+    for mid in (older, *out, history, fresh):
         h.attach(w.p, w.org, mid, "a.pdf")
     assert await _queue(w) == 0
     async with h.as_app(w.p, w.org):
         assert await job.queue_new_mail(past) == 1
     assert h.live_jobs(w.p, fresh)
-    assert not any(h.live_jobs(w.p, mid) for mid in (older, draft, history))
+    assert not any(h.live_jobs(w.p, mid) for mid in (older, *out, history))
+
+
+@pytest.mark.parametrize("folder", ["trash", "SPAM"])
+async def test_r8_a_mail_that_moves_to_the_trash_after_the_enqueue_is_not_read(
+    box, monkeypatch, folder,
+) -> None:
+    w = box
+    att = _file(w, "a.txt", "a1", mime="text/plain")
+    got = h.mailbox(monkeypatch, a1=b"hello")
+    assert await _queue(w) == 1
+    h.seed(w.p, "UPDATE email_messages SET folder = :f WHERE id = CAST(:m AS uuid)",
+           f=folder, m=w.mid)
+    assert await _run(w) == "done"
+    assert got.calls == [] and h.text_row(w.p, att) is None
 
 
 # ── The states ──────────────────────────────────────────────────────────────
