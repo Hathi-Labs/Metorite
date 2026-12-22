@@ -43,7 +43,16 @@ CAUGHT = {
     "geojson": ('{"type":"Feature","properties":{"name":"India"},"geometry":'
                 '{"type":"Polygon","coordinates":[[[68.1,23.5],[97.4,28.2]]]}}', ".geojson", "India"),
     "svg in a markdown file": (f'<svg><path id="gujarat" d="{D}"/></svg>', ".md", "Gujarat"),
+    # Round 3: a closed path labelled with a state, and a polyline that ends at its first point.
+    "closed path labelled kerala": (f"<svg><path class='kerala' d='{D}'/></svg>", ".svg", "Kerala"),
+    "closed polyline": (f"<svg><polyline id='india' points='{POINTS} 10,200'/></svg>", ".svg", "India"),
 }
+
+#: An open line of 8 points: the series of a line chart.
+OPEN_POINTS = " ".join(f"{x},{y}" for x, y in zip(range(0, 80, 10), (5, 8, 6, 9, 12, 11, 14, 15), strict=True))
+OPEN_D = "M0 5" + "".join(f"L{x} {y}" for x, y in zip(range(10, 80, 10), (8, 6, 9, 12, 11, 14, 15), strict=True))
+#: An open path of 18 numbers.
+OPEN_D_18 = "M0 5" + "".join(f"L{x} {y}" for x, y in zip(range(10, 90, 10), (8, 6, 9, 12, 11, 14, 15, 17), strict=True))
 
 NOT_CAUGHT = {
     "bar chart with state labels": (
@@ -62,6 +71,12 @@ NOT_CAUGHT = {
     "indiana is no state of India": (f'<svg><path id="indiana" d="{D}"/></svg>', ".svg"),
     "a python file": (f"india = [{PAIRS}]", ".py"),
     "bytes that are no text": (b"\xff\xfe\x00<svg", ".svg"),
+    # Round 3 (the verifier): an open series of a line chart, labelled with a place, is no outline.
+    "open polyline series of kerala": (f"<svg><polyline class='series kerala' points='{OPEN_POINTS}'/></svg>",
+                                       ".html"),
+    "open line-india path": (f"<svg><path class='line-india' d='{OPEN_D}'/></svg>", ".html"),
+    "open path of goa": (f"<svg><path data-state='Goa' d='{OPEN_D_18}'/></svg>", ".html"),
+    "indian ocean": (f"<svg><path id='indian-ocean' d='{D}'/></svg>", ".svg"),
 }
 
 
@@ -166,3 +181,21 @@ async def test_emit_generative_ui_refuses_the_outline_before_the_push() -> None:
     wa = _genui()
     out = await wa.emit_generative_ui(json.dumps({"type": "html", "props": {"code": CAUGHT["path id"][0]}}))
     assert out.get("ok") is False and "Not written" in out.get("error", ""), out
+
+
+def test_the_scan_of_many_open_boxes_is_fast() -> None:
+    """Round 3 (the verifier): 100,000 open boxes took 171 s with a square-time scan.
+    Mutation: find the end of each box from its start again -> red."""
+    import time
+
+    text = "<g title='India map'>" * 100_000 + f'<path d="{D}"/>'
+    started = time.perf_counter()
+    g.india_outline_label(text, ".svg")
+    assert time.perf_counter() - started < 2.0
+
+
+def test_the_scan_reads_at_most_the_cap() -> None:
+    """A border past :data:`MAX_SCAN` is not read, so the scan time stays bounded."""
+    pad = " " * g.MAX_SCAN
+    assert g.india_outline_label(pad + CAUGHT["path id"][0], ".html") is None
+    assert g.india_outline_label(CAUGHT["path id"][0] + pad, ".html") == "India"

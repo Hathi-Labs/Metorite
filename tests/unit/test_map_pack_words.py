@@ -62,6 +62,8 @@ PLACE = (
     "a karnataka map of our depots",
     "map of tamil nadu with the field teams",
     "map of the states with staff counts",
+    "show the bharat map of our circles",
+    "a map of bharat with staff counts",
 )
 
 #: Questions with no place. None may load the pack.

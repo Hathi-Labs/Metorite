@@ -2650,7 +2650,7 @@ _MAPS_WORDS = (
     *(f"where are our {thing}" for thing in _MAP_THINGS),
     *(f"{verb} our {thing}" for verb in ("map", "plot") for thing in _MAP_THINGS),
     *(f"{noun} by {place}" for noun in _MAP_NOUNS for place in _MAP_PLACES),
-    "india map", "india's map", "indian map", "map of india",
+    "india map", "india's map", "indian map", "map of india", "bharat map", "map of bharat",
     "map of indian states", "india state map", "india states map", "india district map",
     "map of the states", "map of states", "state map", "states map", "map of the districts",
     "map of districts", "district map", "districts map",
