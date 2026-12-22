@@ -366,7 +366,7 @@ async def test_a_group_with_history_names_the_readers_of_before(
     ({"group": "Sales"}, "linked already"), ({"readers": []}, "Name one person"),
     ({"readers": ["Nobody Here"]}, "holds no active person"),
     ({"readers": ["Sam Lee"]}, "More than one person"),
-    ({"readers": ["everyone"]}, "does not add a group"),
+    ({"readers": ["everyone"]}, "cannot be a reader here"),
     ({"readers": [ARUN] * 21}, "20 people at most"), ({"keep": "2 years"}, "keep is"),
 ])
 async def test_a_bad_link_shows_no_card(gw: Gateway, card: Any, args: Any, words: str) -> None:
@@ -387,6 +387,13 @@ async def test_readers_that_cannot_be_read_show_no_card(gw: Gateway, card: Any) 
     gw.chats = []
     _no(await _ask("link_whatsapp_group", group="Payroll", readers=[ARUN]), "did not answer")
     assert not card.cards and not gw.writes()
+
+
+async def test_a_directory_that_does_not_answer_speaks_of_no_chat(gw: Gateway, card: Any) -> None:
+    gw.force["/chat/directory"] = (500, None)
+    out = await _ask("link_whatsapp_group", **CALLS["link_whatsapp_group"])
+    _no(out, "list of the people of the organization did not answer")
+    assert "Share" not in out["error"] and not card.cards and not gw.writes()
 
 
 async def test_a_card_that_does_not_fit_shows_nothing(gw: Gateway, card: Any) -> None:

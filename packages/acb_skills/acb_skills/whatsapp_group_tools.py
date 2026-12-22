@@ -96,6 +96,10 @@ _NO_READERS = ("Name one person or more who may read this group. Ask the member 
                "Nothing changed.")
 _TOO_MANY = (f"One link names {MAX_READERS} people at most. Do it on the page Team chats. "
              "Nothing changed.")
+_ONE_PERSON = ("Name each reader as one person of the organization, by the name or the address. A "
+               "team or the whole organization cannot be a reader here. Nothing changed.")
+_NO_DIRECTORY = ("The list of the people of the organization did not answer. Nothing changed. Try "
+                 "again in a minute.")
 _BAD_KEEP = "keep is 30 days, 90 days, 1 year or until removed. Nothing changed."
 _WONT_FIT = ("The card cannot show this change whole, so nothing changed. Do it on the page Team "
              "chats.")
@@ -258,10 +262,12 @@ async def _person(member: str, asked: str) -> _Person:
     text, bad = ((member, "") if asked.lower() in ("me", "myself")
                  else _cr._person_text(asked))
     if bad:
-        raise _Stop(bad)
-    people, why = await _cr._directory(member, text)
+        raise _Stop(_ONE_PERSON)
+    people, _why = await _cr._directory(member, text)
+    # The sentences of ``chat_room_tools`` speak of a chat and its Share sheet.
     if people is None:
-        raise _Stop(why)
+        _log.info("whatsapp_group_tool.refused", act="directory")
+        raise _Stop(_NO_DIRECTORY)
     found = _cr._match(people, text, "subject", "displayName")
     if len(found) > 1:
         raise _Stop(_cr._MANY)

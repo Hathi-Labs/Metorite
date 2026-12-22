@@ -80,6 +80,24 @@ def cards(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def _directory_engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``GET /chat/directory`` reads through the sync engine of ``acb_graph``. It
+    gets the app role of the promoted database here, so FORCE RLS holds."""
+    if "wa" not in request.fixturenames:
+        yield
+        return
+    from acb_graph import db as graph_db
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(request.getfixturevalue("wa").dsn, future=True)
+    factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+    monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
+    yield
+    engine.dispose()
+
+
 async def _ask(w: Any, who: str, name: str, sid: str = "", **args: Any) -> tuple[Any, str]:
     """One call through the real pack, in a chat of *who*."""
     more = {tp.PACK_RUN_KEY: "key", "chat_marked": False, "batch_thread": False,

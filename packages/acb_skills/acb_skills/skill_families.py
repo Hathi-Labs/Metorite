@@ -1948,8 +1948,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # TC-WA-3b (team_chats.md §7.12.7, task 6231): the groups of the connected WhatsApp
     # number, for an admin. One read, and two writes that each show one card. The owner is
     # org-admin, which never runs as an agent. It is hidden for an org off
-    # TEAM_CHATS_CONNECT_ORGS (tool_packs.hidden_packs), and it is NOT in FOLLOWS, so only a
-    # TOOL_PACKS line turns it on. Fence: test_whatsapp_group_tools.py.
+    # TEAM_CHATS_CONNECT_ORGS (tool_packs.hidden_packs), and it is NOT in FOLLOWS, so only the
+    # pack list of the owner turns it on. Fence: test_whatsapp_group_tools.py.
     "whatsapp-groups": {
         "label": "WhatsApp groups",
         "summary": (
