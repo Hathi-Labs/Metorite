@@ -73,6 +73,32 @@ the pinned graph of the run, and it refuses a ``{{`` in any value, as publish
 does (``graph._validate_channel_post_config``). No output of an agent node
 reaches the text.
 
+**A computed post (CH-TEAM-3b, task 6435).** A config with
+``"digest": "standup"`` holds no text. The step computes the text at each
+run with ``team_channels.digest.standup_post`` (:func:`compute_digest`):
+the org's local date, the working-day gate, ``channel_read_scope`` of the
+owner, and one line for each active member of the bound group (owner
+answer 5bdbbf8a, 2026-12-22). A day off, a withheld body and a body with no
+line end the run with no post, no park and no ledger row. The node result
+and the log line ``workflows.channel_post_skipped`` name the reason. A
+scope that reads nothing is no skip: it fails the run, as each refusal does
+(:data:`DIGEST_REFUSALS`).
+
+* The config of a computed post is :data:`DIGEST_LABELS` of its kind, so
+  the digest of the config, the stored level and Mira's offer bind the
+  config, and never one day's text.
+* At Ask each run, the park binds the exact text in the decision payload
+  (``park.POST_TEXT``), and the card shows it. An approval sends that text
+  (``park.approved_post_text``), with no new computation.
+* The park also binds the org's local date (``park.POST_DAY``). A yes on
+  another local date sends nothing: the run fails with
+  :data:`DIGEST_STALE`, because the text tells of a past day.
+* At Act and report, the step computes the text, sends it, and the report
+  after the node holds that exact text (CH-TEAM-2e).
+* The node result never holds the text, because a member who reads the run
+  may not read each task of it. The sweep of CH-TEAM-2f therefore files a
+  report with no text for a computed post (:data:`REPORT_NO_DIGEST_TEXT`).
+
 **The palette gate (decision 7).** :func:`run_refusal` is the run door of the
 gate. ``service.start_run`` asks it, so each door refuses a run with the step
 in an org that :func:`org_allowed` does not open. ``publish.py`` and
@@ -90,26 +116,31 @@ Fences: ``tests/unit/test_workflow_channel_post.py``,
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8),
 ``tests/unit/test_workflow_channel_post_ladder.py``,
 ``tests/unit/test_workflow_channel_post_ladder_r8.py`` (R8),
-``tests/unit/test_workflow_channel_post_report_sweep.py`` and
-``tests/unit/test_workflow_channel_post_report_sweep_r8.py`` (R8).
+``tests/unit/test_workflow_channel_post_report_sweep.py``,
+``tests/unit/test_workflow_channel_post_report_sweep_r8.py`` (R8),
+``tests/unit/test_workflow_channel_post_digest.py`` and
+``tests/unit/test_workflow_channel_post_digest_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger, get_settings
 from gateway.routes.workflows import park, unattended
 from gateway.routes.workflows.core import _tenant_session
 from gateway.routes.workflows.engine.graph import (
+    CHANNEL_POST_DIGESTS,
     CHANNEL_POST_KEYS,
     CHANNEL_POST_TEXT_MAX,
     channel_post_refs,
@@ -140,6 +171,9 @@ SPENT = "spent"
 READER_NOT_IN_ORG = "reader_not_in_org"
 NOT_APPROVED = "not_approved"
 DIGEST_CHANGED = "digest_changed"
+#: The refusal of a computed post when the yes comes on another local date
+#: of the org than the park (CH-TEAM-3b). It writes a ``refused`` row.
+DIGEST_STALE = "digest_stale"
 #: The refusal at Act and report when the claim reads a lower level or cap,
 #: or another config, than the gate read (CH-TEAM-2c). It writes a row.
 LEVEL_CHANGED = "level_changed"
@@ -169,6 +203,12 @@ _WORDS: dict[str, str] = {
                   "organization. Nothing was sent (no_channel).",
     LEVEL_CHANGED: "The step went back to Ask each run, or an admin lowered the "
                    "cap, before the post went. Nothing was sent (level_changed).",
+    "digest_no_scope": "The channel reads no project for the owner of the workflow, "
+                       "or it has no policy or group, so the standup cannot post. "
+                       "Nothing was sent (digest_no_scope).",
+    DIGEST_STALE: "The owner approved this standup on a later day than the day "
+                  "of its text, so the text is old. Nothing was sent "
+                  "(digest_stale).",
 }
 
 #: The words of an end where the mail went, or may have gone. The code
@@ -253,11 +293,27 @@ def post_below(serialized: dict[str, Any] | None, gate: str) -> str | None:
 
 @dataclass(frozen=True)
 class PinnedPost:
-    """The literal config of one ``channel_post`` node of the pinned graph."""
+    """The literal config of one ``channel_post`` node of the pinned graph.
+
+    *digest* (CH-TEAM-3b) is the kind of a computed post, or None. For such
+    a post, *text* is the label of its kind (:data:`DIGEST_LABELS`), until
+    :func:`with_text` puts the text of the run in its place."""
 
     channel_id: str
     text: str
     refs: tuple[tuple[str, str], ...]
+    digest: str | None = None
+
+
+#: The config text of each kind of computed post (CH-TEAM-3b). The digest of
+#: the config, the stored level and Mira's offer bind this text, so a change
+#: of a label sets each stored level of its kind back (``config_changed``).
+#: ``test_workflow_channel_post_digest.py`` holds the keys equal to
+#: ``graph.CHANNEL_POST_DIGESTS``.
+DIGEST_LABELS: dict[str, str] = {
+    "standup": "The daily standup of the bound group. The step writes the text "
+               "at each run (digest: standup).",
+}
 
 
 def _strings(value: Any) -> list[str]:
@@ -285,6 +341,14 @@ def pinned_post(serialized: dict[str, Any] | None, node_id: str) -> PinnedPost |
         if any("{{" in s for s in _strings(config)):
             return None
         channel, body = config.get("channel_id"), config.get("text")
+        kind = config.get("digest") if "digest" in config else None
+        if "digest" in config:
+            # CH-TEAM-3b: a closed kind and no text. The label is the text of
+            # the config.
+            if "text" in config or not isinstance(kind, str) \
+                    or kind not in CHANNEL_POST_DIGESTS or kind not in DIGEST_LABELS:
+                return None
+            body = DIGEST_LABELS[str(kind)]
         refs = channel_post_refs(config.get("refs", []))
         if refs is None or not isinstance(body, str) or not body.strip():
             return None
@@ -294,8 +358,78 @@ def pinned_post(serialized: dict[str, Any] | None, node_id: str) -> PinnedPost |
             cid = str(uuid.UUID(str(channel)))
         except ValueError:
             return None
-        return PinnedPost(channel_id=cid, text=body, refs=tuple(refs))
+        return PinnedPost(channel_id=cid, text=body, refs=tuple(refs),
+                          digest=str(kind) if kind is not None else None)
     return None
+
+
+# ── CH-TEAM-3b: the computed post ──────────────────────────────────────────
+
+#: The words of each skip of a computed post. Each names the code.
+_SKIP_WORDS: dict[str, str] = {
+    "not_a_working_day": "Today is not a working day of the organization, so the "
+                         "standup did not post (not_a_working_day).",
+    "digest_withheld": "The standup could not read the line settings of the "
+                       "members, so it did not post (digest_withheld).",
+    "digest_empty": "The standup had no line to post, so it did not post "
+                    "(digest_empty).",
+}
+#: The codes of a computed post that fail the run in place of a skip: the
+#: config or the channel is wrong, and the owner must see it. A skip is
+#: only a code of :data:`_SKIP_WORDS`.
+DIGEST_REFUSALS = frozenset({"digest_no_scope", "digest_unknown"})
+
+
+def skip_words(code: str) -> str:
+    """The run-console words of the skip *code* of a computed post."""
+    return _SKIP_WORDS.get(code, f"The standup did not post ({code}).")
+
+
+class DigestSkipped(Exception):
+    """A computed post that does not go on this run (CH-TEAM-3b). The park
+    raises it, and the run ends with no post and no park."""
+
+    def __init__(self, reason: str, day: str, detail: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.day = day
+        self.detail = detail
+
+
+def _now() -> datetime:
+    """The clock of a computed post. A test sets it."""
+    return datetime.now(UTC)
+
+
+def with_text(post: PinnedPost, body: str) -> PinnedPost:
+    """*post* with the text of this run in place of its label."""
+    return dataclasses.replace(post, text=body)
+
+
+def skip_result(reason: str, day: str) -> dict[str, Any]:
+    """The node result of a computed post that did not go. It holds the
+    reason and the day, and no member data."""
+    return {"sent": False, "skipped": reason, "day": day, "reason": skip_words(reason)}
+
+
+async def compute_digest(db: Any, post: PinnedPost, reader: str) -> Any:
+    """The text of the computed post *post* for this run, or a skip, on
+    *db*, a session that binds the run's org (CH-TEAM-3b).
+
+    It returns a ``team_channels.digest.DigestPost``. The reader is the
+    stored owner of the workflow, never an input (R5)."""
+    from gateway.team_channels.digest import STANDUP, DigestPost, standup_post
+
+    if post.digest != STANDUP:  # pinned_post admits only a known kind
+        return DigestPost(day=_now().date(), skip="digest_unknown")
+    return await standup_post(db, post.channel_id, reader, now=_now())
+
+
+def log_skip(run_id: str, node_id: str, *, reason: str, day: str, detail: str = "") -> None:
+    """The one log line of a computed post that did not go. It names the
+    reason and the day, and no member data."""
+    _log.info("workflows.channel_post_skipped", run_id=run_id, node_id=node_id,
+              reason=reason, day=day, detail=detail or None)
 
 
 def post_digest(channel_id: str, text: str, refs: Any, reader: str) -> str:
@@ -368,6 +502,11 @@ async def park_post(
     It reads the channel row in the bound org. Raises ``park.ParkRefused``
     with :data:`BAD_CONFIG` or ``no_channel`` when the post cannot go, so
     the gate fails the run with no card.
+
+    A computed post (CH-TEAM-3b) computes its text here. The card shows it,
+    and :attr:`park.PostPark.text` carries it to the payload. The digest
+    binds the config. A skip raises :class:`DigestSkipped`, and the caller
+    ends the run with no park.
     """
     from gateway.team_channels.store import resolve_channel
 
@@ -378,10 +517,26 @@ async def park_post(
     channel = await resolve_channel(db, post.channel_id)
     if channel is None or channel.state != "active":
         raise park.ParkRefused("no_channel")
+    digest = post_digest(post.channel_id, post.text, post.refs, reader)
+    if post.digest is not None:
+        # CH-TEAM-3b: the card shows the exact text of this run, and the
+        # payload binds it. A skip parks nothing.
+        outcome = await compute_digest(db, post, reader)
+        if outcome.text is None and outcome.skip in DIGEST_REFUSALS:
+            raise park.ParkRefused(str(outcome.skip))
+        if outcome.text is None:
+            raise DigestSkipped(str(outcome.skip), outcome.day.isoformat(),
+                                str(getattr(outcome, "detail", "") or ""))
+        shown = with_text(post, outcome.text)
+        return park.PostPark(
+            question=post_question(channel.title, shown.text),
+            description=post_detail(channel.title, shown),
+            digest=digest, text=shown.text, day=outcome.day.isoformat(),
+        )
     return park.PostPark(
         question=post_question(channel.title, post.text),
         description=post_detail(channel.title, post),
-        digest=post_digest(post.channel_id, post.text, post.refs, reader),
+        digest=digest,
     )
 
 
@@ -496,6 +651,21 @@ async def run_post(
         raise _refuse(run_id, BAD_CONFIG)
     _, reader = await owner_of(workflow_id, org)
     digest = post_digest(post.channel_id, post.text, post.refs, reader)
+    # CH-TEAM-3b: the post that goes. A literal post sends its config. A
+    # computed post at Act and report computes its text now. At Ask each
+    # run, the claim reads the approved text (``_claim_text``).
+    sent_post = post
+    if by_level and post.digest is not None:
+        outcome = await _level_digest(org, post, reader)
+        if outcome.text is None and outcome.skip in DIGEST_REFUSALS:
+            _log.warning("workflows.channel_post_digest_refused", run_id=run_id,
+                         reason=outcome.skip, detail=outcome.detail or None)
+            raise _refuse(run_id, str(outcome.skip))
+        if outcome.text is None:
+            log_skip(run_id, node_id, reason=str(outcome.skip), day=outcome.day.isoformat(),
+                     detail=outcome.detail)
+            return skip_result(str(outcome.skip), outcome.day.isoformat())
+        sent_post = with_text(post, outcome.text)
     facts = posts.PostFacts(
         organization_id=org, channel_id=post.channel_id, workflow_id=workflow_id,
         run_id=run_id, node_id=node_id, reader=reader,
@@ -504,20 +674,17 @@ async def run_post(
     token = bind_tenant(org)
     claimed = False
     try:
-        if by_level:
-            claim = await _claim_level(facts, posts, post_levels)
-        else:
-            claim = await _claim(facts, parked, posts)
+        claim, sent_post = await _claim_for(facts, parked, sent_post, by_level=by_level)
         if not claim.may_send:
             raise _refuse(run_id, claim.reason)
         claimed = True
-        result = await _send(facts, post, claim, posts)
+        result = await _send(facts, sent_post, claim, posts)
     except asyncio.CancelledError:
         # A cancel after the claim leaves the row unsure: the mail may have
         # gone. At Act and report, the owner gets that report (D131.3).
         if by_level and claimed:
             with contextlib.suppress(Exception):
-                await asyncio.shield(_report_sent(facts, post, unsure=True))
+                await asyncio.shield(_report_sent(facts, sent_post, unsure=True))
         raise
     finally:
         release_tenant(token)
@@ -526,7 +693,7 @@ async def run_post(
         if state in (posts.SENT, posts.UNSURE):
             # CH-TEAM-2e: the report runs after the node, as a detached task,
             # so the node budget never cuts it and never skips it (D131.3).
-            _spawn_report(facts, post, unsure=state == posts.UNSURE)
+            _spawn_report(facts, sent_post, unsure=state == posts.UNSURE)
     if not result.sent:
         raise _refuse(run_id, str(result.reason or "failed"))
     removed = len(result.verdict.removed) if result.verdict is not None else 0
@@ -542,8 +709,12 @@ async def run_post(
         await offer_next_level(
             organization_id=org, workflow_id=workflow_id, node_id=node_id, gate=gate,
             digest=digest, channel_id=post.channel_id, text=post.text, started=started)
-    return {"sent": True, "post_id": claim.post_id, "channel_id": post.channel_id,
-            "refs_removed": removed, "level": facts.level}
+    out: dict[str, Any] = {"sent": True, "post_id": claim.post_id,
+                           "channel_id": post.channel_id, "refs_removed": removed,
+                           "level": facts.level}
+    if post.digest is not None:
+        out["digest"] = post.digest  # the kind only: the text stays out (CH-TEAM-3b)
+    return out
 
 
 async def _claim(facts: Any, parked: Any, posts: Any) -> Any:
@@ -561,6 +732,70 @@ async def _claim(facts: Any, parked: Any, posts: Any) -> Any:
         if approved != facts.digest:
             return await posts.record_refused(db, facts, DIGEST_CHANGED)
         return await posts.claim_post(db, facts)
+
+
+async def _level_digest(org: str, post: PinnedPost, reader: str) -> Any:
+    """The text of a computed post at Act and report, computed now, in its
+    own session of the run's org (CH-TEAM-3b)."""
+    async with _tenant_session(org) as db:
+        return await compute_digest(db, post, reader)
+
+
+async def _claim_for(
+    facts: Any, parked: Any, post: PinnedPost, *, by_level: bool,
+) -> tuple[Any, PinnedPost]:
+    """The claim of the path of this post, and the post that may go.
+
+    At Act and report: :func:`_claim_level`. A computed post at Ask each
+    run: :func:`_claim_text`, and the post takes the approved text. Each
+    other post: :func:`_claim`."""
+    from gateway.team_channels import post_levels, posts
+
+    if by_level:
+        return await _claim_level(facts, posts, post_levels), post
+    if post.digest is not None:
+        claim, approved_text = await _claim_text(facts, parked, posts)
+        if claim.may_send:
+            return claim, with_text(post, str(approved_text))
+        return claim, post
+    return await _claim(facts, parked, posts), post
+
+
+async def _claim_text(facts: Any, parked: Any, posts: Any) -> tuple[Any, str | None]:
+    """The claim of a computed post at Ask each run (CH-TEAM-3b), in ONE
+    transaction of the run's org: the steps of :func:`_claim`, and the read
+    of the approved text (``park.approved_post_text``) before the claim. A
+    decision with no text refuses as :data:`NOT_APPROVED` and writes a
+    ``refused`` row. The text is never computed again here.
+
+    The text is true only on the org's local date of the park
+    (``park.approved_post_day``). A yes on another local date, or a
+    decision with no date, refuses as :data:`DIGEST_STALE`. On the same
+    date, the exact approved text goes."""
+    async with _tenant_session(facts.organization_id) as db:
+        if not await park._owner_in_org(db, facts.reader, facts.organization_id):
+            return await posts.record_refused(db, facts, READER_NOT_IN_ORG), None
+        keys = {"organization_id": facts.organization_id, "owner": facts.reader,
+                "decision_id": parked.decision_id, "run_id": facts.run_id,
+                "pause_id": parked.pause_id}
+        approved = await park.approved_post_digest(db, **keys)
+        approved_text = await park.approved_post_text(db, **keys)
+        if approved is None or not approved_text:
+            return await posts.record_refused(db, facts, NOT_APPROVED), None
+        if approved != facts.digest:
+            return await posts.record_refused(db, facts, DIGEST_CHANGED), None
+        if await park.approved_post_day(db, **keys) != await _today(db):
+            return await posts.record_refused(db, facts, DIGEST_STALE), None
+        return await posts.claim_post(db, facts), approved_text
+
+
+async def _today(db: Any) -> str:
+    """The org's local date now, as ``YYYY-MM-DD``, on *db*, a session that
+    binds the run's org (CH-TEAM-3b)."""
+    from gateway.team_channels.digest import local_day
+    from gateway.work_schedule import load_policy
+
+    return local_day(await load_policy(db), _now()).isoformat()
 
 
 async def _claim_level(facts: Any, posts: Any, post_levels: Any) -> Any:
@@ -747,12 +982,31 @@ REPORT_NO_TEXT = (
     "The post text is not shown here, because the workflow or its version "
     "changed after the run. Look in the channel to read the post."
 )
+#: The words of a swept report of a computed post (CH-TEAM-3b). The run
+#: stores no text of such a post, so the report names the channel and the
+#: run only.
+REPORT_NO_DIGEST_TEXT = (
+    "The text of this post was written at the run, and the run keeps no copy "
+    "of it. Look in the channel to read the post."
+)
 
 _RUN_OF_ROW_SQL = (
     "SELECT id, workflow_id, version FROM workflow_runs "
     "WHERE id = CAST(:id AS uuid) "
     "AND organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 )
+
+
+async def _computed_row(db: Any, row: Any) -> bool:
+    """True when the open ledger row *row* is of a computed post
+    (CH-TEAM-3b). A run that is gone reads as False."""
+    from gateway.routes.workflows.runs import _pinned_graph
+
+    run = (await db.execute(text(_RUN_OF_ROW_SQL), {"id": str(row.run_id)})).fetchone()
+    if run is None:
+        return False
+    post = pinned_post(await _pinned_graph(db, run), str(row.node_id))
+    return post is not None and post.digest is not None
 
 
 def report_run_title(channel_title: str, run_id: str, *, unsure: bool) -> str:
@@ -763,12 +1017,15 @@ def report_run_title(channel_title: str, run_id: str, *, unsure: bool) -> str:
     return f'{head} "{title}" in the run {str(run_id)[:8]}'
 
 
-def report_run_detail(channel_title: str, run_id: str, *, unsure: bool) -> str:
+def report_run_detail(channel_title: str, run_id: str, *, unsure: bool,
+                      computed: bool = False) -> str:
     """The description of a swept report with no post text: the channel,
-    the run, and the words that say the post went or may have gone."""
+    the run, and the words that say the post went or may have gone. A
+    *computed* post (CH-TEAM-3b) says why it has no text."""
     head = REPORT_UNSURE_TEXT if unsure else REPORT_SENT_TEXT
+    why = REPORT_NO_DIGEST_TEXT if computed else REPORT_NO_TEXT
     return "\n".join([head, "", f"Channel: {channel_title}", f"Run: {run_id}", "",
-                      REPORT_NO_TEXT])
+                      why])
 
 
 async def swept_post(db: Any, row: Any) -> PinnedPost | None:
@@ -788,6 +1045,9 @@ async def swept_post(db: Any, row: Any) -> PinnedPost | None:
     if post is None:
         return None
     if post_digest(post.channel_id, post.text, post.refs, str(row.reader)) != str(row.post_digest):
+        return None
+    if post.digest is not None:
+        # CH-TEAM-3b: the config holds the label, not the text that went.
         return None
     return post
 
@@ -825,7 +1085,8 @@ async def report_open_post(db: Any, row: Any) -> bool:
     post = await swept_post(db, row)
     if post is None:
         name = report_run_title(title, run_id, unsure=unsure)
-        detail = report_run_detail(title, run_id, unsure=unsure)
+        detail = report_run_detail(title, run_id, unsure=unsure,
+                                   computed=await _computed_row(db, row))
     else:
         name = (report_unsure_title if unsure else report_sent_title)(title, post.text)
         detail = report_sent_detail(title, post, unsure=unsure)

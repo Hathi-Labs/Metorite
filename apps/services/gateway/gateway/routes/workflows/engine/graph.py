@@ -99,7 +99,14 @@ NODE_TYPES = frozenset(
 APPROVED_STEP_TYPES = frozenset({"studio_write", "channel_post"})
 
 #: The config keys of a ``channel_post`` node, and no other (CH-TEAM-2b).
-CHANNEL_POST_KEYS = frozenset({"channel_id", "text", "refs"})
+#: ``digest`` (CH-TEAM-3b) names a text that the step computes at each run.
+#: A config holds ``text`` or ``digest``, never both.
+CHANNEL_POST_KEYS = frozenset({"channel_id", "text", "refs", "digest"})
+#: The kinds of a computed post (CH-TEAM-3b), a closed set. The value of
+#: ``digest`` is one of them. ``channel_post.DIGEST_LABELS`` holds one label
+#: for each kind, and ``test_workflow_channel_post_digest.py`` holds the two
+#: sets equal.
+CHANNEL_POST_DIGESTS = frozenset({"standup"})
 #: The keys of one ref of a ``channel_post`` node.
 CHANNEL_POST_REF_KEYS = frozenset({"kind", "id"})
 #: The kinds of a ref. **Deliberately a copy** of
@@ -661,7 +668,9 @@ def _validate_channel_post_config(
     (CH-TEAM-2b, decision 5).
 
     Only :data:`CHANNEL_POST_KEYS`. ``channel_id`` is a UUID. ``text`` is 1
-    to :data:`CHANNEL_POST_TEXT_MAX` characters. ``refs`` is a list of at
+    to :data:`CHANNEL_POST_TEXT_MAX` characters. A config with ``digest``
+    (CH-TEAM-3b) holds no ``text``, and its value is a kind of
+    :data:`CHANNEL_POST_DIGESTS`. ``refs`` is a list of at
     most :data:`CHANNEL_POST_REFS_MAX` objects ``{"kind", "id"}``, each kind
     of :data:`CHANNEL_POST_REF_KINDS` and each id a UUID. No value holds a
     ``{{ref}}``, so no output of an agent node reaches the post, and the
@@ -680,6 +689,21 @@ def _validate_channel_post_config(
         ))
     if not _is_uuid(config.get("channel_id")):
         issues.append(GraphIssue("missing_config", "channel post node needs a channel id", nid))
+    if "digest" in config:
+        # CH-TEAM-3b: the step computes the text at each run, so the config
+        # holds no text. One literal kind of the closed set, and no text.
+        if "text" in config:
+            issues.append(GraphIssue(
+                "unknown_field", "a channel post node takes a text or a digest, not both", nid,
+            ))
+        kind = config.get("digest")
+        if not isinstance(kind, str) or kind not in CHANNEL_POST_DIGESTS:
+            issues.append(GraphIssue(
+                "missing_config",
+                f"channel post digest must be one of {sorted(CHANNEL_POST_DIGESTS)}",
+                nid,
+            ))
+        return _check_channel_post_refs(nid, config, issues)
     body = config.get("text")
     if not isinstance(body, str) or not body.strip() or len(body) > CHANNEL_POST_TEXT_MAX:
         issues.append(GraphIssue(
@@ -687,6 +711,13 @@ def _validate_channel_post_config(
             f"channel post node needs a text of 1 to {CHANNEL_POST_TEXT_MAX} characters",
             nid,
         ))
+    _check_channel_post_refs(nid, config, issues)
+
+
+def _check_channel_post_refs(
+    nid: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """The refs rule of :func:`_validate_channel_post_config`."""
     if channel_post_refs(config.get("refs", [])) is None:
         issues.append(GraphIssue(
             "missing_config",

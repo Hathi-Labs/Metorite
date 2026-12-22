@@ -6,8 +6,8 @@ and blocked work, with no label, and each member can leave their own line out.
 
 :func:`team_digest_body` gives the body for one channel run. Each line holds
 the tasks of one person that were done since the last working day, the focus
-tasks of today and the blocked tasks. It has no caller yet. CH-TEAM-3b calls
-it from the step ``channel.post``, which is dark through
+tasks of today and the blocked tasks. :func:`standup_post` (CH-TEAM-3b) calls
+it for the step ``channel.post``, which is dark through
 ``routes/workflows/channel_post.org_allowed``.
 
 Rules that must stay true:
@@ -43,15 +43,29 @@ from the ``default_timezone`` of the policy. The working days are the org's
 own week and holidays (``work_schedule.works_on``), with no per-person
 schedule.
 
+**The computed post (CH-TEAM-3b, task 6435).** :func:`standup_post` is the
+one caller of :func:`team_digest_body`. The step ``channel.post`` calls it
+for a config with ``"digest": "standup"``. It takes the org's local date
+(:func:`local_day`), and it ends with a skip on a day that is not a working
+day of the org. The people are the active members of the bound
+``group:<slug>`` of the channel policy (owner answer 5bdbbf8a, 2026-12-22),
+read through ``routes/admin/groups.active_memberships``. They are not the
+report scope of the workflow owner. A withheld body and a body with no line
+are skips too. :func:`standup_text` writes one plain line for each person,
+with no label and no score.
+
 Fences: ``tests/unit/test_team_digest.py`` (hermetic) and
-``tests/unit/test_team_digest_r8.py`` (R8).
+``tests/unit/test_team_digest_r8.py`` (R8). CH-TEAM-3b:
+``tests/unit/test_workflow_channel_post_digest.py`` (hermetic) and
+``tests/unit/test_workflow_channel_post_digest_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -267,3 +281,172 @@ async def team_digest_body(
     ]
     return {"day": day.isoformat(), "since": since.isoformat(), "lines": lines,
             "partial": len(rows) >= MAX_ROWS, "withheld": False}
+
+
+# ── CH-TEAM-3b: the computed post ───────────────────────────────────────────
+
+#: The kind of the daily standup. ``graph.CHANNEL_POST_DIGESTS`` holds it.
+STANDUP = "standup"
+
+#: Why a computed post does not go. The step names the reason in its node
+#: result and in its log line. None of them holds member data.
+NOT_A_WORKING_DAY = "not_a_working_day"
+DIGEST_WITHHELD = "digest_withheld"
+DIGEST_EMPTY = "digest_empty"
+DIGEST_NO_SCOPE = "digest_no_scope"
+#: The detail of :data:`DIGEST_NO_SCOPE` when the scope has no reason and
+#: reads no project. A standup reads only tasks.
+NO_PROJECTS = "no_projects"
+
+#: The most titles that one section of a line names, and the longest title
+#: and name in a line. The count names each task.
+TITLES_SHOWN = 3
+TITLE_MAX = 40
+NAME_MAX = 40
+#: The longest text of a computed post: ``graph.CHANNEL_POST_TEXT_MAX``.
+TEXT_MAX = 2000
+
+
+@dataclass(frozen=True)
+class DigestPost:
+    """What one run of a computed post gives: a text, or a skip.
+
+    *day* is the org's local date of the run. *text* is the post, or None.
+    *skip* names why no post goes, or None. *detail* is a code for the log,
+    for example the reason of a scope that reads nothing. It never holds
+    member data."""
+
+    day: date
+    text: str | None = None
+    skip: str | None = None
+    detail: str = ""
+
+
+def local_day(policy: dict[str, Any], now: datetime) -> date:
+    """The org's local date at *now*, in the ``default_timezone`` of the
+    policy. A zone that does not load gives UTC (``work_schedule``)."""
+    from gateway.work_schedule import _policy_zone
+
+    return now.astimezone(_policy_zone(policy)).date()
+
+
+def _clip_line(value: Any, limit: int) -> str:
+    clean = " ".join(str(value or "").split())
+    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
+
+
+def _name(line: dict[str, Any]) -> str:
+    """The name of a line. An address shows only its part before ``@``."""
+    name = _clip_line(line.get("name") or line.get("person"), NAME_MAX + 40)
+    if "@" in name:
+        name = name.split("@", 1)[0]
+    return _clip_line(name, NAME_MAX) or "A member"
+
+
+def _section_text(section: dict[str, Any]) -> str:
+    count = int(section.get("count") or 0)
+    if count <= 0:
+        return "none"
+    items = list(section.get("items") or [])[:TITLES_SHOWN]
+    titles = [_clip_line(i.get("title"), TITLE_MAX) or "a task" for i in items]
+    more = "; …" if count > len(titles) else ""
+    return f"{count} ({'; '.join(titles)}{more})"
+
+
+def standup_line(line: dict[str, Any]) -> str:
+    """One plain line for one person: the name, then done, focus and
+    blocked. No label and no score (Q-CHT-5)."""
+    return (f"{_name(line)} — done: {_section_text(line.get('done') or {})}, "
+            f"focus: {_section_text(line.get('focus') or {})}, "
+            f"blocked: {_section_text(line.get('blocked') or {})}")
+
+
+def standup_text(body: dict[str, Any], *, limit: int = TEXT_MAX) -> str | None:
+    """The text of a standup post from a :func:`team_digest_body`, or None
+    when the body holds no line. Pure.
+
+    The first line names the day. Then one line for each person. A body
+    that reached :data:`MAX_ROWS` adds one line that says so. The text
+    stays within *limit*: the lines that do not fit become one line with
+    their count."""
+    lines = list(body.get("lines") or [])
+    if not lines:
+        return None
+    head = f"Standup for {body.get('day')}"
+    tail = ["Some tasks are not shown."] if body.get("partial") else []
+    reserve = 48 + sum(len(t) + 1 for t in tail)
+    out = [head]
+    used = len(head)
+    shown = 0
+    for line in lines:
+        text_line = standup_line(line)
+        if used + 1 + len(text_line) + reserve > limit:
+            break
+        out.append(text_line)
+        used += 1 + len(text_line)
+        shown += 1
+    if shown < len(lines):
+        out.append(f"{len(lines) - shown} more people are not shown.")
+    out.extend(tail)
+    return "\n".join(out)[:limit]
+
+
+#: The org of the bound session, as text.
+_BOUND_ORG_TEXT_SQL = f"SELECT {_BOUND_ORG}::text AS org"
+
+
+async def bound_group_people(db: Any, scope: ChannelReadScope) -> list[str]:
+    """The active members of the bound ``group:<slug>`` of *scope*, in the
+    org that *db* binds (owner answer 5bdbbf8a, 2026-12-22).
+
+    It reads through ``routes/admin/groups.active_memberships``, the ONE
+    reader of group membership. The org comes from the bound session, never
+    from an argument (R5). A scope with no group gives no person."""
+    from gateway.routes.admin.groups import active_memberships
+    from gateway.team_channels.group_read import group_slug
+
+    slug = group_slug(scope.group_subject or "")
+    if not slug or scope.reason is not None:
+        return []
+    org = (await db.execute(text(_BOUND_ORG_TEXT_SQL))).scalar()
+    if not org:
+        return []
+    return [email for _slug, email, _role in await active_memberships(db, str(org), slug=slug)]
+
+
+async def standup_post(db: Any, channel_id: str, reader: str, *, now: datetime) -> DigestPost:
+    """The standup of one channel run, in the org that *db* binds.
+
+    The order is fixed. First the working-day gate: the org's local date at
+    *now* must be a working day of the org (``work_schedule.works_on``, the
+    week and the holidays). Then ``channel_read_scope`` for *reader*, the
+    owner of the workflow. Then the people of the bound group, then
+    :func:`team_digest_body`, then :func:`standup_text`. Each refusal is a
+    skip with its reason, and no skip raises. A scope that reads no project
+    gives :data:`DIGEST_NO_SCOPE`, with its reason or :data:`NO_PROJECTS` as
+    the detail, and the step fails the run on it.
+    """
+    from gateway.team_channels.read_scope import channel_read_scope
+    from gateway.work_schedule import load_policy, works_on
+
+    policy = await load_policy(db)
+    day = local_day(policy, now)
+    if not works_on(policy, None, day):
+        return DigestPost(day=day, skip=NOT_A_WORKING_DAY)
+    scope = await channel_read_scope(db, channel_id, reader)
+    if scope.reason is not None:
+        return DigestPost(day=day, skip=DIGEST_NO_SCOPE, detail=str(scope.reason)[:40])
+    if not scope.projects:
+        # A scope with no reason can still read no project: the reader has
+        # no ``feature:projects``, the policy names only projects that the
+        # reader or the group cannot read, or it names only CRM kinds. A
+        # standup reads only tasks, so that scope fails the run too.
+        return DigestPost(day=day, skip=DIGEST_NO_SCOPE, detail=NO_PROJECTS)
+    people = await bound_group_people(db, scope)
+    body = await team_digest_body(db, scope, people, day)
+    if body.get("withheld"):
+        return DigestPost(day=day, skip=DIGEST_WITHHELD)
+    post = standup_text(body)
+    if post is None:
+        return DigestPost(day=day, skip=DIGEST_EMPTY)
+    return DigestPost(day=day, text=post)
