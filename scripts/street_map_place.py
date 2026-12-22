@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sys
 import time
@@ -65,8 +66,9 @@ GIB = 1024 ** 3
 MAX_PART = 2 * GIB - 1
 #: The whole file, at most. The build of 2026-12-12 is about 4.0 GB.
 MAX_TOTAL = 16 * GIB
-#: The free disk that must stay after the file is in place.
-MARGIN = 1 * GIB
+#: The free disk that must stay after the file is in place. release_dir.sh refuses a new
+#: release folder with less than 6 GB free on the same disk, so keep that floor plus 1 GiB.
+MARGIN = 7 * GIB
 CHUNK = 1024 * 1024
 #: The seconds that one socket read may wait.
 TIMEOUT = 60
@@ -342,12 +344,19 @@ def place(pin_path: str, target: str, deadline: float | None = None) -> tuple[st
         return "placed", path, pin
 
 
+def _on_sigterm(signum, frame):
+    raise Failed("stopped by SIGTERM")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Place the street map file of the pin (task 6441).")
     ap.add_argument("pin")
     ap.add_argument("target")
     a = ap.parse_args(argv)
     socket.setdefaulttimeout(TIMEOUT)
+    # `timeout` in deploy.sh sends SIGTERM first. Turn it into Failed, so that the cleanup
+    # of download() deletes the .part file (up to 4 GB) before the script exits.
+    signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         state, path, pin = place(a.pin, a.target)
     except Invalid as exc:

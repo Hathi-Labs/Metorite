@@ -139,10 +139,10 @@ A redirect may go only to `github.com`, `objects.githubusercontent.com` or
 ### Publish a build
 
 1. Build the file and check it. Follow "Build it", then steps 1 and 2 of "Put it on the box".
-2. Cut the file into parts of 1.9 GiB. The names must end in `.part1`, `.part2` and on.
+2. Cut the file into parts of 1,900,000,000 bytes (under the 2 GiB limit of a GitHub asset). The names must end in `.part1`, `.part2` and on.
 
    ```bash
-   split -b 1900M -d --numeric-suffixes=1 -a 1 street_map.pmtiles street_map.pmtiles.part
+   split -b 1900MB -d --numeric-suffixes=1 -a 1 street_map.pmtiles street_map.pmtiles.part
    sha256sum street_map.pmtiles street_map.pmtiles.part*
    ls -l street_map.pmtiles.part*
    ```

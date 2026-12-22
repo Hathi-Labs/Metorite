@@ -453,3 +453,41 @@ def test_the_path_is_outside_each_release_folder():
     lib = LIB.read_text(encoding="utf-8")
     assert re.search(r'^AROH_STREET_MAP="\$AROH_SHARED/maps/street_map\.pmtiles"$', lib, re.M)
     assert re.search(r"^AROH_SHARED=/opt/aroh/shared$", lib, re.M)
+
+
+def test_a_sigterm_mid_download_leaves_no_part_file(placer, monkeypatch, capsys, target, tmp_path):
+    """`timeout` in deploy.sh sends SIGTERM. main() turns it into Failed, so the
+    cleanup deletes <target>.part (reviewer finding of task 6441)."""
+    import os
+    import signal
+
+    old = signal.getsignal(signal.SIGTERM)
+    pin_path = _write_pin(tmp_path, _pin())
+    seen: list[bool] = []
+
+    def opener(url: str, timeout: float):
+        n = int(url.rsplit("part", 1)[1])
+        if n == 2:
+            seen.append(target.with_name(target.name + ".part").exists())
+            os.kill(os.getpid(), signal.SIGTERM)
+        return _Resp(PART_BYTES[n - 1], url)
+
+    monkeypatch.setattr(placer, "_open_url", opener)
+    try:
+        rc = placer.main([str(pin_path), str(target)])
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert seen == [True], "the .part file must exist when the stop comes"
+    assert rc == placer.EXIT_FAILED
+    assert not target.exists()
+    assert not target.with_name(target.name + ".part").exists()
+    assert "SIGTERM" in capsys.readouterr().err
+
+
+def test_the_margin_keeps_the_release_floor(mod):
+    """release_dir.sh refuses a release folder with less than N GB free. The placer
+    must leave that floor plus 1 GiB, so a placement never starves the next release."""
+    text = (GCP / "release_dir.sh").read_text(encoding="utf-8")
+    m = re.search(r"avail_kb\" -ge \$\(\((\d+) \* 1024 \* 1024\)\)", text)
+    assert m, "release_dir.sh no longer states its free-space floor"
+    assert (int(m.group(1)) + 1) * 1024 ** 3 <= mod.MARGIN
