@@ -279,7 +279,7 @@ fi
 # 🔴 2026-10-20: one `next dev` for the whole suite grew past its 6 GB cap
 # (kernel log: "Killed process next-server ... anon-rss 5.5 GB"). Every test
 # after that read ERR_CONNECTION_REFUSED: 409 of 482 "failed" in four runs
-# that passed on GitHub. GitHub splits the suite three ways, each on its own
+# that passed on GitHub. GitHub splits the suite six ways, each on its own
 # 16 GB runner. So here:
 #   * three parts, one after the other. Each part starts a FRESH dev server
 #     and stops it, so the memory never piles up. Three at once would fight

@@ -121,7 +121,9 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
         return _NO_FORMS
 
 
-def draft_form(forms: SignatureForms, body_text: str | None) -> str:
+def draft_form(
+    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+) -> str:
     """THE form of a stored draft: the one that its send adds, its backstop
     adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
 
@@ -131,8 +133,12 @@ def draft_form(forms: SignatureForms, body_text: str | None) -> str:
     ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
     stored text, so one draft gets one seal digest. Otherwise a chat-card
     send of a compact reply answers 409. With ``rendered`` False the form is
-    ``forms.of("new")``, the signature of main."""
-    return forms.for_body("new", body_text)
+    ``forms.of("new")``, the signature of main.
+
+    ``spaced`` (task 6469) is True when *body_text* is a live read of the
+    draft (``_live_draft_row``). The send and the two seals pass it alike, so
+    the digest of a card stays equal to the digest of its send."""
+    return forms.for_body("new", body_text, spaced=spaced)
 
 
 def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> str:
@@ -140,7 +146,7 @@ def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> 
     the new text and above the quote. A body that holds the form comes back
     unchanged. A rendered form counts only above the quote (SG-5a).
     ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
-    return append_signature_text(draft_form(forms, body), body,
+    return append_signature_text(draft_form(forms, body, spaced=spaced), body,
                                  above_quote=forms.rendered, spaced=spaced)
 
 
@@ -4659,7 +4665,7 @@ async def draft_seal(
             drow, live = await _live_draft_row(
                 sess.provider, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_TEXT_READ_FAILED_DETAIL)
-            signature = draft_form(forms, drow.body_text)
+            signature = draft_form(forms, drow.body_text, spaced=live is not None)
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
                                              drow.subject, drow.body_text, signature,
@@ -4776,7 +4782,7 @@ async def send_draft_endpoint(
                 provider, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_BODY_UNREAD_DETAIL,
                 skip=req.expect is None and not draft_form(forms, drow.body_text).strip())
-            signature = draft_form(forms, drow.body_text)
+            signature = draft_form(forms, drow.body_text, spaced=live is not None)
             if req.expect is not None:
                 await _check_chat_send(provider, drow, req.expect, signature, live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,

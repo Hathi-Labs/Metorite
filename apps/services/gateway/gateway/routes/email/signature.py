@@ -152,16 +152,25 @@ def sign_html(signature: str, body_html: str) -> str:
     return f"{main_html}<br><br>{sig_html}{quoted_html}"
 
 
-def _spaced_form(signature: str, body_text: str, sig_text: str) -> str:
+def _spaced_form(
+    signature: str, body_text: str, sig_text: str, *,
+    above_quote: bool = False, quoted_thread: bool = True,
+) -> str:
     """The form of the signature that a live draft read holds (task 6416,
     fix round 6): the first form that *body_text* holds. The bytes of main
     come first, so a body that holds them signs as on main. Then the form of
     an HTML read (``draft_body.live_html_text``, the ONE maker of a live
-    HTML text), then the form of a text read."""
+    HTML text), then the form of a text read.
+
+    With ``above_quote``, a form counts only where :func:`held_above_quote`
+    counts it. So a form inside the quote never hides another form that the
+    new text holds (task 6469)."""
     from gateway.routes.email.draft_body import live_html_text
 
     forms = (sig_text, live_html_text(signature_html(signature)), _visible_spacing(sig_text))
-    return next((f for f in forms if f and f in body_text), forms[0])
+    return next((f for f in forms if f and (
+        held_above_quote(f, body_text, quoted_thread=quoted_thread) if above_quote
+        else f in body_text)), forms[0])
 
 
 def build_signed_bodies(
@@ -214,7 +223,9 @@ def build_signed_bodies(
     sig_html = signature_html(sig)
     body_text = body_text or ""
     # The form of the signature text that the dedupe and the swap look for.
-    held_text = _spaced_form(sig, body_text, sig_text) if spaced else sig_text
+    held_text = _spaced_form(
+        sig, body_text, sig_text, above_quote=above_quote,
+        quoted_thread=quoted_thread) if spaced else sig_text
 
     # Already signed (drafts now carry the signature in-body): leave the text
     # alone AND never add a second block. When the HTML part must be derived,
@@ -337,10 +348,13 @@ def _check_kind(kind: str) -> None:
         raise ValueError(f"Unknown signature kind: {str(kind)[:20]!r}")
 
 
-def _in_body(signature: str, body_text: str | None) -> bool:
+def _in_body(signature: str, body_text: str | None, *, spaced: bool = False) -> bool:
     """True when the body holds the text of the signature, by the test of
-    :func:`build_signed_bodies`. That test decides whether a send adds one."""
+    :func:`build_signed_bodies`. That test decides whether a send adds one.
+    ``spaced`` is the keyword of :func:`build_signed_bodies`."""
     sig_text = signature_text(signature)
+    if spaced:
+        sig_text = _spaced_form(signature, body_text or "", sig_text)
     return bool(sig_text) and sig_text in (body_text or "")
 
 
@@ -430,6 +444,7 @@ class SignatureForms:
 
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
+        spaced: bool = False,
     ) -> str:
         """The signature that a send of ``kind`` adds to ``body_text``.
 
@@ -451,18 +466,28 @@ class SignatureForms:
         caller passes ``rendered`` to ``build_signed_bodies`` as
         ``above_quote``, so the send signs where it found the form. Each
         other mailbox keeps the search of main. ``quoted_thread`` is the
-        keyword of ``build_signed_bodies``."""
+        keyword of ``build_signed_bodies``.
+
+        ``spaced`` (task 6469) is its keyword too: the body is a live draft
+        read, whose spacing differs from the bytes of a form. The search then
+        reads each form as the dedupe of ``build_signed_bodies`` does
+        (:func:`_spaced_form`). Else a live body that holds the compact form
+        gets the full one as a second signature. False keeps the search of
+        main."""
         signature = self.of(kind)
         if not self.rendered:
-            if _in_body(signature, body_text):
+            if _in_body(signature, body_text, spaced=spaced):
                 return signature
             for held in (self.full, self.stored):
-                if held != signature and _in_body(held, body_text):
+                if held != signature and _in_body(held, body_text, spaced=spaced):
                     return held
             return signature
         for held in dict.fromkeys((signature, self.full, self.short, self.stored)):
-            if held_above_quote(signature_text(held), body_text,
-                                quoted_thread=quoted_thread):
+            held_text = signature_text(held)
+            if spaced:
+                held_text = _spaced_form(held, body_text or "", held_text,
+                                         above_quote=True, quoted_thread=quoted_thread)
+            if held_above_quote(held_text, body_text, quoted_thread=quoted_thread):
                 return held
         return signature
 
