@@ -1000,7 +1000,9 @@ async def test_the_check_asks_in_calls_of_the_cap_and_never_into_the_reserve(
     assert world.ids_reads == [] and world.deletes == []
     # This run read no earlier page of the walk, so the walk refuses and ends.
     # A pause here would repeat on each run.
-    assert not _state(world).get("in_progress")
+    # A pause saves no cursor on one page, so the end time of the read is the
+    # proof that the walk ended.
+    assert world.saved[engine.changed_module(INVOICES)].last_reconciled_at > W2
     await _run(world, at=W3, budget=engine.MODULES_RESERVE + 4)
     assert [len(i) for _e, i, _a in world.ids_reads] == [100, 50]
     assert len(world.rows) == 850
