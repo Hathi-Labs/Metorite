@@ -24,7 +24,7 @@ import { autoOpenGenUI, closeDoc, getState, hostDocs, hostSignature, openDoc, op
 
 const INFOGRAPHIC = {
   surface: "panel",
-  root: { type: "html", props: { code: "<div class='cc-report'><h1>Board <b>infographic</b></h1><p>Q4</p></div>" } },
+  root: { type: "html", props: { code: "<div class='cc-report'><h2>Board <b>infographic</b></h2><p>Q4</p></div>" } },
 };
 
 beforeEach(() => {
