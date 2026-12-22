@@ -311,7 +311,7 @@ class PinnedPost:
 #: ``test_workflow_channel_post_digest.py`` holds the keys equal to
 #: ``graph.CHANNEL_POST_DIGESTS``.
 DIGEST_LABELS: dict[str, str] = {
-    "standup": "The daily standup of the bound group. Metorite writes the text "
+    "standup": "The daily standup of the bound group. The step writes the text "
                "at each run (digest: standup).",
 }
 
