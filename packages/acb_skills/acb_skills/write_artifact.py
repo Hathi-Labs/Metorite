@@ -871,6 +871,20 @@ async def _refused_place(
     return f"Path '{path}' was refused: {reason}." if reason else None
 
 
+def _write_refusal(workspace_root: object, path: str, content: str | bytes) -> str | None:
+    """Why :func:`write_artifact` writes nothing, or None.
+
+    H-201: a frame with no workspace writes nothing. Task 6440: no file draws the
+    border of India by hand, because only show_map draws the official outline
+    (:mod:`acb_skills.india_outline_guard`). Fence: ``tests/unit/test_india_outline_guard.py``.
+    """
+    if not workspace_root:
+        return "No workspace is configured for this run, so nothing was written."
+    from acb_skills.india_outline_guard import outline_refusal
+
+    return outline_refusal(content, Path(str(path)).suffix)
+
+
 async def write_artifact(
     path: str,
     content: str | bytes,
@@ -912,11 +926,12 @@ async def write_artifact(
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
     gateway_token = ctx.get("gateway_token") or ""
 
-    if not workspace_root:
+    refused = _write_refusal(workspace_root, path, content)
+    if refused:
         # H-201: fail closed. A frame with no run context writes nothing and
         # emits nothing. The temp-dir fallback that was here put the file
         # outside every tenant dir, keyed by a session id it could not know.
-        return {"error": "No workspace is configured for this run, so nothing was written."}
+        return {"error": refused}
 
     # A delegated run delivers its document to the chat that called it, so
     # the card opens there (``delegation_target``). ``agent-data/`` is the
@@ -1472,6 +1487,37 @@ def run_numbering() -> str:
         return DEFAULT
 
 
+#: The file kind of the code of a node, for :func:`genui_outline_refusal`.
+_GENUI_CODE_SUFFIX = {"html": ".html", "react": ".jsx"}
+
+
+def genui_outline_refusal(spec: object, depth: int = 0) -> str | None:
+    """Task 6440: why an ``html`` or ``react`` node of *spec* may not draw, or None.
+
+    The code of such a node runs in a closed frame, as a file does, so it cannot
+    load the official outline of India. A node whose code draws the border of
+    India or of a state by hand is refused with
+    :func:`acb_skills.india_outline_guard.outline_refusal`. It walks each object
+    and list of the card, to the depth guard. Fence: ``tests/unit/test_india_outline_guard.py``.
+    """
+    if depth > _GENUI_MAX_DEPTH:
+        return None
+    if isinstance(spec, list):
+        return next((r for r in (genui_outline_refusal(v, depth + 1) for v in spec) if r), None)
+    if not isinstance(spec, dict):
+        return None
+    suffix = _GENUI_CODE_SUFFIX.get(str(spec.get("type")))
+    props = spec.get("props") if isinstance(spec.get("props"), dict) else {}
+    code = props.get("code") or props.get("html")
+    if suffix and isinstance(code, str):
+        from acb_skills.india_outline_guard import outline_refusal
+
+        found = outline_refusal(code, suffix)
+        if found:
+            return found
+    return next((r for r in (genui_outline_refusal(v, depth + 1) for v in spec.values()) if r), None)
+
+
 def genui_refusal(spec: dict) -> str | None:
     """Why the renderer cannot draw ``spec``, or ``None`` when it can.
 
@@ -1986,7 +2032,7 @@ async def emit_generative_ui(ui: str) -> dict:
         return guide
     # Refuse a kind the renderer cannot draw BEFORE anything is parked or
     # pushed, so a refused HITL card never waits for an answer.
-    refusal = genui_refusal(spec)
+    refusal = genui_refusal(spec) or genui_outline_refusal(spec)
     if refusal:
         return {"ok": False, "error": refusal}
     # Every chart draws in the member's number system. The server writes
