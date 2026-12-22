@@ -958,10 +958,15 @@ def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
     for line in _run("docker", "ps", "--format", '{{.Names}}|{{.Label "metorite.dev_up"}}').splitlines():
         name, _, label = line.partition("|")
         if name.startswith(STACK_PREFIX) and label.strip():
+            # os.stat and not is_dir(): from Python 3.14, is_dir() reads "no
+            # permission" as "not there", and that would stop the stack.
             try:
-                exists = Path(label.strip()).is_dir()
+                os.stat(label.strip())
+                exists = True
             except PermissionError:
                 continue  # the stack of another user of the box: not ours to judge
+            except OSError:
+                exists = False
             env.containers.append((name, label.strip()))
             if exists:
                 env.existing.add(label.strip())
