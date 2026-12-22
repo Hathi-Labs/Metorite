@@ -1009,7 +1009,7 @@ async def test_map_place_gives_the_place_and_draws_no_card(places, cards) -> Non
     with _run("where is Pune?"):
         one, many = await mt.map_place(q="Pune"), await mt.map_place(q="Aurangabad")
         none, empty = await mt.map_place(q="Atlantis Nagar"), await mt.map_place(q=" ")
-    assert one.startswith("One place has this name.") and '{"place": "Pune, Maharashtra"}' in one
+    assert one.startswith("This name gives one place.") and '{"place": "Pune, Maharashtra"}' in one
     assert mt.PLACES_CREDIT in one
     assert "can be 2 places" in many and "Never pick one" in many
     assert none.startswith("Refused:") and empty.startswith("Refused:")

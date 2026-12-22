@@ -959,7 +959,7 @@ async def map_place(q: str = "") -> str:
         return _refusal("place", problems=problem)
     _log.info("map_tools.place_found", matches=len(found["matches"]), exact=found["exact"])
     kinds = {"pin": "the area of the PIN code", "city": "the centre of the city", "district": "the centre of the district"}
-    lines = [problem or "One place has this name."]
+    lines = [problem or "This name gives one place."]
     lines += [f"{n}. {m['label']}: {m['lat']}, {m['lng']} ({kinds.get(m['kind'], 'an approximate point')})"
               for n, m in enumerate(found["matches"], start=1)]
     if problem:
