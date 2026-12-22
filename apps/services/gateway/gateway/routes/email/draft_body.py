@@ -249,6 +249,8 @@ def live_html_cut(html: str, new_text: str) -> int | None:
     want = _ink(new_text)
     seen = seen_html(html)
     tags = list(_TAG.finditer(seen))
+    if not want and not any(tag.group(2).lower() == "img" for tag in tags):
+        return None  # a blank draft: there is no HTML to keep
     count = at = 0
     first = len(tags)
     for i, tag in enumerate(tags):

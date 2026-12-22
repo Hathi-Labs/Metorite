@@ -1443,6 +1443,13 @@ def test_a_picture_signature_goes_once() -> None:
     assert _signed_live(again, sig)[1] == again
 
 
+def test_a_blank_outlook_draft_goes_as_main_sends_it() -> None:
+    from gateway.routes.email.signature import build_signed_bodies
+
+    html = '<html><head></head><body><div class="elementToProof"><br></div></body></html>'
+    assert _signed_live(html) == build_signed_bodies(_SIG, "", None)
+
+
 def test_a_picture_signature_goes_under_a_draft_that_is_a_picture() -> None:
     sig = '<img src="https://contoso.example/logo.png">'
     out = _signed_live("<body><div><img src=cid:1></div></body>", sig)[1]
