@@ -458,7 +458,7 @@ def _walk_dicts(node: Any) -> list[dict[str, Any]]:
 #: prints is one path: the size of the body it built, or the error it raised.
 #: Small limits make a broken bound fail in seconds (review of 86abb4ea9f):
 #: 1 GB of address space and CHILD_CPU seconds of CPU. A bounded case needs
-#: about 250 MB and 3 s.
+#: about 250 MB, and 5 to 6 CPU seconds on the dev box.
 _OUTBOUND_CHILD = r"""
 import copy, json, random, resource, sys
 resource.setrlimit(resource.RLIMIT_AS, (1024**3,) * 2)
@@ -536,9 +536,11 @@ class TestTheOutboundBodyIsBounded:
     #: a linear factor. The bound is two caps. The expansion itself holds one.
     BODY_LIMIT = 2 * CAP_BYTES
 
-    #: The CPU seconds of one child, and the wall seconds before a kill.
-    CHILD_CPU = 15
-    CHILD_TIMEOUT = 45
+    #: The CPU seconds of one child, and the wall seconds before a kill. A
+    #: bounded child took 7 to 15 CPU seconds on a GitHub runner on 2026-12-22,
+    #: so the old limit of 15 killed a good one (exit -24, task 6471).
+    CHILD_CPU = 45
+    CHILD_TIMEOUT = 120
 
     @classmethod
     def _run(cls, *args: str) -> list[dict[str, Any]]:
