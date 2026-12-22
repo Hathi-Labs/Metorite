@@ -269,6 +269,8 @@ Each number is an estimate that its slice measures and writes on its task.
 
 A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
 
+The member's side is each mailbox of the member, the domain of the mailbox and `org_domains`. A free-mail domain is never a part of it. Without that rule, a member on gmail.com loses each customer on gmail.com.
+
 **The row.** Table `email_thread_counterparts` (migration 797) holds one row for each thread of a mailbox:
 
 - `organization_id`, `account_id` and `thread_key`, which is `thread_id`, or the id of a mail with no thread
