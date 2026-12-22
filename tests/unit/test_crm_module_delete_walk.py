@@ -44,7 +44,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from gateway.crm_sources.base import SourceCursor, SourceError, SourcePage, SourceRecord
+from gateway.crm_sources.base import (
+    BudgetExhausted,
+    SourceCursor,
+    SourceError,
+    SourcePage,
+    SourceRecord,
+)
 from gateway.crm_sync import engine
 from gateway.crm_sync.runs import CursorRow
 
@@ -128,6 +134,12 @@ class World:
     count_answer: Any = "zoho"
     #: ``(entity, the start of the run)`` of each ``count_records`` call.
     count_log: list[tuple[str, datetime]] = field(default_factory=list)
+    #: Task 4254: the ids in an approval process. The list and the count hide
+    #: them. A read by ids returns them only with ``any_state``.
+    unapproved: set[str] = field(default_factory=set)
+    #: ``(entity, ids, any_state)`` of each read by ids, and its error.
+    ids_reads: list[tuple[str, tuple[str, ...], bool]] = field(default_factory=list)
+    ids_error: Exception | None = None
 
     def stale(self, module: str, prev: datetime) -> list[str]:
         """What the stale read of ``_drop_stale`` answers, done in Python."""
@@ -184,7 +196,23 @@ class _Zoho:
             raise SourceError("HTTP 500")
         if self.world.count_answer != "zoho":
             return self.world.count_answer
-        return len(self.world.zoho.get(entity.split(":", 1)[1], []))
+        return len(self._listable(entity.split(":", 1)[1]))
+
+    def _listable(self, api: str) -> list[dict[str, Any]]:
+        return [r for r in self.world.zoho.get(api, [])
+                if r["id"] not in self.world.unapproved]
+
+    async def list_by_ids(
+        self, entity: str, ext_ids: tuple[str, ...], *, any_state: bool = False,
+    ) -> tuple[SourceRecord, ...]:
+        self.credits_used += 1
+        self.world.ids_reads.append((entity, tuple(ext_ids), any_state))
+        if self.world.ids_error is not None:
+            raise self.world.ids_error
+        api = entity.split(":", 1)[1]
+        rows = self.world.zoho.get(api, []) if any_state else self._listable(api)
+        return tuple(SourceRecord(entity, r["id"], None, dict(r))
+                     for r in rows if r["id"] in ext_ids)
 
     async def list_changed(self, entity: str, cursor: SourceCursor) -> SourcePage:
         self.credits_used += 1
@@ -195,7 +223,7 @@ class _Zoho:
             error = SourceError("HTTP 500")
             error.code = self.world.fail_code
             raise error
-        rows = sorted(self.world.zoho.get(api, []),
+        rows = sorted(self._listable(api),
                       key=lambda r: (r.get("Modified_Time") or "", r["id"]))
         since = cursor.since
         if since is not None:
@@ -858,6 +886,121 @@ async def test_two_walks_closer_than_a_day_are_one_strike(world: World) -> None:
     assert _seen_prev(world) == W1.isoformat()
     await _run(world, at=W2)
     assert _gone(world, "i3")
+
+
+# ── Task 4254: the gap from the end of a walk, and the check at Zoho ─────────
+
+
+async def _paced_first_walk(world: World) -> datetime:
+    """A first walk that the reserve paces from ``W1`` to 3 days later. It
+    passes, and it strikes i3. Returns the start of its last run."""
+    _start(world)
+    world.page_size = 1
+    await _run(world, at=W1, budget=engine.MODULES_RESERVE + 2)
+    assert _state(world)["seen_start"] == W1.isoformat()
+    end = W1 + timedelta(days=3)
+    await _run(world, at=end)
+    assert _seen_prev(world) == W1.isoformat()
+    return end
+
+
+async def test_a_read_minutes_after_the_end_of_a_long_walk_is_no_strike(
+    world: World,
+) -> None:
+    """Task 4254 item 2. The walk took 3 days, so its start is long ago. A label
+    read minutes after its END is still one look at the module."""
+    end = await _paced_first_walk(world)
+    assert _state(world)["seen_prev_end"] == (end + timedelta(minutes=5)).isoformat()
+    await _run(world, at=end + timedelta(minutes=20), label=True)
+    assert world.reads[-1][1].page > 1 or world.reads[-1][1].since is None
+    assert not _gone(world, "i3"), "a read minutes after the walk was strike two"
+    assert _seen_prev(world) == W1.isoformat()
+    # The control: one gap after the end, the same read is strike two.
+    await _run(world, at=end + engine.MODULE_WALK_GAP + timedelta(minutes=5), label=True)
+    assert _gone(world, "i3")
+
+
+async def test_a_cursor_with_no_end_of_its_walk_uses_the_last_full_read(
+    world: World,
+) -> None:
+    """Task 4254: a state that the code of before wrote holds no end."""
+    end = await _paced_first_walk(world)
+    row = world.saved[engine.changed_module(INVOICES)]
+    row.state.pop("seen_prev_end")
+    assert row.last_reconciled_at == end + timedelta(minutes=5)
+    # A read of changes keeps the strikes, and pins the end that it found.
+    await _run(world, at=end + timedelta(hours=2))
+    assert _state(world)["seen_prev_end"] == (end + timedelta(minutes=5)).isoformat()
+    world.saved[engine.changed_module(INVOICES)].state.pop("seen_prev_end")
+    await _run(world, at=end + timedelta(hours=3), label=True)
+    assert not _gone(world, "i3"), "a state with no end gave a strike"
+    await _run(world, at=end + timedelta(days=2), label=True)
+    assert _gone(world, "i3")
+
+
+async def test_a_record_in_an_approval_process_is_never_deleted(world: World) -> None:
+    """Task 4254 item 1. Zoho hides it from the list and from the count."""
+    _start(world, zoho=("i1", "i2", "i3"), mirror=("i1", "i2", "i3", "i4"))
+    world.unapproved = {"i3"}
+    for at in (W1, W2, W3):
+        await _run(world, at=at)
+    assert not _gone(world, "i3"), "a record that Zoho still holds was deleted"
+    assert _gone(world, "i4"), "the control: a record that is gone still goes"
+    assert world.ids_reads[0] == (INVOICES, ("i3", "i4"), True)
+    assert len(world.ids_reads) == 2, "one call for each walk with a stale row"
+    # Then Zoho really deletes it.
+    world.zoho["Invoices"] = [r for r in world.zoho["Invoices"] if r["id"] != "i3"]
+    await _run(world, at=W4)
+    assert _gone(world, "i3")
+
+
+async def test_an_unapproved_record_that_the_mirror_lacks_is_not_imported(
+    world: World,
+) -> None:
+    _start(world, zoho=("i1", "i2", "new"))
+    world.unapproved = {"new"}
+    await _run(world, at=W1)
+    await _run(world, at=W2)
+    assert ("Invoices", "new") not in world.rows
+    assert _gone(world, "i3")
+
+
+@pytest.mark.parametrize("error", [
+    SourceError("Zoho answered HTTP 400 on /crm/v2/Invoices (INVALID_DATA)"),
+    BudgetExhausted("spent", used=1, budget=1),
+])
+async def test_a_refused_check_deletes_nothing_and_keeps_the_strikes(
+    world: World, error: Exception,
+) -> None:
+    """Zoho rejects the parameter, or the budget ends: the last page still
+    lands, the walk refuses, and the next walk decides."""
+    _start(world)
+    await _run(world, at=W1)
+    world.ids_error = error
+    refused = await _run(world, at=W2)
+    assert len(world.ids_reads) == 1
+    assert world.deletes == [] and not _gone(world, "i3")
+    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
+    assert _seen_prev(world) == W1.isoformat()
+    assert _state(world)["in_progress"] is False, "the read itself ended"
+    world.ids_error = None
+    await _run(world, at=W3)
+    assert _gone(world, "i3")
+
+
+async def test_the_check_asks_in_calls_of_the_cap_and_never_into_the_reserve(
+    world: World,
+) -> None:
+    ids = tuple(f"i{n:04d}" for n in range(1000))
+    _start(world, mirror=ids, zoho=ids[:850])
+    world.page_size = 1000
+    await _run(world, at=W1)
+    # The count, the page, and 1 credit for a check of 2 calls.
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 3)
+    assert world.ids_reads == [] and world.deletes == []
+    await _run(world, at=W3, budget=engine.MODULES_RESERVE + 4)
+    assert [len(i) for _e, i, _a in world.ids_reads] == [100, 50]
+    assert len(world.rows) == 850
 
 
 async def test_a_weekly_read_that_fails_three_times_ends_with_no_delete(
