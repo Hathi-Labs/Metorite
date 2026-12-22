@@ -85,3 +85,32 @@ def test_the_crm_flags_module_parses_no_crm_map_list_of_its_own() -> None:
     from gateway.routes.crm import flags as crm_flags
 
     assert not hasattr(crm_flags, "crm_map_orgs")
+
+
+@pytest.mark.parametrize(
+    ("place", "maps", "crm", "want"),
+    [
+        ("", "*", "", False),
+        (ORG, ORG, "", True),
+        ("*", "", ORG, True),
+        (ORG, "", "", False),
+        (OTHER, "*", "", False),
+    ],
+)
+def test_place_on_needs_its_list_and_the_tiles(
+    crm_map: Any, monkeypatch: pytest.MonkeyPatch, place: str, maps: str, crm: str, want: bool
+) -> None:
+    """STU-MAPS MAPS-3a D1 (task 6251). Mutation: drop ``tiles_on`` from ``place_on`` -> red."""
+    crm_map(crm, maps)
+    monkeypatch.setattr(get_settings(), "maps_place_orgs", place, raising=False)
+    assert maps_flag.place_on(ORG) is want
+    assert maps_flag.place_on(None) is False
+
+
+def test_the_place_flag_is_dark_and_not_owner_only() -> None:
+    from acb_common import flag_registry
+    from acb_common.env_guard import PLATFORM_ENV_NAMES
+
+    assert flag_registry.FlagRegistry.model_fields["maps_place_orgs"].default == ""
+    assert "maps_place_orgs" not in flag_registry.OWNER_ONLY_FLAGS
+    assert "MAPS_PLACE_ORGS" in PLATFORM_ENV_NAMES

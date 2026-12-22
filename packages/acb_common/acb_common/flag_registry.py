@@ -2070,6 +2070,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_signature_resolver.py.
     email_signature_templates_orgs: str = ""
 
+    # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
+    #
+    # `email_thread_counterparts_orgs` lists the organization ids whose mail
+    # threads get their outside party and its CRM company resolved each night,
+    # in `email_thread_counterparts` (mail_intelligence.md §6.2). `*` lists
+    # each org. Empty means off, the default: no job, no session and no row.
+    # The job also needs `JOB_QUEUE`, and it reads the edges that
+    # `GRAPH_SWEEP_ORGS` writes. The one reader is
+    # `acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`,
+    # and it fails closed. The name ends in `_orgs`, so a SIGHUP applies a
+    # change with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for the linked share on the task. Fence:
+    # tests/unit/test_mail_counterpart_link_r8.py.
+    email_thread_counterparts_orgs: str = ""
+
     # ── The contract of an epic (SP-8a, project_management_app.md §13.3) ────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2451,6 +2466,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Fences: tests/unit/test_maps_routes.py and
     # tests/unit/test_auth_me_shell.py.
     maps_orgs: str = ""
+
+    # `maps_place_orgs` (STU-MAPS MAPS-3a D1, task 6251) lists the organization
+    # ids whose chat takes a place name on a map, with a comma between ids, or
+    # `*`. Default empty means NO organization. The one reader is
+    # `acb_common.maps_flag.place_on`, which also needs `tiles_on`. Off,
+    # `POST /maps/place` answers the one 404 body, and `map_place` is absent. A
+    # name reads the table of the gateway, and nothing leaves Metorite, so a flip
+    # on a box is gate `enforcement-flip`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). Fences: tests/unit/test_maps_place.py and
+    # tests/unit/test_maps_pack_dark.py.
+    maps_place_orgs: str = ""
 
     # `maps_route_orgs` (STU-MAPS MAPS-2 D1, task 6250) lists the organization
     # ids whose Studio screens may ask for a road route, with a comma between

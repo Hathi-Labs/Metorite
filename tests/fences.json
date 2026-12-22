@@ -580,6 +580,7 @@
       "tests/unit/test_kg_node_kinds_r8.py",
       "tests/unit/test_kg_resolve_r8.py",
       "tests/unit/test_late_approve_twin_r8.py",
+      "tests/unit/test_mail_counterpart_link_r8.py",
       "tests/unit/test_mail_health_r8.py",
       "tests/unit/test_mail_intel_file_text_r8.py",
       "tests/unit/test_mail_intel_privacy_r8.py",

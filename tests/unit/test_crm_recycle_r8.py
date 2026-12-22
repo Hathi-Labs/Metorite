@@ -224,7 +224,8 @@ def test_r8_the_migration_runs_again_and_forces_rls(ns) -> None:
 
 def test_r8_the_links_of_the_code_are_the_links_of_the_database(ns) -> None:
     """A new foreign key to a record fails here. Then a delete takes or clears rows
-    that a restore does not give back."""
+    that a restore does not give back. ``REBUILT_LINKS`` names the ones that a job
+    writes again, and the bin never holds those."""
     keys = _run(ns, "SELECT c.conrelid::regclass::text, a.attname, "
                     "c.confrelid::regclass::text, c.confdeltype::text FROM pg_constraint c "
                     "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
@@ -232,8 +233,11 @@ def test_r8_the_links_of_the_code_are_the_links_of_the_database(ns) -> None:
                 t=list(_RECORDS))
     slug = {e.table: s for s, e in ENTITIES.items()}
     cleared = {(slug[to], t, c) for t, c, to, how in keys if how == "n"}
-    assert cleared == {(s, t, c) for s, pairs in recycle.LINKS.items() for t, c in pairs}
-    assert cleared == {(to, ENTITIES[s].table, c) for s, refs in recycle.REFS.items()
+    kept = {(s, t, c) for s, pairs in recycle.LINKS.items() for t, c in pairs}
+    assert not kept & recycle.REBUILT_LINKS
+    assert cleared == kept | recycle.REBUILT_LINKS
+    assert {t for _, t, _ in recycle.REBUILT_LINKS} == {"email_thread_counterparts"}
+    assert kept == {(to, ENTITIES[s].table, c) for s, refs in recycle.REFS.items()
                        for c, to in refs.items()}
     taken = {(slug[to], t, c) for t, c, to, how in keys if how == "c"}
     assert taken == {
