@@ -227,9 +227,14 @@ def history_cut_sql(alias: str = "ea") -> str:
 
     A Stop of the member and the storage limit both write ``import_since =
     import_reached_at`` with the phase ``done``, so the two look the same. A run
-    that ends at its date writes only the phase. Both dates are NULL after the
-    cut of a run that read nothing, so the test is ``IS NOT DISTINCT FROM``. The
-    answer is never NULL. Fence: ``test_email_attachment_backfill_r8.py`` (R8),
+    that ends at its date writes only the phase, so ``import_since`` is before
+    ``import_reached_at``. Each other pair of dates reads as cut: a NULL, and an
+    ``import_since`` that a later removal of older mail moved up
+    (``storage.advance_import_since``). The answer is never NULL.
+
+    ⚠️ It fails closed in one state that the columns cannot tell apart: a run that
+    ended at its date, and then a removal of mail past ``import_reached_at``, has
+    the columns of a Stop with the same removal. Fence: ``test_email_attachment_backfill_r8.py`` (R8),
     with the real statement of Stop.
     """
     if not alias.isidentifier():
@@ -237,5 +242,5 @@ def history_cut_sql(alias: str = "ea") -> str:
     return (
         f"({alias}.history_before IS NOT NULL"
         f" AND COALESCE({alias}.import_phase, '') = 'done'"
-        f" AND {alias}.import_since IS NOT DISTINCT FROM {alias}.import_reached_at)"
+        f" AND ({alias}.import_since < {alias}.import_reached_at) IS NOT TRUE)"
     )

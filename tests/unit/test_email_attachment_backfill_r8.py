@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +32,7 @@ pytest.importorskip("sqlalchemy")
 import httpx
 from acb_common import db as shared
 from acb_common import db_busy
+from acb_common.tenant_redis import organization_scope
 from acb_skills import attachment_ocr, attachment_tools
 from acb_skills.attachment_text import Extracted
 from email_ingestion import scheduler, storage
@@ -479,6 +480,39 @@ async def test_r8_a_history_that_ended_at_its_date_is_read(box, monkeypatch) -> 
     assert cut is True
 
 
+async def test_r8_a_removal_after_a_stop_keeps_the_mailbox_cut(box, monkeypatch, capsys) -> None:
+    w = box
+    _history(w)
+    _stop(w)
+
+    def _remove(days: int) -> None:
+        h.seed(w.p, storage._ADVANCE_IMPORT_SINCE.text, aid=w.aid,
+               before=datetime.now(UTC) - days * DAY)
+
+    _remove(10)  # past ``import_reached_at``
+    ids, got = _files(w, monkeypatch, 1)
+    await _go(w)
+    assert got.calls == [] and "ended=cut" in capsys.readouterr().out
+    # A run that ended at its date is no Stop, and a removal below it is none.
+    _reopen(w)
+    h.seed(w.p, scheduler._HISTORY_DONE.text, id=w.aid)
+    _remove(40)
+    await _go(w)
+    assert _status(w, *ids) == ["done"]
+
+
+@pytest.mark.parametrize("files", [2, 4])
+async def test_r8_a_pause_in_the_middle_is_not_done(box, monkeypatch, capsys, files) -> None:
+    w = box
+    _ids, got = _files(w, monkeypatch, files)
+    _on_fetch(got, lambda n: h.seed(
+        w.p, "UPDATE email_accounts SET sync_enabled = false WHERE id = CAST(:a AS uuid)",
+        a=w.aid) if n == 2 else None)
+    _counts, clean = await _go(w)
+    assert got.calls == ["f0", "f1"] and not clean
+    assert "ended=paused" in capsys.readouterr().out
+
+
 # ── 11 and 12. The check before a fetch, and the faults ─────────────────────
 
 
@@ -536,15 +570,62 @@ async def test_r8_a_refusal_of_the_mailbox_ends_it_with_no_row(
     assert "ended=provider_refused" in capsys.readouterr().out
 
 
-async def test_r8_five_faults_in_a_row_end_the_mailbox(box, monkeypatch, capsys) -> None:
+def _bad_and_good(w: Any, monkeypatch: Any, fault: Any, good: int) -> tuple[Any, Any, Any]:
+    """5 files at the head that always meet *fault*, and *good* older ones."""
+    ids, got = _files(w, monkeypatch, 5 + good)
+    got.files.update({f"f{n}": fault for n in range(5)})
+    return ids[:5], ids[5:], got
+
+
+@pytest.mark.parametrize(("fault", "good"), [
+    (httpx.ReadTimeout("slow"), 300), (_http(503), 7), (_http(403), 7)])
+async def test_r8_files_that_never_read_do_not_block_the_older_ones(
+    box, monkeypatch, fault, good,
+) -> None:
     w = box
-    ids, got = _files(w, monkeypatch, 12)
-    slow = httpx.ReadTimeout("slow")
-    got.files.update({f"f{n}": slow for n in range(12) if n != 4})
-    counts, clean = await _go(w)
-    assert len(got.calls) == 10 and not clean, "f4 started the count again"
-    assert _status(w, *ids) == [None] * 4 + ["done"] + [None] * 7
-    assert "ended=faults" in capsys.readouterr().out and counts["waits"] == 9
+    bad, fine, got = _bad_and_good(w, monkeypatch, fault, good)
+    for tries in range(1, job.MAX_TRIES + 1):
+        counts, clean = await _go(w)
+        assert clean and counts["waits"] == 5
+        assert _status(w, *fine) == ["done"] * good, "the first run reads each one"
+        # From the second run on, only a file of before can prove the mailbox.
+        rows = [h.text_row(w.p, att) for att in bad]
+        assert [(r.status, r.tries) for r in rows] == [("failed", tries)] * 5
+    assert (await _go(w))[0]["fetches"] == 0, "they are final"
+    good_calls = [pid for pid in got.calls if pid not in {f"f{n}" for n in range(5)}]
+    assert len(good_calls) == good + 2, "two later runs read one good file again"
+
+
+@pytest.mark.parametrize("fault", [_http(503), _http(403), httpx.ReadTimeout("slow")])
+async def test_r8_an_outage_costs_no_try_and_loses_nothing(
+    box, monkeypatch, capsys, fault,
+) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 15)
+    assert (await _go(w, files=1))[0]["done"] == 1
+    text_of = got.files
+    got.files = dict.fromkeys(text_of, fault)
+    for _ in range(3):
+        before = len(got.calls)
+        counts, clean = await _go(w)
+        assert not clean and _status(w, *ids) == ["done"] + [None] * 14
+        assert len(got.calls) - before == counts["fetches"] <= bf.MAX_FAULTS + 2 * bf.PROBES
+    assert capsys.readouterr().out.count("ended=faults") == 3
+    got.files = text_of
+    assert (await _go(w))[1] and _status(w, *ids) == ["done"] * 15
+
+
+async def test_r8_a_bad_file_does_not_hide_another_file_of_its_mail(box, monkeypatch) -> None:
+    w = box
+    mid = h.mail(w.p, w.org, w.aid, age=2 * DAY)
+    bad, fine = (h.attach(w.p, w.org, mid, "a.txt", mime="text/plain", pid=pid)
+                 for pid in ("bad", "fine"))
+    _file(w, "older", age=3 * DAY)
+    got = h.mailbox(monkeypatch, bad=_http(503), fine=b"words", older=b"words")
+    await _go(w)
+    assert got.calls == ["bad", "older"] and _status(w, bad, fine) == ["failed", None]
+    await _go(w)
+    assert _status(w, bad, fine) == ["failed", "done"]
 
 
 # ── 13. The storage limit ───────────────────────────────────────────────────
@@ -616,6 +697,28 @@ def test_the_gate_of_a_run(box, monkeypatch, capsys, orgs, ocr, extra, code) -> 
     assert f"ATTACHMENT_OCR is {'on' if ocr else 'off'}." in capsys.readouterr().out
 
 
+def test_an_account_that_matches_no_mailbox_exits_with_2(box, monkeypatch, capsys) -> None:
+    async def _none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(bf, "_mailboxes", _none)
+    argv = ["--org", box.org, "--account", str(uuid.uuid4())]
+    for extra in (["--estimate"], ["--max-files", "5"]):
+        assert bf.main([*argv, *extra]) == 2
+        assert "no mailbox of the orgs matches" in capsys.readouterr().out
+
+
+def test_the_last_line_says_that_files_met_a_fault(box, monkeypatch, capsys) -> None:
+    for counts, last in ((bf.Counter(done=1, waits=2, errors=1), "Not complete: 3 files"),
+                         (bf.Counter(done=1), "total: done=1")):
+        async def _ends(*_a: Any, _counts: Any = counts, **_k: Any) -> Any:
+            return _counts, True
+
+        monkeypatch.setattr(bf, "_run", _ends)
+        assert bf.main(["--org", box.org, "--max-files", "5"]) == 0
+        assert capsys.readouterr().out.splitlines()[-1].startswith(last)
+
+
 async def test_r8_a_second_tenant_gets_no_row(box, monkeypatch) -> None:
     w = box
     theirs = _account(w.p, w.p.org_b)
@@ -624,8 +727,10 @@ async def test_r8_a_second_tenant_gets_no_row(box, monkeypatch) -> None:
     await _go(w, account=None)
     assert _status(w, *ids, other) == ["done", None]
     # The mailbox of one tenant with the id of the other one reads nothing.
-    await _go(w, account=theirs)
-    await _go(w, org=w.p.org_b)
+    with pytest.raises(bf._NoMailbox):
+        await _go(w, account=theirs)
+    with pytest.raises(bf._NoMailbox):
+        await _go(w, org=w.p.org_b)
     assert got.calls == ["f0"] and _status(w, other) == [None]
 
 
@@ -683,15 +788,16 @@ class _Redis:
         self.times.append(seconds)
 
 
-async def test_r8_three_files_of_an_imap_mail_cost_one_read(box, monkeypatch) -> None:
-    w = box
-    aid = _account(w.p, w.org, provider="imap")
-    mid = h.mail(w.p, w.org, aid, age=2 * DAY)
-    ids = [h.attach(w.p, w.org, mid, f"{n}.txt", mime="text/plain") for n in range(3)]
+def _imap(monkeypatch: Any) -> tuple[_Redis, list[int], set[int]]:
+    """A fake mail server: the size of each read, and the sizes that fail. A size
+    names the mail, because each mail of a test has another count of files."""
     reads: list[int] = []
+    down: set[int] = set()
 
     async def _mail(_pid: str, wants: list[Any], **_kw: Any) -> Any:
         reads.append(len(wants))
+        if len(wants) in down:
+            raise OSError("the server closed the connection")
         return [b"words"] * len(wants), None, None
 
     async def _yes() -> bool:
@@ -704,9 +810,53 @@ async def test_r8_three_files_of_an_imap_mail_cost_one_read(box, monkeypatch) ->
     redis = _Redis()
     monkeypatch.setattr(imap_files, "_provider_for_account_any", _loader)
     monkeypatch.setattr(imap_files, "get_tenant_redis", lambda **_kw: redis)
+    return redis, reads, down
+
+
+def _imap_mail(w: Any, aid: str, files: int, *, age: timedelta = 2 * DAY) -> list[str]:
+    mid = h.mail(w.p, w.org, aid, age=age)
+    return [h.attach(w.p, w.org, mid, f"{n}.txt", mime="text/plain") for n in range(files)]
+
+
+async def test_r8_three_files_of_an_imap_mail_cost_one_read(box, monkeypatch) -> None:
+    w = box
+    aid = _account(w.p, w.org, provider="imap")
+    ids = _imap_mail(w, aid, 3)
+    redis, reads, _down = _imap(monkeypatch)
     await _go(w, account=aid)
     assert reads == [3] and _status(w, *ids) == ["done"] * 3
     assert redis.times == [imap_files.BACKGROUND_KEEP_S] * 3
+
+
+async def test_r8_an_imap_mail_with_six_bad_files_is_one_fault(box, monkeypatch) -> None:
+    w = box
+    aid = _account(w.p, w.org, provider="imap")
+    bad = _imap_mail(w, aid, 6)
+    fine = [*_imap_mail(w, aid, 1, age=3 * DAY), *_imap_mail(w, aid, 2, age=4 * DAY)]
+    _redis, reads, down = _imap(monkeypatch)
+    down.add(6)
+    for tries in range(1, job.MAX_TRIES + 1):
+        assert (await _go(w, account=aid))[1]
+        assert _status(w, *fine) == ["done"] * 3
+        assert [h.text_row(w.p, att).tries for att in bad] == [tries] * 6
+        assert reads.count(6) == tries, "one read of the mail in a run"
+    assert (await _go(w, account=aid))[0]["fetches"] == 0
+
+
+async def test_r8_a_file_from_the_cache_proves_nothing(box, monkeypatch) -> None:
+    w = box
+    aid = _account(w.p, w.org, provider="imap")
+    fine = _imap_mail(w, aid, 2)
+    redis, _reads, down = _imap(monkeypatch)
+    await _go(w, account=aid)
+    assert _status(w, *fine) == ["done"] * 2 and len(redis.kept) == 2
+    down.update({1, 2, 3})  # the server is down, and Redis holds the two files
+    # A mail that waits, and an older one whose files a member opened before.
+    waits, opened = _imap_mail(w, aid, 3), _imap_mail(w, aid, 1, age=5 * DAY)
+    with organization_scope(w.org):
+        redis.kept[imap_files.key("email-att-imap", opened[0])] = b"words"
+    _counts, clean = await _go(w, account=aid)
+    assert not clean and _status(w, *waits, *opened) == [None] * 3 + ["done"]
 
 
 async def test_r8_the_rate_follows_the_time_of_the_fetches(box, monkeypatch, capsys) -> None:

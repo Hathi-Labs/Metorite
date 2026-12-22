@@ -39,8 +39,20 @@ ends between two releases: a full pass takes 14 hours or more.
 fetch, and it keeps the rows. A mailbox whose history a Stop (or the storage
 limit) cut before the run is left out, unless you pass ``--after-stop``.
 
+**A file that never reads must not block the older mail.** After a fault of a
+file (a 5xx, a timeout, a 403), the pass leaves the mail of that file for this
+run and goes on. The next file that the provider gives proves that the mailbox
+answers. So the file that waited is the fault, and it gets a ``failed`` row with
+one try. After 5 mails with a fault in a row, and at the end, the pass asks for
+that proof itself: it reads at most 3 files that it read before, then at most 3
+due files from any place in the mailbox. With no proof it is an outage: no row,
+no try, and the mailbox ends with ``faults``. ⚠️ The probes count in
+``--max-files``, so give a run 20 or more.
+
 **What ends a mailbox early:** its storage limit, a sign-in or a rate limit that
-stays after three waits, and 5 faults in a row. The exit code is then 1.
+stays after three waits, an outage, and a member who pauses the mailbox. The
+exit code is 1 for each, except the storage limit. A last line says when files
+met a fault. Run the command again then.
 
 ⚠️ It can fetch a file twice in one case: the job of new mail has a file open
 when its mail passes 24 hours. The first row stays.
@@ -92,8 +104,11 @@ METER_EVERY = 100
 #: The waits after a sign-in fault, a rate limit or a busy reader. One more ends
 #: the mailbox.
 BACKOFF_S = (30.0, 60.0, 120.0)
-#: The faults in a row after which a mailbox ends.
+#: The mails with a fault, with no file between them that the provider gave,
+#: after which the pass asks if the mailbox answers at all.
 MAX_FAULTS = 5
+#: The files of each kind that this question reads at most.
+PROBES = 3
 #: The longest wait for a quiet database, before a mailbox ends.
 QUIET_WAIT_S = 300.0
 LOCK_PATH = "/tmp/metorite-email-attachment-texts.lock"
@@ -113,6 +128,19 @@ _sleep = asyncio.sleep
 
 class _End(Exception):
     """The mailbox ends early. Its text is one word."""
+
+
+class _NoMailbox(Exception):
+    """``--account`` names no mailbox of the orgs."""
+
+
+@dataclass(frozen=True)
+class _Waited:
+    """A file that a fault kept, or with no *file* each file of its mail."""
+
+    mail: str
+    file: str | None
+    word: str
 
 
 @dataclass
@@ -167,20 +195,27 @@ async def _mailboxes(org: str, account: str | None) -> list[Any]:
     return await _ask(org, _read)
 
 
+async def _each_mailbox(orgs: list[str], account: str | None) -> list[tuple[str, Any]]:
+    """The mailboxes of the orgs, with their org. An *account* must match one."""
+    found = [(org, box) for org in orgs for box in await _mailboxes(org, account)]
+    if account and not found:
+        raise _NoMailbox
+    return found
+
+
 # ── The estimate ────────────────────────────────────────────────────────────
 
 
 async def _estimate(orgs: list[str], account: str | None, after_stop: bool) -> Counter[str]:
     """The counts of the mailboxes that a run would read. It fetches nothing."""
     total: Counter[str] = Counter(files=0, fetch=0, bytes=0, unknown=0)
-    for org in orgs:
-        for box in await _mailboxes(org, account):
-            got = await _ask(org, texts.count_older, str(box.id))
-            state = _state(box, after_stop)
-            print(f"{box.id}: provider={box.provider} state={state} " + _line(_shown(got)),
-                  flush=True)
-            if state == "ready":
-                total.update(got)
+    for org, box in await _each_mailbox(orgs, account):
+        got = await _ask(org, texts.count_older, str(box.id))
+        state = _state(box, after_stop)
+        print(f"{box.id}: provider={box.provider} state={state} " + _line(_shown(got)),
+              flush=True)
+        if state == "ready":
+            total.update(got)
     return total
 
 
@@ -202,18 +237,32 @@ class _Mailbox:
         #: True only for a mailbox that was cut before the run, with
         #: ``--after-stop``. When the history is open again, a new Stop counts.
         self.past_stop = bool(box.cut)
-        #: The files that have no final row after their one try of this run.
-        self.leave: list[str] = []
+        #: The files with no final row after their one try of this run, and the
+        #: mails with a fault.
+        self.leave: set[str] = set()
+        self.leave_mails: set[str] = set()
+        #: What waits for the proof that the mailbox answers.
+        self.waited: list[_Waited] = []
         self.faults = self.waits = 0
 
     async def read(self) -> None:
         await self._meter()
         while rows := await _ask(
-                self.org, texts.older_files, self.account, limit=PAGE, leave=self.leave):
+                self.org, texts.older_files, self.account, limit=PAGE,
+                leave=self.leave, leave_mails=self.leave_mails):
             for row in rows:
-                await self._file(row)
+                if not self._left(row):
+                    await self._file(row)
+        for box in await _mailboxes(self.org, self.account):
+            if not box.sync_enabled:  # a paused mailbox has no due file
+                raise _End("paused")
         if self.waits:  # the last files met it too, so the mailbox is not done
             raise _End("provider_refused")
+        if self.waited:
+            await self._prove()
+
+    def _left(self, row: Any) -> bool:
+        return str(row.id) in self.leave or str(row.message_id) in self.leave_mails
 
     async def _meter(self) -> None:
         """Measure the mailbox. Only the sync cycle does it for the writer."""
@@ -222,65 +271,113 @@ class _Mailbox:
             raise _End("at_limit")
 
     async def _file(self, row: Any) -> None:
+        word = await self._try(row)
+        if self.faults >= MAX_FAULTS:
+            await self._prove()
+        if word == "done" and self.counts["done"] % METER_EVERY == 0:
+            print(f"{self.account}: " + _line(dict(self.counts)), flush=True)
+            await self._meter()
+
+    async def _try(self, row: Any) -> str:
+        """The one try of a file in this run. The answer is its word."""
         fetch = texts.needs_fetch(row)
         if fetch:
-            if self.run.starts >= self.run.max_files:
-                raise _End("max_files")
-            await self.run.wait_for_turn()
+            await self._turn()
         if not await self._still_due(row):
             word = "left"
         else:
             if fetch:
                 self.run.count_start()
-            word = await self._store(row, fetch)
+            word = await self._store(row)
         self.counts[word] += 1
         if word not in ("done", "skipped"):
-            self.leave.append(str(row.id))
+            self.leave.add(str(row.id))
         if word == "at_limit":
             raise _End(word)
-        if self.faults >= MAX_FAULTS:
-            raise _End("faults")
-        if word == "done" and self.counts["done"] % METER_EVERY == 0:
-            print(f"{self.account}: " + _line(dict(self.counts)), flush=True)
-            await self._meter()
+        return word
+
+    async def _turn(self) -> None:
+        if self.run.starts >= self.run.max_files:
+            raise _End("max_files")
+        await self.run.wait_for_turn()
 
     async def _still_due(self, row: Any) -> bool:
-        """The check just before the read: a Stop ends the mailbox here."""
+        """The check just before the read. A Stop or a pause ends the mailbox."""
         state = await _ask(self.org, texts.check_older, str(row.id))
         if state is None:
             return False
         if state.cut and not self.past_stop:
             raise _End("stopped")
         self.past_stop = state.cut
+        if not state.syncs:
+            raise _End("paused")
         return bool(state.due)
 
-    async def _store(self, row: Any, fetch: bool) -> str:
+    async def _store(self, row: Any) -> str:
         """Read and write one file. The answer is the word that counts it."""
         try:
             got = await texts.store_file(row, texts.RUN_BUDGET_S, whole=True)
         except texts.FileWaits as wait:
-            self.faults += 1
-            if wait.stop:
+            if wait.stop and not wait.maybe_file:
                 await self._back_off()
+            else:
+                self._wait(row, wait.word, whole_mail=wait.whole_mail)
             return "waits"
         except Exception as exc:
-            self.faults += 1
+            word = type(exc).__name__
+            # The class only: the text of a SQL error can hold the text of a file.
+            print(f"{self.account}: error={word}", flush=True)
             if db_busy.is_db_unavailable(exc):
                 db_busy.mark()
-            # The class only: the text of a SQL error can hold the text of a file.
-            print(f"{self.account}: error={type(exc).__name__}", flush=True)
+                self.faults += 1  # ours, so no file pays for it
+            else:
+                self._wait(row, word)
             return "errors"
         assert got is not None  # ``whole`` gives a row for a slow file
-        if fetch:
-            self.faults = self.waits = 0
         if got.fetched_bytes:
             self.run.rates.setdefault(self.provider, Counter()).update(
                 files=1, bytes=got.fetched_bytes, ms=round(got.fetch_s * 1000))
+        if got.live:
+            await self._answers()
         return got.word
+
+    def _wait(self, row: Any, word: str, *, whole_mail: bool = False) -> None:
+        """Leave the mail of *row* for this run, until a proof."""
+        self.faults += 1
+        mail = str(row.message_id)
+        self.leave_mails.add(mail)
+        self.waited.append(_Waited(mail, None if whole_mail else str(row.id), word))
+
+    async def _answers(self) -> None:
+        """The provider gave a file, so each file that waited is the fault."""
+        self.faults = self.waits = 0
+        while self.waited:
+            one = self.waited[-1]
+            await _ask(self.org, texts.charge_try, one.mail, one.file, one.word)
+            self.waited.pop()
+
+    async def _prove(self) -> None:
+        """Ask if the mailbox answers. It ends the mailbox when nothing reads."""
+        done, due = await _ask(
+            self.org, texts.probe_files, self.account, limit=PROBES,
+            leave=self.leave, leave_mails=self.leave_mails)
+        for row in done:
+            await self._turn()
+            await self._still_due(row)  # a Stop or a pause ends it here too
+            self.run.count_start()
+            if await texts.provider_answers(row):
+                await self._answers()
+                return
+        for row in due:
+            await self._try(row)
+            if not self.faults:
+                return
+        raise _End("faults")
 
     async def _back_off(self) -> None:
         """Sleep after a fault that the next file would meet too."""
         if self.waits >= len(BACKOFF_S):
+            self.counts["waits"] += 1
             raise _End("provider_refused")
         await _sleep(BACKOFF_S[self.waits])
         self.waits += 1
@@ -291,23 +388,22 @@ async def _run(
 ) -> tuple[Counter[str], bool]:
     """The counts of the run, and True when no mailbox ended with a fault."""
     run, total, clean = _Run(max_files), Counter[str](), True
-    for org in orgs:
+    for org, box in await _each_mailbox(orgs, account):
         token, mark = bind_tenant(org), mark_background()
         try:
-            for box in await _mailboxes(org, account):
-                counts: Counter[str] = Counter()
-                ended = _state(box, after_stop)
-                if ended == "ready":
-                    try:
-                        await _Mailbox(org, box, run, counts).read()
-                        ended = "done"
-                    except _End as end:
-                        ended = str(end)
-                    except Exception as exc:
-                        ended = type(exc).__name__
-                    clean = clean and ended in _CLEAN
-                print(f"{box.id}: ended={ended} " + _line(dict(counts)), flush=True)
-                total.update(counts)
+            counts: Counter[str] = Counter()
+            ended = _state(box, after_stop)
+            if ended == "ready":
+                try:
+                    await _Mailbox(org, box, run, counts).read()
+                    ended = "done"
+                except _End as end:
+                    ended = str(end)
+                except Exception as exc:
+                    ended = type(exc).__name__
+                clean = clean and ended in _CLEAN
+            print(f"{box.id}: ended={ended} " + _line(dict(counts)), flush=True)
+            total.update(counts)
         finally:
             release_background(mark)
             release_tenant(token)
@@ -381,10 +477,15 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Stopped. The next run goes on from the stored rows.")
         return 130
+    except _NoMailbox:
+        print("Refused: no mailbox of the orgs matches --account. Nothing ran.")
+        return 2
     except Exception as exc:  # never the text of an error, see the docstring
         print(f"Failed: {type(exc).__name__}")
         return 1
     print("total: " + _line(dict(counts)))
+    if not_read := counts["waits"] + counts["errors"]:
+        print(f"Not complete: {not_read} files met a fault. Run the command again.")
     return 0 if clean else 1
 
 

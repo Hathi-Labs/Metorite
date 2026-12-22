@@ -388,7 +388,7 @@ async def fetch_attachment_for_account(
 
 
 async def fetch_file_for_account(
-    attachment_id: str, account_id: str, *, max_bytes: int,
+    attachment_id: str, account_id: str, *, max_bytes: int, fresh: bool = False,
 ) -> _OwnedAttachment | None:
     """The row and the bytes of a file of the mailbox *account_id*, with NO
     session open across the provider call (WS-MIQ MIQ-2, R-MIQ-5).
@@ -405,9 +405,15 @@ async def fetch_file_for_account(
     goes through ``imap_files``, which reads the whole mail once and keeps its
     own cache, so the other files of the mail cost no second read. That cache
     lasts ``BACKGROUND_KEEP_S`` here, because no member waits for these files.
+    *fresh* reads past that cache, for a caller that must know if the mail server
+    answers.
     """
     from gateway.db import current_tenant
-    from gateway.routes.email.transport.imap_files import BACKGROUND_KEEP_S, read_pending
+    from gateway.routes.email.transport.imap_files import (
+        BACKGROUND_KEEP_S,
+        prepare_mail,
+        read_pending,
+    )
 
     aid, acc = _canonical_uuid(attachment_id), _canonical_uuid(account_id)
     if aid is None or acc is None:
@@ -419,10 +425,13 @@ async def fetch_file_for_account(
             return None
         imap = str(row.provider or "").lower() == "imap"
         if imap:
-            org = current_tenant()
-            got = await _bytes_of_row(
-                db, row, org_id=str(org) if org else None, user_email=None,
-                max_bytes=max_bytes)
+            org = str(current_tenant() or "") or None
+            if fresh:
+                got = _OwnedAttachment(row=row, pending=await prepare_mail(
+                    db, row, message_id=str(row.message_id), org_id=org, user_email=None))
+            else:
+                got = await _bytes_of_row(
+                    db, row, org_id=org, user_email=None, max_bytes=max_bytes)
         else:
             provider, store, _owner = await _provider_for_account_any(db, acc)
     if imap:

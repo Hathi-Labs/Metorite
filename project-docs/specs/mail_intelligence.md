@@ -185,13 +185,25 @@ The live mailbox of §1.1 holds about 25,000 PDF files, or 7.7 GB on the mail se
 
 **The sessions.** The pass holds one database session at a time, and none across a fetch or a parse. It waits, with no session open, while the database refuses a connect. ⚠️ It cannot see the pool of the gateway.
 
-**The faults.** A fault that passes with time writes no row and counts no try. A sign-in fault, a rate limit or a busy reader waits 30, 60 and 120 seconds, and the next one ends the mailbox. Five faults in a row end it too. The storage limit ends it, and the pass measures the mailbox at its start and after each 100 stored texts.
+**The faults.** A sign-in fault, a rate limit or a busy reader waits 30, 60 and 120 seconds, and the next one ends the mailbox. It writes no row and counts no try.
+
+Any other fault can come from the file or from the mailbox: a 5xx, a timeout or a 403. A file that never reads must not block the older mail, so a proof decides:
+
+- After the fault, the pass leaves that mail for this run and goes on. The file writes no row yet.
+- The next file that the provider gives, and no cache, proves that the mailbox answers. So the file that waited is the fault. It gets a `failed` row with one try, and it is final after three runs. When the read of a whole IMAP mail failed, each due file of that mail gets the try.
+- After five mails with a fault in a row, and at the end, the pass asks for the proof itself. It reads at most 3 files that it read before, and it writes nothing for them. Then it reads at most 3 due files from any place in the mailbox. These reads use the fetch budget and `--max-files`, so a run needs a cap of 20 or more.
+- With no proof it is an outage. No file gets a row or a try, and the mailbox ends with `faults` and exit 1.
+
+A fault of our database counts no try of a file. A run that met a fault says so in its last line, and the operator runs it again.
+
+**The other ends.** A member who pauses the mailbox ends the pass with `paused` and exit 1. The storage limit ends it, and the pass measures the mailbox at its start and after each 100 stored texts.
 
 **The resume.** Each file has its own commit, so the rows are the state. The next run reads the files that have no final row.
 
 **The Stop of the mail history.** The pass asks before each fetch if the history of the mailbox is cut (`import_window.history_cut_sql`). A cut ends the pass for that mailbox, and at most the file in flight lands. The stored rows stay.
 
-- A cut is a mailbox with history, in the phase `done`, whose `import_since` equals its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
+- A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
+- A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
 - A history that ended at its date is not a cut, and the pass reads it.
 - A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
 

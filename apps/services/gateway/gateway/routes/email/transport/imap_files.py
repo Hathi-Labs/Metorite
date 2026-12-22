@@ -74,6 +74,11 @@ _FILES_OF_THE_MAIL_SQL = text(
     " FROM email_attachments WHERE message_id = CAST(:mid AS uuid)")
 
 
+class MailReadFailed(HTTPException):
+    """The read of the WHOLE mail failed, so none of its files came. A refusal
+    of one file is a plain ``HTTPException``."""
+
+
 @dataclass(frozen=True)
 class PendingRead:
     """What the read of a mail needs, with no session open."""
@@ -210,11 +215,13 @@ async def read_pending(got: Any) -> Any:
     pending: PendingRead | None = getattr(got, "pending", None)
     if pending is None:
         return got
-    answer = (await read_mail(pending)).files.get(str(got.row.id))
+    read = await read_mail(pending)
+    answer = read.files.get(str(got.row.id))
     if answer is None:  # a row that came after the read began
         raise HTTPException(status_code=503, detail=_BUSY)
     if isinstance(answer, ProviderFileRefused):
-        raise HTTPException(status_code=answer.status, detail=answer.reason)
+        kind = HTTPException if read.refused is None else MailReadFailed
+        raise kind(status_code=answer.status, detail=answer.reason)
     return _OwnedAttachment(row=got.row, content=answer)
 
 
@@ -260,7 +267,7 @@ async def _read_mail(pending: PendingRead) -> MailRead:
     except Exception as exc:
         _log.warning("email.imap_file_failed", account_id=pending.account_id,
                      error=type(exc).__name__)
-        raise HTTPException(status_code=502, detail=_FAILED) from None
+        raise MailReadFailed(status_code=502, detail=_FAILED) from None
     finally:
         with suppress(Exception):
             await provider.close_open_connection()
