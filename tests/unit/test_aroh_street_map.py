@@ -56,7 +56,11 @@ def mod():
     spec = importlib.util.spec_from_file_location("street_map_place_6441", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = bytecode
     return module
 
 
@@ -497,7 +501,12 @@ def _ops_logs():
     spec = importlib.util.spec_from_file_location("ops_logs_6441", GCP / "ops_logs.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # No .pyc under deploy/gcp: other fences read each file there as text.
+    bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = bytecode
     return module
 
 
