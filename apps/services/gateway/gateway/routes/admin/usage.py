@@ -619,14 +619,16 @@ def _member_cell(row: dict[str, Any]) -> str:
 
 #: The Latin letters that NFKD does not split, and the key that gives their
 #: ICU place (fix round 2, each order read in node 22, ICU 78.3). ICU sorts
-#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe".
+#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe". It sorts
+#: Ð (eth) as d (task 6474, node 20, ICU 78.2). It sorts ŧ and ŋ as letters of
+#: their own, so the map has neither.
 #: ``casefold`` already makes ß and ẞ "ss". ICU sorts the dotless i
 #: (U+0131) as a letter of its own, after each i and before j. So its key is
 #: "i" and then the highest code point. Þ is not here, because ICU sorts it
 #: after z, and so does its code point.
 _LETTER_FOLD = str.maketrans({
     "Ł": "l", "ł": "l", "Ø": "o", "ø": "o", "Đ": "d", "đ": "d",
-    "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
+    "Ð": "d", "ð": "d", "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
     "\u0131": "i\U0010ffff",
 })
 
@@ -636,14 +638,19 @@ def _name_key(name: str) -> str:
 
     The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU),
     in the locale of the browser. In an English locale, this key gives the
-    tab's order for Latin letters with accents and for the letters of
-    ``_LETTER_FOLD``. The test pins that scope. It is not an ICU collation.
+    tab's order for Latin letters with accents, for Ŀ and ŀ, and for the
+    letters of ``_LETTER_FOLD``. The test pins that scope. It is not an ICU
+    collation.
     A non-Latin script, digits, punctuation, or a browser in another locale
     (for example Danish or Swedish, which sort Ø and Æ after z) can sort in
     another order.
     """
     decomposed = unicodedata.normalize("NFKD", name)
-    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    # NFKD splits Ŀ and ŀ into L and U+00B7 (middle dot), and ICU ignores
+    # that dot.
+    bare = "".join(
+        c for c in decomposed if c != "\u00b7" and not unicodedata.combining(c)
+    )
     return bare.translate(_LETTER_FOLD).casefold()
 
 
