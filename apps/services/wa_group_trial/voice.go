@@ -158,9 +158,25 @@ func (r *relay) dropNote(group, id string) {
 func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string {
 	// One device runs one note at a time. So a member who sends fifty notes
 	// holds up the notes of that org only, and never the ones of another org.
-	places := []chan struct{}{r.turn, r.gateway.voice}
+	select {
+	case r.turn <- struct{}{}:
+		defer func() { <-r.turn }()
+	case <-ctx.Done():
+		return "cancelled"
+	}
+	// A hold gives its messages to the gateway while the device is away from
+	// WhatsApp, and a download needs the connection. The wait takes no place of
+	// another org.
+	if back := r.afterHold(); back != nil {
+		select {
+		case <-back:
+		case <-ctx.Done():
+			return "cancelled"
+		}
+	}
+	places := []chan struct{}{r.gateway.voice}
 	if !n.tooLong() && n.limit() > largeVoiceBytes {
-		places = []chan struct{}{r.turn, r.gateway.large, r.gateway.voice}
+		places = []chan struct{}{r.gateway.large, r.gateway.voice}
 	}
 	for _, place := range places {
 		select {
