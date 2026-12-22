@@ -1193,9 +1193,11 @@ async def _hydrate_opened_body(
         # holds no CSS of Outlook and no spacing that a card refuses. Dark
         # behind EMAIL_DRAFT_STALE_BODY_ORGS too: only a send with that flag
         # finds a signature in this spacing.
-        to_text = (live_html_text if live_draft and draft_stale_body_on(org_id)
-                   else _html_to_text)
-        body_text = _truncate_body(to_text(full.body_html), MAX_BODY_TEXT_BYTES)
+        if live_draft and draft_stale_body_on(org_id):
+            body_text = live_html_text(full.body_html)
+        else:
+            body_text = _html_to_text(full.body_html)
+        body_text = _truncate_body(body_text, MAX_BODY_TEXT_BYTES)
     try:
         async with _tenant_session() as db:
             same = await still_the_mail(db, message_id, stored)
