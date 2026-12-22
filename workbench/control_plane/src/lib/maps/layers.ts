@@ -9,7 +9,8 @@
  *    colour is a step ramp of ONE family (`paint.ts`) that gets darker as the count grows.
  * 2. The colour of a point comes from `colorBy`, set on each feature as `c` (`pointColor`).
  * 3. The ring of the selected point is its own source, so it shows when the point is in a cluster.
- * 5. Regions: the states of India at India zoom and the countries at world zoom. The value of each
+ * 5. Regions: the states of India at India zoom and the countries at world zoom. The districts of
+ *    India draw only when a value is of a district (MAPS-1b-ii). The value of each
  *    region goes in by feature state (`v`), keyed by the feature property `key` (`promoteId`).
  *
  * The India outline is on top of the street map, below the labels, up to BORDER_MAX_ZOOM (CRX
@@ -20,7 +21,7 @@ import type { MapPalette } from "./paint";
 import { pointColor } from "./paint";
 import { boundaryUrl } from "./requests";
 import type {
-  Expression, GeoCollection, GeoFeature, LayerSpec, MapBasemap, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec,
+  BoundaryName, Expression, GeoCollection, GeoFeature, LayerSpec, MapBasemap, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec,
 } from "./types";
 
 export const SOURCES = {
@@ -30,6 +31,7 @@ export const SOURCES = {
   routes: "cc-routes",
   outline: "cc-outline",
   states: "cc-states",
+  districts: "cc-districts",
   countries: "cc-countries",
 } as const;
 
@@ -40,6 +42,8 @@ export const LAYERS = {
   countriesFarFill: "cc-countries-far-fill",
   statesFill: "cc-states-fill",
   statesLine: "cc-states-line",
+  districtsFill: "cc-districts-fill",
+  districtsLine: "cc-districts-line",
   outline: "cc-outline",
   routeCasing: "cc-route-casing",
   route: "cc-route",
@@ -85,6 +89,12 @@ export const STATES_MIN_ZOOM = 3.5;
 export const BORDER_MAX_ZOOM = 8;
 
 /**
+ * The lines of the districts draw from this zoom (MAPS-1b-ii). Below it, India is about 400 px wide,
+ * and 640 outlines read as a grey wash over the fills. The fills draw at each zoom.
+ */
+export const DISTRICT_LINES_MIN_ZOOM = 4;
+
+/**
  * The highest zoom of a fit of the regions (MAPS-1b-i fix round 2): half a step under
  * BORDER_MAX_ZOOM, where each fill and each border stops. A fit of one small region (Delhi,
  * Singapore) would go past it and show the land with no fill.
@@ -99,6 +109,8 @@ export const LABEL_SIZE_PX = 11;
 export const LABEL_MAX_WIDTH_EM = 10;
 /** The height of the credit strip at the foot of the map, with its gap, in px (`data-map-credit`). */
 export const CREDIT_STRIP_PX = 24;
+/** The room that a narrow map (a phone) adds under a fit, because its credit strip sits higher and wider (task 6310). */
+export const NARROW_CREDIT_EXTRA_PX = 12;
 
 /**
  * The padding of a fit of points, in px (MAPS-1b-i fix round 2). In a short map (a chat card) the
@@ -106,13 +118,14 @@ export const CREDIT_STRIP_PX = 24;
  * centred under its pin, so each side keeps half of the widest name. A tall map (the CRM page)
  * keeps `fitPadding`.
  */
-export function pointsFitPadding(height: number): { top: number; right: number; bottom: number; left: number } {
+export function pointsFitPadding(height: number, narrow = false): { top: number; right: number; bottom: number; left: number } {
   const base = fitPadding(height);
+  const extra = narrow ? NARROW_CREDIT_EXTRA_PX : 0;
   if (height > 400) return { top: base, right: base, bottom: base, left: base };
   // The name starts LABEL_OFFSET_EM under the pin, and one line is about 1.2 em high.
   const name = Math.ceil(LABEL_SIZE_PX * (LABEL_OFFSET_EM + 1.2));
   const side = Math.ceil((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
-  return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2, left: side };
+  return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2 + extra, left: side };
 }
 
 /**
@@ -120,9 +133,9 @@ export function pointsFitPadding(height: number): { top: number; right: number; 
  * legend at the top and the credit strip at the foot. `legendBottom` is the foot of the legend in
  * the map box, or 0 with no legend. On a phone the legend takes most of the width of the map.
  */
-export function regionsFitPadding(height: number, legendBottom: number): { top: number; right: number; bottom: number; left: number } {
+export function regionsFitPadding(height: number, legendBottom: number, narrow = false): { top: number; right: number; bottom: number; left: number } {
   const base = fitPadding(height);
-  return { top: Math.max(base, legendBottom + base / 2), right: base, bottom: base + CREDIT_STRIP_PX, left: base };
+  return { top: Math.max(base, legendBottom + base / 2), right: base, bottom: base + CREDIT_STRIP_PX + (narrow ? NARROW_CREDIT_EXTRA_PX : 0), left: base };
 }
 
 const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
@@ -386,7 +399,7 @@ export function routeLayers(p: MapPalette): LayerSpec[] {
 
 // ── 5. Regions, and the official outline ─────────────────────────────────────
 
-export function boundarySource(name: "india-outline" | "india-states" | "countries"): SourceSpec {
+export function boundarySource(name: BoundaryName): SourceSpec {
   return { type: "geojson", data: boundaryUrl(name), promoteId: "key" };
 }
 
@@ -422,10 +435,12 @@ export function regionStops(max: number): number[] {
  * colour and the lowest value that takes it, from low to high. The fill and the legend read one
  * ramp, so a step never shows a colour that the map does not draw.
  */
-export function regionLegend(p: MapPalette, max: number): { color: string; from: number }[] {
+export function regionLegend(p: MapPalette, max: number): { color: string; from: number; exact: boolean }[] {
   const stops = regionStops(max);
   const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
-  return stops.map((from, i) => ({ color: ramp[i], from }));
+  // One step only (the largest value is 1, so each value is 1): it reads "1", not "1+", and it
+  // keeps the strongest colour of the ramp.
+  return stops.map((from, i) => ({ color: ramp[i], from, exact: stops.length === 1 }));
 }
 
 export function regionFill(p: MapPalette, max: number): Expression {
@@ -461,6 +476,32 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
     {
       id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: statesOnly ? 0 : STATES_MIN_ZOOM,
       maxzoom: BORDER_MAX_ZOOM, paint,
+    },
+  ];
+}
+
+/**
+ * The fill and the lines of the districts of India (MAPS-1b-ii). The line is thinner and fainter than
+ * the line of a state, so a state still reads as one shape. Both stop at BORDER_MAX_ZOOM, as each
+ * border does (CRX rule 7).
+ */
+export function districtLayers(p: MapPalette, max: number): LayerSpec[] {
+  return [
+    {
+      id: LAYERS.districtsFill, type: "fill", source: SOURCES.districts, maxzoom: BORDER_MAX_ZOOM,
+      paint: { "fill-color": regionFill(p, max), "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0] },
+    },
+    {
+      id: LAYERS.districtsLine,
+      type: "line",
+      source: SOURCES.districts,
+      minzoom: DISTRICT_LINES_MIN_ZOOM,
+      maxzoom: BORDER_MAX_ZOOM,
+      paint: {
+        "line-color": p.stateLine,
+        "line-opacity": 0.3,
+        "line-width": ["interpolate", ["linear"], ["zoom"], DISTRICT_LINES_MIN_ZOOM, 0.3, 7, 0.8],
+      },
     },
   ];
 }
@@ -549,6 +590,8 @@ export interface OverlayInput {
   basemap?: MapBasemap;
   /** Each region value is a state of India (MAPS-1b-i), so the states fill at each zoom. */
   statesOnly?: boolean;
+  /** A region value is of a district of India (`hasDistricts`), so the districts file loads and draws. */
+  districts?: boolean;
 }
 
 /**
@@ -581,6 +624,10 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   if (outline || input.regionMax !== null) sources[SOURCES.countries] = boundarySource("countries");
   if (outline) below.push(outlineBaseLayers(base, p)[0]);
   if (input.regionMax !== null) below.push(...regionLayers(p, input.regionMax, input.statesOnly));
+  if (input.regionMax !== null && input.districts) {
+    sources[SOURCES.districts] = boundarySource("india-districts");
+    below.push(...districtLayers(p, input.regionMax));
+  }
   if (outline) below.push(outlineBaseLayers(base, p)[1]);
   below.push(statesLineLayer(p), outlineLayer(p));
   const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];

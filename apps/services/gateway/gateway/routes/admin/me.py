@@ -42,7 +42,11 @@ from gateway.integrations_catalog_flag import integrations_catalog_allowed
 from gateway.membership import lacks_membership
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
-from gateway.routes.admin._common import _tenant_session, get_org_id
+from gateway.routes.admin._common import (
+    _tenant_session,
+    get_org_id,
+    member_usage_allowed,
+)
 from gateway.routes.studio.flags import (
     logo_allowed,
     screen_click_writes_allowed,
@@ -163,6 +167,78 @@ async def _joined_at(db: Any, email: str) -> str | None:
         _log.warning("auth.me.joined_at_failed", error=type(exc).__name__)
         return None
     return at.isoformat() if isinstance(at, datetime) else None
+
+
+#: The day of the visit stamp is a calendar day in India, the day of the
+#: usage report (``usage.REPORT_TZ``). ``test_org_usage_sql.py`` holds the
+#: two equal.
+VISIT_TZ = "Asia/Kolkata"
+
+#: The one write of ``GET /auth/me`` (ORG-USAGE-3b, task 6313). It sets
+#: ``app_user.last_active_at`` of the session member, in the org of the
+#: session. The last clause matches no row when the stamp falls on today in
+#: India already, so a member gets one write each India day at most. A load
+#: that matches no row takes no row lock and writes nothing.
+VISIT_SQL = """
+UPDATE app_user
+   SET last_active_at = now()
+ WHERE organization_id = CAST(:org AS uuid)
+   AND lower(email) = lower(:e)
+   AND status = 'active'
+   AND (last_active_at IS NULL
+        OR last_active_at < (date_trunc('day', now() AT TIME ZONE CAST(:tz AS text))
+                             AT TIME ZONE CAST(:tz AS text)))
+"""
+
+
+async def _stamp_visit(db: Any, org_id: str, user: UserContext) -> bool:
+    """Stamp the visit of the session member, once each India day (ORG-USAGE-3b).
+
+    ``launch_surface.md`` §12.8, ORG-USAGE-3 item 3. The usage report reads
+    the stamp as last active (``usage.LAST_ACTIVE_SQL``).
+
+    * It writes only when ``MEMBER_USAGE_ORGS`` holds the org of the session.
+      Off the flag, no statement runs.
+    * The org and the email come from the session, never from request input
+      (R5). The write runs in the caller's tenant session, so FORCE RLS binds
+      it too. It adds no connection site and no Redis key.
+    * It writes only for access that is active. A suspended member reads
+      ``/auth/me`` and gets no stamp.
+    * It writes only for a human request. A signed agent call
+      (``user.agent``), a sandbox call (``user.sandbox``) and a dispatched
+      run (``user.run_agent``) get no stamp. A workflow agent node and a
+      WhatsApp bot run carry no marker here, so they can still stamp the
+      member they run for (§12.8, a known limit).
+    * ``org_membership.last_active_at`` stays as it is: D120 owns that table.
+
+    It fails to False: the write runs in a savepoint, and an error gives a log
+    line, never a 500 and never a change to the answer of ``/auth/me``.
+    Returns True when a row changed.
+    """
+    email = str(user.email or "").strip()
+    if not org_id or "@" not in email or not user.access.is_active:
+        return False
+    # An agent acts FOR the member, and the member did not visit. §12.3 keeps
+    # a bot run out of the counts, and the stamp follows it, so a watch never
+    # keeps an idle member "active". Three agent paths reach this route: a
+    # signed agent call (branch 0, ``agent``), a sandbox call (``sandbox``)
+    # and a dispatched Projects run (branch 1a, ``run_agent``). Plain reads,
+    # so a renamed field fails loudly in the tests.
+    if user.agent is not None or user.sandbox is not None or user.run_agent:
+        return False
+    if not member_usage_allowed(user.organization_id):
+        return False
+    from sqlalchemy import text
+
+    try:
+        async with db.begin_nested():
+            result = await db.execute(
+                text(VISIT_SQL), {"org": org_id, "e": email, "tz": VISIT_TZ},
+            )
+        return bool(result.rowcount)
+    except Exception as exc:
+        _log.warning("auth.me.visit_stamp_failed", error=type(exc).__name__)
+        return False
 
 
 def resolve_features(
@@ -338,6 +414,10 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
             # THEME-1: last, in its own savepoint, so a fault here cannot
             # change any answer above it.
             joined_at = await _joined_at(db, user.email or "")
+            # ORG-USAGE-3b: the visit stamp, after every read, in its own
+            # savepoint. At most one write each India day, and none off the
+            # flag. It changes no part of the answer.
+            await _stamp_visit(db, org_id, user)
     except HTTPException as exc:
         # `get_org_id` answers 403 when the read worked and no account row of
         # this person exists. That is the same state (task 6025).

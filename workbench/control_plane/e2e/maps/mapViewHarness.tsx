@@ -214,6 +214,7 @@ function Harness() {
         if (ECHO === "moveend") setView(e.view);
       }}
       fit="none"
+      still={params.get("still") === "1"}
       height={Number(params.get("height") ?? 560)}
       emptyText="No record has a place yet."
       label="Deals on the map"
@@ -235,6 +236,8 @@ const WIRE: MapPointWire[] = RECORDS.map((r, i) => ({
   kind: String(r.props?.stage),
   status_id: String(r.props?.stage),
   owner: `${r.props?.owner}@example.test`,
+  // CRX 11d-d: the fixed place of the owner in the member order, as the gateway gives it.
+  owner_rank: OWNERS.indexOf(String(r.props?.owner)),
   amount: Number(r.props?.value) * 100000,
   currency: i % 9 === 4 ? "USD" : "INR",
   from: "company",
@@ -392,7 +395,8 @@ function LayoutHarness() {
  * the street map. `kind=crm` draws three CRM companies, one of them approximate. `kind=states`
  * draws sales by state on the outline map. Fix round 2: `kind=delhi` fills one small state,
  * `kind=europe` fills France and Germany, `kind=rates` fills values under 1, and `kind=leftout`
- * carries two names that the tool left out.
+ * carries two names that the tool left out. MAPS-1b-ii: `kind=kerala` fills the 14 districts of Kerala,
+ * and `kind=goa` the two of Goa.
  */
 const CARD_KIND = params.get("kind") ?? "points";
 const CARD_VALUES: Record<string, unknown> = {
@@ -442,6 +446,44 @@ const CARD_VALUES: Record<string, unknown> = {
   europe: {
     id: "card-europe", title: "Sales by country", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { FR: 90, DE: 140 }, region_names: { FR: "France", DE: "Germany" },
+  },
+  // The 14 districts of Kerala (MAPS-1b-ii).
+  kerala: {
+    id: "card-kerala", title: "Sales by district in Kerala", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: {
+      "IN-KL-595": 120, "IN-KL-601": 96, "IN-KL-591": 74, "IN-KL-594": 62, "IN-KL-592": 55, "IN-KL-600": 41, "IN-KL-593": 33,
+      "IN-KL-598": 28, "IN-KL-597": 24, "IN-KL-589": 19, "IN-KL-599": 12, "IN-KL-588": 8, "IN-KL-590": 5, "IN-KL-596": 3,
+    },
+    region_names: {
+      "IN-KL-595": "Ernakulam", "IN-KL-601": "Thiruvananthapuram", "IN-KL-591": "Kozhikode", "IN-KL-594": "Thrissur",
+      "IN-KL-592": "Malappuram", "IN-KL-600": "Kollam", "IN-KL-593": "Palakkad", "IN-KL-598": "Alappuzha", "IN-KL-597": "Kottayam",
+      "IN-KL-589": "Kannur", "IN-KL-599": "Pathanamthitta", "IN-KL-588": "Kasaragod", "IN-KL-590": "Wayanad", "IN-KL-596": "Idukki",
+    },
+  },
+  // The two districts of a small state (MAPS-1b-ii).
+  goa: {
+    id: "card-goa", title: "Sales by district in Goa", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-GA-585": 42, "IN-GA-586": 17 }, region_names: { "IN-GA-585": "North Goa", "IN-GA-586": "South Goa" },
+  },
+  // An atoll country (task 6310): the card shows all of its atolls, not one.
+  atolls: {
+    id: "card-atolls", title: "Sales in the Maldives", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { MV: 40 }, region_names: { MV: "Maldives" },
+  },
+  // One value of 1 (task 6310): one legend step that reads 1.
+  one: {
+    id: "card-one", title: "Sales in Kerala", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-KL": 1 }, region_names: { "IN-KL": "Kerala" },
+  },
+  // Four towns of Corsica (task 6310): the pins and their names stay clear of the credit strip at 390 px.
+  corsica: {
+    id: "card-corsica", title: "Our depots in Corsica", basemap: "street", entity: "", not_on_map: 0, regions: {},
+    markers: [
+      { id: "c1", lat: 41.92, lng: 8.74, label: "Ajaccio depot" },
+      { id: "c2", lat: 42.7, lng: 9.45, label: "Bastia depot" },
+      { id: "c3", lat: 41.39, lng: 9.16, label: "Bonifacio depot" },
+      { id: "c4", lat: 42.57, lng: 8.76, label: "Calvi depot" },
+    ],
   },
   // A win rate: each value is under 1 (P2-3).
   rates: {

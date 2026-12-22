@@ -58,9 +58,11 @@ describe("/api/maps proxy", () => {
   it("sends a tile and a boundary GET to the gateway /maps, with the session and no query", async () => {
     await get(["tiles", "12", "2930", "1899"], { ...SAME_ORIGIN, cookie: "a=b", "x-user-email": "evil@x" }, "?org=x");
     await get(["boundary", "india-outline"]);
+    await get(["boundary", "india-districts"]);
     expect(seen.map((s) => s.url)).toEqual([
       "http://gw.test/maps/tiles/12/2930/1899",
       "http://gw.test/maps/boundary/india-outline",
+      "http://gw.test/maps/boundary/india-districts",
     ]);
     expect(seen[0].init.method).toBe("GET");
     expect(seen[0].init.headers).toEqual({ Authorization: "Bearer internal" });
@@ -89,7 +91,7 @@ describe("/api/maps proxy", () => {
       ["tiles", "0", "00", "0"], ["tiles", "-1", "0", "0"], ["tiles", "1e3", "0", "0"], ["tiles", "+1", "0", "0"],
       ["tiles", "1", "2", "0"], ["tiles", "1", "0", "2"], ["tiles", "..", "0", "0"], ["tiles", "%2e", "0", "0"],
       ["tiles", "0", "0", "0.pbf"], ["tiles", " 1", "0", "0"], ["boundary"], ["boundary", "../countries"],
-      ["boundary", "COUNTRIES"], ["boundary", "countries.geojson"], ["boundary", "india"],
+      ["boundary", "COUNTRIES"], ["boundary", "countries.geojson"], ["boundary", "india"], ["boundary", "india-cities"], ["boundary", "india-districts.geojson"],
       ["boundary", "countries", "x"], ["glyphs", "Noto Sans Regular", "0-255.pbf"], ["sprites", "light.json"],
     ];
     for (const path of bad) {

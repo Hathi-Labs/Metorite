@@ -15,6 +15,7 @@ describe("the grammar of a map request", () => {
     const cases: [string, string][] = [
       ["cc-map://tiles/4/11/6", "/api/maps/tiles/4/11/6"],
       ["cc-map://boundary/india-outline", "/api/maps/boundary/india-outline"],
+      ["cc-map://boundary/india-districts", "/api/maps/boundary/india-districts"],
       ["cc-map://boundary/countries", "/api/maps/boundary/countries"],
       ["cc-map://glyphs/Noto%20Sans%20Regular/0-255.pbf", "/maps/glyphs/Noto%20Sans%20Regular/0-255.pbf"],
       ["cc-map://glyphs/Noto%20Sans%20Medium/65280-65535.pbf", "/maps/glyphs/Noto%20Sans%20Medium/65280-65535.pbf"],
@@ -38,6 +39,8 @@ describe("the grammar of a map request", () => {
       "cc-map://tiles/4/1/1/extra",
       "cc-map://boundary/../../etc/passwd",
       "cc-map://boundary/pakistan",
+      "cc-map://boundary/india-cities",
+      "cc-map://boundary/india-districts.geojson",
       "cc-map://glyphs/Comic%20Sans/0-255.pbf",
       "cc-map://glyphs/Noto%20Sans%20Regular/1-256.pbf",
       "cc-map://glyphs/Noto%20Sans%20Regular/0-511.pbf",

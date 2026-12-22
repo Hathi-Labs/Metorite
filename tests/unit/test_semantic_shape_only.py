@@ -1163,8 +1163,10 @@ async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkey
 #: The reads of the table, and the modules that may call each. SEM-13e-2
 #: adds ``read_model_row``. SEM-16a (task 3746) adds the panel routes of
 #: ``routes/integrations.py``, behind ``integrations:manage`` (§10.14). No chat
-#: path calls a draft read (D-SEM-11).
-_READ_CALLERS = {"read_shape": {"connections/profiler.py"},
+#: path calls a draft read (D-SEM-11). SEM-18b-1 (task 6384, §10.15 D-18b-5)
+#: adds ``connections/profiler_api.py``, the API branch of the profiler: its
+#: compare of the hash is the same ``read_shape``, and no chat path calls it.
+_READ_CALLERS = {"read_shape": {"connections/profiler.py", "connections/profiler_api.py"},
                  "read_model_row": {"connections/profiler.py", "routes/integrations.py"}}
 
 

@@ -443,14 +443,14 @@ function storedScreenFiles(folder) {
   }
   return out;
 }
-async function checkFolderScreens(esbuild2, folder, codeFirst) {
+async function checkFolderScreens(esbuild2, folder, codeFirst, maps = false) {
   const files = storedScreenFiles(folder);
   const screens = draftScreenPaths(files);
   const lines = /* @__PURE__ */ new Set();
   for (const entry of screens) {
     const src = screenSource(files, entry);
     const base = src.entry === entry ? "" : entry.slice(0, entry.length - src.entry.length);
-    const result = await compileWithEsbuild(esbuild2, src.files, src.entry, void 0, codeFirst);
+    const result = await compileWithEsbuild(esbuild2, src.files, src.entry, void 0, codeFirst, maps);
     if (result.ok) continue;
     const err = result.error;
     if (!err.problems?.length) {
@@ -476,18 +476,25 @@ function readFolderScreens(root) {
   }
   return out;
 }
-function readKitStamp(root) {
+function stampFact(root, key) {
   try {
     const stamp = JSON.parse(readFileSync(path.join(root, KIT_STAMP), "utf-8"));
-    return typeof stamp?.codeFirst === "boolean" ? stamp.codeFirst : null;
+    const value = stamp?.[key];
+    return typeof value === "boolean" ? value : null;
   } catch {
     return null;
   }
 }
+function readKitStamp(root) {
+  return stampFact(root, "codeFirst");
+}
+function readKitMaps(root) {
+  return stampFact(root, "maps") === true;
+}
 async function runScreenCheck(esbuild2, root, print) {
   const stamp = readKitStamp(root);
   if (stamp === null) print(NO_STAMP_LINE);
-  const { screens, lines } = await checkFolderScreens(esbuild2, readFolderScreens(root), stamp === true);
+  const { screens, lines } = await checkFolderScreens(esbuild2, readFolderScreens(root), stamp === true, readKitMaps(root));
   for (const line of lines) print(line);
   if (!screens.length) {
     print("No screen to compile. A screen is the file pages/<name>/index.tsx.");

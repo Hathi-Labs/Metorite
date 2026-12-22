@@ -1,28 +1,34 @@
-"""Build the three boundary files of the map part (STU-MAPS 11c, task 6242).
+"""Build the four boundary files of the map part (STU-MAPS 11c, task 6242, and MAPS-1b-ii, task 6298).
 
     uv run python scripts/maps/build_boundaries.py            # download the sources, write the files
     uv run python scripts/maps/build_boundaries.py --check    # build again, compare with the files on disk
     uv run python scripts/maps/build_boundaries.py --sources DIR   # read the sources from DIR, no download
 
 It writes the one directory of the built files, ``apps/services/gateway/gateway/maps/data/``
-(STU-MAPS 11c "The boundary files"). MAPS-1a D6 serves them from there. The three files:
+(STU-MAPS 11c "The boundary files"). MAPS-1a D6 serves them from there. The four files:
 
 * ``india-outline.geojson``: the DataMeet ``india-composite`` outline, the official boundary
   of India (CC0). Each map that shows India draws it on top (CRX rule 7).
 * ``india-states.geojson``: the 36 states and union territories of DataMeet ``States/Admin2``
   (CC BY 4.0 by the default of the repository, CC BY 2.5 India by projects.datameet.org).
+* ``india-districts.geojson``: the 640 districts of the Census of 2011, DataMeet
+  ``Districts/Census_2011`` (CC BY 2.5 India, ``Districts/README.md``).
 * ``countries.geojson``: Natural Earth ``ne_10m_admin_0_countries_ind``, the countries from
   the point of view of India (public domain).
 
 Each source is pinned by its commit and its sha256, so a build is the same on each machine.
 The tolerances are those of the research page (``project-docs/research/crm_map_2026-12``):
-0.03 degrees for India and 0.08 for the world. The research files are an oracle only:
+0.03 degrees for India and 0.08 for the world. The districts take 0.02, and a small district whose
+area moves more than 5 % takes 0.004, so Chennai and Mahe keep their shape. The research files are an oracle only:
 ``tests/unit/test_maps_boundaries.py`` checks the built names against them. This script
 never copies them.
 
 The keys match the place vocabulary of CRX 11a: a country is its ISO 3166-1 alpha-2 code
 (``IN``), and a state is its ISO 3166-2 code (``IN-KA``). So a state key cannot equal a
-country key (``AR`` is Argentina, ``IN-AR`` is Arunachal Pradesh).
+country key (``AR`` is Argentina, ``IN-AR`` is Arunachal Pradesh). A district is the key of its
+state and its 3-digit code of the Census of 2011 (``IN-KL-595`` is Ernakulam in Kerala). The
+source has one record with the code 0, ``Data Not Available``, for the land that the census did not
+count. It is no district, so the file leaves it out, and the official outline still draws round it.
 
 A fresh build needs the network, so ``--check`` is advisory (11c done-when 5). The fence of
 the files is ``tests/unit/test_maps_boundaries.py``.
@@ -57,6 +63,11 @@ NATURAL_EARTH = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/
 #: The tolerances and the grids of the research page.
 INDIA_TOLERANCE = 0.03
 WORLD_TOLERANCE = 0.08
+#: The districts (MAPS-1b-ii). A district whose area moves more than ``DISTRICT_DRIFT`` at the first
+#: tolerance is small, so it takes the fine one. The file stays under 700 KB.
+DISTRICT_TOLERANCE = 0.02
+DISTRICT_FINE_TOLERANCE = 0.004
+DISTRICT_DRIFT = 0.05
 INDIA_DIGITS = 3
 WORLD_DIGITS = 2
 
@@ -87,11 +98,24 @@ SOURCES: tuple[Source, ...] = (
         "4ec2f9b83263c85781bc9abf0d281d441b5e02377be124bda6b5d87bd9dc4ccd",
     ),
     Source(
+        "2011_Dist.shp",
+        f"{DATAMEET}/Districts/Census_2011/2011_Dist.shp",
+        "3636e627a519f67b4615b6a97df48c2b279e8c7b2566d3bfbc3eda1d06e33206",
+    ),
+    Source(
+        "2011_Dist.dbf",
+        f"{DATAMEET}/Districts/Census_2011/2011_Dist.dbf",
+        "2c7b03578fdf41a4c4e29941a564fa90bf0b0e4f865f5e54481ef7ac8494eb7d",
+    ),
+    Source(
         "ne_10m_admin_0_countries_ind.geojson",
         f"{NATURAL_EARTH}/geojson/ne_10m_admin_0_countries_ind.geojson",
         "3e67a5a6ddeff3247ca8400cd2514fd4a5ac6e5432823b25d610a7028597d45f",
     ),
 )
+
+#: The URL of each source by its file name.
+SOURCE_URLS: dict[str, str] = {src.name: src.url for src in SOURCES}
 
 #: The credit line and the licence of each built file. The attribution of the map part names
 #: the same three sources (DataMeet, Natural Earth, OpenStreetMap).
@@ -107,6 +131,13 @@ CREDITS: dict[str, tuple[str, str]] = {
         "States and union territories of India: DataMeet community, States/Admin2. CC BY 4.0, the default "
         "of the repository (projects.datameet.org lists CC BY 2.5 India).",
         "CC-BY-4.0",
+    ),
+    # `Districts/README.md` at the pinned commit: "The dataset is shared under Creative Commons
+    # Attribution 2.5 India license." It wins over the CC BY 4.0 default of the repository.
+    "india-districts": (
+        "Districts of India, Census of 2011: DataMeet community, Districts/Census_2011. CC BY 2.5 India. "
+        "Simplified.",
+        "CC-BY-2.5-IN",
     ),
     "countries": (
         "Countries: Natural Earth, admin 0, the point of view of India. Public domain.",
@@ -154,6 +185,33 @@ STATE_CODES: dict[str, str] = {
     "Uttarakhand": "UK",
     "West Bengal": "WB",
 }
+
+#: The state names of ``2011_Dist.dbf`` that differ from ``STATE_CODES``.
+DISTRICT_STATE_CODES: dict[str, str] = {
+    "Andaman & Nicobar Island": "AN",
+    "Arunanchal Pradesh": "AR",
+    "Dadara & Nagar Havelli": "DH",
+    "Daman & Diu": "DH",
+    "NCT of Delhi": "DL",
+}
+
+#: The districts that a state made after the census holds now, by census code. So a district key
+#: names a state of ``india-states.geojson``: Ladakh (2019) and Telangana (2014).
+DISTRICT_NEW_STATES: dict[int, str] = {3: "LA", 4: "LA", **dict.fromkeys(range(532, 542), "TS")}
+
+#: The names that ``2011_Dist.dbf`` writes with a wrong case or a lost space, by census code.
+DISTRICT_NAMES: dict[int, str] = {
+    3: "Leh (Ladakh)",
+    198: "Sant Ravi Das Nagar (Bhadohi)",
+    219: "Saran (Chhapra)",
+    233: "Kaimur (Bhabua)",
+    369: "Saraikela-Kharsawan",
+    405: "Janjgir-Champa",
+    551: "Y.S.R.",
+}
+
+#: The districts of the Census of 2011. Their codes run from 1 to this number with no gap.
+DISTRICT_COUNT = 640
 
 
 # ── The sources ──────────────────────────────────────────────────────────────
@@ -306,7 +364,7 @@ def feature(key: str, name: str, kind: str, geom: MultiPolygon, digits: int) -> 
     }
 
 
-# ── The three files ──────────────────────────────────────────────────────────
+# ── The four files ──────────────────────────────────────────────────────────
 
 
 def build_outline(root: Path) -> dict[str, Any]:
@@ -314,7 +372,7 @@ def build_outline(root: Path) -> dict[str, Any]:
     geom = unary_union([shape(f["geometry"]) for f in data["features"]])
     out = small(geom, INDIA_TOLERANCE, INDIA_DIGITS)
     return collection(
-        "india-outline", [feature("IN", "India", "outline", out, INDIA_DIGITS)], [SOURCES[0].url]
+        "india-outline", [feature("IN", "India", "outline", out, INDIA_DIGITS)], [SOURCE_URLS["india-composite.geojson"]]
     )
 
 
@@ -337,7 +395,54 @@ def build_states(root: Path) -> dict[str, Any]:
                 INDIA_DIGITS,
             )
         )
-    return collection("india-states", feats, [SOURCES[1].url, SOURCES[2].url])
+    return collection("india-states", feats, [SOURCE_URLS["Admin2.shp"], SOURCE_URLS["Admin2.dbf"]])
+
+
+def small_district(geom: MultiPolygon) -> MultiPolygon:
+    """A district at ``DISTRICT_TOLERANCE``, or at the fine one when its area moves too much."""
+    out = small(geom, DISTRICT_TOLERANCE, INDIA_DIGITS)
+    if abs(out.area / geom.area - 1) > DISTRICT_DRIFT:
+        out = small(geom, DISTRICT_FINE_TOLERANCE, INDIA_DIGITS)
+    return out
+
+
+def build_districts(root: Path) -> dict[str, Any]:
+    """The districts of the Census of 2011 (MAPS-1b-ii). The record with the code 0 is no district."""
+    dbf = root / "2011_Dist.dbf"
+    codes = [int(code) for code in read_dbf_names(dbf, "censuscode")]
+    names = read_dbf_names(dbf, "DISTRICT")
+    states = read_dbf_names(dbf, "ST_NM")
+    polys = read_shp_polygons(root / "2011_Dist.shp")
+    if len(names) != len(polys):
+        raise SystemExit(f"boundaries: 2011_Dist has {len(names)} names and {len(polys)} shapes")
+    feats = []
+    for census, name, state_name, geom in zip(codes, names, states, polys, strict=True):
+        if census == 0:
+            continue
+        state = (
+            DISTRICT_NEW_STATES.get(census)
+            or DISTRICT_STATE_CODES.get(state_name)
+            or STATE_CODES.get(state_name)
+        )
+        if state is None:
+            raise SystemExit(f"boundaries: the state {state_name!r} of {name!r} has no code")
+        out = small_district(geom)
+        if out.is_empty:
+            raise SystemExit(f"boundaries: the district {name!r} has no area at the tolerance")
+        feats.append(
+            feature(
+                f"IN-{state}-{census:03d}",
+                DISTRICT_NAMES.get(census, name),
+                "district",
+                out,
+                INDIA_DIGITS,
+            )
+        )
+    if sorted(c for c in codes if c) != list(range(1, DISTRICT_COUNT + 1)):
+        raise SystemExit("boundaries: the census codes do not run from 1 to 640")
+    return collection(
+        "india-districts", feats, [SOURCE_URLS["2011_Dist.shp"], SOURCE_URLS["2011_Dist.dbf"]]
+    )
 
 
 def country_key(props: dict[str, Any]) -> str | None:
@@ -375,7 +480,7 @@ def build_countries(root: Path) -> tuple[dict[str, Any], list[str]]:
             dropped.append(names[key])
             continue
         feats.append(feature(key, names[key], "country", geom, WORLD_DIGITS))
-    return collection("countries", feats, [SOURCES[3].url]), sorted(dropped)
+    return collection("countries", feats, [SOURCE_URLS["ne_10m_admin_0_countries_ind.geojson"]]), sorted(dropped)
 
 
 def render(doc: dict[str, Any]) -> bytes:
@@ -392,6 +497,7 @@ def build(root: Path) -> tuple[dict[str, bytes], list[str]]:
     files = {
         "india-outline.geojson": render(build_outline(root)),
         "india-states.geojson": render(build_states(root)),
+        "india-districts.geojson": render(build_districts(root)),
         "countries.geojson": render(countries),
     }
     return files, dropped

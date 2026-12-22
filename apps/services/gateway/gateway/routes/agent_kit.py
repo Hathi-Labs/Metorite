@@ -20,9 +20,11 @@ ONE-6 (task 5278, ``ai_studio.md`` §6.5) adds a sibling router in this file:
 
 It has the gate of Studio, not of the playbook: ``feature:studio`` (403), then
 ``STUDIO_ORGS`` for the bound tenant (404). It holds no token, no MCP address
-and no organization data. PR 4172 review P1-2: ``kit.json`` holds one fact of
-the bound tenant, ``code_first_on``, so the kit follows the contract of its
-org. Each other byte is the same for each organization.
+and no organization data. PR 4172 review P1-2: ``kit.json`` holds the facts of
+the bound tenant, so the kit follows the contract of its org: ``code_first_on``,
+and ``maps_on`` and ``route_on`` (STU-MAPS MAPS-4). With maps on, the kit also
+holds the map rule, the map engine in ``package.json`` and the map example.
+Each other byte is the same for each organization.
 
 Fence: ``tests/unit/test_kit_download_route.py``, ``tests/unit/test_kit_zip.py``
 and ``tests/unit/test_studio_outside_kit.py``.
@@ -35,6 +37,7 @@ from typing import Any
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common.brand import current_brand
 from acb_common.db import current_tenant, tenant_session
+from acb_common.maps_flag import maps_on, route_on
 from acb_common.studio_flags import code_first_on
 from acb_playbook import CLIENTS, build_kit_zip, build_studio_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -124,12 +127,12 @@ studio_router = APIRouter(
 
 @studio_router.get("/app.zip")
 async def studio_kit_download(user: UserContext = Depends(get_current_user)) -> Response:
-    """The zip of the Studio app kit. ``kit.json`` holds ``code_first_on`` of
-    the bound tenant (R5: never a value of the request). Each other byte is the
-    same for each organization."""
+    """The zip of the Studio app kit. ``kit.json`` holds ``code_first_on``,
+    ``maps_on`` and ``route_on`` of the bound tenant (R5: never a value of the
+    request). The map parts of the kit follow ``maps_on``."""
     org = current_tenant() or getattr(user, "organization_id", None)
     return Response(
-        content=build_studio_kit_zip(code_first=code_first_on(org)),
+        content=build_studio_kit_zip(code_first=code_first_on(org), maps=maps_on(org), maps_route=route_on(org)),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{current_brand().key}-studio-app-kit.zip"',

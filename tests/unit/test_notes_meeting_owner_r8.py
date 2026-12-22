@@ -573,18 +573,25 @@ async def test_r8_the_owner_dispatch_and_summarize_write_in_the_bound_tenant(wor
     assert run is not None and run.status_code == 202, run and run.text
     with world.p.admin_engine.connect() as c:
         mine = c.execute(text(
-            "SELECT a.status, a.dispatch_ref, t.organization_id::text AS org "
-            "FROM action_item a JOIN pm_tasks t ON t.id::text = a.dispatch_ref "
+            "SELECT a.status, a.dispatch_ref, t.organization_id::text AS org, "
+            "t.source FROM action_item a JOIN pm_tasks t ON t.id::text = a.dispatch_ref "
             "WHERE a.id = CAST(:a AS uuid)"), {"a": aid}).fetchone()
         bobs = c.execute(text(
             "SELECT status FROM action_item WHERE id = CAST(:a AS uuid)"),
+            {"a": world.bob["action"]}).scalar_one()
+        # Task 6270: approve-all is a member's click, so its task is manual.
+        bobs_source = c.execute(text(
+            "SELECT t.source FROM action_item a JOIN pm_tasks t "
+            "ON t.id::text = a.dispatch_ref WHERE a.id = CAST(:a AS uuid)"),
             {"a": world.bob["action"]}).scalar_one()
         queued = c.execute(text(
             "SELECT organization_id::text FROM summary_run "
             "WHERE id = CAST(:r AS uuid) AND kind = 'summary'"),
             {"r": run.json()["run_id"]}).scalar_one()
     assert mine is not None and mine.status == "created" and mine.org == world.org_b
-    assert bobs == "created"
+    # Task 6270: the owner's own click is an act by hand.
+    assert mine.source == "manual"
+    assert bobs == "created" and bobs_source == "manual"
     assert queued == world.org_b
     assert len(world.calls["summary"]) == 1
 

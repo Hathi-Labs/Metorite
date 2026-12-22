@@ -189,6 +189,60 @@ class TestWeight:
         assert feed_rank.weight({"priority": "critical"}) == 24
 
 
+class TestTheApprovalWeight:
+    """APR-3 (``email_app_master_plan.md`` §26.4 item 4, §26.7 APR-3 item 3):
+    6 more for a Needs Reply thread with the approval mark, beside the
+    promise term and outside ``feed_decide.old_level``."""
+
+    def test_it_is_6_and_sits_between_a_notification_and_a_task_due_today(self):
+        assert feed_rank.APPROVAL_WEIGHT == 6
+        marked = feed_rank.BASE["needs_reply"] + feed_rank.APPROVAL_WEIGHT
+        assert marked == 53
+        assert feed_rank.BASE["notification"] < marked < feed_rank.BASE["due_today"]
+
+    def test_only_a_marked_needs_reply_card_gets_it(self):
+        assert feed_rank.weight({"approval_ask": True}, ["needs_reply"]) == 6
+        assert feed_rank.weight({"approval_ask": False}, ["needs_reply"]) == 0
+        assert feed_rank.weight({}, ["needs_reply"]) == 0
+        # A truthy value that is not True is no mark.
+        assert feed_rank.weight({"approval_ask": "true"}, ["needs_reply"]) == 0
+        # The mark of a card that holds no needs_reply signal is no mark.
+        assert feed_rank.weight({"approval_ask": True}, ["promise_due"]) == 10
+        # Beside the promise term: both add.
+        assert feed_rank.weight({"approval_ask": True}, ["needs_reply", "promise_due"]) == 16
+        assert feed_rank.weight({"approval_ask": True}, iter(["needs_reply"])) == 6
+
+    def test_the_old_level_holds_no_mark(self):
+        from gateway.routes.shell import feed_decide
+
+        assert feed_rank.weight({"approval_ask": True}) == 0
+        assert feed_decide.old_level({"facts": {"approval_ask": True}}) == 0
+
+    def test_of_two_new_cards_of_the_same_age_the_marked_one_comes_first(self):
+        at = NOW - timedelta(hours=3)
+
+        def thread(sid: str, mark: bool | None) -> Signal:
+            facts = {"who": "Dana", "waiting_since": at.isoformat(), "account": "a",
+                     "message_id": "m"}
+            if mark is not None:
+                facts["approval_ask"] = mark
+            return Signal(signal_id=f"email:a:{sid}", app="email", kind="needs_reply",
+                          entity={"type": "thread", "id": sid, "label": sid}, title=sid,
+                          facts=facts, href="/email", at=at.isoformat(),
+                          acts=(link("open-thread", "Open thread", "/email"),))
+
+        # The id would put `aa` first. Only the mark moves `zz` ahead of it.
+        cards = feed.build_cards([thread("aa", False), thread("zz", True)],
+                                 NOW, ZoneInfo("UTC"), TODAY)
+        got = [(c["signal_id"], c["group"], c["score"]) for c in feed_rank.order(cards, 10)]
+        assert got == [("email:a:zz", "needs_you", 47 + 6), ("email:a:aa", "needs_you", 47)]
+        # Non-vacuity: with no mark the id decides, and `aa` is first.
+        plain = feed.build_cards([thread("aa", None), thread("zz", None)],
+                                 NOW, ZoneInfo("UTC"), TODAY)
+        assert [c["signal_id"] for c in feed_rank.order(plain, 10)] == [
+            "email:a:aa", "email:a:zz"]
+
+
 class TestTheAffinityFormula:
     """LOOP-4a, ``proactive_loop.md`` §7.2 P1: ``trunc((acted - not_useful)
     / shown * 20)``, held between -20 and +20, and 0 below 5 shown.

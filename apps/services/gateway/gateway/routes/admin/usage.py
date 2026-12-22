@@ -33,6 +33,11 @@ first, as above. It needs no admin right, because a member reads only their
 own row. A caller whose access is not active gets 403, as in
 ``my_integrations``.
 
+The last-active column also reads the visit stamp, ``app_user.last_active_at``
+(ORG-USAGE-3b, task 6313). ``GET /auth/me`` writes it once each India day
+(``me._stamp_visit``), and only when the flag holds the org. The routes of
+this module write nothing.
+
 The AI number comes from the ``self`` scope of the Console activity door,
 with the window of the report (``_own_credits``). That door names only the
 acting member, so no request can read a colleague's number. Nothing here
@@ -219,6 +224,12 @@ SELECT lower(t.created_by) AS email_key,
 #: window, as the window statements are. It answers the India day, as
 #: ``YYYY-MM-DD``, and never a time (§12.2). A recurring copy is left out, as
 #: in ``TASKS_SQL``.
+#:
+#: The third half is the visit stamp, ``app_user.last_active_at``
+#: (ORG-USAGE-3b, task 6313). ``GET /auth/me`` writes it once each India day
+#: (``me._stamp_visit``). ``MAX`` over the three halves takes the later of
+#: the last act and the stamp (§12.8, ORG-USAGE-3 item 4). The stamp has the
+#: same 90-day bound. It never feeds days active (§12.3).
 LAST_ACTIVE_SQL = """
 SELECT a.email_key AS email_key,
        to_char(MAX(a.at) AT TIME ZONE CAST(:tz AS text), 'YYYY-MM-DD') AS last_on
@@ -247,6 +258,13 @@ SELECT a.email_key AS email_key,
                                   AND (f.created_at, f.id) < (t.created_at, t.id)))
            AND t.created_at >= :since
          GROUP BY lower(t.created_by)
+        UNION ALL
+        SELECT lower(u.email) AS email_key, u.last_active_at AS at
+          FROM app_user u
+         WHERE u.organization_id = CAST(:org AS uuid)
+           AND (CAST(:member AS text) IS NULL
+                OR lower(u.email) = CAST(:member AS text))
+           AND u.last_active_at >= :since
        ) a
  GROUP BY a.email_key
 """

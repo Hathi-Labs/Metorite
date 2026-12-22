@@ -547,7 +547,8 @@ def test_f2_an_opened_issue_makes_one_triage_task(world) -> None:
     send(w, "opened", issue(title=long_title, body="B" * 25_000 + "\x00"))
     task = the_task(w)
     assert (task.category, task.type_name, task.created_by) == ("triage", "Bug", ACTOR)
-    assert task.source == "manual", "pm_tasks.source stays unset: the column default"
+    # Task 6270: no person made it by hand, so the usage report must not count it.
+    assert task.source == "automation", "a server capture stamps automation"
     assert task.title == "T" * 500 and len(task.description) == 20_000
     (wrapper,) = g.rows(w.p, "SELECT * FROM pm_intake WHERE task_id = :t", t=task.id)
     assert (wrapper.source, wrapper.source_ref, wrapper.created_by, wrapper.status) == (

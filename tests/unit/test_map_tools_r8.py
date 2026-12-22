@@ -138,6 +138,31 @@ async def test_r8_off_either_flag_the_read_is_a_404(mp, app_engine, monkeypatch)
     assert res.status_code == 404 and res.json()["detail"]["code"] == "map_points_off"
 
 
+async def test_r8_a_rank_is_given_only_on_crm_map_orgs(mp, app_engine, monkeypatch) -> None:
+    """CRX 11d-d: off ``CRM_MAP_ORGS`` the answer equals main, and no rank query runs."""
+    from gateway.routes.crm import map_points
+
+    lead = await _lead(mp, mp.org_a, "Asha Pune", {"pin": PUNE})
+    with mp.admin_engine.begin() as c:
+        from sqlalchemy import text
+
+        c.execute(text("UPDATE crm_leads SET owner_email = 'asha@example.test', lead_source = 'Web' "
+                       "WHERE id = CAST(:i AS uuid)"), {"i": lead["id"]})
+    # Off: a rank query would fail, so a green answer shows that none ran.
+    monkeypatch.setattr(get_settings(), "crm_map_orgs", "", raising=False)
+    owner_sql, source_sql = map_points._OWNER_RANKS_SQL, map_points._SOURCE_RANKS_SQL
+    monkeypatch.setattr(map_points, "_OWNER_RANKS_SQL", "SELECT nonsense FROM nowhere")
+    monkeypatch.setattr(map_points, "_SOURCE_RANKS_SQL", "SELECT nonsense FROM nowhere")
+    off = (await _ok(mp, mp.org_a, "GET", _path("leads", [lead["id"]])))["points"][0]
+    assert "owner_rank" not in off and "source_rank" not in off
+    assert off["owner"] == "asha@example.test" and off["lead_source"] == "Web"
+    monkeypatch.setattr(map_points, "_OWNER_RANKS_SQL", owner_sql)
+    monkeypatch.setattr(map_points, "_SOURCE_RANKS_SQL", source_sql)
+    monkeypatch.setattr(get_settings(), "crm_map_orgs", "*", raising=False)
+    on = (await _ok(mp, mp.org_a, "GET", _path("leads", [lead["id"]])))["points"][0]
+    assert isinstance(on["owner_rank"], int) and isinstance(on["source_rank"], int)
+
+
 @pytest.mark.parametrize("path", [
     "/crm/map/points?entity=leads&ids=not-an-id",
     "/crm/map/points?entity=tickets&ids=" + GHOST,

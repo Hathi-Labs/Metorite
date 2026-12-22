@@ -28,10 +28,11 @@ import {
   hasMapCard,
   mapCardOf,
   mapCardsOf,
+  DISTRICT_NOTE,
 } from "./card";
-import { boundsOfGeometry, fitPadding, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
+import { boundsOfGeometry, fitPadding, MAIN_LAND_FIT_ZOOM, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
-  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
   regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
@@ -200,6 +201,7 @@ describe("fix round 2 (PR 4587)", () => {
       expect(box[3], key).toBeLessThanOrEqual(n);
     }
     expect(MAIN_LAND_SHARE).toBeCloseTo(1 / 3);
+    expect(MAIN_LAND_FIT_ZOOM).toBe(REGIONS_FIT_MAX_ZOOM);
     // Two halves of one island on both sides of the 180th meridian: the larger half alone.
     const split = { type: "MultiPolygon", coordinates: [
       [[[178, -1], [180, -1], [180, 1], [178, 1], [178, -1]]],
@@ -211,6 +213,17 @@ describe("fix round 2 (PR 4587)", () => {
     expect(both[2] - both[0]).toBeLessThan(25);
     expect(regionsBounds(countries.features, new Set(["FR", "DE"]))![2] - regionsBounds(countries.features, new Set(["FR", "DE"]))![0])
       .toBeGreaterThan(50);
+    // Atoll countries (task 6310): the main land would fit at the highest zoom, so the whole box shows.
+    const wholeOf = (key: string) => boundsOfGeometry(country(key))!;
+    for (const [key, minWide] of [["MV", 0.7], ["FM", 20], ["MU", 6], ["MH", 6]] as const) {
+      const box = mainLandBounds(country(key))!;
+      expect(box, key).toEqual(wholeOf(key));
+      expect(box[2] - box[0], key).toBeGreaterThan(minWide);
+    }
+    // A country of a big main land keeps the box of its main land (the whole box is wider than the world or the card).
+    for (const key of ["FR", "US", "RU", "NL", "NZ"]) {
+      expect(mainLandBounds(country(key)), key).not.toEqual(wholeOf(key));
+    }
     // A state of India keeps its whole box (Puducherry has four parts).
     expect(regionsBounds([{ properties: { key: "X" }, geometry: { type: "MultiPolygon", coordinates: [[[[0, 0], [1, 0], [1, 1], [0, 0]]], [[[9, 9], [9.1, 9], [9.1, 9.1], [9, 9]]]] } }], new Set(["X"])))
       .toEqual([0, 0, 9.1, 9.1]);
@@ -222,6 +235,9 @@ describe("fix round 2 (PR 4587)", () => {
     expect(pad.bottom).toBeGreaterThanOrEqual(name + CREDIT_STRIP_PX);
     expect(pad.left).toBeGreaterThanOrEqual((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
     expect(pad.right).toBe(pad.left);
+    // A narrow map (task 6310) keeps more room at the foot, for a fit of points and of regions.
+    expect(pointsFitPadding(MAP_CARD_HEIGHT, true).bottom).toBe(pad.bottom + NARROW_CREDIT_EXTRA_PX);
+    expect(regionsFitPadding(MAP_CARD_HEIGHT, 70, true).bottom).toBe(regionsFitPadding(MAP_CARD_HEIGHT, 70).bottom + NARROW_CREDIT_EXTRA_PX);
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
     // A fit of regions clears the legend at the top and the credit strip at the foot.
@@ -240,9 +256,22 @@ describe("fix round 2 (PR 4587)", () => {
     expect(mapCardOf(value({ left_out: -1 }))!.leftOut).toBe(0);
     expect(mapCardOf(value({ left_out: "2" }))!.leftOut).toBe(0);
     expect(cardNote({ notOnMap: 0, leftOut: 1 })).toBe(
-      "1 region is not on the map. Its name is not a state of India or a country, or its value is not a number.");
+      "1 region is not on the map. Its name is not a state or a district of India or a country, or its value is not a number.");
     // The records come first, so a note of both reads in the order of the answer.
     expect(cardNote({ notOnMap: 2, leftOut: 3 })).toMatch(/^2 records are not on the map\..* 3 regions are not on the map\./);
+  });
+
+  it("MAPS-1b-ii: a district key passes, a near miss does not, and the card names the year of the districts", () => {
+    const card = mapCardOf(value({
+      markers: [], entity: "", not_on_map: 0,
+      regions: { "IN-KL-595": 5, "IN-KL-59": 1, "IN-KL-5950": 1, "IN-KL-": 1, "FR-595": 1 },
+      region_names: { "IN-KL-595": "Ernakulam" },
+    }))!;
+    expect(card.regions).toEqual({ "IN-KL-595": 5 });
+    expect(cardValues(card)).toEqual([{ key: "IN-KL-595", name: "Ernakulam", value: 5 }]);
+    expect(cardNote(card)).toBe(DISTRICT_NOTE);
+    expect(DISTRICT_NOTE).toContain("Census of 2011");
+    expect(cardNote({ notOnMap: 0, regions: { "IN-KL": 5 } })).toBeNull();
   });
 
   it("P3: the chat keeps the height of a card while its code loads", () => {
