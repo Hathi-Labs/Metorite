@@ -172,10 +172,8 @@ def sign_live_html(
     if html_holds_a_form(forms, live_html):
         formatted = _FORMATTED.search(split_quoted_html(live_html)[0]) is not None
         return (unsigned, live_html) if formatted else signed
-    end = None
-    for end in _BODY_END.finditer(live_html):  # the last one closes the body
-        pass
-    cut = end.start() if end else len(live_html)
+    ends = [end.start() for end in _BODY_END.finditer(live_html)]
+    cut = ends[-1] if ends else len(live_html)  # the last one closes the body
     return signed[0], sign_html(signature, live_html[:cut]) + live_html[cut:]
 
 
