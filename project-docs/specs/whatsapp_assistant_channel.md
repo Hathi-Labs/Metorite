@@ -3069,6 +3069,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - The read uses `ChannelReadScope.projects` and `scope.task_row`, and not the reader's own read. A project of a private tree is out.
 - Each count comes from the rows that pass.
 - `routes/shell/prefs.py` takes the key `team_digest_line_off`. A read error of the key hides each line.
+
 **Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. Two owner decisions are open on task 2444 (see "Open questions"). CH-TEAM-3a does not depend on them.
 
 **Gate.** AGENT-SAFE. **Tier** HIGH: the slice reads member data under a visibility cut, and it sends to a group. **Unblocked** by the answer to Q-CHT-5 (owner, 2026-11-08). A line shows done, focus and blocked work, with no label. Each member can leave their own line out.
