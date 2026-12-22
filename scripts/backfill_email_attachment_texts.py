@@ -491,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("total: " + _line(dict(counts)))
     if not_read := counts["waits"] + counts["errors"]:
-        print(f"Not complete: {not_read} files met a fault. "
+        print(f"Not complete: {not_read} files met a fault. Wait some hours, then "
               "run the command again. Three runs in one provider fault can make a "
               "good file final.")
     return 0 if clean else 1
