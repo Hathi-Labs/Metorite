@@ -6,10 +6,12 @@
 import { describe, expect, it } from "vitest";
 import type { MemberRow } from "./format";
 import {
+  isSplitAnswer,
   makeOwnerPrompt,
   makeOwnerSummary,
   mayMakeOwner,
   readMakeOwnerRequest,
+  rowOffersMakeOwner,
   showMakeOwner,
 } from "./makeOwner";
 
@@ -102,5 +104,33 @@ describe("makeOwnerSummary", () => {
       "ana@acme.test is an owner. Console: already a billing owner. " +
         "App: already an owner.",
     );
+  });
+});
+
+describe("isSplitAnswer", () => {
+  it("reads the split mark of the BFF, and nothing else", () => {
+    expect(isSplitAnswer(JSON.stringify({ split: true, refused_by: "tenant" }))).toBe(true);
+    expect(isSplitAnswer(JSON.stringify({ refused_by: "tenant" }))).toBe(false);
+    expect(isSplitAnswer(JSON.stringify({ split: "yes" }))).toBe(false);
+    expect(isSplitAnswer("no answer")).toBe(false);
+  });
+});
+
+describe("rowOffersMakeOwner", () => {
+  it("keeps the button on a split row, although the registry says owner", () => {
+    const m = row("owner", "active");
+    expect(rowOffersMakeOwner(m, "aroh", [], [])).toBe(false);
+    expect(rowOffersMakeOwner(m, "aroh", [], [m.email])).toBe(true);
+  });
+
+  it("drops the button once the row is made owner on this screen", () => {
+    const m = row("member", "active");
+    expect(rowOffersMakeOwner(m, "aroh", [], [])).toBe(true);
+    expect(rowOffersMakeOwner(m, "aroh", [m.email], [m.email])).toBe(false);
+  });
+
+  it("never offers it off Aroh, or on a removed row", () => {
+    expect(rowOffersMakeOwner(row("owner", "active"), "metorite", [], ["ana@acme.test"])).toBe(false);
+    expect(rowOffersMakeOwner(row("member", "removed"), "aroh", [], ["ana@acme.test"])).toBe(false);
   });
 });

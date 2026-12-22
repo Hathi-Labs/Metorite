@@ -11,13 +11,22 @@
 //   1. Console `GET /operators/session`: the caller's rank (EDITOR). The
 //      gateway door trusts this console's token, so the rank check must
 //      happen here, BEFORE any write.
-//   2. Console `POST /registry/members/make-owner`: the registry plane. It
+//   2. Gateway `.../members/{email}/make-owner?check=true`: the tenant
+//      plane's no-write check (review P1). It runs the gate, the act list
+//      and the member rules of the write. Any refusal or no answer stops the
+//      route, and NOTHING has changed on either plane. Without this step, a
+//      tenant refusal after the Console write left the planes split for good.
+//   3. Console `POST /registry/members/make-owner`: the registry plane. It
 //      refuses a person who is not an active or invited member (409). A
-//      refusal stops the route, and the tenant plane is not called.
-//   3. Gateway `POST /internal/operator/organizations/{slug}/members/{email}
-//      /make-owner`: the tenant plane. It adds `owner` to the roles the
-//      member holds. Both halves are idempotent, so after a tenant failure
-//      the same press again finishes the job.
+//      refusal stops the route, and the tenant write is not called.
+//   4. Gateway `POST .../members/{email}/make-owner`: the tenant write. It
+//      adds `owner` to the roles the member holds.
+//
+// The one split left: the check passed, the Console wrote, and the tenant
+// write then failed (a 5xx, no answer, or a change between the check and the
+// write). The answer then says so plainly, with `split: true`, and the roster
+// keeps the button on that row, so the operator presses again at once. Both
+// halves are idempotent, so the repeat finishes the job.
 //
 // The answer carries both results, `registry` and `tenant`. A refusal that is
 // this route's own carries `refused_by: "operator-console"`, and a gateway
@@ -29,6 +38,7 @@ import {
   readOperatorSession,
 } from "@/lib/console";
 import {
+  checkTenantOwner,
   makeTenantOwner,
   tenantDoorConfigured,
   TenantDoorUnconfigured,
@@ -102,14 +112,37 @@ export async function POST(request: Request): Promise<Response> {
     const refusal = mayMakeOwner(who);
     if (refusal !== null) return own(403, { error: refusal });
 
-    // 2 — the registry plane. A refusal stops here, with nothing written.
+    // 2 — the tenant check. A refusal stops here, with nothing written.
+    let check;
+    try {
+      check = await checkTenantOwner(slug, email);
+    } catch (e) {
+      if (e instanceof TenantDoorUnconfigured) throw e;
+      check = {
+        status: 502,
+        body: JSON.stringify({ detail: "the gateway did not answer" }),
+      };
+    }
+    if (check.status !== 200) {
+      const checkBody = readBody(check.body);
+      return json(check.status >= 500 ? 502 : check.status, {
+        error:
+          `the app cannot make ${email} an owner (${check.status}: ` +
+          `${tenantReason(checkBody)}). Nothing was changed on the Console ` +
+          `or in the app.`,
+        refused_by: "tenant",
+        tenant: checkBody,
+      });
+    }
+
+    // 3 — the registry plane. A refusal stops here, with nothing written.
     const registry = await makeRegistryOwner(
       { org_slug: slug, member_email: email },
       d,
     );
     if (registry.status !== 200) return relay(registry);
 
-    // 3 — the tenant plane.
+    // 4 — the tenant write.
     let tenant;
     try {
       tenant = await makeTenantOwner(slug, email);
@@ -124,11 +157,13 @@ export async function POST(request: Request): Promise<Response> {
     if (tenant.status !== 200) {
       return json(tenant.status >= 500 ? 502 : tenant.status, {
         error:
-          `the Console made ${email} a billing owner, but the app answered ` +
-          `${tenant.status}: ${tenantReason(tenantBody)}. The app role did not ` +
-          `change. Press Make owner again when the app can take it: a repeat ` +
-          `is safe.`,
+          `the Console made ${email} a billing owner, but the app did not ` +
+          `give the owner role (${tenant.status}: ${tenantReason(tenantBody)}). ` +
+          `The two planes differ now. Press Make owner on this row again now: ` +
+          `a repeat is safe. After a reload this row reads owner and the ` +
+          `button is gone.`,
         refused_by: "tenant",
+        split: true,
         registry: readBody(registry.body),
         tenant: tenantBody,
       });

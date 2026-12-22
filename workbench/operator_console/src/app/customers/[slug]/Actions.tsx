@@ -25,7 +25,12 @@ import {
   removePrompt,
   type MemberRemoveMode,
 } from "@/lib/memberRemove";
-import { makeOwnerPrompt, makeOwnerSummary, showMakeOwner } from "@/lib/makeOwner";
+import {
+  isSplitAnswer,
+  makeOwnerPrompt,
+  makeOwnerSummary,
+  rowOffersMakeOwner,
+} from "@/lib/makeOwner";
 import { renameBlocked } from "@/lib/orgRename";
 import { brand, productName } from "@/lib/brand";
 import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
@@ -231,6 +236,9 @@ function MembersPanel({
   // The rows made owner on this screen, and the line that names both results.
   const [madeOwner, setMadeOwner] = useState<string[]>([]);
   const [ownerLine, setOwnerLine] = useState<string | null>(null);
+  // The rows that a failed press left split: the Console wrote, the app did
+  // not. Their button stays until a press succeeds (review P1).
+  const [splitOwner, setSplitOwner] = useState<string[]>([]);
   const brandKey = brand().key;
 
   async function act(email: string, path: string) {
@@ -287,10 +295,14 @@ function MembersPanel({
       // No reload: a reload would drop the line that names both results.
       setResult(null);
       setMadeOwner((done) => [...done, email]);
+      setSplitOwner((split) => split.filter((e) => e !== email));
       setOwnerLine(makeOwnerSummary(email, r.text));
     } else {
       setOwnerLine(null);
       setResult(r);
+      if (r !== null && isSplitAnswer(r.text)) {
+        setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+      }
     }
   }
 
@@ -324,7 +336,7 @@ function MembersPanel({
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
                   const role = madeOwner.includes(m.email) ? "owner" : m.role;
-                  const canOwn = showMakeOwner({ ...m, role }, brandKey);
+                  const canOwn = rowOffersMakeOwner(m, brandKey, madeOwner, splitOwner);
                   return (
                     <Fragment key={m.email}>
                       <tr>

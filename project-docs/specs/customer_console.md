@@ -6706,9 +6706,15 @@ or removes anybody.
   is 409.
 - The act is OPT-IN. An unset `GATEWAY_OPERATOR_ACTS` keeps it off, so
   Metorite does not change. A box must name `member_make_owner` in the list.
+- The gateway door has a check mode, `?check=true`. It has the same gate and
+  the same member rules, and it writes no role and no audit entry.
 - The operator BFF `POST /api/operator/members/make-owner` runs on the Aroh
-  brand only. It checks EDITOR, then writes the Console, then the app, and
-  the roster names both results.
+  brand only. It checks EDITOR, then asks the gateway check. A refusal of
+  the check stops the act, and neither plane changes. Then it writes the
+  Console, then the app, and the roster names both results.
+- When the app write fails after the Console write, the answer carries
+  `split: true`. The roster keeps the button on that row until a press
+  succeeds.
 - Fences: `test_customer_console_member_write.py` `TestTheMakeOwnerDoor` (R8),
   `test_operator_make_owner.py` (R8), `members/make-owner/route.test.ts` and
   `lib/makeOwner.test.ts`.

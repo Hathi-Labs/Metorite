@@ -835,6 +835,7 @@ _OWNER_ROLE = "owner"
 async def make_organization_owner(
     slug: str,
     email: str,
+    check: bool = False,
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
@@ -864,6 +865,13 @@ async def make_organization_owner(
     * Else: 200 ``{"changed": true}``, with the roles after the write. An
       ``invited`` member takes the role too, and the first sign-in makes the
       membership active (task 6395).
+
+    **The check mode** (``?check=true``, review P1). The BFF calls it BEFORE
+    the Console write. It runs the same gate, the same slug lookup and the
+    same member rules, and so it gives the same 403, 404 or 409. Then it
+    answers 200 ``{"eligible": true, "already_owner": ...}``. It writes no
+    role and no audit entry. So a refusal of the app stops the act before
+    either plane changes.
 
     The org comes from the PATH slug (R11), through ``_member_door_org_id``.
     The request has no body, so no role and no tenant come from the caller.
@@ -898,6 +906,10 @@ async def make_organization_owner(
                 },
             )
         before = await roles_for_user(db, member["id"])
+        if check:
+            return {"email": member["email"], "eligible": True,
+                    "already_owner": _OWNER_ROLE in before,
+                    "status": member["status"], "roles": before}
         if _OWNER_ROLE in before:
             return {"email": member["email"], "changed": False,
                     "status": member["status"], "roles": before}

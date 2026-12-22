@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "./console";
 import {
+  checkTenantOwner,
   makeTenantOwner,
   removeTenantMember,
   renameTenantOrg,
@@ -140,6 +141,18 @@ describe("makeTenantOwner", () => {
     );
     expect(calls[0].init.body).toBeUndefined();
     expect(calls[0].init.headers.Authorization).toBe("Bearer internal-secret");
+    expect(calls[0].init.headers["X-Operator-Token"]).toBe("door-secret");
+  });
+
+  it("asks the check mode with ?check=true and no body", async () => {
+    const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+    await checkTenantOwner("acme", "ana@acme.test", { env: ENV, fetchImpl });
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].url).toBe(
+      "http://gateway.test/internal/operator/organizations/acme" +
+        "/members/ana%40acme.test/make-owner?check=true",
+    );
+    expect(calls[0].init.body).toBeUndefined();
     expect(calls[0].init.headers["X-Operator-Token"]).toBe("door-secret");
   });
 

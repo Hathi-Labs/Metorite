@@ -28,6 +28,8 @@
 //
 //   6. `makeTenantOwner` adds the `owner` role to one member (task 6438,
 //      AROH-OPS "Make owner"). The member keeps the roles they hold.
+//      `checkTenantOwner` asks the same door, in its no-write check mode,
+//      whether the act can run. The BFF asks it before any write.
 //
 // Everything else the console does stays Console-only (CP-8's "no
 // per-deployment round trip" rule). A seventh gateway act added here is a
@@ -184,10 +186,26 @@ export async function addTenantMember(
 // safe. An unset `GATEWAY_OPERATOR_ACTS` keeps the act off (403).
 //
 // Fails CLOSED when unconfigured, before any request.
-export async function makeTenantOwner(
+export const makeTenantOwner = (
   slug: string,
   email: string,
   deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => callMakeOwner(slug, email, false, deps);
+
+// The same door in its check mode (`?check=true`, review P1). It runs the
+// same gate and the same member rules, and gives the same 403, 404 or 409.
+// It writes nothing. A 200 carries `{eligible, already_owner}`.
+export const checkTenantOwner = (
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => callMakeOwner(slug, email, true, deps);
+
+async function callMakeOwner(
+  slug: string,
+  email: string,
+  check: boolean,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
 ): Promise<ConsoleResult> {
   const env = deps.env ?? readTenantDoorEnv();
   if (!env.url || !env.internalToken || !env.operatorToken) {
@@ -199,7 +217,8 @@ export async function makeTenantOwner(
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const res = await fetchImpl(
     `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}` +
-      `/members/${encodeURIComponent(email)}/make-owner`,
+      `/members/${encodeURIComponent(email)}/make-owner` +
+      (check ? "?check=true" : ""),
     {
       method: "POST",
       headers: {

@@ -109,3 +109,29 @@ export function makeOwnerSummary(email: string, text: string): string {
       : `owner now${roles ? ` (roles: ${roles})` : ""}`;
   return `${email} is an owner. Console: ${registry}. App: ${tenant}.`;
 }
+
+/** Did a failed press leave the planes split (the Console wrote, the app did
+ *  not)? The BFF marks that answer `split: true`. The roster then keeps the
+ *  button on the row, so the operator can press again at once. */
+export function isSplitAnswer(text: string): boolean {
+  const body = parse(text) as { split?: unknown } | null;
+  return body !== null && typeof body === "object" && body.split === true;
+}
+
+/**
+ * Does this row offer "Make owner" NOW, on this screen? `made` holds the rows
+ * made owner on this screen, and `split` the rows a failed press left split.
+ * A split row keeps the button although its registry role is owner, so the
+ * operator can finish the act at once (review P1). A row made owner here
+ * loses it.
+ */
+export function rowOffersMakeOwner(
+  m: MemberRow,
+  brand: BrandKey,
+  made: string[],
+  split: string[],
+): boolean {
+  if (made.includes(m.email)) return false;
+  if (split.includes(m.email)) return brand === "aroh" && ELIGIBLE.has(m.status);
+  return showMakeOwner(m, brand);
+}

@@ -76,14 +76,15 @@ def ladder(monkeypatch):
 
 
 def _post(client, *, slug="acme", email=PERSON, bearer=INTERNAL, operator=OPERATOR,
-          body=None):
+          body=None, check=False):
     headers = {}
     if bearer is not None:
         headers["Authorization"] = f"Bearer {bearer}"
     if operator is not None:
         headers["X-Operator-Token"] = operator
     return client.post(
-        f"/internal/operator/organizations/{slug}/members/{email}/make-owner",
+        f"/internal/operator/organizations/{slug}/members/{email}/make-owner"
+        + ("?check=true" if check else ""),
         headers=headers,
         json=body,
     )
@@ -133,6 +134,35 @@ class TestTheLadder:
         assert seen["written"] == []
 
 
+class TestTheCheckModeLadder:
+    """Review P1: the check mode has the SAME gate as the write."""
+
+    def test_no_operator_token_is_refused(self, ladder):
+        client, seen = ladder
+        assert _post(client, operator=None, check=True).status_code == 401
+        assert _post(client, operator="not-it", check=True).status_code == 401
+        assert seen["slugs"] == []
+
+    def test_the_internal_token_gate_is_first(self, ladder):
+        client, seen = ladder
+        assert _post(client, bearer=None, check=True).status_code == 401
+        assert seen["slugs"] == []
+
+    def test_an_act_left_out_is_403(self, ladder, monkeypatch):
+        client, seen = ladder
+        monkeypatch.delenv("GATEWAY_OPERATOR_ACTS", raising=False)
+        assert _post(client, check=True).status_code == 403
+        monkeypatch.setenv("GATEWAY_OPERATOR_ACTS", "member_add")
+        assert _post(client, check=True).status_code == 403
+        assert seen["slugs"] == []
+
+    def test_an_unknown_slug_is_404_and_writes_nothing(self, ladder):
+        client, seen = ladder
+        assert _post(client, slug="nope", check=True).status_code == 404
+        assert seen["slugs"] == ["nope"]
+        assert seen["written"] == []
+
+
 def test_the_act_is_opt_in_and_every_other_act_is_not(monkeypatch):
     from gateway.routes import operator as op
 
@@ -159,12 +189,13 @@ def owners(world):  # noqa: F811 — a fixture
     return world
 
 
-async def _make(ns, email: str, slug: str = "h3rls-a") -> dict[str, Any]:
+async def _make(ns, email: str, slug: str = "h3rls-a", *,
+                check: bool = False) -> dict[str, Any]:
     from gateway.routes import operator as op
 
     async with tenant_engine_scope(_dsn(ns)):
         return await op.make_organization_owner(
-            slug=slug, email=email, x_operator_token="t")
+            slug=slug, email=email, check=check, x_operator_token="t")
 
 
 def _legacy_role(ns, email: str) -> str:
@@ -256,6 +287,78 @@ async def test_a_removed_or_suspended_member_is_409_and_unchanged(owners, held) 
     _seed(owners, a, owners.org_a, held, role="member")
     with pytest.raises(HTTPException) as err:
         await _make(owners, a)
+    assert err.value.status_code == 409
+    assert _roles(owners, a) == ["member"]
+    assert owners.hops["audit"] == []
+
+
+# ── The check mode, against a real Postgres (R8, review P1) ─────────────────
+
+
+@_DB_GATE
+async def test_check_answers_eligible_and_writes_nothing(owners) -> None:
+    a = _address("check")
+    _seed(owners, a, owners.org_a, "active", role="member")
+    out = await _make(owners, a, check=True)
+    assert out["eligible"] is True
+    assert out["already_owner"] is False
+    assert _roles(owners, a) == ["member"]
+    assert _legacy_role(owners, a) == "employee"
+    assert owners.hops["audit"] == []
+    assert owners.hops["invalidated"] == []
+
+
+@_DB_GATE
+async def test_check_says_already_owner(owners) -> None:
+    a = _address("checkowner")
+    _seed(owners, a, owners.org_a, "active", role="owner")
+    out = await _make(owners, a, check=True)
+    assert out == {"email": a, "eligible": True, "already_owner": True,
+                   "status": "active", "roles": ["owner"]}
+    assert owners.hops["audit"] == []
+
+
+@_DB_GATE
+async def test_check_of_an_invited_member_is_eligible(owners) -> None:
+    a = _address("checkinvited")
+    _seed(owners, a, owners.org_a, "invited", role="member")
+    out = await _make(owners, a, check=True)
+    assert out["eligible"] is True
+    assert _roles(owners, a) == ["member"]
+
+
+@_DB_GATE
+async def test_check_of_a_non_member_is_404(owners) -> None:
+    from fastapi import HTTPException
+
+    a = _address("checkstranger")
+    owners.made.append(a)
+    with pytest.raises(HTTPException) as err:
+        await _make(owners, a, check=True)
+    assert err.value.status_code == 404
+    assert _row(owners, a) is None
+
+
+@_DB_GATE
+async def test_check_of_a_member_of_another_org_is_404(owners) -> None:
+    from fastapi import HTTPException
+
+    a = _address("checkother")
+    _seed(owners, a, owners.org_b, "active", role=None)
+    with pytest.raises(HTTPException) as err:
+        await _make(owners, a, check=True)
+    assert err.value.status_code == 404
+
+
+@_DB_GATE
+@pytest.mark.parametrize("held", ["removed", "suspended"])
+async def test_check_of_a_removed_or_suspended_member_is_409(owners, held) -> None:
+    from fastapi import HTTPException
+
+    a = _address(f"check{held}")
+    _seed(owners, a, owners.org_a, held, role="member")
+    with pytest.raises(HTTPException) as err:
+        await _make(owners, a, check=True)
     assert err.value.status_code == 409
     assert _roles(owners, a) == ["member"]
     assert owners.hops["audit"] == []
