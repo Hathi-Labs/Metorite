@@ -527,6 +527,16 @@ BUDGET_LINE = (
     "BUDGET: this answer read the CRM {n} times already, and no more reads are open. "
     "Answer with what you have, and state the assumption that the answer makes."
 )
+#: Task 3726: the same line for an org on ``CRM_MODULE_FIND_ORGS``. The budget
+#: is of ONE run, so the next message of the member starts a new one. The
+#: answer then names the parts that it did not read, and offers to go on.
+BUDGET_LEFT_LINE = (
+    "BUDGET: this answer read the CRM {n} times already, and no more reads are open. "
+    "Answer with what you have, and state the assumption that the answer makes. Then "
+    "list each part of the question that you did not read, and give no figure for it. "
+    "End with an offer to go on with those parts: the next message of the member opens "
+    "new reads."
+)
 #: What a second ``crm_list_fields`` of one module in one run adds.
 FIELDS_CACHED_NOTE = "(The same list as the earlier crm_list_fields call of this answer.)"
 
@@ -537,6 +547,25 @@ _BUDGETED = frozenset({
     "crm_stage_dwell", "crm_list_modules", "crm_list_module_records",
     "crm_get_module_record", "crm_search_notes", "crm_change_history",
 })
+
+
+def module_find_on() -> bool:
+    """Whether this run's org is on ``CRM_MODULE_FIND_ORGS`` (task 3726). It
+    asks the one flag reader, ``flags.module_find_allowed``, as
+    :func:`mirror_age_on` does. No reader, or an error of it, is off."""
+    try:
+        from gateway.routes.crm.flags import module_find_allowed
+
+        return bool(module_find_allowed(_run_org()))
+    except Exception:
+        return False
+
+
+def _budget_line(reads: int) -> str:
+    """The line of a read past the budget, after *reads* reads (task 3726).
+    Off the list it is :data:`BUDGET_LINE`, byte for byte."""
+    line = BUDGET_LEFT_LINE if module_find_on() else BUDGET_LINE
+    return line.format(n=reads)
 
 
 @dataclasses.dataclass
@@ -561,9 +590,9 @@ class RunReads:
         """Count one read of *tool*. The budget line when the read is past
         the budget, else None."""
         if tool == "crm_aggregate" and self.aggregates >= AGGREGATE_BUDGET:
-            return BUDGET_LINE.format(n=self.total)
+            return _budget_line(self.total)
         if self.total >= READ_BUDGET:
-            return BUDGET_LINE.format(n=self.total)
+            return _budget_line(self.total)
         self.total += 1
         if tool == "crm_aggregate":
             self.aggregates += 1

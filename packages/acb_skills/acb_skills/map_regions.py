@@ -28,7 +28,8 @@ from acb_skills.map_districts import DISTRICT_ALIASES, DISTRICTS, NAMES_THAT_NEE
 
 __all__ = [
     "ALIASES", "BOTH", "COUNTRIES", "COUNTRY", "DISTRICT", "DISTRICTS", "STATE", "STATES", "candidates",
-    "district_candidates", "is_district", "kind_of", "plain_name", "region_key", "region_name", "resolve_regions",
+    "district_candidates", "is_district", "kind_of", "names_of", "plain_name", "region_key", "region_name",
+    "resolve_regions",
 ]
 
 #: The states and union territories of India, keyed as ``india-states.geojson``.
@@ -545,6 +546,13 @@ def region_name(key: str) -> str:
     if _needs_state(district, _DISTRICT_NAMES[plain_name(district)]):
         return f"{district}, {STATES[key[:5]]}"
     return district
+
+
+def names_of(key: str) -> tuple[str, ...]:
+    """Each plain name (:func:`plain_name`) of the state or the country of *key*: its name
+    and its other names. The bare code is not in the answer."""
+    table = _STATE_NAMES if key in STATES else _COUNTRY_NAMES
+    return tuple(name for name, found in table.items() if found == key)
 
 
 def is_district(key: str) -> bool:

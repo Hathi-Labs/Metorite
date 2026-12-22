@@ -1,7 +1,7 @@
-"""The map tool of the chat: ``show_map`` (STU-MAPS MAPS-1b-i, task 6256).
+"""The map tools of the chat: ``show_map`` (STU-MAPS MAPS-1b-i, task 6256), ``map_route`` and ``map_place``.
 
 Spec: ``project-docs/specs/ai_studio_rows/STU-MAPS.md``, MAPS-1b, D1 to D3 and D5.
-The tool is the one tool of the pack ``maps`` (``tool_packs.py``). Its owner is
+``show_map`` is the first tool of the pack ``maps`` (``tool_packs.py``). Its owner is
 ``org-admin``, a pack-only owner, so the pack changes no hand-off. The pack is
 hidden from an org off ``MAPS_ORGS`` (``tool_packs.hidden_packs``).
 
@@ -19,7 +19,7 @@ The answer to the model holds counts and keys only.
   ``crm_tools._get``, the one CRM client. Row level security holds the org of the
   session, and the CRM router holds the access rule. An id with no point, an id
   that does not exist and an id of another org give ONE count. No point comes from
-  an address: MAPS-3 brings the address lookup.
+  an address: MAPS-3c brings the address lookup.
 * ``markers`` from the model need their numbers in the member's own words of this
   turn (``member_message`` of the run context). Else the call is refused, so the
   model cannot invent a point.
@@ -51,14 +51,27 @@ steps are outside text (a road name is editable in OpenStreetMap), so they sit i
 ``UntrustedFrame``. The card draws the line, the distance, the time, the steps and the words of
 the credit. No coordinate goes into a log, a URL or the words of the answer.
 
+**A place name (MAPS-3a, task 6251, D5 and D6).** Off ``MAPS_PLACE_ORGS`` nothing here changes. On it,
+``map_place`` is the third tool, and a marker or a route point takes ``{"place": "Pune"}``. The tool asks
+``POST /maps/place`` of the gateway, which reads its own table and calls no host. So the model never copies
+a coordinate, and the rule of the numbers above stays as it is: a number of a ``map_place`` answer is not a
+number of the member. ``show_map`` takes a name from any context, and the card shows the resolved name.
+``map_route`` takes only a name that is in the member's words of this turn, because its answer is a
+distance that a member acts on. A state or a country that only the model wrote never decides, and a place that
+does not fit it is refused (fix round 1). The tool never picks one of several places. ⚠️ The signature and the
+docstring of ``show_map`` and ``map_route`` stay as they are, because an org off the flag reads them. Only
+the docstring of ``map_place`` teaches the form.
+
 Fences: ``tests/unit/test_map_tools.py``, ``tests/unit/test_map_tools_r8.py`` (R8),
 ``tests/unit/test_map_pack_words.py`` and ``tests/unit/test_maps_pack_dark.py``.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import unicodedata
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -72,7 +85,10 @@ from acb_skills.map_regions import (
     COUNTRY,
     DISTRICT,
     STATE,
+    candidates,
     is_district,
+    names_of,
+    plain_name,
     region_name,
     resolve_regions,
 )
@@ -83,12 +99,16 @@ __all__ = [
     "EVENT",
     "MAP_TOOLS",
     "MAX_MARKERS",
+    "MAX_PLACE_NAMES",
+    "PLACES_CREDIT",
+    "PLACE_PATH",
     "REFUSALS",
     "ROUTE_CREDIT",
     "ROUTE_LINE_MODEL",
     "ROUTE_PATH",
     "ROUTE_STEPS_MODEL",
     "SOURCE_PATH",
+    "map_place",
     "map_route",
     "show_map",
 ]
@@ -101,6 +121,12 @@ EVENT = "map_card"
 SOURCE_PATH = "/crm/map/points"
 #: The route of the gateway (``routes/maps.py``), the one server action of the Studio ``maps.route``.
 ROUTE_PATH = "/maps/route"
+#: The route of the gateway that turns a place name into its points (MAPS-3a).
+PLACE_PATH = "/maps/place"
+#: The most different place names of one map. Each one is one call of the gateway.
+MAX_PLACE_NAMES = 50
+#: The credit of the place table. The card holds the same words as a constant (``PLACES_CREDIT``).
+PLACES_CREDIT = "Places: GeoNames (CC BY 4.0)"
 #: The most steps and the longest line that the model reads (D9). The card holds the same steps.
 ROUTE_STEPS_MODEL = 20
 ROUTE_LINE_MODEL = 2_000
@@ -178,6 +204,40 @@ REFUSALS: dict[str, str] = {
     "route_off": ("Refused: road routes are not on for this company. Say it in words, and say that "
                   "the distance is a guess."),
     "route_no_answer": "Refused: the route service did not answer. Call the same tool again, one time.",
+    # MAPS-3a: a place name. An org off MAPS_PLACE_ORGS reads none of these.
+    "place": ("Refused: {problems} Never pick one, and never make up a coordinate. Name a city with its state or "
+              "its country, or give a PIN code of India. If you do not know which, ask the member."),
+    # Fix round 1: in a route only the words of the member count, so the words say what works there.
+    "place_route": ("Refused: {problems} Never pick one, and never make up a coordinate. In a route, only the words of "
+                    "the member count. When this message of the member holds the state or the country, call again with "
+                    "it. Else ask the member to write the place with its state or its country, or with a PIN code of "
+                    "India."),
+    "place_conflict": ("Refused: the words of the member give «{resolved}», and that does not fit «{place}» of this "
+                       "call. Never pick one. Ask the member which place {name} is. The member must write the place "
+                       "with its state or its country. An area or a street is not in the table."),
+    "place_after": ("Refused: the member wrote «{wrote}», and that does not fit «{resolved}». Never call again with "
+                    "«{place}» alone, because it gives the same wrong place. Call again with the state or the "
+                    "country that the member wrote, or ask the member which place {name} is."),
+    "place_longer": ("Refused: the member did not write «{place}». The member wrote «{longer}», and that is another "
+                     "place. Call again with the full name that the member wrote, or ask the member."),
+    "place_not_said": ("Refused: the member did not write «{place}» in this message, so {name} is not a place "
+                       "of the member. Ask the member to name each place of the route in one message."),
+    "place_district": ("Refused: the table knows only the district of «{place}», and not its point. A road distance "
+                       "from there would be wrong. Ask the member for the city, or for another PIN code."),
+    "too_many_places": ("Refused: a map takes {cap} different place names at most, and this call has {count}. "
+                        "Use regions, or narrow the list. Nothing was cut."),
+    "place_off": "Refused: place names are not on for this company. Ask the member for the coordinates.",
+    "place_no_answer": "Refused: the place lookup did not answer. Call the same tool again, one time.",
+}
+
+#: What is wrong with one place name, inside the refusal ``place``.
+_PLACE_PROBLEMS: dict[str, str] = {
+    "unknown": "«{place}» is no city and no PIN code of the table. An area or a street is not in it.",
+    "close": "No place has the name «{place}». These names start with it: {choices}.",
+    "many": "«{place}» can be {count} places: {choices}.",
+    "abroad": ("«{place}» is only outside India: {choices}. If the member means that one, call again "
+               "with that name."),
+    "abroad_route": "«{place}» is only outside India: {choices}. The member must name the country.",
 }
 
 _NUMBER = re.compile(r"(?<![\w.])-?\d{1,3}\.\d{1,8}(?![\w.])")
@@ -249,8 +309,243 @@ def _coordinate(raw: Any, low: float, high: float) -> float | None:
     return value if low <= value <= high and value == value else None
 
 
-def _model_markers(raw: Any) -> list[dict[str, Any]] | str:
-    """The points of the model, checked, or a refusal."""
+# ── A place name (STU-MAPS MAPS-3a, task 6251, D6) ──────────────────────────────────────────────
+
+#: The marks between a name and its state or country. ``gateway/maps/places.py`` splits on the same ones.
+_PLACE_PARTS = re.compile(r"[,()]")
+
+
+def _place_open() -> bool:
+    """True when ``MAPS_PLACE_ORGS`` and the tiles hold the org of the run. The org is never an
+    argument (R5). It fails closed. The gateway asks the same reader, so a stale answer here opens nothing."""
+    try:
+        from acb_common.maps_flag import place_on
+
+        from acb_skills.crm_tools import _run_org
+
+        return place_on(_run_org())
+    except Exception:  # never open a place name after a fault
+        return False
+
+
+def _place_name(point: dict[str, Any]) -> str:
+    """The place name of a point, or "" for a point with numbers. A point that has a number keeps the rule of
+    the numbers, also with a place beside it. Off the flag, no point has a place name."""
+    if any(point.get(key) is not None for key in ("lat", "lng", "lon")):
+        return ""
+    place = point.get("place")
+    if not isinstance(place, str) or not place.strip() or not _place_open():
+        return ""
+    return " ".join(place.split())
+
+
+async def _find_places(query: str) -> dict[str, Any] | str:
+    """The answer of ``POST /maps/place`` for *query* as the member, or a refusal."""
+    got = await _post_maps(PLACE_PATH, {"q": query}, event="map_tools.place_refused", timeout=10.0,
+                           off="place_off", no_answer="place_no_answer")
+    if isinstance(got, str):
+        return got
+    matches: list[dict[str, Any]] = []
+    rows, names, longer = got.get("matches"), got.get("names"), got.get("longer")
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        lat, lng = _coordinate(row.get("lat"), -90.0, 90.0), _coordinate(row.get("lng"), -180.0, 180.0)
+        label = _clean(row.get("label"), LABEL_CHARS)
+        if lat is None or lng is None or not label:
+            continue
+        matches.append({"lat": lat, "lng": lng, "label": label, "kind": str(row.get("kind") or ""),
+                        "country": str(row.get("country") or ""),
+                        "state": str(row.get("state") or ""), "approximate": row.get("approximate") is not False})
+    return {"matches": matches, "exact": got.get("exact") is True, "country_named": got.get("country_named") is True,
+            "names": [str(n) for n in names] if isinstance(names, list) else [],
+            "longer": [str(n) for n in longer] if isinstance(longer, list) else []}
+
+
+def _place_problem(query: str, found: dict[str, Any], *, route: bool = False) -> str:
+    """Why *found* does not name ONE place, in words, or "". The tool never picks one. For a *route*, a
+    country of the model does not count, so the words never say to call again with the offer."""
+    matches = found["matches"]
+    if not matches:
+        kind = "unknown"
+    elif not found["exact"]:
+        kind = "close"
+    elif len(matches) > 1:
+        kind = "many"
+    elif matches[0]["country"] != "IN" and not found["country_named"]:
+        kind = "abroad_route" if route else "abroad"
+    else:
+        return ""
+    choices = "; ".join(f'"{m["label"]}"' for m in matches)
+    return _PLACE_PROBLEMS[kind].format(place=_clean(query, LABEL_CHARS), choices=choices, count=len(matches))
+
+
+async def _resolve_names(names: list[str]) -> dict[str, dict[str, Any]] | str:
+    """The one place of each name, or ONE refusal that holds the problem of each name that names no one place."""
+    out: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for name in names:
+        found = await _find_places(name)
+        if isinstance(found, str):
+            return found
+        problem = _place_problem(name, found)
+        if problem:
+            problems.append(problem)
+        else:
+            out[name] = found["matches"][0]
+    return _refusal("place", problems=" ".join(problems)) if problems else out
+
+
+def _said(name: str, words: str) -> bool:
+    """True when *name* is in *words* (both from :func:`plain_name`) as whole words."""
+    plain = plain_name(name)
+    return bool(plain) and f" {plain} " in f" {words} "
+
+
+def _longer_said(names: list[str], longer: list[str], words: str) -> str:
+    """The longer place name of the table that the member wrote, when each of *names* is in *words* only as
+    a part of it, or "". From "Navi Mumbai" the model may not pass "Mumbai", because they are two cities."""
+    left, seen = f" {words} ", ""
+    for name in sorted({plain_name(n) for n in longer} - {""}, key=len, reverse=True):
+        # The bar keeps the words on each side apart, so a cut never makes a new name.
+        while f" {name} " in left:
+            left, seen = left.replace(f" {name} ", " | "), seen or name
+    return "" if any(f" {plain_name(n)} " in left for n in names) else seen
+
+
+def _region_said(part: str, raw_words: str, words: str) -> bool:
+    """True when the member wrote the state or the country *part*, by any of its names. A code of
+    two letters counts only in capital letters, because "in" and "or" are words."""
+    codes = set(re.findall(r"(?<![A-Za-z])[A-Z]{2}(?![A-Za-z])", raw_words))
+    names = {plain_name(part), *(n for key in candidates(part) if key for n in (key[-2:].lower(), *names_of(key)))}
+    return any(n.upper() in codes if len(n) == 2 else _said(n, words) for n in names)
+
+
+#: The words that end a place name after a comma: "Gandhinagar, Jammu to Pune".
+_LINK_WORDS = frozenset(("and", "or", "to", "from", "by", "via", "in", "at", "on", "for", "is", "are", "the", "then", "with", "of", "not"))
+#: The states of India and the countries that are also one city. In "Pune to Mumbai, Delhi to Agra", Delhi is
+#: the next place and not the state of Mumbai, so these never contradict a name.
+_CITY_REGIONS = frozenset(("IN-DL", "IN-CH", "IN-PY", "SG", "HK", "MO", "MC"))
+#: The most lookups of :func:`_contradiction` in one call of ``map_route``, and the text that it reads after a name.
+_MAX_MIDDLES = 5
+_AFTER_CHARS = 160
+
+
+def _words_after(names: list[str], longer: list[str], raw_words: str) -> list[str]:
+    """What the member wrote right after each place where one of *names* stands, from the mark or the space
+    after it. A name inside one of *longer* does not count (:func:`_longer_said`)."""
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", raw_words) if not unicodedata.combining(ch))
+
+    def found(name: str) -> str:
+        return r"(?<!\w)" + r"[\s\W_]+".join(map(re.escape, plain_name(name).split())) + r"(?!\w)"
+
+    for name in sorted(longer, key=len, reverse=True):
+        text = re.sub(found(name), "|", text, flags=re.IGNORECASE)
+    return [text[hit.end():hit.end() + _AFTER_CHARS] for name in dict.fromkeys(names) if plain_name(name)
+            for hit in re.finditer(found(name), text, flags=re.IGNORECASE)]
+
+
+def _region_at(text: str, *, codes: bool) -> str:
+    """The state or the country that starts *text*, the longest one, or "". A code of two letters counts only
+    after a mark (*codes*) and in capital letters."""
+    words = re.split(r"[,();:?!\n|]", text, maxsplit=1)[0].split()
+    # The first one word, the first two, and so on, to eight words.
+    prefixes = [run for _, run in zip(range(8), itertools.accumulate(words, "{} {}".format), strict=False)]
+    for prefix in reversed(prefixes):
+        part = prefix.strip(" .'\"")
+        if len(part) == 2 and not (codes and part.isupper()):
+            continue
+        if any(candidates(part)):
+            return part
+    return ""
+
+
+async def _contradiction(same: list[str], found: dict[str, Any], middles: dict[str, bool]) -> str:
+    """The state or the country that the member wrote right after the name and that does not fit its one match,
+    or "" (fix rounds 2 and 3). It may also be a refusal of the lookup. From "Hyderabad, Pakistan to Karachi" the
+    model may not pass "Hyderabad".
+
+    It asks no lookup, but for the part between of "Hyderabad, Sindh, Pakistan". *middles* keeps each such answer
+    for the whole call, at most :data:`_MAX_MIDDLES`."""
+    match = found["matches"][0]
+    own = candidates(match["state"])[0]
+    wrong = ""
+    for after in _words_after(same, found["longer"], _member_words()):
+        mark = re.match(r"\s*[,(]\s*", after)
+        text = after[mark.end():] if mark else re.sub(r"^\s+(?:in\s+)?", "", after)
+        region, middle = _region_at(text, codes=bool(mark)), ""
+        step = re.match(r"([^,();:?!\n|]{1,40}),\s*", text) if mark and not region else None
+        if step and not _LINK_WORDS & set(step.group(1).lower().split()):
+            region, middle = _region_at(text[step.end():], codes=True), plain_name(step.group(1))
+        state, country = candidates(region)
+        if not region or {state, country} & _CITY_REGIONS:
+            continue
+        if (state and state == own) or (country and country == match["country"]):
+            return ""
+        if middle:
+            # The region of "Mumbai, Bangalore, Karnataka" is that of the city between. "Sindh" is no city.
+            if middle not in middles:
+                if len(middles) >= _MAX_MIDDLES:
+                    continue
+                got = await _find_places(middle)
+                if isinstance(got, str):
+                    return got
+                middles[middle] = got["exact"] and bool(got["matches"])
+            if middles[middle]:
+                continue
+        wrong = wrong or region
+    return wrong
+
+
+async def _member_place(query: str, name: str, middles: dict[str, bool]) -> dict[str, Any] | str:
+    """The one place *query* of a route point, or a refusal. Its name must be in the member's words of this
+    turn, by its old or its new name. A part that the member did not write leaves the query, so the model never
+    decides which of two places the member means. The place must then fit the whole text of the model too
+    (fix round 1). So "Dhaka" with a "Pakistan" of the model is a question, and never the Dhaka of the table."""
+    raw_words = _member_words()
+    words = plain_name(raw_words)
+    parts = [part.strip() for part in _PLACE_PARTS.split(query) if part.strip()]
+    if not parts:
+        return _refusal("bad_route_point", name=name)
+    head = parts[0]
+    kept = [head, *(part for part in parts[1:] if _region_said(part, raw_words, words))]
+    asked = ", ".join(kept)
+    found = await _find_places(asked)
+    if isinstance(found, str):
+        return found
+    # The gateway cuts a state from "Aurangabad Bihar". Then the whole text of the model counts, not its first word.
+    same = found["names"] if plain_name(head) in map(plain_name, found["names"]) else [head]
+    if not any(_said(n, words) for n in same):
+        return _refusal("place_not_said", place=_clean(head, LABEL_CHARS), name=name)
+    whole = _longer_said(same, found["longer"], words)
+    if whole:
+        return _refusal("place_longer", place=_clean(head, LABEL_CHARS), longer=_clean(whole, LABEL_CHARS))
+    problem = _place_problem(asked, found, route=True)
+    if problem:
+        return _refusal("place_route", problems=problem)
+    match: dict[str, Any] = found["matches"][0]
+    if len(kept) < len(parts):
+        # The gateway checks each part that left the query, with its one grammar: an unknown part, or a state
+        # or a country of another place, does not give this match. A PIN fits its own city and district.
+        whole_text = await _find_places(query)
+        if isinstance(whole_text, str):
+            return whole_text
+        if not whole_text["exact"] or match not in whole_text["matches"]:
+            return _refusal("place_conflict", resolved=match["label"], place=_clean(query, LABEL_CHARS), name=name)
+    wrong = await _contradiction(same, found, middles)
+    if wrong.startswith("Refused:"):
+        return wrong
+    if wrong:
+        return _refusal("place_after", wrote=_clean(f"{head}, {wrong}", LABEL_CHARS), resolved=match["label"],
+                        place=_clean(head, LABEL_CHARS), name=name)
+    if match["kind"] not in ("pin", "city"):
+        return _refusal("place_district", place=match["label"])
+    return match
+
+
+async def _model_markers(raw: Any) -> list[dict[str, Any]] | str:
+    """The points of the model, checked, or a refusal. A point is two numbers of the member, or a place
+    name that the gateway resolves (:func:`_place_name`)."""
     items = _parsed(raw, list)
     if items is None:
         return []
@@ -260,7 +555,13 @@ def _model_markers(raw: Any) -> list[dict[str, Any]] | str:
         return _refusal("too_many", cap=MAX_MARKERS, count=len(items))
     numbers = member_numbers(_member_words())
     out: list[dict[str, Any]] = []
+    asked: dict[str, str] = {}
     for number, point in enumerate(items, start=1):
+        place = _place_name(point)
+        if place:
+            asked[f"m{number}"] = place
+            out.append({"id": f"m{number}"})
+            continue
         lat = _coordinate(point.get("lat"), -90.0, 90.0)
         lng = _coordinate(point.get("lng", point.get("lon")), -180.0, 180.0)
         if lat is None or lng is None:
@@ -269,7 +570,25 @@ def _model_markers(raw: Any) -> list[dict[str, Any]] | str:
             return _refusal("invented", number=number)
         out.append({"id": f"m{number}", "lat": lat, "lng": lng,
                     "label": _clean(point.get("label") or point.get("name"), LABEL_CHARS)})
+    if not asked:
+        return out
+    names = list(dict.fromkeys(asked.values()))
+    if len(names) > MAX_PLACE_NAMES:
+        return _refusal("too_many_places", cap=MAX_PLACE_NAMES, count=len(names))
+    found = await _resolve_names(names)
+    if isinstance(found, str):
+        return found
+    for marker in out:
+        if marker["id"] in asked:
+            marker.update(_place_marker(found[asked[marker["id"]]]))
     return out
+
+
+def _place_marker(match: dict[str, Any]) -> dict[str, Any]:
+    """The point of a resolved place for the card. The label is the name of the table, so the member
+    sees which place the name became."""
+    return {"lat": match["lat"], "lng": match["lng"], "label": match["label"], "approximate": match["approximate"],
+            "from_table": True}
 
 
 def _source_ask(raw: Any) -> tuple[str, list[str]] | str | None:
@@ -474,7 +793,7 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
     picked = str(basemap or "").strip().lower()
     if picked and picked not in BASEMAPS:
         return _refusal("bad_basemap")
-    own = _model_markers(markers)
+    own = await _model_markers(markers)
     if isinstance(own, str):
         return own
     ask = _source_ask(source)
@@ -506,11 +825,13 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
         "id": uuid.uuid4().hex,
         "title": _clean(title, TITLE_CHARS),
         "basemap": chosen,
-        "markers": points,
+        "markers": [{k: v for k, v in p.items() if k != "from_table"} for p in points],
         "regions": region_values,
         "region_names": {key: region_name(key) for key in region_values},
         "entity": entity,
         "not_on_map": missing,
+        # MAPS-3a: a point of the place table shows the credit of GeoNames, a constant of the card.
+        **_credit_mark(own),
         # Fix round 2 (P2-4): the card tells the member, not only the model, that a name was left out.
         "left_out": len(left),
     }
@@ -525,6 +846,9 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
         f"- Points: {len(points)}"
         + (f" ({len(read)} of {len(ask[1])} CRM records)" if ask is not None else "") + ".",
     ]
+    named = list(dict.fromkeys(p["label"] for p in own if p.get("from_table")))
+    if named:
+        lines.append("- Places found by name: " + "; ".join(named) + ".")
     if missing:
         lines.append(
             f"- Not on the map: {missing} of {len(ask[1]) if ask else missing} records have no "
@@ -540,11 +864,16 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
 # ── map_route: a road route (STU-MAPS MAPS-2 slice B, task 6297, D9) ────────────────────────────
 
 
-def _route_point(raw: Any, name: str, numbers: list[tuple[Decimal, int]]) -> dict[str, Any] | str:
-    """One point of a route, checked, or a refusal. Its numbers must be in the member's words."""
+async def _route_point(raw: Any, name: str, numbers: list[tuple[Decimal, int]], middles: dict[str, bool]) -> dict[str, Any] | str:
+    """One point of a route, checked, or a refusal. Its numbers, or its place name, must be in the
+    member's words. *middles* is the store of :func:`_contradiction` for this call."""
     point = _parsed(raw, dict)
     if point is None or point is ...:
         return _refusal("bad_route_point", name=name)
+    place = _place_name(point)
+    if place:
+        match = await _member_place(place, name, middles)
+        return match if isinstance(match, str) else {**_place_marker(match), "kind": match["kind"]}
     lat = _coordinate(point.get("lat"), -90.0, 90.0)
     lng = _coordinate(point.get("lng", point.get("lon")), -180.0, 180.0)
     if lat is None or lng is None:
@@ -556,23 +885,30 @@ def _route_point(raw: Any, name: str, numbers: list[tuple[Decimal, int]]) -> dic
 
 async def _post_route(points: list[dict[str, Any]], profile: str) -> dict[str, Any] | str:
     """The route of the gateway as the member, or a refusal. Only the two numbers of each point and the
-    profile go out, in the body of a POST: no label, no URL part. The org and the member come from the
-    run binding (``crm_tools._headers``). A refusal holds the plain sentence of the gateway, which
-    holds no coordinate. No log line holds a point."""
+    profile go out, in the body of a POST: no label, no place name, no URL part."""
+    body = {"points": [{"lat": p["lat"], "lng": p["lng"]} for p in points], "profile": profile}
+    return await _post_maps(ROUTE_PATH, body, event="map_tools.route_refused", timeout=30.0,
+                            off="route_off", no_answer="route_no_answer")
+
+
+async def _post_maps(path: str, body: dict[str, Any], *, event: str, timeout: float,
+                     off: str, no_answer: str) -> dict[str, Any] | str:
+    """One POST to a ``/maps`` route of the gateway as the member, or a refusal. The org and the member come
+    from the run binding (``crm_tools._headers``). A refusal holds the plain sentence of the gateway, which
+    holds no coordinate. The log line *event* holds a code only, never a point or a name."""
     from acb_skills import crm_tools
 
-    body = {"points": [{"lat": p["lat"], "lng": p["lng"]} for p in points], "profile": profile}
     try:
         headers = crm_tools._headers()
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.request("POST", f"{crm_tools._gateway_url()}{ROUTE_PATH}",
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request("POST", f"{crm_tools._gateway_url()}{path}",
                                         headers=headers, json=body)
     except crm_tools._Refused as exc:
-        _log.info("map_tools.route_refused", code="shared_room")
+        _log.info(event, code="shared_room")
         return f"Refused: {exc}"
     except (httpx.HTTPError, TimeoutError):
-        _log.info("map_tools.route_refused", code="unreachable")
-        return _refusal("route_no_answer")
+        _log.info(event, code="unreachable")
+        return _refusal(no_answer)
     except RuntimeError:
         return _refusal("no_member")
     status = int(resp.status_code)
@@ -585,12 +921,12 @@ async def _post_route(points: list[dict[str, Any]], profile: str) -> dict[str, A
     detail = answer.get("detail") if isinstance(answer, dict) else None
     code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
     message = _clean(detail.get("message"), 240) if isinstance(detail, dict) else ""
-    _log.info("map_tools.route_refused", code=code or "status", status=status)
+    _log.info(event, code=code or "status", status=status)
     if status == 404 and not code:
-        return _refusal("route_off")
+        return _refusal(off)
     if message:
         return f"Refused: {message}"
-    return _refusal("route_no_answer")
+    return _refusal(no_answer)
 
 
 def _whole(value: Any) -> int:
@@ -640,18 +976,19 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
     if profile is None:
         return _refusal("bad_mode")
     numbers = member_numbers(_member_words())
-    start = _route_point(from_point, "from_point", numbers)
+    listed = _parsed(stops, list)
+    middles: dict[str, bool] = {}
+    start = await _route_point(from_point, "from_point", numbers, middles)
     if isinstance(start, str):
         return start
-    end = _route_point(to_point, "to_point", numbers)
+    end = await _route_point(to_point, "to_point", numbers, middles)
     if isinstance(end, str):
         return end
     between: list[dict[str, Any]] = []
-    listed = _parsed(stops, list)
     if listed is ... or (listed is not None and len(listed) > MAX_ROUTE_STOPS):
         return _refusal("bad_stops", cap=MAX_ROUTE_STOPS)
     for number, raw in enumerate(listed or (), start=1):
-        point = _route_point(raw, f"stop {number}", numbers)
+        point = await _route_point(raw, f"stop {number}", numbers, middles)
         if isinstance(point, str):
             return point
         between.append(point)
@@ -666,13 +1003,13 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
     legs = [{"distance_m": _whole(leg.get("distance_m")), "duration_s": _whole(leg.get("duration_s"))}
             for leg in got.get("legs") or () if isinstance(leg, dict)]
     provider = got.get("provider") if got.get("provider") in ("openrouteservice", "own", "sample") else ""
-    markers = [{"id": "from", "lat": start["lat"], "lng": start["lng"], "label": start["label"] or "Start"},
-               *({"id": f"stop{n}", "lat": p["lat"], "lng": p["lng"], "label": p["label"] or f"Stop {n}"}
-                 for n, p in enumerate(between, start=1)),
-               {"id": "to", "lat": end["lat"], "lng": end["lng"], "label": end["label"] or "End"}]
+    ends = [("from", "Start", start), *((f"stop{n}", f"Stop {n}", p) for n, p in enumerate(between, start=1)),
+            ("to", "End", end)]
+    markers = [{"id": key, "lat": p["lat"], "lng": p["lng"], "label": p["label"] or word,
+                **({"approximate": p["approximate"]} if p.get("from_table") else {})} for key, word, p in ends]
     card = {
         "id": uuid.uuid4().hex, "title": "Road route", "basemap": "street", "markers": markers,
-        "regions": {}, "region_names": {}, "entity": "", "not_on_map": 0, "left_out": 0,
+        "regions": {}, "region_names": {}, "entity": "", "not_on_map": 0, "left_out": 0, **_credit_mark(points),
         "route": {"line": line, "distance_m": distance, "duration_s": seconds, "profile": profile,
                   "legs": legs, "steps": steps, "step_count": total_steps, "provider": provider, "credit": ROUTE_CREDIT},
     }
@@ -685,6 +1022,13 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
         f"- Mode: {profile}. Points: {len(points)}.",
         f"- Road distance: {distance} m ({_metres(distance)}). Drive time: {seconds} s ({_clock(seconds)}).",
     ]
+    named = list(dict.fromkeys(p["label"] for p in points if p.get("from_table")))
+    if named:
+        lines.append("- Places found by name: " + "; ".join(named) + ".")
+    centres = list(dict.fromkeys(p["label"] for p in points if p.get("kind") == "city"))
+    if centres:
+        lines.append(f"- The distance runs from the centre of the city for {'; '.join(centres)}, not from an "
+                     "address. Say so in the answer.")
     if len(legs) > 1:
         lines.append("- Legs: " + "; ".join(
             f"{n}. {_metres(leg['distance_m'])}, {_clock(leg['duration_s'])}" for n, leg in enumerate(legs, start=1)) + ".")
@@ -707,5 +1051,51 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
     return "\n".join(lines)
 
 
+# ── map_place: the places that a name names (STU-MAPS MAPS-3a, task 6251, D5) ──────────────────
+
+
+def _credit_mark(points: list[dict[str, Any]]) -> dict[str, Any]:
+    """The mark of a card that holds a point of the place table. The card shows its own words for it. A card
+    with no such point has no mark, so it stays as it was."""
+    return {"places": True} if any(p.get("from_table") for p in points) else {}
+
+
+@annotate(read_only=True, destructive=False, idempotent=True, open_world=False)
+async def map_place(q: str = "") -> str:
+    """Find a place by its name: a city, or a PIN code of India. It draws no map.
+
+    - q: one place, such as "Pune", "Aurangabad, Bihar", "560066" or "Whitefield, GB".
+
+    A map does not need this tool first. show_map and map_route find a place by its name:
+    write a marker, or a point of a route, as {"place": "Pune"} in place of lat and lng.
+    For map_route, the member must name the place in this message.
+
+    Use map_place to check which place a name means, or when the member asks for the
+    coordinates. When a name can be several places, ask the member. Never pick one. Never
+    copy a coordinate from this answer into show_map or map_route: pass the name.
+    An area, a street or a full address is not in the table.
+    """
+    query = " ".join(str(q or "").split())
+    if not query:
+        return _refusal("place", problems="q is empty.")
+    found = await _find_places(query)
+    if isinstance(found, str):
+        return found
+    problem = _place_problem(query, found)
+    if not found["matches"]:
+        return _refusal("place", problems=problem)
+    _log.info("map_tools.place_found", matches=len(found["matches"]), exact=found["exact"])
+    kinds = {"pin": "the area of the PIN code", "city": "the centre of the city", "district": "the centre of the district"}
+    lines = [problem or "This name gives one place."]
+    lines += [f"{n}. {m['label']}: {m['lat']}, {m['lng']} ({kinds.get(m['kind'], 'an approximate point')})"
+              for n, m in enumerate(found["matches"], start=1)]
+    if problem:
+        lines.append("Ask the member which one. Never pick one.")
+    lines.append('For a map or a route, pass the name, such as {"place": "' + found["matches"][0]["label"]
+                 + '"}. Never copy the coordinates into a map tool.')
+    lines.append(f"Credit: {PLACES_CREDIT}.")
+    return "\n".join(lines)
+
+
 #: The tools of the pack ``maps``. ``agent-org-admin`` registers them.
-MAP_TOOLS = [show_map, map_route]
+MAP_TOOLS = [show_map, map_route, map_place]

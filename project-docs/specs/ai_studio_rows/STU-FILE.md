@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag
 
 Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Rounds 2 and 3 apply the findings of an independent review and its re-review.
 
-**Status (2026-12-10).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219, and slice 2 in PR 4249. Slices 6 to 9 are built and dark: tasks 5774 to 5777. Slice 5, the sweep, is task 5773. Slice 10 is not built. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
+**Status (2026-12-22).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219, and slice 2 in PR 4249. Slices 6 to 9 are built and dark: tasks 5774 to 5777. Slice 5, the sweep, merged in PR 4465 (task 5773). Slice 10 is built (task 5778): `dev_up.sh --files` and the live browser test pass on a local stack. The follow-ups are tasks 6451 and 6454. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
 
 ## What
 
@@ -646,6 +646,8 @@ Gate: AGENT-SAFE.
 ### Slice 10: the browser test of the whole path (STANDARD), task 5778
 
 Gate: AGENT-SAFE.
+
+🔨 **BUILT (2026-12-22, task 5778).** `bash scripts/dev_up.sh --profile studio --files` starts a MinIO (`pgsty/minio`, pinned by digest) and turns the upload on. `playwright.devup.config.ts` runs `e2e/studio-file-upload.spec.ts` against that stack, because `playwright.config.ts` starts its own server with no gateway. Both cases pass. The stack signs in one member, so the author and the reader of the app are the same person. The picked PNG is stored as a JPEG: the encoder writes a new image.
 
 - **Files.** `workbench/control_plane/e2e/studio-file-upload.spec.ts` (new). `scripts/dev_up.sh` gets a local MinIO or `moto_server`, with `OBJECT_STORE_ENABLED` on.
 - **The harness.** `e2e/studio-custom-screen.spec.ts` stubs each route with `page.route` and starts no server. This test needs the real gateway and the confined encoder child. So it runs against `scripts/dev_up.sh`, and it stubs nothing.
