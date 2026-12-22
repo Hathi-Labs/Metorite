@@ -70,7 +70,8 @@ _OWNER_ROLE = "acb_t6272_fill_owner"
 _OWNER_PW = "t6272_fill_scratch_pw"
 
 ME = "maker@recurrence-copy.test"
-NOW = datetime.now(UTC)
+#: A fixed instant. Only the order of the ages below matters, never today.
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 COPIES = {"copy", "orphan", "stopped_copy"}
 TASKS = COPIES | {"first", "stopped_first", "plain"}
 
