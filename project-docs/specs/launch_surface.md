@@ -1164,12 +1164,14 @@ or changes them at the preview.
 - **Fix round 1.** Refresh and Try again read the range of the last request.
   So a retry after a fault brings all parts of the tab back to one range. The
   tab reads today at each use, so a tab open past midnight takes the new day.
+- **Fix round 2.** A day that is still being typed, such as the year `0002`,
+  shows no reason. A good range reads after 500 ms of quiet, or on blur.
 
 The rules live in `lib/usageTable.ts`: `usageReportUrl`, `checkUsageRange`,
 `editRange` and `downloadUsageCsv`. Chat parity: the JSON read keeps its DEBT
 row, and Download is the sender of the EXEMPT row of `members.csv`. Fences:
-`usageTable.test.ts` and `usageTab.test.tsx`, with two mutations recorded in
-the test header. The own page `/settings/usage` shares no part of the tab, so
+`usageTable.test.ts`, `usageTab.test.tsx`, `lib/useUsageReport.test.ts` and
+`lib/rangeSender.test.ts`, with the mutations recorded in each test header. The own page `/settings/usage` shares no part of the tab, so
 it gets no picker.
 
 #### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT

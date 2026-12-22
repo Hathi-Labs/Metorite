@@ -19,8 +19,11 @@
  * The range (ORG-USAGE-2d): the admin picks a start day and an end day. When
  * both pass the check, the table reads that range, and the heading names its
  * days. "Last 7 days" goes back to the default. Download CSV saves the file of
- * the range on screen, with the name that the server chose. A bad range shows
- * its reason under the inputs, sends no request, and keeps the last table.
+ * the range in the inputs, with the name that the server chose. A bad range
+ * shows its reason under the inputs, sends no request, and keeps the last
+ * table. A day that is still being typed shows no reason. A good range reads
+ * after the inputs are quiet for a short time, or when an input loses focus
+ * (fix round 2, `lib/rangeSender.ts`).
  *
  * ## Rules of this surface
  *
@@ -37,7 +40,7 @@
  * The rules live in `lib/usageTable.ts`, where a test reaches them.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
@@ -51,7 +54,7 @@ import {
   USAGE_COLUMNS,
   RANGE_FIRST_DAY,
   appNames,
-  checkUsageRange,
+  checkDraft,
   companyLine,
   creditCell,
   displayName,
@@ -73,6 +76,7 @@ import {
   type UsageRow,
   type UsageSortKey,
 } from "./lib/usageTable";
+import { createRangeSender, timerSchedule, type Schedule } from "./lib/rangeSender";
 
 interface UsageTabProps {
   report: UsageReport | null;
@@ -87,6 +91,8 @@ interface UsageTabProps {
   onRange: (range: UsageRange | null) => void;
   /** The clock. A test injects one. Each use reads it again (fix round 1). */
   now?: () => Date;
+  /** The timer of the quiet time. A test injects one (fix round 2). */
+  schedule?: Schedule;
 }
 
 const NO_DOWNLOAD_FAULT: UsageDownloadResult = { message: "", range: false };
@@ -104,6 +110,7 @@ export default function UsageTab({
   rangeError,
   onRange,
   now = clockNow,
+  schedule = timerSchedule,
 }: UsageTabProps) {
   const [sort, setSort] = useState(DEFAULT_SORT);
   const [filter, setFilter] = useState("all");
@@ -111,6 +118,9 @@ export default function UsageTab({
   const [draft, setDraft] = useState<UsageRange | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [download, setDownload] = useState<UsageDownloadResult>(NO_DOWNLOAD_FAULT);
+  // One sender for each mount. A read that waits dies with the tab.
+  const [sender] = useState(() => createRangeSender(schedule));
+  useEffect(() => () => sender.cancel(), [sender]);
 
   const groups = useMemo(() => {
     if (!report) return { members: [], others: [] };
@@ -156,24 +166,30 @@ export default function UsageTab({
   // is read at each use, so a tab open past midnight takes the new day.
   const today = rangeToday(now(), report);
   const inputs = draft ?? { start: report.window.start, end: report.window.end };
-  const checked = draft ? checkUsageRange(draft.start, draft.end, today) : null;
+  const checked = draft ? checkDraft(draft.start, draft.end, today) : null;
   const current = checked ? checked.range : inputs;
   const onEdit = (field: "start" | "end", value: string) => {
     const edit = editRange(inputs, field, value, rangeToday(now(), report));
     setDraft(edit.draft);
     setDownload(NO_DOWNLOAD_FAULT);
-    // Both days or none: a range goes out only when both pass the check.
-    if (edit.send) onRange(edit.send);
+    // Both days or none: a range goes out only when both pass the check, and
+    // only after the quiet time. An edit with no range cancels the wait.
+    sender.edit(edit.send, onRange);
   };
   const onReset = () => {
     setDraft(null);
     setDownload(NO_DOWNLOAD_FAULT);
+    // "Last 7 days" applies at once, and a read that waits goes away.
+    sender.cancel();
     onRange(null);
   };
   const onDownload = async () => {
     if (!current) return;
+    // The answer belongs to this range. An edit since then makes it old.
+    const asked = sender.version();
     setDownloading(true);
-    setDownload(await downloadUsageCsv(current));
+    const answer = await downloadUsageCsv(current);
+    if (asked === sender.version()) setDownload(answer);
     setDownloading(false);
   };
 
@@ -206,12 +222,14 @@ export default function UsageTab({
           start={inputs.start}
           end={inputs.end}
           today={today}
-          reason={checked?.reason || rangeError || (download.range ? download.message : "")}
+          // A download is newer than the last read: each edit clears it.
+          reason={checked?.reason || (download.range ? download.message : "") || rangeError}
           fault={download.range ? "" : download.message}
           canReset={draft !== null || chosen}
           canDownload={current !== null}
           downloading={downloading}
           onEdit={onEdit}
+          onCommit={sender.flush}
           onReset={onReset}
           onDownload={() => void onDownload()}
         />
@@ -344,7 +362,8 @@ export default function UsageTab({
  * The range bar (ORG-USAGE-2d): the two days, the reset and Download CSV. The
  * date fields are the shared `Input`, and the reason sits under them. A fault
  * of a download that is not about the range shows in the same place, but it
- * does not mark the inputs as invalid (fix round 1).
+ * does not mark the inputs as invalid (fix round 1). When a reason and a
+ * fault are both up, both show, the reason first (fix round 2).
  */
 export function UsageRangeBar({
   start,
@@ -356,6 +375,7 @@ export function UsageRangeBar({
   canDownload,
   downloading,
   onEdit,
+  onCommit = () => {},
   onReset,
   onDownload,
 }: {
@@ -370,11 +390,14 @@ export function UsageRangeBar({
   canDownload: boolean;
   downloading: boolean;
   onEdit: (field: "start" | "end", value: string) => void;
+  /** An input lost focus: a range that waits reads at once. */
+  onCommit?: () => void;
   onReset: () => void;
   onDownload: () => void;
 }) {
-  const message = reason || fault;
-  const described = message ? "usage-range-reason" : undefined;
+  const described =
+    [reason ? "usage-range-reason" : "", fault ? "usage-range-fault" : ""].filter(Boolean).join(" ") ||
+    undefined;
   return (
     <div className="mt-3 flex flex-col gap-1.5">
       <div className="flex flex-wrap items-end gap-2">
@@ -387,6 +410,7 @@ export function UsageRangeBar({
             min={RANGE_FIRST_DAY}
             max={today}
             onChange={(e) => onEdit("start", e.target.value)}
+            onBlur={onCommit}
             aria-invalid={reason ? true : undefined}
             aria-describedby={described}
             className="w-36"
@@ -402,6 +426,7 @@ export function UsageRangeBar({
             min={RANGE_FIRST_DAY}
             max={today}
             onChange={(e) => onEdit("end", e.target.value)}
+            onBlur={onCommit}
             aria-invalid={reason ? true : undefined}
             aria-describedby={described}
             className="w-36"
@@ -424,9 +449,14 @@ export function UsageRangeBar({
           Download CSV
         </Button>
       </div>
-      {message && (
+      {reason && (
         <p id="usage-range-reason" role="alert" className="text-xs text-destructive">
-          {message}
+          {reason}
+        </p>
+      )}
+      {fault && (
+        <p id="usage-range-fault" role="alert" className="text-xs text-destructive">
+          {fault}
         </p>
       )}
     </div>

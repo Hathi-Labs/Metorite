@@ -359,6 +359,32 @@ export function checkUsageRange(
 }
 
 /**
+ * True while a date input is still being typed (fix round 2). An empty input
+ * is one, and so is a year below 1000, such as the `0002` that a browser
+ * gives after one key of the year. The tab shows no reason for it and sends
+ * no read. A full year below 2000 is not one: the check refuses it.
+ */
+export function stillTyping(day: string): boolean {
+  if (day === "") return true;
+  const year = /^(\d+)-/.exec(day);
+  return year !== null && Number(year[1]) < 1000;
+}
+
+/**
+ * The check of the draft of the inputs. A day that is still being typed gives
+ * no range and no reason. Else `checkUsageRange` decides, with the rules of
+ * the gateway.
+ */
+export function checkDraft(
+  start: string,
+  end: string,
+  today: string,
+): { range: UsageRange | null; reason: string } {
+  if (stillTyping(start) || stillTyping(end)) return { range: null, reason: "" };
+  return checkUsageRange(start, end, today);
+}
+
+/**
  * One edit of a date input. The tab keeps the two inputs as a draft, and it
  * sends a range only when both days pass the check. So it sends both dates
  * or none, and never one.
@@ -370,7 +396,7 @@ export function editRange(
   today: string,
 ): { draft: UsageRange; send: UsageRange | null; reason: string } {
   const next = { ...draft, [field]: value };
-  const { range, reason } = checkUsageRange(next.start, next.end, today);
+  const { range, reason } = checkDraft(next.start, next.end, today);
   return { draft: next, send: range, reason };
 }
 

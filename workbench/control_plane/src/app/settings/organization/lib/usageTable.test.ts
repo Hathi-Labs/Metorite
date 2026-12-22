@@ -337,7 +337,8 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
     const cleared = editRange({ start: "2026-12-16", end: "2026-12-22" }, "end", "", TODAY);
     expect(cleared.send).toBeNull();
     expect(cleared.draft).toEqual({ start: "2026-12-16", end: "" });
-    expect(cleared.reason).toBe("Choose a start day and an end day.");
+    // Fix round 2: an empty input is still being typed, so it shows no reason.
+    expect(cleared.reason).toBe("");
     expect(editRange({ start: "", end: "" }, "start", "2026-12-01", TODAY).send).toBeNull();
   });
 

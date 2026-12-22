@@ -147,10 +147,16 @@ describe("the range bar (ORG-USAGE-2d)", () => {
 
   it("the tab sends a range only from a passed check, and resets to the default", () => {
     const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
-    expect(tab).toContain("if (edit.send) onRange(edit.send);");
+    // Fix round 2: the range waits for the quiet time in the sender.
+    expect(tab).toContain("sender.edit(edit.send, onRange);");
+    expect(tab).toContain("onCommit={sender.flush}");
     expect(tab).toContain("canDownload={current !== null}");
-    expect(tab).toMatch(/const onReset = \(\) => \{[\s\S]{0,120}onRange\(null\);/);
-    expect(tab).toContain("setDownload(await downloadUsageCsv(current));");
+    expect(tab).toMatch(/const onReset = \(\) => \{[\s\S]{0,220}onRange\(null\);/);
+    expect(tab).toContain("const answer = await downloadUsageCsv(current);");
+    // Fix round 2: an answer of a range that the inputs left is dropped.
+    expect(tab).toMatch(/const asked = sender\.version\(\);[\s\S]{0,160}if \(asked === sender\.version\(\)\) setDownload\(answer\);/);
+    // "Last 7 days" drops the read that waits, and applies at once.
+    expect(tab).toMatch(/sender\.cancel\(\);\s*onRange\(null\);/);
     // The page wires the range of the hook to the tab.
     const page = readFileSync(`${__dirname}/OrganizationAdmin.tsx`, "utf8");
     expect(page).toContain("onRange={usage.setRange}");
@@ -175,7 +181,8 @@ describe("the range bar after a fault (ORG-USAGE-2d fix round 1)", () => {
     const fault = "Could not download the file. The connection failed. Try again.";
     const html = renderToStaticMarkup(UsageRangeBar({ ...base, fault }));
     expect(html).toContain(fault);
-    expect(html).toContain('id="usage-range-reason"');
+    expect(html).toContain('id="usage-range-fault"');
+    expect(html).toContain('aria-describedby="usage-range-fault"');
     expect(html).toContain('role="alert"');
     expect(html).toContain('class="text-xs text-destructive"');
     expect(html).not.toContain("aria-invalid");
@@ -183,15 +190,31 @@ describe("the range bar after a fault (ORG-USAGE-2d fix round 1)", () => {
 
   it("a range reason still marks both inputs as invalid", () => {
     const reason = "The server refused this range. Choose two other days.";
-    const html = renderToStaticMarkup(UsageRangeBar({ ...base, reason, fault: "x" }));
+    const html = renderToStaticMarkup(UsageRangeBar({ ...base, reason }));
     expect(html).toContain(reason);
-    expect(html).not.toContain(">x<");
     expect(html.match(/aria-invalid="true"/g)).toHaveLength(2);
+  });
+
+  // Fix round 2: a 422 reason no longer hides a newer download fault.
+  it("a reason and a download fault both show, the reason first", () => {
+    const reason = "The server refused this range. Choose two other days.";
+    const fault = "Could not download the file. The connection failed. Try again.";
+    const html = renderToStaticMarkup(UsageRangeBar({ ...base, reason, fault }));
+    expect(html.indexOf(reason)).toBeGreaterThan(-1);
+    expect(html.indexOf(fault)).toBeGreaterThan(html.indexOf(reason));
+    expect(html).toContain('aria-describedby="usage-range-reason usage-range-fault"');
+  });
+
+  it("each input sends a blur to the tab, so a range that waits reads at once", () => {
+    const onCommit = vi.fn();
+    const inputs = elements(UsageRangeBar({ ...base, onCommit })).filter((el) => el.type === Input);
+    for (const el of inputs) (el.props as { onBlur: () => void }).onBlur();
+    expect(onCommit).toHaveBeenCalledTimes(2);
   });
 
   it("the tab sends a 422 of the download to the reason, and any other fault apart", () => {
     const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
-    expect(tab).toContain('reason={checked?.reason || rangeError || (download.range ? download.message : "")}');
+    expect(tab).toContain('reason={checked?.reason || (download.range ? download.message : "") || rangeError}');
     expect(tab).toContain('fault={download.range ? "" : download.message}');
   });
 });
