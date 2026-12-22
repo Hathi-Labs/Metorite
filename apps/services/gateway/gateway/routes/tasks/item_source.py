@@ -174,7 +174,9 @@ class ItemSource:
         ``energy``, ``time_estimate_mins``, ``assignee``, ``is_mine``,
         ``due_at``, ``is_hard_date``, ``defer_until``, ``source``,
         ``account_id``, ``sync_state``, ``clarified_at``, ``subtasks`` and,
-        for a WAITING capture, ``waiting_on``.
+        for a WAITING capture, ``waiting_on``. ``task_source`` (task 6270) is
+        the ``pm_tasks.source`` of a capture that is not an email: the caller
+        passes ``core.acting_task_source`` of its user, or ``automation``.
         """
         raise NotImplementedError
 
@@ -209,11 +211,12 @@ class ItemSource:
         raise NotImplementedError
 
     async def plan_apply(
-        self, db: Any, uid: str, plan: Any, tasks: list[Any],
+        self, db: Any, uid: str, plan: Any, tasks: list[Any], *, source: str | None,
     ) -> dict[str, Any]:
         """Materialise a plan locally: a project, a task per plan task, and
         its subtasks. Returns ``project_id``, ``tasks_created``,
-        ``subtasks_created``."""
+        ``subtasks_created``. *source* is the ``pm_tasks.source`` of each
+        task: ``core.acting_task_source`` of the request user (task 6270)."""
         raise NotImplementedError
 
     async def link_commitment(

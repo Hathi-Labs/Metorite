@@ -108,6 +108,11 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+# Task 6433. Import the dataset store BEFORE any test patches
+# gateway.db.tenant_session. connections/store.py imports it lazily. If that
+# first import ran under the fake below, `from gateway.db import tenant_session`
+# would bind the fake for the whole process, and test_data_query_r8 would fail.
+import gateway.datasets.store  # noqa: F401 (task 6433, see the note above)
 import pytest
 from acb_common import get_settings
 from acb_common.tenant_redis import TenantRedis

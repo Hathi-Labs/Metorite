@@ -1,0 +1,483 @@
+"""CH-TEAM-2f — a restart never loses a report of Act and report (task 6333). Hermetic.
+
+Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3
+``CH-TEAM-2f`` and D131.3. Code: ``team_channels/posts.py``
+(``claim_report``, ``open_reports``), ``routes/workflows/channel_post.py``
+(``_report_sent``, ``swept_post``, ``report_open_post``),
+``routes/workflows/scheduler.py`` (``scan_channel_reports``) and migration
+792 (``team_channel_posts.reported_at``).
+
+This file needs no database. The R8 half, with a real run, the real claim
+under FORCE RLS and a second org, is
+``tests/unit/test_workflow_channel_post_report_sweep_r8.py``.
+
+**Mutations.** Each was run once with the mutation in place, and each turned
+the named tests red. Then it was reverted.
+
+| # | Mutant | Red |
+|---|---|---|
+| F1 | ``_report_sent`` drops ``claim_report`` | ``test_the_run_takes_the_claim_before_it_files``, ``test_a_refused_claim_of_the_run_files_and_bumps_nothing``. R8 ``test_dw2_a_post_that_the_run_reported_gets_no_report_from_the_sweep``, ``test_dw2_a_run_and_a_sweep_at_the_same_time_file_one_report``, ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report`` |
+| F2 | ``report_open_post`` drops ``claim_report`` | ``test_a_refused_claim_of_the_sweep_files_nothing``, ``test_the_state_words_with_the_post_text``. R8 ``test_dw1_*``, ``test_dw2_a_run_and_a_sweep_*``, ``test_dw5_a_fault_of_one_row_*``, ``test_dw6_a_lost_cancel_*`` |
+| F3 | ``scan_channel_reports`` drops the ``org_allowed`` gate | ``test_the_org_gate_comes_before_any_read`` (and two more of the sweep). R8 ``test_dw3_an_org_off_the_lists_reads_no_row`` |
+| F4 | ``_OPEN_REPORTS_SQL`` drops the lookback | ``test_the_read_takes_the_grace_and_the_lookback``. R8 ``test_dw4_a_row_older_than_the_lookback_gets_no_report`` |
+| F5 | ``REPORT_OPEN`` drops ``sending`` | ``test_the_open_states_are_sending_sent_and_unsure``. R8 ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
+| F6 | The backfill of 792 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
+| F7 | ``report_open_post`` drops the ``park._owner_in_org`` check | ``test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes``. R8 ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
+| F8 | ``_report_sent`` keeps the claim after a fault of ``file_owner_report`` | R8 ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("gateway.routes.workflows", reason="gateway not installed")
+
+from gateway.routes.workflows import channel_post, park, scheduler
+from gateway.routes.workflows.engine.graph import compile_graph
+from gateway.team_channels import posts, store
+
+from tests.unit import _r8_lists as r8_lists
+
+_ROOT = Path(__file__).resolve().parents[2]
+_GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
+_MIGRATIONS = _ROOT / "infra" / "postgres"
+
+ORG = "0d4b8f5e-0000-4000-8000-0000000000a1"
+ORG_B = "0d4b8f5e-0000-4000-8000-0000000000b2"
+CHANNEL = "6b2f1c3a-0000-4000-8000-0000000000a2"
+RUN = "9a1b2c3d-0000-4000-8000-0000000000a3"
+OWNER = "asha@sweep.test"
+TEXT = "The weekly price list is out."
+
+
+def _serialized(body: str = TEXT) -> dict:
+    nodes = [{"id": nid, "type": ntype, "position": {"x": 0, "y": 0},
+              "data": {"label": nid, "config": config}}
+             for nid, ntype, config in (
+                 ("start", "trigger", {"kind": "schedule"}), ("gate", "approval", {}),
+                 ("post", "channel_post", {"channel_id": CHANNEL, "text": body, "refs": []}))]
+    edges = [{"id": f"{a}->{b}", "source": a, "target": b}
+             for a, b in (("start", "gate"), ("gate", "post"))]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
+def _digest(body: str = TEXT, reader: str = OWNER) -> str:
+    return channel_post.post_digest(CHANNEL, body, (), reader)
+
+
+def _row(state: str = posts.SENT, *, org: str = ORG, run: str = RUN,
+         digest: str | None = None, rid: str = "row-1") -> Any:
+    return SimpleNamespace(id=rid, organization_id=org, channel_id=CHANNEL,
+                           workflow_id="wf-1", run_id=run, node_id="post", reader=OWNER,
+                           post_digest=digest or _digest(), state=state)
+
+
+# ── The suite lists and the migration ──────────────────────────────────────
+
+
+def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_workflow_channel_post_report_sweep_r8.py" in r8_lists.must_run()
+
+
+def _migration() -> str:
+    """Migration 792, found by CONTENT, so a renumber at merge (R1) does not
+    break this test."""
+    found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+             if "ADD COLUMN IF NOT EXISTS reported_at" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+def test_the_migration_adds_a_nullable_mark_and_fills_the_old_rows() -> None:
+    sql = " ".join(_migration().split())
+    assert "BEGIN; SET LOCAL lock_timeout = '5s';" in sql
+    assert ("ALTER TABLE team_channel_posts ADD COLUMN IF NOT EXISTS reported_at "
+            "TIMESTAMPTZ NULL;") in sql
+    assert "SET reported_at = updated_at" in sql
+    assert "AND level = 'act_and_report' AND state IN ('sending', 'sent', 'unsure') " \
+           "AND reported_at IS NULL" in sql
+    # FORCE RLS binds a table owner that is not a superuser, so that role
+    # binds each org in turn. The bind ends as '' (the shape of 620).
+    assert "(rolsuper OR rolbypassrls)" in sql
+    assert "FOR org IN SELECT o.id FROM organization o LOOP" in sql
+    assert "PERFORM set_config('app.tenant_id', org::text, true);" in sql
+    assert "WHERE organization_id = org AND level = 'act_and_report'" in sql
+    assert "PERFORM set_config('app.tenant_id', '', true);" in sql
+    assert "COMMENT ON COLUMN team_channel_posts.reported_at" in sql
+    assert sql.rstrip().endswith("COMMIT;")
+    body = re.sub(r"--[^\n]*", "", _migration()).upper()
+    for word in ("DROP ", "NOT NULL", "RENAME", "DEFAULT "):
+        assert word not in body, word
+
+
+# ── The open states, the claim and the read ────────────────────────────────
+
+
+def test_the_open_states_are_sending_sent_and_unsure() -> None:
+    """Mutant F5 (``sending`` dropped) goes red here. A crash during the
+    send, or a cancel whose last write failed, leaves a ``sending`` row."""
+    assert posts.REPORT_OPEN == (posts.SENDING, posts.SENT, posts.UNSURE)
+    for sql in (posts._CLAIM_REPORT_SQL, posts._OPEN_REPORTS_SQL):
+        flat = " ".join(sql.split())
+        assert "state IN ('sending', 'sent', 'unsure')" in flat
+        assert "level = 'act_and_report'" in flat
+        assert "reported_at IS NULL" in flat
+        assert f"organization_id = {store._BOUND_ORG}" in flat
+
+
+def test_the_claim_is_one_conditional_update_of_the_run_and_the_node() -> None:
+    flat = " ".join(posts._CLAIM_REPORT_SQL.split())
+    assert flat.startswith("UPDATE team_channel_posts SET reported_at = now() WHERE ")
+    assert "AND run_id = CAST(:run AS uuid) AND node_id = :node RETURNING id" in flat
+    assert flat.count("UPDATE ") == 1
+
+
+def test_the_read_takes_the_grace_and_the_lookback() -> None:
+    """Mutant F4 (no lookback) goes red here. The DB clock decides both."""
+    flat = " ".join(posts._OPEN_REPORTS_SQL.split())
+    assert "updated_at <= now() - make_interval(secs => :grace)" in flat
+    assert "updated_at > now() - make_interval(secs => :lookback)" in flat
+    assert "LIMIT :n" in flat and flat.startswith("SELECT ")
+
+
+def test_the_grace_is_10_minutes_and_the_lookback_24_hours() -> None:
+    assert scheduler.REPORT_GRACE == 600.0
+    assert scheduler.REPORT_LOOKBACK == 86400.0
+    assert scheduler.REPORT_GRACE < scheduler.REPORT_LOOKBACK
+
+
+class _Db:
+    """A fake session that records each statement and gives *rows*."""
+
+    def __init__(self, rows: list[Any] | None = None, *, first: Any = None) -> None:
+        self.rows = rows or []
+        self.first_row = first
+        self.seen: list[tuple[str, dict]] = []
+
+    async def execute(self, statement: Any, params: dict | None = None) -> Any:
+        self.seen.append((str(statement), dict(params or {})))
+        return SimpleNamespace(first=lambda: self.first_row,
+                               fetchall=lambda: list(self.rows),
+                               fetchone=lambda: self.first_row)
+
+
+def test_claim_report_is_true_only_when_it_changed_the_row() -> None:
+    db = _Db(first=SimpleNamespace(id="row-1"))
+    assert asyncio.run(posts.claim_report(db, RUN, "post")) is True
+    assert db.seen[0][1] == {"run": RUN, "node": "post"}
+    assert asyncio.run(posts.claim_report(_Db(first=None), RUN, "post")) is False
+
+
+def test_open_reports_passes_the_window_to_the_db_clock() -> None:
+    db = _Db(rows=[_row()])
+    rows = asyncio.run(posts.open_reports(db, grace=600, lookback=86400, limit=50))
+    assert len(rows) == 1
+    assert db.seen[0][1] == {"grace": 600.0, "lookback": 86400.0, "n": 50}
+
+
+def test_posts_stays_the_one_writer_of_reported_at() -> None:
+    writers = {p.relative_to(_GATEWAY).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
+               if re.search(r"SET\s+reported_at", p.read_text(encoding="utf-8"))}
+    assert writers == {"team_channels/posts.py"}
+
+
+# ── The sweep: the org gate, the window, a fault ───────────────────────────
+
+
+def _sweep(monkeypatch: pytest.MonkeyPatch, *, allowed: set[str],
+           rows: dict[str, list[Any]], faults: set[str] | None = None,
+           org_fault: set[str] | None = None) -> dict[str, Any]:
+    """``scheduler.scan_channel_reports`` with fake sessions. *rows* gives
+    the open rows of each org. *faults* names the row ids whose report
+    raises. *org_fault* names the orgs whose read raises."""
+    seen: dict[str, Any] = {"events": [], "reads": [], "filed": [], "bumped": [],
+                            "warned": []}
+
+    async def _orgs() -> list[str]:
+        return [ORG, ORG_B]
+
+    def _allowed(org: str) -> bool:
+        seen["events"].append(("gate", org))
+        return org in allowed
+
+    @contextlib.asynccontextmanager
+    async def _session(org: str) -> Any:
+        seen["events"].append(("session", org))
+        yield SimpleNamespace(org=org)
+
+    async def _open(db: Any, **kw: Any) -> list[Any]:
+        seen["reads"].append((db.org, kw))
+        if db.org in (org_fault or set()):
+            raise RuntimeError("the read failed")
+        return list(rows.get(db.org, []))
+
+    async def _report(db: Any, row: Any) -> bool:
+        if row.id in (faults or set()):
+            raise RuntimeError("the report failed")
+        seen["filed"].append((db.org, row.id))
+        return True
+
+    async def _bump(org: str, owner: str) -> None:
+        seen["bumped"].append((org, owner))
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            seen["warned"].append((event, kw))
+
+        def info(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+    monkeypatch.setattr(scheduler, "_organization_ids", _orgs)
+    monkeypatch.setattr(channel_post, "org_allowed", _allowed)
+    monkeypatch.setattr(scheduler, "_tenant_session", _session)
+    monkeypatch.setattr(posts, "open_reports", _open)
+    monkeypatch.setattr(channel_post, "report_open_post", _report)
+    monkeypatch.setattr(park, "bump_owner_my_day", _bump)
+    monkeypatch.setattr(scheduler, "_log", _Log())
+    seen["filed_count"] = asyncio.run(scheduler.scan_channel_reports())
+    return seen
+
+
+def test_the_org_gate_comes_before_any_read(monkeypatch) -> None:
+    """Mutant F3 (no gate) goes red here. An org that
+    ``channel_post.org_allowed`` does not open gets no session and no read."""
+    seen = _sweep(monkeypatch, allowed={ORG_B},
+                  rows={ORG: [_row(org=ORG)], ORG_B: [_row(org=ORG_B, rid="row-b")]})
+    assert ("session", ORG) not in seen["events"]
+    assert [org for org, _ in seen["reads"]] == [ORG_B]
+    assert seen["events"].index(("gate", ORG_B)) < seen["events"].index(("session", ORG_B))
+    assert seen["filed"] == [(ORG_B, "row-b")] and seen["filed_count"] == 1
+
+
+def test_the_sweep_passes_the_grace_and_the_lookback(monkeypatch) -> None:
+    seen = _sweep(monkeypatch, allowed={ORG}, rows={})
+    assert seen["reads"] == [(ORG, {"grace": 600.0, "lookback": 86400.0,
+                                     "limit": scheduler.REPORTS_PER_PASS})]
+
+
+def test_each_row_gets_its_own_session_and_a_bump_after_it(monkeypatch) -> None:
+    seen = _sweep(monkeypatch, allowed={ORG},
+                  rows={ORG: [_row(rid="row-1"), _row(rid="row-2")]})
+    # One session reads, then one session for each row.
+    assert [e for e in seen["events"] if e[0] == "session"] == [("session", ORG)] * 3
+    assert seen["filed"] == [(ORG, "row-1"), (ORG, "row-2")]
+    assert seen["bumped"] == [(ORG, OWNER), (ORG, OWNER)]
+
+
+def test_a_fault_of_one_row_does_not_stop_the_next(monkeypatch) -> None:
+    seen = _sweep(monkeypatch, allowed={ORG},
+                  rows={ORG: [_row(rid="row-1"), _row(rid="row-2")]}, faults={"row-1"})
+    assert seen["filed"] == [(ORG, "row-2")] and seen["filed_count"] == 1
+    assert seen["bumped"] == [(ORG, OWNER)]
+    [(event, kw)] = seen["warned"]
+    assert event == "workflows.channel_report_failed" and kw["post_id"] == "row-1"
+
+
+def test_a_fault_of_one_org_does_not_stop_the_next_org(monkeypatch) -> None:
+    seen = _sweep(monkeypatch, allowed={ORG, ORG_B}, org_fault={ORG},
+                  rows={ORG_B: [_row(org=ORG_B, rid="row-b")]})
+    assert seen["filed"] == [(ORG_B, "row-b")]
+    assert [e for e, _ in seen["warned"]] == ["workflows.channel_reports_org_failed"]
+
+
+def test_a_row_that_names_another_org_is_never_reported(monkeypatch) -> None:
+    seen = _sweep(monkeypatch, allowed={ORG}, rows={ORG: [_row(org=ORG_B, rid="row-b")]})
+    assert seen["filed"] == [] and seen["bumped"] == []
+
+
+def test_the_scheduler_loop_runs_the_sweep_with_its_own_guard() -> None:
+    """The tick calls the sweep after ``scan_channel_acts``, inside its own
+    try, so a fault of the sweep never stops the loop."""
+    tree = ast.parse((_GATEWAY / "routes" / "workflows" / "scheduler.py")
+                     .read_text(encoding="utf-8"))
+    loop = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef) and n.name == "_scheduler_loop")
+    tries = [n for n in ast.walk(loop) if isinstance(n, ast.Try)]
+    calls = [[c.func.id for c in ast.walk(t.body[0]) if isinstance(c, ast.Call)
+              and isinstance(c.func, ast.Name)] for t in tries]
+    assert ["scan_channel_acts"] in calls and ["scan_channel_reports"] in calls
+    assert calls.index(["scan_channel_acts"]) < calls.index(["scan_channel_reports"])
+
+
+# ── The report of one row: the claim, the words, the text ──────────────────
+
+
+def _report_row(monkeypatch: pytest.MonkeyPatch, row: Any, *, claim: bool = True,
+                serialized: dict | None = None, run: Any = "run",
+                member: bool = True) -> dict[str, Any]:
+    """``channel_post.report_open_post`` on a fake session. *member* is the
+    answer of ``park._owner_in_org`` for the reader of the row."""
+    seen: dict[str, Any] = {"events": [], "filed": []}
+
+    async def _claim(db: Any, run_id: str, node_id: str) -> bool:
+        seen["events"].append(("claim", run_id, node_id))
+        return claim
+
+    async def _member(db: Any, who: str, org: str) -> bool:
+        seen["events"].append(("member", who, org))
+        return member
+
+    async def _channel(db: Any, channel_id: Any) -> Any:
+        seen["events"].append(("channel", str(channel_id)))
+        return SimpleNamespace(title="Shop floor")
+
+    async def _graph(db: Any, run_row: Any) -> dict:
+        seen["events"].append(("graph", str(run_row.id)))
+        return serialized if serialized is not None else _serialized()
+
+    async def _file(db: Any, **kw: Any) -> str:
+        seen["events"].append(("file", kw["owner"]))
+        seen["filed"].append(kw)
+        return "task-1"
+
+    from gateway.routes.workflows import runs
+
+    monkeypatch.setattr(posts, "claim_report", _claim)
+    monkeypatch.setattr(park, "_owner_in_org", _member)
+    monkeypatch.setattr(store, "resolve_channel", _channel)
+    monkeypatch.setattr(runs, "_pinned_graph", _graph)
+    monkeypatch.setattr(park, "file_owner_report", _file)
+    run_row = None if run is None else SimpleNamespace(id=RUN, workflow_id="wf-1", version=1)
+    seen["done"] = asyncio.run(channel_post.report_open_post(_Db(first=run_row), row))
+    return seen
+
+
+def test_a_refused_claim_of_the_sweep_files_nothing(monkeypatch) -> None:
+    """Mutant F2 (the sweep with no claim) goes red here."""
+    seen = _report_row(monkeypatch, _row(), claim=False)
+    assert seen["done"] is False and seen["filed"] == []
+    assert seen["events"] == [("claim", RUN, "post")]
+
+
+def test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes(
+    monkeypatch,
+) -> None:
+    """Mutant F7 (the sweep with no member check) goes red here. The claim
+    comes first and stays, so the row closes. The member check reads the
+    reader of the row in the org of the row. Nothing is filed, and the log
+    names the run and never the email."""
+    import structlog
+
+    with structlog.testing.capture_logs() as logs:
+        seen = _report_row(monkeypatch, _row(org=ORG.upper()), member=False)
+    assert seen["done"] is False and seen["filed"] == []
+    assert seen["events"] == [("claim", RUN, "post"), ("member", OWNER, ORG)]
+    [gone] = [e for e in logs if e["event"] == "workflows.channel_post_report_reader_gone"]
+    assert gone["run_id"] == RUN and OWNER not in str(gone)
+
+
+def test_an_active_reader_is_checked_after_the_claim(monkeypatch) -> None:
+    seen = _report_row(monkeypatch, _row())
+    assert seen["events"][:2] == [("claim", RUN, "post"), ("member", OWNER, ORG)]
+    assert len(seen["filed"]) == 1
+
+
+@pytest.mark.parametrize(("state", "title", "words"), [
+    (posts.SENT, 'Posted to "Shop floor": "', channel_post.REPORT_SENT_TEXT),
+    (posts.UNSURE, 'May have posted to "Shop floor": "', channel_post.REPORT_UNSURE_TEXT),
+    (posts.SENDING, 'May have posted to "Shop floor": "', channel_post.REPORT_UNSURE_TEXT),
+])
+def test_the_state_words_with_the_post_text(monkeypatch, state: str, title: str,
+                                            words: str) -> None:
+    """A ``sent`` row gets the sent words. An ``unsure`` row and a
+    ``sending`` row older than the grace get the unsure words."""
+    seen = _report_row(monkeypatch, _row(state))
+    assert seen["done"] is True
+    assert seen["events"][0] == ("claim", RUN, "post")
+    [filed] = seen["filed"]
+    assert filed["owner"] == OWNER and filed["title"].startswith(title)
+    assert filed["description"].startswith(words) and TEXT in filed["description"]
+
+
+@pytest.mark.parametrize("why", ["digest", "run", "step"])
+def test_a_changed_digest_or_a_lost_run_gives_the_report_with_no_text(
+    monkeypatch, why: str,
+) -> None:
+    """The workflow is gone, the step is gone, or the pinned post no longer
+    gives the digest of the row. The report names the channel and the run,
+    says that the post went, and holds no post text."""
+    row = _row(posts.SENT, digest=_digest("Another text.") if why == "digest" else None)
+    serialized = {"blocks": []} if why == "step" else None
+    seen = _report_row(monkeypatch, row, serialized=serialized,
+                       run=None if why == "run" else "run")
+    [filed] = seen["filed"]
+    assert filed["title"] == f'Posted to "Shop floor" in the run {RUN[:8]}'
+    assert filed["description"].startswith(channel_post.REPORT_SENT_TEXT)
+    assert f"Run: {RUN}" in filed["description"] and "Channel: Shop floor" in filed["description"]
+    assert TEXT not in filed["description"]
+
+
+def test_a_sending_row_with_no_text_gets_the_unsure_words(monkeypatch) -> None:
+    seen = _report_row(monkeypatch, _row(posts.SENDING), run=None)
+    [filed] = seen["filed"]
+    assert filed["title"].startswith('May have posted to "Shop floor" in the run')
+    assert filed["description"].startswith(channel_post.REPORT_UNSURE_TEXT)
+
+
+def test_the_run_read_names_the_bound_org() -> None:
+    flat = " ".join(channel_post._RUN_OF_ROW_SQL.split())
+    assert "FROM workflow_runs WHERE id = CAST(:id AS uuid)" in flat
+    assert f"AND organization_id = {store._BOUND_ORG}" in flat
+
+
+# ── The report of the run takes the same claim ─────────────────────────────
+
+
+def _run_report(monkeypatch: pytest.MonkeyPatch, *, claim: bool) -> dict[str, Any]:
+    """``channel_post._report_sent`` on a fake session."""
+    seen: dict[str, Any] = {"events": [], "dbs": set(), "bumped": []}
+
+    @contextlib.asynccontextmanager
+    async def _session(org: str) -> Any:
+        seen["events"].append(("session", org))
+        yield SimpleNamespace(name="one")
+
+    async def _claim(db: Any, run_id: str, node_id: str) -> bool:
+        seen["events"].append(("claim", run_id, node_id))
+        seen["dbs"].add(id(db))
+        return claim
+
+    async def _channel(db: Any, _cid: Any) -> Any:
+        seen["dbs"].add(id(db))
+        return SimpleNamespace(title="Shop floor")
+
+    async def _file(db: Any, **kw: Any) -> str:
+        seen["events"].append(("file", kw["owner"]))
+        seen["dbs"].add(id(db))
+        return "task-1"
+
+    async def _bump(_org: str, owner: str) -> None:
+        seen["bumped"].append(owner)
+
+    monkeypatch.setattr(channel_post, "_tenant_session", _session)
+    monkeypatch.setattr(posts, "claim_report", _claim)
+    monkeypatch.setattr(store, "resolve_channel", _channel)
+    monkeypatch.setattr(park, "file_owner_report", _file)
+    monkeypatch.setattr(park, "bump_owner_my_day", _bump)
+    facts = SimpleNamespace(organization_id=ORG, run_id=RUN, node_id="post", reader=OWNER)
+    post = channel_post.pinned_post(_serialized(), "post")
+    asyncio.run(channel_post._report_sent(facts, post))
+    return seen
+
+
+def test_the_run_takes_the_claim_before_it_files(monkeypatch) -> None:
+    """Mutant F1 (the run with no claim) goes red here. The claim and the
+    report share ONE session, so a fault rolls back both."""
+    seen = _run_report(monkeypatch, claim=True)
+    assert seen["events"] == [("session", ORG), ("claim", RUN, "post"), ("file", OWNER)]
+    assert len(seen["dbs"]) == 1
+    assert seen["bumped"] == [OWNER]
+
+
+def test_a_refused_claim_of_the_run_files_and_bumps_nothing(monkeypatch) -> None:
+    seen = _run_report(monkeypatch, claim=False)
+    assert seen["events"] == [("session", ORG), ("claim", RUN, "post")]
+    assert seen["bumped"] == []

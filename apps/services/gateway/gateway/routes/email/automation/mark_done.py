@@ -255,14 +255,26 @@ def upsert_expressions(
              reminder_expr)
     if not (automated and mark_done_on()):
         return plain
-    held = held_sql("email_thread_status")
     status, at, reason, classified, reminded = (
-        f"CASE WHEN {held} THEN email_thread_status.{column} ELSE {new} END"
+        keep_held_expression(automated, column, new)
         for column, new in zip(
             ("status", "last_message_at", "reason", "classified_at",
              "follow_up_reminded_at"), plain,
             strict=True))
     return status, at, reason, classified, reminded
+
+
+def keep_held_expression(automated: bool, column: str, new: str) -> str:
+    """The SET expression of *column* of the status upsert: *new*, or the
+    stored value on a held row. It is the one CASE of
+    :func:`upsert_expressions`, and the approval mark of APR-2 uses it too
+    (§26.3 item 6). With the flag off, or for a write of the member, it is
+    *new*, so the statement is the statement of before.
+    """
+    if not (automated and mark_done_on()):
+        return new
+    held = held_sql("email_thread_status")
+    return f"CASE WHEN {held} THEN email_thread_status.{column} ELSE {new} END"
 
 
 def automated_reason(reason: str) -> str:

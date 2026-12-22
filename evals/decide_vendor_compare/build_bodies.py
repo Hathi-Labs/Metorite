@@ -9,6 +9,15 @@ It calls no model and no network. The gateway modules import with no database.
 Run it from anywhere with a Python that has the gateway dependencies:
 
     python3 build_bodies.py
+
+It writes two files. ``bodies.jsonl`` holds each case as production asks it
+today, with ``EMAIL_APPROVAL_ASK_ORGS`` off. ``bodies_approval.jsonl`` holds
+each ``email.thread_status`` case as production asks it with the flag on
+(APR-2, ``email_app_master_plan.md`` §26.2): the same request also asks the
+boolean ``approval``, and the state holds ``mailbox_owner.name``. Its value
+comes from ``email.name`` of each case. As in ``approval_ask.read_ask``, a
+thread whose last message is from the owner's side gets ``CLEAR``: its request
+asks no mark and is the request of ``bodies.jsonl``.
 """
 from __future__ import annotations
 
@@ -25,7 +34,7 @@ for p in [REPO / "apps" / "services" / "gateway", *sorted((REPO / "packages").it
         sys.path.insert(0, str(p))
 
 from acb_llm.decide import _wire_questions  # noqa: E402
-from gateway.routes.email.automation import engine, replyzero  # noqa: E402
+from gateway.routes.email.automation import approval_ask, engine, replyzero  # noqa: E402
 
 
 def rule_match_body(case: dict) -> dict:
@@ -40,7 +49,7 @@ def rule_match_body(case: dict) -> dict:
     return {"state": state, "questions": _wire_questions(questions)}
 
 
-def thread_status_body(case: dict) -> dict:
+def thread_status_body(case: dict, *, approval: bool = False) -> dict:
     messages = [
         {
             "side": m["side"],
@@ -56,9 +65,17 @@ def thread_status_body(case: dict) -> dict:
         for m in case["thread"]
     ]
     user_sent_last = messages[-1]["side"] in ("owner", "owner_organisation")
+    extra = {}
+    if approval:
+        # The rule of `read_ask`: no mark when the owner's side sent last.
+        extra["approval"] = (
+            approval_ask.CLEAR
+            if user_sent_last
+            else approval_ask.ApprovalAsk(owner_name=case["email"].get("name", ""))
+        )
     request = replyzero._status_question(
         messages, case["email"]["self"], case["email"].get("about", ""),
-        user_sent_last=user_sent_last, corrections="",
+        user_sent_last=user_sent_last, corrections="", **extra,
     )
     if request is None:
         raise SystemExit(f"{case['id']}: no request")
@@ -81,6 +98,15 @@ def main() -> None:
         for row in out:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(f"wrote {len(out)} bodies to {HERE / 'bodies.jsonl'}")
+    marked = [
+        {"case_id": case["id"], "body": thread_status_body(case, approval=True)}
+        for case in cases
+        if case["feature"] == "email.thread_status"
+    ]
+    with (HERE / "bodies_approval.jsonl").open("w", encoding="utf-8") as fh:
+        for row in marked:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(f"wrote {len(marked)} bodies to {HERE / 'bodies_approval.jsonl'}")
 
 
 if __name__ == "__main__":

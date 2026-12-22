@@ -40,6 +40,8 @@ PLACE = (
     "map our customers",
     "plot our dealers in the south",
     "leads state-wise please",
+    "sales by district in Kerala",
+    "show the leads district wise",
     "what is at 12.9716, 77.5946?",
     "where are our warehouses?",
     "show the branch locations of Kaveri Foods",

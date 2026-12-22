@@ -4,7 +4,7 @@ Tier: STANDARD
 
 Gate: AGENT-SAFE
 
-Task: 6252. Status (2026-12-12): open, spec only.
+Task: 6252. Status (2026-12-21): built, dark behind `MAPS_ORGS`. The place calls wait for MAPS-3.
 
 ## What
 

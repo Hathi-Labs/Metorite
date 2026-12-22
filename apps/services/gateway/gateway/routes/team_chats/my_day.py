@@ -27,6 +27,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.db import tenant_session
+from gateway.routes.projects.core import acting_task_source
 from gateway.routes.projects.personal import (
     create_personal_task,
     ensure_personal_project,
@@ -125,7 +126,9 @@ async def _make(insight_id: str, title: str, user: UserContext) -> dict[str, Any
         link = f"/team-chats/{marked.channel_id}?message={marked.message_id}"
         task = await create_personal_task(
             db, email, project_id, project_id, str(status.id),
-            {"title": title, "description": f"[Open the message]({link})", "source": "manual"},
+            {"title": title, "description": f"[Open the message]({link})",
+             # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+             "source": acting_task_source(user, "manual")},
             announce=False)
         await my_day.keep_task(db, marked, str(task.id))
         return {"task_id": str(task.id)}

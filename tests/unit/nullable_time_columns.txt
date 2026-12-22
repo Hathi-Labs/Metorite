@@ -154,6 +154,7 @@ rejected_at
 released_at
 removed_at
 reopened_at
+reported_at
 reserved_at
 reset_at
 resolved_at

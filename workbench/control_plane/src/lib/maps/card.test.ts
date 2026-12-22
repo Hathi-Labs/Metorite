@@ -28,6 +28,7 @@ import {
   hasMapCard,
   mapCardOf,
   mapCardsOf,
+  DISTRICT_NOTE,
 } from "./card";
 import { boundsOfGeometry, fitPadding, MAIN_LAND_FIT_ZOOM, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
@@ -255,9 +256,22 @@ describe("fix round 2 (PR 4587)", () => {
     expect(mapCardOf(value({ left_out: -1 }))!.leftOut).toBe(0);
     expect(mapCardOf(value({ left_out: "2" }))!.leftOut).toBe(0);
     expect(cardNote({ notOnMap: 0, leftOut: 1 })).toBe(
-      "1 region is not on the map. Its name is not a state of India or a country, or its value is not a number.");
+      "1 region is not on the map. Its name is not a state or a district of India or a country, or its value is not a number.");
     // The records come first, so a note of both reads in the order of the answer.
     expect(cardNote({ notOnMap: 2, leftOut: 3 })).toMatch(/^2 records are not on the map\..* 3 regions are not on the map\./);
+  });
+
+  it("MAPS-1b-ii: a district key passes, a near miss does not, and the card names the year of the districts", () => {
+    const card = mapCardOf(value({
+      markers: [], entity: "", not_on_map: 0,
+      regions: { "IN-KL-595": 5, "IN-KL-59": 1, "IN-KL-5950": 1, "IN-KL-": 1, "FR-595": 1 },
+      region_names: { "IN-KL-595": "Ernakulam" },
+    }))!;
+    expect(card.regions).toEqual({ "IN-KL-595": 5 });
+    expect(cardValues(card)).toEqual([{ key: "IN-KL-595", name: "Ernakulam", value: 5 }]);
+    expect(cardNote(card)).toBe(DISTRICT_NOTE);
+    expect(DISTRICT_NOTE).toContain("Census of 2011");
+    expect(cardNote({ notOnMap: 0, regions: { "IN-KL": 5 } })).toBeNull();
   });
 
   it("P3: the chat keeps the height of a card while its code loads", () => {

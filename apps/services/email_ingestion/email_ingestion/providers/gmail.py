@@ -41,6 +41,7 @@ from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
 from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
 from .base import (
+    SAVE_CHUNK,
     Attachment,
     BaseEmailProvider,
     EmailAddress,
@@ -56,6 +57,7 @@ from .base import (
     ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
+    base64_field,
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
@@ -65,6 +67,7 @@ from .base import (
     received_key,
     refresh_for_sign_in,
     sign_in_fault,
+    write_chunks,
 )
 
 logger = logging.getLogger(__name__)
@@ -3385,6 +3388,22 @@ class GmailProvider(BaseEmailProvider):
         resp.raise_for_status()
         data = resp.json()
         return base64.urlsafe_b64decode(data["data"])
+
+    async def save_attachment(
+        self, provider_message_id: str, provider_attachment_id: str, out: Any,
+        *, max_bytes: int,
+    ) -> int:
+        """Write the raw bytes of an attachment to *out*, a chunk at a time (task 6227).
+
+        Gmail gives the file only as base64 in JSON. :func:`base64_field`
+        decodes it while it arrives, so the JSON is never whole in memory.
+        """
+        client = await self._get_client()
+        url = f"/users/me/messages/{provider_message_id}/attachments/{provider_attachment_id}"
+        async with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            parts = base64_field(resp.aiter_bytes(SAVE_CHUNK), "data")
+            return await write_chunks(parts, out, max_bytes)
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
         """The text of the calendar part of one mail, or None (CE-16b)."""

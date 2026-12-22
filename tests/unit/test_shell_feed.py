@@ -39,6 +39,7 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ from tests.unit.test_shell_needs import (
     _freeze,
     _install,
 )
+from tests.unit.test_shell_needs import _thread as _needs_thread
 
 #: The features of a member who holds Projects, Email, and the Calendar pane.
 FULL = ("projects", "email", "tasks")
@@ -1865,3 +1867,114 @@ class TestTheReminderCards:
         r = card(answer, "reminders:r-1")
         assert r["score"] >= feed_rank.BASE["reminder_due"]
         assert feed_rank.BASE["reminder_due"] > feed_rank.BASE["agent_asks"]
+
+
+# ── APR-3: the approval mark (email_app_master_plan.md §26.4, §26.7) ─────────
+
+
+class TestTheApprovalMarkIsDark:
+    """§26.7 APR-3 items 1, 2 and 4. The fake read of a mailbox acts as the
+    real one: only with ``EMAIL_APPROVAL_ASK_ORGS`` on does a marked thread
+    read first, and only then does each row hold ``approval_ask``. The R8
+    half, with the real read, is ``test_email_approval_ask_r8.py``. The
+    flag-off read itself is ``test_email_digest.py::TestTheApprovalReadIsDark``.
+    """
+
+    @staticmethod
+    def _marks(monkeypatch, fakes, marks: set[str], flag: str) -> None:
+        from acb_common.settings import get_settings
+        from gateway.routes.email import digest
+        from gateway.routes.email.automation.approval_ask import approval_ask_on
+
+        plain = fakes.needs_reply_threads
+
+        async def read(user, account_id, limit):
+            rows = await plain(user, account_id, 10_000)
+            if approval_ask_on():
+                rows = sorted(rows, key=lambda t: t["thread_id"] not in marks)
+                rows = [{**t, "approval_ask": t["thread_id"] in marks} for t in rows]
+            return rows[:limit]
+
+        monkeypatch.setattr(digest, "needs_reply_threads", read)
+        monkeypatch.setattr(get_settings(), "email_approval_ask_orgs", flag)
+
+    @staticmethod
+    def _main(monkeypatch) -> None:
+        """Main's code of the four parts that APR-3 changed, in place."""
+        import functools
+
+        from tests.unit import _feed_before_apr3 as before
+
+        monkeypatch.setitem(shell.REGISTRY, "email", dataclasses.replace(
+            shell.REGISTRY["email"], run=before.old_email))
+        monkeypatch.setattr(feed, "why", functools.partial(before.old_why, today_why=feed.why))
+        monkeypatch.setattr(feed_rank, "weight", before.old_weight)
+
+    @staticmethod
+    def _both(monkeypatch, user) -> tuple[str, str, str, str]:
+        """The feed and the needs answer of today, then of main, as JSON."""
+        today_feed = json.dumps(run_feed(user), default=str)
+        today_needs = json.dumps(run_needs(user), default=str)
+        with monkeypatch.context() as m:
+            TestTheApprovalMarkIsDark._main(m)
+            main_feed = json.dumps(run_feed(user), default=str)
+            main_needs = json.dumps(run_needs(user), default=str)
+        return today_feed, main_feed, today_needs, main_needs
+
+    def test_with_the_flag_off_the_feed_and_the_needs_are_mains(self, fakes, monkeypatch):
+        """Item 4: a stored mark, and the flag off. Byte for byte."""
+        self._marks(monkeypatch, fakes, {"th-new"}, flag="")
+        today_feed, main_feed, today_needs, main_needs = self._both(
+            monkeypatch, admin(*FULL, "approvals"))
+        assert today_feed == main_feed
+        assert today_needs == main_needs
+        # Non-vacuity: the marked thread has its card, with the line of before.
+        c = card(json.loads(today_feed), "email:a-mine:th-new")
+        assert (c["why_key"], "approval_ask" in c["facts"]) == ("asked", False)
+
+    def test_the_control_the_flag_on_changes_the_feed(self, fakes, monkeypatch):
+        """The compare above sees a change. Items 2 and 3, and the needs view
+        keeps its rows, its order and its shape."""
+        self._marks(monkeypatch, fakes, {"th-new"}, flag=ORG)
+        today_feed, main_feed, today_needs, main_needs = self._both(
+            monkeypatch, admin(*FULL, "approvals"))
+        assert today_feed != main_feed
+        assert today_needs == main_needs
+        marked = card(json.loads(today_feed), "email:a-mine:th-new")
+        before = card(json.loads(main_feed), "email:a-mine:th-new")
+        assert marked["why_key"] == "approval_asked"
+        assert marked["why"] == "Asks for your approval. " + before["why"]
+        # The one clock of My Day is 24-hour (`feed._clock`).
+        assert re.fullmatch(r"Asks for your approval\. Asked (today|yesterday|on \w+) "
+                            r"at \d{2}:\d{2}\.", marked["why"]), marked["why"]
+        assert marked["score"] == before["score"] + feed_rank.APPROVAL_WEIGHT
+        assert marked["facts"]["approval_ask"] is True
+        # The fingerprints stay, so a flip brings back no dismissed card.
+        assert (marked["fingerprint"], marked["state_fp"]) == (
+            before["fingerprint"], before["state_fp"])
+        plain = card(json.loads(today_feed), "email:a-mine:th-old")
+        assert (plain["why_key"], plain["facts"]["approval_ask"]) == ("asked", False)
+
+    def test_a_marked_thread_newer_than_15_rows_reaches_the_needs_and_the_feed(
+        self, fakes, monkeypatch,
+    ):
+        """Item 1, the cut of ``needs._email``: one mailbox gives 15 older
+        threads, and a second mailbox gives one newer marked thread."""
+        fakes.accounts[ME].append({"id": "a-two", "in_all_inboxes": True})
+        fakes.threads["a-mine"] = [
+            _needs_thread(f"th-{i:02d}", f"m-{i:02d}", f"Old {i}",
+                          fakes.now - timedelta(days=20 - i)) for i in range(15)]
+        fakes.threads["a-two"] = [
+            _needs_thread("th-ask", "m-ask", "Approve the PO", fakes.now - timedelta(hours=1))]
+        user = member(*FULL)
+        self._marks(monkeypatch, fakes, {"th-ask"}, flag="")
+        dark = run_needs(user)
+        assert "email:a-two:th-ask" not in [i["id"] for i in dark["items"]]
+        self._marks(monkeypatch, fakes, {"th-ask"}, flag=ORG)
+        lit = run_needs(user)
+        mail = [i["id"] for i in lit["items"] if i["app"] == "email"]
+        assert len(mail) == shell.PER_APP and "email:a-two:th-ask" in mail
+        # The needs view keeps its order: the oldest first, the marked row last.
+        assert mail[-1] == "email:a-two:th-ask"
+        answer = run_feed(user)
+        assert card(answer, "email:a-two:th-ask")["why_key"] == "approval_asked"

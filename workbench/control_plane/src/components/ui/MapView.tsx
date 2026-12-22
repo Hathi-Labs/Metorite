@@ -33,7 +33,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
-  boundsOf, clampHeight, clickPoint, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
+  boundsOf, clampHeight, clickPoint, hasDistricts, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
 import {
   composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
@@ -246,8 +246,10 @@ function loadEngine(): Promise<Engine> {
   return enginePromise;
 }
 
-const BOUNDARY_SOURCES: readonly string[] = [SOURCES.outline, SOURCES.states, SOURCES.countries];
-const REGION_LAYERS = [LAYERS.statesFill, LAYERS.countriesFill, LAYERS.countriesFarFill];
+const BOUNDARY_SOURCES: readonly string[] = [SOURCES.outline, SOURCES.states, SOURCES.districts, SOURCES.countries];
+/** The sources that take the value of a region. The districts source exists only on a map of districts. */
+const REGION_SOURCES: readonly string[] = [SOURCES.states, SOURCES.districts, SOURCES.countries];
+const REGION_LAYERS = [LAYERS.districtsFill, LAYERS.statesFill, LAYERS.countriesFill, LAYERS.countriesFarFill];
 const LOAD_TIMEOUT_MS = 20_000;
 
 function viewOf(map: MapLibre.Map): MapViewState {
@@ -388,6 +390,7 @@ export default function MapView({
   const formatValue = regions?.format ?? ((v: number) => compactNumber(v));
   const pickedValue = picked ? regions?.values[picked.key] : undefined;
   const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
+  const districts = regions ? hasDistricts(regions.values) : false;
 
   const style: StyleSpec = useMemo(
     () =>
@@ -402,14 +405,15 @@ export default function MapView({
         bubbles,
         basemap,
         statesOnly,
+        districts,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly, districts],
   );
   const styleRef = useRef(style);
 
   const applyRegions = useCallback((map: MapLibre.Map) => {
     const values = latest.current.regions?.values ?? {};
-    for (const source of [SOURCES.states, SOURCES.countries]) {
+    for (const source of REGION_SOURCES) {
       if (!map.getSource(source)) continue;
       map.removeFeatureState({ source });
       for (const [key, v] of Object.entries(values)) {
@@ -571,7 +575,7 @@ export default function MapView({
             const id = (e.tile as { tileID?: { canonical?: TileId } }).tileID?.canonical;
             if (id) errored.delete(`${id.z}/${id.x}/${id.y}`);
           }
-          if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
+          if (e.isSourceLoaded && e.sourceId && REGION_SOURCES.includes(e.sourceId)) applyRegions(map);
         });
         map.on("move", () => {
           const now = viewOf(map);
@@ -726,17 +730,17 @@ export default function MapView({
     };
     if (fit === "regions") {
       // Fix round 1: the box of the regions that hold a value, from their boundary file. The states
-      // file holds a state of India, and the countries file a country.
+      // file holds a state of India, the districts file a district, and the countries file a country.
       const keys = new Set(Object.keys(latest.current.regions?.values ?? {}));
       let cancelled = false;
-      void Promise.all([SOURCES.states, SOURCES.countries].map(async (id) => {
+      void Promise.all(REGION_SOURCES.map(async (id) => {
         const source = map.getSource(id) as { getData?: () => Promise<unknown> } | undefined;
         const data = (await source?.getData?.().catch(() => null)) as { features?: unknown[] } | null;
         return (data?.features ?? []) as Parameters<typeof regionsBounds>[0];
-      })).then(([states, countries]) => {
+      })).then(([states, districtsOfIndia, countries]) => {
         if (cancelled || fitted.current) return;
         // P2-2: a country fits its main land, so France and Germany never fit the whole world.
-        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
+        const box2 = regionsBounds(districtsOfIndia, keys) ?? regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
         if (box2) apply(box2);
       });
       return () => {

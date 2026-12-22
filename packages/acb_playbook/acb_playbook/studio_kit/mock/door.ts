@@ -32,11 +32,15 @@
  * stamps `kit.json` with `{"codeFirst": ...}`, and a preview passes it as the options. With `codeFirst`, a
  * write takes the shape of a bare row too, as the real door of a code-first org does (`writeBody.ts` beside
  * it, STU-CF-R3). Off, the default, a write takes only `{data}` or `{id, data}`, as the door of main does.
- * This file imports only `./writeBody`, which the kit ships beside it. The kit copy is a byte copy of this
- * file, so it reads no kit file itself.
+ * STU-MAPS MAPS-4 (task 6252): `kit.json` also holds `maps` and `mapsRoute`. With `maps` and `codeFirst`, the mock
+ * puts `cc.maps` beside the door, and with `mapsRoute` too it holds `route` (`mapMock.ts`). Else `cc.maps` is absent,
+ * as in the frame of an organization with no maps.
+ * This file imports only `./writeBody` and `./mapMock`, which the kit ships beside it. The kit copy is a byte copy of
+ * this file, so it reads no kit file itself.
  * Fence: `mockDoor.test.ts` beside it.
  */
 
+import { createMockMaps } from "./mapMock";
 import { writeBody } from "./writeBody";
 
 export type MockRow = Record<string, unknown>;
@@ -57,6 +61,10 @@ export interface MockResult {
 /** The contract of the org: the `kit.json` of the kit. Off by default, as the server reader fails closed. */
 export interface MockDoorOptions {
   codeFirst?: boolean;
+  /** Maps are on for the organization. It does nothing without `codeFirst`. */
+  maps?: boolean;
+  /** Road routes are on for the organization. It does nothing without `maps`. */
+  mapsRoute?: boolean;
 }
 
 /** The `door` of `window.cc`, on sample rows. */
@@ -153,6 +161,7 @@ export function installMockDoor(
   options: MockDoorOptions = {},
 ): MockDoor {
   const door = createMockDoor(samples, options);
-  (target as { cc?: unknown }).cc = { door };
+  const maps = options.codeFirst === true && options.maps === true;
+  (target as { cc?: unknown }).cc = maps ? { door, maps: createMockMaps(options.mapsRoute === true) } : { door };
   return door;
 }

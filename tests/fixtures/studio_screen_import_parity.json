@@ -131,6 +131,58 @@
           "date-fns"
         ]
       ]
+    },
+    {
+      "name": "on the maps fact, the map import passes and a map script from a URL is refused (MAPS-4)",
+      "maps": true,
+      "files": {
+        "screens/v/index.tsx": "import { MapView } from \"@cc/ui/maps\";\nimport \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\";\nexport default function S() { return MapView; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          2,
+          "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        ]
+      ]
+    },
+    {
+      "name": "off the maps fact, the map import is refused too (MAPS-4)",
+      "files": {
+        "screens/v/index.tsx": "import { MapView } from \"@cc/ui/maps\";\nimport \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\";\nexport default function S() { return MapView; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          1,
+          "@cc/ui/maps"
+        ],
+        [
+          "pages/v/index.tsx",
+          2,
+          "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        ]
+      ]
+    },
+    {
+      "name": "the maps fact opens nothing off the code-first fact (MAPS-4)",
+      "code_first": false,
+      "maps": true,
+      "files": {
+        "screens/v/index.tsx": "import { MapView } from \"@cc/ui/maps\";\nimport \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\";\nexport default function S() { return MapView; }\n"
+      },
+      "refused": [
+        [
+          "pages/v/index.tsx",
+          1,
+          "@cc/ui/maps"
+        ],
+        [
+          "pages/v/index.tsx",
+          2,
+          "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        ]
+      ]
     }
   ]
 }

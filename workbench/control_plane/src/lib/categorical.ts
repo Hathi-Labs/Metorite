@@ -124,6 +124,24 @@ export function accentForSlot(slot: number): CategoricalAccent {
   return CATEGORICAL_ACCENTS[((slot % CATEGORICAL_SLOTS) + CATEGORICAL_SLOTS) % CATEGORICAL_SLOTS];
 }
 
+/**
+ * The ramp slots for PEOPLE and for lead sources on a map (CRX 11d-d), as 0-based
+ * indexes: cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8. The slots cat-3 (green) and
+ * cat-5 (red) are not here: a pin of an owner in those hues reads
+ * as "Won" or "Lost". So six values can show at once, each in its own hue.
+ */
+export const PERSON_SLOTS = [0, 1, 3, 5, 6, 7] as const;
+
+/**
+ * The ramp slot of a RANK, or null past the last slot ("Other"). A rank is a
+ * fixed place in an order that the server holds (the member order), never an
+ * index of the rows on screen. So the colour follows the person.
+ */
+export function rankSlot(rank: number | null | undefined): number | null {
+  if (rank === null || rank === undefined || !Number.isInteger(rank) || rank < 0) return null;
+  return rank < PERSON_SLOTS.length ? PERSON_SLOTS[rank] : null;
+}
+
 /** The accent for a name, with no per-app overrides. The common case. */
 export function categoricalAccent(name: string): CategoricalAccent {
   return accentForSlot(hashSlot(name));
