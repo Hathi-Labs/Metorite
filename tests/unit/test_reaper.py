@@ -63,7 +63,8 @@ def test_container_without_label_is_ignored_by_collect_contract():
     assert acts(containers=[("metorite-dev-x-pg", "")]) == []
 
 
-def test_collect_skips_the_stack_of_another_user(monkeypatch, tmp_path):
+@pytest.mark.parametrize("fault", [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")])
+def test_collect_skips_a_stack_whose_folder_it_cannot_read(monkeypatch, tmp_path, fault):
     """Task 6444: a folder this user cannot read raised, and that stopped every run on aroh-dev-1."""
     mine, gone, theirs = tmp_path / "wt-mine", tmp_path / "wt-gone", "/home/other/wt-x"
     mine.mkdir()
@@ -75,7 +76,7 @@ def test_collect_skips_the_stack_of_another_user(monkeypatch, tmp_path):
 
     def stat(path, *a, **k):
         if str(path) == theirs:
-            raise PermissionError(13, "Permission denied", theirs)
+            raise fault
         return real(path, *a, **k)
 
     monkeypatch.setattr(reaper.os, "stat", stat)

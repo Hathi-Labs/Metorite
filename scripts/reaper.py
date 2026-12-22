@@ -963,10 +963,10 @@ def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
             try:
                 os.stat(label.strip())
                 exists = True
-            except PermissionError:
-                continue  # the stack of another user of the box: not ours to judge
-            except OSError:
+            except (FileNotFoundError, NotADirectoryError):
                 exists = False
+            except OSError:
+                continue  # the stack of another user of the box, or a disk fault: keep it
             env.containers.append((name, label.strip()))
             if exists:
                 env.existing.add(label.strip())
