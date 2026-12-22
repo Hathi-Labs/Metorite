@@ -392,6 +392,12 @@ def _report_run(monkeypatch: pytest.MonkeyPatch, *, send_s: float = 0.0,
     async def _bump(_org: str, owner: str) -> None:
         seen["bumped"].append(owner)
 
+    async def _claim_report(*_a: Any, **_k: Any) -> bool:
+        return True  # CH-TEAM-2f: the run takes the claim of its report
+
+    from gateway.team_channels import posts
+
+    monkeypatch.setattr(posts, "claim_report", _claim_report)
     monkeypatch.setattr(channel_post, "_claim_level", _claim)
     monkeypatch.setattr(channel_post, "_send", _send)
     monkeypatch.setattr(channel_post, "_tenant_session", _session)

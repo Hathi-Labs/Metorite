@@ -57,11 +57,16 @@ reference to it until it ends. The node returns at once, so the node budget
 (``NODE_TIMEOUTS["channel_post"]``) never cuts the report, and the report
 always runs. A fault only logs ``workflows.channel_post_report_failed``. The
 report never runs a second time, because ``park.file_owner_report`` has no
-idempotency key. ⚠️ The report runs after the node returns. A gateway restart
-in that short gap can lose it. Task 6333 (CH-TEAM-2f, a ``reported_at``
-column and a sweep) is the durable fix. Mira's offer
-(``channel_post_offer.py``) still runs inside the node budget, and
-:func:`after_send_window` gives it its window.
+idempotency key. Mira's offer (``channel_post_offer.py``) still runs inside
+the node budget, and :func:`after_send_window` gives it its window.
+
+**A restart never loses the report (CH-TEAM-2f, task 6333, migration 792).**
+:func:`_report_sent` first takes ``posts.claim_report``, in the same
+transaction as ``park.file_owner_report``. No claim, no report. A fault rolls
+back the claim and the report together, so the row stays open. A hard crash
+after the send leaves the row open too. Then ``scheduler.scan_channel_reports``
+finds it after ``REPORT_GRACE`` and calls :func:`report_open_post`, which
+takes the same claim. So exactly one of the two files the report.
 
 **The text (decision 5).** The config is literal: :func:`pinned_post` reads
 the pinned graph of the run, and it refuses a ``{{`` in any value, as publish
@@ -83,8 +88,10 @@ Rules that must stay true:
 
 Fences: ``tests/unit/test_workflow_channel_post.py``,
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8),
-``tests/unit/test_workflow_channel_post_ladder.py`` and
-``tests/unit/test_workflow_channel_post_ladder_r8.py`` (R8).
+``tests/unit/test_workflow_channel_post_ladder.py``,
+``tests/unit/test_workflow_channel_post_ladder_r8.py`` (R8),
+``tests/unit/test_workflow_channel_post_report_sweep.py`` and
+``tests/unit/test_workflow_channel_post_report_sweep_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -114,6 +121,7 @@ from gateway.routes.workflows.engine.handlers import (
     NODE_TIMEOUTS,
     NodeExecutionError,
 )
+from sqlalchemy import text
 
 _log = get_logger("gateway.workflows.channel_post")
 
@@ -702,11 +710,20 @@ def set_back_detail(workflow_name: str, node_id: str, reason: str) -> str:
 async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) -> None:
     """One report task for the owner after a post at Act and report went,
     or may have gone (*unsure*, D131.3). It never raises: the post went, or
-    may have gone, so a failed report only logs."""
+    may have gone, so a failed report only logs.
+
+    CH-TEAM-2f: it takes ``posts.claim_report`` first, in the transaction of
+    the report. When the claim changes no row, the sweep or another caller
+    filed the report, so this files nothing and bumps nothing. A fault rolls
+    back the claim with the report, and the sweep files it later."""
+    from gateway.team_channels import posts
     from gateway.team_channels.store import resolve_channel
 
     try:
         async with _tenant_session(facts.organization_id) as db:
+            if not await posts.claim_report(db, facts.run_id, facts.node_id):
+                _log.info("workflows.channel_post_report_taken", run_id=facts.run_id)
+                return
             channel = await resolve_channel(db, post.channel_id)
             title = channel.title if channel is not None else "a team channel"
             name = report_unsure_title if unsure else report_sent_title
@@ -720,6 +737,102 @@ async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) ->
                      error=type(exc).__name__)
         return
     await park.bump_owner_my_day(facts.organization_id, facts.reader)
+
+
+# ── CH-TEAM-2f: the report of an open row, for the sweep ────────────────────
+
+#: The words of a swept report with no post text: the workflow is gone, or
+#: its pinned post no longer gives the digest of the row.
+REPORT_NO_TEXT = (
+    "The post text is not shown here, because the workflow or its version "
+    "changed after the run. Look in the channel to read the post."
+)
+
+_RUN_OF_ROW_SQL = (
+    "SELECT id, workflow_id, version FROM workflow_runs "
+    "WHERE id = CAST(:id AS uuid) "
+    "AND organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
+
+
+def report_run_title(channel_title: str, run_id: str, *, unsure: bool) -> str:
+    """The title of a swept report with no post text. It names the channel
+    and the run."""
+    title = _clip(channel_title, _TITLE_IN_QUESTION) or "a team channel"
+    head = "May have posted to" if unsure else "Posted to"
+    return f'{head} "{title}" in the run {str(run_id)[:8]}'
+
+
+def report_run_detail(channel_title: str, run_id: str, *, unsure: bool) -> str:
+    """The description of a swept report with no post text: the channel,
+    the run, and the words that say the post went or may have gone."""
+    head = REPORT_UNSURE_TEXT if unsure else REPORT_SENT_TEXT
+    return "\n".join([head, "", f"Channel: {channel_title}", f"Run: {run_id}", "",
+                      REPORT_NO_TEXT])
+
+
+async def swept_post(db: Any, row: Any) -> PinnedPost | None:
+    """The post of the open ledger row *row*, or None (CH-TEAM-2f).
+
+    It reads the ``workflow_runs`` row of ``row.run_id`` in the bound org,
+    then ``runs._pinned_graph``, then :func:`pinned_post`. It gives the post
+    only when :func:`post_digest` with ``row.reader`` equals
+    ``row.post_digest``. A run that is gone, a step that is gone and a
+    changed text, ref, channel or owner all give None."""
+    from gateway.routes.workflows.runs import _pinned_graph
+
+    run = (await db.execute(text(_RUN_OF_ROW_SQL), {"id": str(row.run_id)})).fetchone()
+    if run is None:
+        return None
+    post = pinned_post(await _pinned_graph(db, run), str(row.node_id))
+    if post is None:
+        return None
+    if post_digest(post.channel_id, post.text, post.refs, str(row.reader)) != str(row.post_digest):
+        return None
+    return post
+
+
+async def report_open_post(db: Any, row: Any) -> bool:
+    """Claim and file the report of the open ledger row *row* on *db*, the
+    tenant session of the org of the row (CH-TEAM-2f). True when this call
+    filed the report.
+
+    ``posts.claim_report`` comes first. When it changes no row, the run or
+    another sweep filed the report, so this reads nothing more and files
+    nothing. A ``sent`` row gets the words of a sent post. An ``unsure`` or
+    ``sending`` row gets the words of a post that may have gone. The owner
+    is the ``reader`` of the row, never an input. Nothing here commits, and
+    a raise rolls back the claim with the report. The caller bumps My Day
+    after its commit.
+
+    A reader who is no longer an active member of the org
+    (``park._owner_in_org``) gets no report. The claim stays, so the row
+    closes and the next sweep does not read it again. The log names the run
+    and never the email."""
+    from gateway.team_channels import posts
+    from gateway.team_channels.store import resolve_channel
+
+    run_id, node_id = str(row.run_id), str(row.node_id)
+    if not await posts.claim_report(db, run_id, node_id):
+        return False
+    org = str(row.organization_id).strip().lower()
+    if not await park._owner_in_org(db, str(row.reader), org):
+        _log.info("workflows.channel_post_report_reader_gone", run_id=run_id)
+        return False
+    channel = await resolve_channel(db, row.channel_id)
+    title = channel.title if channel is not None else "a team channel"
+    unsure = str(row.state) != posts.SENT
+    post = await swept_post(db, row)
+    if post is None:
+        name = report_run_title(title, run_id, unsure=unsure)
+        detail = report_run_detail(title, run_id, unsure=unsure)
+    else:
+        name = (report_unsure_title if unsure else report_sent_title)(title, post.text)
+        detail = report_sent_detail(title, post, unsure=unsure)
+    await park.file_owner_report(db, owner=str(row.reader), title=name, description=detail)
+    _log.info("workflows.channel_post_report_swept", run_id=run_id, state=str(row.state),
+              with_text=post is not None)
+    return True
 
 
 def after_send_window(started: float, *, cap: float, margin: float,
