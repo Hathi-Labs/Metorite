@@ -73,6 +73,14 @@ member opens the page.
   ``lower(<email>)``, and the roster key is ``lower(app_user.email)``.
 * **The window is 7 India days, today included** (``REPORT_TZ``, the
   Console's ``store.RANGE_TZ``). The Console door reads the same days.
+* **Or the window is a range** (ORG-USAGE-2b, task 6260). ``start`` and
+  ``end`` are two ISO dates, India days, both inside. The rules are the rules
+  of the Console's ``_usage_window``. An end before the start gets 422, and so
+  does a span over ``USAGE_MAX_DAYS`` (365). The gateway never clamps a range.
+  An end after today is allowed, as the Console allows it, and those days
+  count zero. Only one of the two dates gets 422, because the report always
+  names both days. ``requested_window`` holds the rules, and ``range_window``
+  makes the one India cut that the default window uses too.
 * **The session closes before the Console hop.** A slow Console holds no
   database connection.
 * **The Console can be out.** Then each credit is ``null`` and
@@ -80,9 +88,11 @@ member opens the page.
 
 ## Cost
 
-The window statements carry the org and ``created_at``. No index on
-``chat_message.created_at`` exists until ORG-USAGE-2, so the window read
-scans the rows of the org (``chat_message_org_idx``) and filters the window.
+The window statements carry the org and ``created_at``. ORG-USAGE-2a
+(migration 790) adds ``idx_chat_message_org_created_user`` on
+``chat_message (organization_id, created_at)``, so the window read can use
+the index for the org and the window. ``test_org_usage_index_r8.py`` reads
+that plan.
 The last-active statement reads the last ``LAST_ACTIVE_DAYS`` (90) days, so
 the org and that window bound it too.
 ``test_org_usage_r8.py`` reads the plan as the app role. The flag stays empty
@@ -103,7 +113,7 @@ from acb_auth.console_resolve import (
     billing_read_on_console,
     is_wired,
 )
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
@@ -121,6 +131,18 @@ AUDIT_READ = "admin:audit:read"
 
 #: The days of the report: the last 7 India days, today included.
 USAGE_WINDOW_DAYS = 7
+
+#: The longest range of the report, in days. The Console's
+#: ``store.USAGE_MAX_DAYS`` is the same number, and ``test_org_usage_sql.py``
+#: holds the two equal. A longer range gets 422 and is never clamped.
+USAGE_MAX_DAYS = 365
+
+#: The first day that a range may start on. The last day that a range may
+#: end on is today plus ``USAGE_MAX_DAYS``. A date outside the two bounds gets
+#: 422 (fix round 1). Without them, ``9999-12-31`` overflows the cut at
+#: midnight after ``end``, and ``0001-01-01`` makes a bound that Postgres
+#: refuses, so each was a 500. No row of the product is older than 2000.
+RANGE_FIRST_DAY = date(2000, 1, 1)
 
 #: The days that the last-active read looks back, today included. A member
 #: with no act in them reads "Not in 90 days" (§12.3).
@@ -282,19 +304,75 @@ READ_STATEMENTS: tuple[str, ...] = (
 # ── The window ───────────────────────────────────────────────────────────────
 
 
-def report_window(now: datetime | None = None) -> tuple[date, date, datetime, datetime]:
-    """``(start, end, lo, hi)``: the last 7 India days, today included.
+def range_window(start: date, end: date) -> tuple[date, date, datetime, datetime]:
+    """``(start, end, lo, hi)`` for two inclusive India days.
 
     ``start`` and ``end`` are the two inclusive days that the Console door
     takes. ``lo`` is midnight in India on ``start``, and ``hi`` is midnight
-    after ``end``, the rule of the Console's ``_usage_window``.
+    after ``end``, the rule of the Console's ``_usage_window``. The default
+    window and a chosen range both make their cut here (ORG-USAGE-2b).
     """
     tz = ZoneInfo(REPORT_TZ)
-    today = (now or datetime.now(tz)).astimezone(tz).date()
-    start = today - timedelta(days=USAGE_WINDOW_DAYS - 1)
     lo = datetime.combine(start, day_time.min, tzinfo=tz)
-    hi = datetime.combine(today + timedelta(days=1), day_time.min, tzinfo=tz)
-    return start, today, lo, hi
+    hi = datetime.combine(end + timedelta(days=1), day_time.min, tzinfo=tz)
+    return start, end, lo, hi
+
+
+def report_window(now: datetime | None = None) -> tuple[date, date, datetime, datetime]:
+    """``(start, end, lo, hi)``: the last 7 India days, today included."""
+    tz = ZoneInfo(REPORT_TZ)
+    today = (now or datetime.now(tz)).astimezone(tz).date()
+    return range_window(today - timedelta(days=USAGE_WINDOW_DAYS - 1), today)
+
+
+def requested_window(
+    start: date | None, end: date | None, now: datetime | None = None
+) -> tuple[date, date, datetime, datetime]:
+    """The window of the report: the default 7 days, or the chosen range.
+
+    With neither date, ``report_window``. With both, the range of the two
+    India days, both inside (ORG-USAGE-2b). The rules are those of the
+    Console's ``_usage_window``, and each refusal is 422 with the reason:
+
+    * only one of the two dates (the Console takes a start with no end as
+      "to today", but the report always names both days),
+    * an end before the start,
+    * a span over ``USAGE_MAX_DAYS``. The gateway never clamps a range.
+    * a start before ``RANGE_FIRST_DAY``, or an end after today plus
+      ``USAGE_MAX_DAYS``. These bounds keep each cut a time that Python and
+      Postgres can hold. The Console door has no bound, so it takes each
+      range that passes here.
+
+    An end after today is allowed, as on the Console door. Its days count zero.
+    """
+    if start is None and end is None:
+        return report_window(now)
+    if start is None or end is None:
+        raise HTTPException(status_code=422, detail="a range needs both 'start' and 'end'")
+    if start < RANGE_FIRST_DAY:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'start' is before {RANGE_FIRST_DAY.isoformat()}",
+        )
+    tz = ZoneInfo(REPORT_TZ)
+    today = (now or datetime.now(tz)).astimezone(tz).date()
+    if end > today + timedelta(days=USAGE_MAX_DAYS):
+        raise HTTPException(
+            status_code=422,
+            detail=f"'end' is more than {USAGE_MAX_DAYS} days after today",
+        )
+    if end < start:
+        raise HTTPException(status_code=422, detail="'end' is before 'start'")
+    if _span(start, end) > USAGE_MAX_DAYS:
+        raise HTTPException(
+            status_code=422, detail=f"a range is at most {USAGE_MAX_DAYS} days"
+        )
+    return range_window(start, end)
+
+
+def _span(start: date, end: date) -> int:
+    """The days of the window, both ends inside."""
+    return (end - start).days + 1
 
 
 def last_active_since(now: datetime | None = None) -> datetime:
@@ -353,9 +431,9 @@ async def _console_credits(
     if status_code != 200 or not isinstance(rows, list):
         _log.warning("usage_report.console_refused", status=status_code)
         return None
-    if payload.get("windowDays") != USAGE_WINDOW_DAYS:
+    if payload.get("windowDays") != _span(start, end):
         # A Console that ignored the window answers 30 days. Showing that
-        # number beside 7 days of counts would be a wrong number.
+        # number beside the counts of another span would be a wrong number.
         _log.warning("usage_report.console_window", days=payload.get("windowDays"))
         return None
     out: dict[str, Decimal] = {}
@@ -395,7 +473,7 @@ async def _own_credits(actor_email: str, start: date, end: date) -> Decimal | No
     if status_code != 200 or not isinstance(rows, list):
         _log.warning("usage_self.console_refused", status=status_code)
         return None
-    if payload.get("windowDays") != USAGE_WINDOW_DAYS:
+    if payload.get("windowDays") != _span(start, end):
         # A Console that ignored the window answers 30 days.
         _log.warning("usage_self.console_window", days=payload.get("windowDays"))
         return None
@@ -496,7 +574,7 @@ def _window_of(start: date, end: date) -> dict[str, Any]:
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
-        "days": USAGE_WINDOW_DAYS,
+        "days": _span(start, end),
         "tz": REPORT_TZ,
     }
 
@@ -526,7 +604,7 @@ async def usage_status(
 
 @router.get(
     "/usage/members",
-    summary="The usage report: counts of each member over the last 7 days",
+    summary="The usage report: counts of each member over 7 days or a chosen range",
     dependencies=[
         Depends(require_member_usage_flag),
         require_permission(AUDIT_READ),
@@ -534,9 +612,16 @@ async def usage_status(
 )
 async def usage_members(
     admin: UserContext = Depends(require_admin_user),
+    start: date | None = Query(None, description="The first India day of the range"),
+    end: date | None = Query(None, description="The last India day of the range"),
 ) -> dict[str, Any]:
-    """One row for each roster member, the company line and the rest line."""
-    start, end, lo, hi = report_window()
+    """One row for each roster member, the company line and the rest line.
+
+    ``start`` and ``end`` are dates only. No parameter names a person or an
+    org (R5). The rules of the range are in ``requested_window``, and each
+    refusal comes before any session and before the Console hop.
+    """
+    start, end, lo, hi = requested_window(start, end)
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
         counts = await _read_counts(db, org_id, lo, hi)

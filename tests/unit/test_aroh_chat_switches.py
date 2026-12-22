@@ -78,8 +78,16 @@ def _env(text: str) -> dict[str, str]:
     return out
 
 
+#: The packs that Aroh adds to the TOOL_PACKS of Metorite production (task 6440).
+AROH_EXTRA_PACKS = ("maps",)
+
+
 def _prod() -> dict[str, str]:
-    return json.loads(_read(PROD_FLAGS))["flags"]
+    """The values that Aroh takes: those of prod_flags.json, and TOOL_PACKS with
+    the Aroh extra packs at its end (task 6440, Ishaan, D270)."""
+    flags = dict(json.loads(_read(PROD_FLAGS))["flags"])
+    flags["TOOL_PACKS"] = ",".join([flags["TOOL_PACKS"], *AROH_EXTRA_PACKS])
+    return flags
 
 
 @pytest.fixture(scope="module")
@@ -185,3 +193,15 @@ def test_the_metorite_defaults_stay_off():
     for name in ("ai_tier_routing", "ai_reasoning_off_agents", "ai_turn_kind_parallel"):
         assert fields[name].default == "", name
     assert fields["system_one_on_decide"].default is False
+
+
+# ── Task 6440: Aroh offers the maps pack ─────────────────────────────────────
+
+def test_aroh_adds_the_maps_pack_and_metorite_does_not(snap):
+    """show_map loads on Aroh only when TOOL_PACKS names maps. MAPS_ORGS still
+    gates it for each org. The Metorite production value stays as it is."""
+    assert snap.AROH_EXTRA_PACKS == AROH_EXTRA_PACKS
+    assert "maps" in _env(_read(OVERLAY))["TOOL_PACKS"].split(",")
+    metorite = json.loads(_read(PROD_FLAGS))["flags"]["TOOL_PACKS"].split(",")
+    assert "maps" not in metorite
+    assert _env(_read(OVERLAY)).get("MAPS_ORGS") == "*"
