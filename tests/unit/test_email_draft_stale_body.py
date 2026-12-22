@@ -27,13 +27,14 @@ R7 fences named here:
 * ``draft-stale-narrow`` (:class:`TestTheNarrowedHeldSend`, R8, fix round 2).
   A held send with an unticked person saves the live text that the card
   sealed, for Gmail and for Outlook, and never the stored text.
-* ``draft-stale-one-signature`` (:class:`TestOneSignatureOnALiveSend`, R8,
-  fix round 5). A live send of a signed draft, its retry after a failed
+* ``draft-stale-one-signature`` (:class:`TestOneSignatureOnALiveSend` and
+  the Gmail narrowing, R8, fix rounds 5 to 7). A live send of a signed draft, its retry after a failed
   send, a card send, the held card and its schedule carry one signature for
   an NBSP signature and a ``-- `` signature. With the flag off, the send is
   as on main.
-* ``draft-stale-source-lines`` (fix round 5). A source line end of desktop
-  Outlook inside a paragraph is one space. A ``<pre>`` part and a text body
+* ``draft-stale-source-lines`` (fix rounds 5 and 6). A source line end of
+  desktop Outlook inside a paragraph is one space, and one beside the tag of
+  a block element stays a line end. A ``<pre>`` part and a text body
   keep their lines, and the join is linear.
 
 Run (real Postgres)::
@@ -86,6 +87,22 @@ ORG = "33333333-3333-4333-8333-333333333333"
 STALE = "The old text that Metorite wrote."
 LIVE_HTML = "<p>The text after the edit in Outlook.</p>"
 LIVE_TEXT = "The text after the edit in Outlook."
+
+
+#: A signature with NBSP, and one with the space of ``-- ``. The live text has
+#: neither: ``visible_spacing`` makes NBSP a plain space and drops a line-end
+#: space. So the dedupe of main found no signature and added a second one.
+_SPACED_SIGS = pytest.mark.parametrize(
+    "sig",
+    [
+        "<p>Asha&nbsp;|&nbsp;Contoso</p>",
+        "-- \nAsha\nContoso",
+        # Fix round 6: source lines after ``<br>``, and a wrapped line.
+        "<p>John Smith<br>\nHead of Sales<br>\nContoso Ltd</p>",
+        "<p>John Smith, Head of\nSales, Contoso</p>",
+    ],
+    ids=["nbsp", "dashdash", "br-lines", "wrapped"],
+)
 
 
 def _flag(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
@@ -633,6 +650,29 @@ class TestTheNarrowedHeldSend:
         # The narrowing reuses the read of the seal check.
         assert calls == []
 
+    @_SPACED_SIGS
+    async def test_gmail_signs_a_signed_draft_once(self, gbox, monkeypatch, sig) -> None:
+        """Fix round 7: the Gmail draft holds the signature once. The save of
+        the narrowing and the send each find it in the live text."""
+        from email.mime.text import MIMEText
+
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(gbox, sig)
+        signed = build_signed_bodies(sig, "Hi Ravi,\n\nThe price is 40.", None)[0]
+        mail = MIMEText(signed, "plain", "utf-8")
+        mail["To"], mail["Cc"], mail["Subject"] = RAVI, LEE, "Quote"
+        gbox.fake.add_raw_draft("r-c", "m-c", mail.as_bytes(), thread="t-c")
+        local = _seed_narrow(gbox, "m-c")
+        _full_body_calls(monkeypatch)
+
+        assert (await _held_narrow_send(gbox, local, monkeypatch))["action"] == "send"
+
+        texts = _gmail_texts(gbox)
+        assert texts and all(t.count("Contoso") == 1 for t in texts), texts
+        assert gbox.fake.sent_drafts == ["r-c"]
+
     async def test_gmail_flag_off_is_main(self, gbox, monkeypatch) -> None:
         _flag(monkeypatch, "")
         gbox.fake.add_raw_draft("r-c", "m-c", _gmail_live_draft(), thread="t-c")
@@ -852,13 +892,6 @@ class TestRealOutlookBodiesOnTheHeldCard:
 
 # ── 6. One signature on a live send (fix round 5, F1) ───────────────────────
 
-#: A signature with NBSP, and one with the space of ``-- ``. The live text has
-#: neither: ``visible_spacing`` makes NBSP a plain space and drops a line-end
-#: space. So the dedupe of main found no signature and added a second one.
-_SPACED_SIGS = pytest.mark.parametrize(
-    "sig", ["<p>Asha&nbsp;|&nbsp;Contoso</p>", "-- \nAsha\nContoso"], ids=["nbsp", "dashdash"]
-)
-
 
 def _provider_draft(m: Any, state: dict[str, Any]) -> None:
     """Each provider of the box acts as one draft: an update stores the HTML
@@ -903,6 +936,23 @@ class TestOneSignatureOnALiveSend:
         state = {"text": stored, "html": None, "sent": []}
         _provider_draft(box, state)
         local = _seed(box, stored)
+
+        assert await _send(box, local) == {"sent": True}
+
+        assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
+
+    @_SPACED_SIGS
+    async def test_an_html_draft_goes_with_one_signature(self, box, monkeypatch, sig) -> None:
+        """The provider draft holds the signed HTML, as a signed update left
+        it. The live read gives the text by the steps of the dedupe."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, sig)
+        text_, html = build_signed_bodies(sig, "Hi Ravi,\n\nThe price is 40.", None)
+        state = {"html": html, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, text_)
 
         assert await _send(box, local) == {"sent": True}
 
@@ -1014,7 +1064,7 @@ def test_a_wrapped_desktop_paragraph_is_one_line() -> None:
     got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=OUTLOOK_WRAPPED))
     assert got == (
         "Please send the signed copy of the agreement to our office before the end of the"
-        " month, so that we can start the work on time.\nAsha\nContoso"
+        " month, so that we can start the work on time.\n\nAsha\nContoso"
     )
 
 
@@ -1024,6 +1074,42 @@ def test_a_pre_part_and_a_text_body_keep_their_lines() -> None:
     assert got == "One two\n  a\n    b\nthree four\nc\nd"
     text_body = "Line one of the text\nline two"
     assert draft_body.live_draft_text(SimpleNamespace(body_text=text_body)) == text_body
+
+
+def test_a_line_end_beside_a_block_tag_stays_a_line() -> None:
+    """Fix round 6: the converter does not break on ``</blockquote>``, so a
+    join ran the quote into the next line."""
+    html = "<blockquote>q</blockquote>\n<p>after</p>"
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=html))
+    assert got == "q\nafter"
+
+
+def test_a_pre_after_a_line_end_keeps_its_first_line_and_indent() -> None:
+    html = "bar\n<pre>   x = 1\n   y = 2</pre>"
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=html))
+    assert got == "bar\n   x = 1\n   y = 2"
+
+
+@pytest.mark.parametrize(
+    ("html", "want"),
+    [
+        ("<div>Asha<br\r\n/>Contoso<br\r\n>Pune</div>", "Asha\nContoso\nPune"),
+        ("<p>one</p\r\n><p>two</p>", "one\ntwo"),
+        ('<p\r\nclass="x"\r\nid="y">Hi\r\nthere</p>', "Hi there"),
+    ],
+    ids=["br", "block-end", "attributes"],
+)
+def test_a_line_end_inside_a_tag_keeps_the_tag(html: str, want: str) -> None:
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=html))
+    assert got == want
+
+
+def test_the_live_text_and_the_dedupe_have_one_maker() -> None:
+    html = "<p>John Smith<br>\nHead of\nSales</p>"
+    assert draft_body.live_html_text(html) == "John Smith\nHead of Sales"
+    assert draft_body.live_draft_text(
+        SimpleNamespace(body_text="", body_html=html)
+    ) == draft_body.live_html_text(html)
 
 
 @pytest.mark.parametrize(

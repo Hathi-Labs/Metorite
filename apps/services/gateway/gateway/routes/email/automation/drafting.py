@@ -135,12 +135,13 @@ def draft_form(forms: SignatureForms, body_text: str | None) -> str:
     return forms.for_body("new", body_text)
 
 
-def _signed_draft(forms: SignatureForms, body: str) -> str:
+def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> str:
     """The backstop of a draft write: ``body`` with :func:`draft_form` under
     the new text and above the quote. A body that holds the form comes back
-    unchanged. A rendered form counts only above the quote (SG-5a)."""
+    unchanged. A rendered form counts only above the quote (SG-5a).
+    ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
     return append_signature_text(draft_form(forms, body), body,
-                                 above_quote=forms.rendered)
+                                 above_quote=forms.rendered, spaced=spaced)
 
 
 def _resolve_draft_attachments(
@@ -4146,7 +4147,12 @@ async def upsert_draft(
         # The signature lives IN the draft body so the upstream (provider)
         # draft shows it too. The composer normally seeds it already — this is
         # the idempotent backstop for bodies that arrived without it.
-        body = _signed_draft(await _account_forms(db, req.account_id), req.body)
+        # Task 6416 fix round 7: a save that keeps the body is the narrowed
+        # held send, whose text is a live read. Under the flag its dedupe
+        # reads the signature in the forms of such a read.
+        body = _signed_draft(
+            await _account_forms(db, req.account_id), req.body,
+            spaced=req.keep_body and draft_stale_body_on(getattr(user, "organization_id", None)))
         if req.from_chat:
             # §21 fix round 3: the signature can carry NBSP or a line-end
             # space ("-- "). A chat draft keeps none, so its send is clean.

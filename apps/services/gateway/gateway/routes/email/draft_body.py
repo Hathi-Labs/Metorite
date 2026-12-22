@@ -185,6 +185,12 @@ _SOURCE_BREAK = re.compile(r"\r\n|\r|\n")
 #: the converter would put them at the start of the next line.
 _SPACE_AFTER_BREAK = re.compile(
     r"(?i)(<\s*+br\s*+/?>|</\s*+(?:p|div|tr|li|h[1-6]|table)\s*+>) ++")
+#: The open or close tag of a block element. A source line end beside one
+#: stays a line end, as on main (fix round 6): the converter breaks on only
+#: some of them, so a join would run ``<blockquote>`` text into the next line.
+_BLOCK_TAG = re.compile(
+    r"(?i)</?(?:blockquote|pre|ul|ol|dl|dt|dd|hr|section|article|header|footer|nav|aside"
+    r"|address|figure|center|h[1-6]|table|tr|p|div|li)\b")
 #: The mark of a joined source line end. The converter keeps it, and
 #: :func:`_unmark_source_lines` makes it one space, or nothing at a line edge.
 #: The HTML loses each NUL first, which a browser does not show.
@@ -195,35 +201,76 @@ def _join_pieces(pieces: list[str], sep: str, *, drop_empty: bool) -> str:
     """*pieces* joined by *sep*, each without the spaces and tabs beside a
     cut. A split, and never a pattern with a space run on each side of the
     cut: such a pattern retries each space of a long run."""
+    return sep.join(p for p in _cut_pieces(pieces) if p or not drop_empty)
+
+
+def _cut_pieces(pieces: list[str]) -> list[str]:
+    """*pieces* without the spaces and tabs beside each cut between them."""
     last = len(pieces) - 1
-    kept = (
+    return [
         p.rstrip(" \t") if i == 0 else p.lstrip(" \t") if i == last else p.strip(" \t")
-        for i, p in enumerate(pieces))
-    return sep.join(p for p in kept if p or not drop_empty)
+        for i, p in enumerate(pieces)
+    ]
+
+
+def _ends_block(piece: str) -> bool:
+    """True when *piece* ends with the tag of a block element."""
+    at = piece.rfind("<") if piece.endswith(">") else -1
+    return at >= 0 and _BLOCK_TAG.match(piece, at) is not None
+
+
+def _in_tag_after(piece: str, in_tag: bool) -> bool:
+    """True when the source is inside a tag at the end of *piece*. *in_tag*
+    is the state at its start, and holds when *piece* has no ``<`` or ``>``."""
+    opened, closed = piece.rfind("<"), piece.rfind(">")
+    return in_tag if opened == closed else opened > closed
+
+
+def _join_part(part: str, *, after_block: bool, before_block: bool) -> str:
+    """*part* with each source line end as a mark of :data:`_JOINED`, or as a
+    line end beside the tag of a block element. *after_block* and
+    *before_block* say that a ``<pre>`` part touches the part there."""
+    pieces = _cut_pieces(_SOURCE_BREAK.split(part))
+    last = len(pieces) - 1
+    out = [pieces[0]]
+    in_tag = False
+    for i in range(1, last + 1):
+        prev, nxt = pieces[i - 1], pieces[i]
+        in_tag = _in_tag_after(prev, in_tag)
+        block = (
+            _ends_block(prev)
+            or (i == 1 and not prev and after_block)
+            or _BLOCK_TAG.match(nxt) is not None
+            or (i == last and not nxt and before_block)
+        )
+        # A line end inside a tag (``<br\r\n/>``) is a space of the tag, so
+        # the converter still reads the tag, as on main.
+        out.append(" " if in_tag else "\n" if block else _JOINED)
+        out.append(nxt)
+    return _SPACE_AFTER_BREAK.sub(r"\1", "".join(out))
 
 
 def _join_source_lines(html: str) -> str:
     """*html* with each source line end as a mark of :data:`_JOINED` (fix
     round 5). Desktop Outlook wraps its source near 76 characters, so a
     paragraph holds line ends that no reader sees. Only ``<br>`` and a block
-    end then make a line. The text of a ``<pre>`` part stays as it is, and an
+    end then make a line. A line end beside the tag of a block element stays
+    (fix round 6). The text of a ``<pre>`` part stays as it is, and an
     unclosed ``<pre>`` runs to the end. Each search starts past the last cut,
     so the time is linear."""
-    def _join(part: str) -> str:
-        joined = _join_pieces(_SOURCE_BREAK.split(part), _JOINED, drop_empty=False)
-        return _SPACE_AFTER_BREAK.sub(r"\1", joined)
-
     html = html.replace(_JOINED, "")
     out: list[str] = []
     at = 0
+    after_pre = False
     while (m := _PRE_START.search(html, at)) is not None:
-        out.append(_join(html[at:m.start()]))
+        out.append(_join_part(html[at:m.start()], after_block=after_pre, before_block=True))
         end = _PRE_END.search(html, m.end())
         close = -1 if end is None else html.find(">", end.end())
         stop = len(html) if close < 0 else close + 1
         out.append(html[m.start():stop])
         at = stop
-    out.append(_join(html[at:]))
+        after_pre = True
+    out.append(_join_part(html[at:], after_block=after_pre, before_block=False))
     return "".join(out)
 
 
@@ -245,15 +292,27 @@ def live_draft_text(msg: Any) -> str:
     loses what a reader never sees (:func:`_drop_unseen_html`: the CSS of
     Outlook on the web, the head and the Office XML of desktop Outlook), then
     joins its source lines (:func:`_join_source_lines`), and becomes text
-    through the converter of the stored body (``body_backfill._html_to_text``). Last, ``reply_card.visible_spacing``
+    through the converter of the stored body (``body_backfill._html_to_text``,
+    in :func:`live_html_text`). Last, ``reply_card.visible_spacing``
     gives it the form that a chat save of a draft stores: one kind of line
     end, NBSP as a plain space, no space at the end of a line, and one blank
     line for a run. So the card never refuses normal Outlook spacing."""
     from acb_skills.reply_card import visible_spacing
-    from email_ingestion.body_backfill import HTML_TEXT_INPUT_CAP, _html_to_text
 
     body = str(getattr(msg, "body_text", "") or "")
     if not body.strip():
-        html = str(getattr(msg, "body_html", "") or "")[:HTML_TEXT_INPUT_CAP]
-        body = _unmark_source_lines(_html_to_text(_join_source_lines(_drop_unseen_html(html))))
+        return live_html_text(str(getattr(msg, "body_html", "") or ""))
     return visible_spacing(body)
+
+
+def live_html_text(html: str) -> str:
+    """The text of *html* by the steps of :func:`live_draft_text` (fix round
+    6). THE one maker of the text of a live HTML body. The spaced dedupe of
+    ``signature.build_signed_bodies`` reads a signature through it too, so the
+    two cannot drift apart."""
+    from acb_skills.reply_card import visible_spacing
+    from email_ingestion.body_backfill import HTML_TEXT_INPUT_CAP, _html_to_text
+
+    html = (html or "")[:HTML_TEXT_INPUT_CAP]
+    text = _html_to_text(_join_source_lines(_drop_unseen_html(html)))
+    return visible_spacing(_unmark_source_lines(text))
