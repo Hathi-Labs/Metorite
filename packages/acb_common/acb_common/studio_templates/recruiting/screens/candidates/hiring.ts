@@ -27,7 +27,7 @@ export type BadgeTone = "default" | "secondary" | "outline" | "destructive" | "s
  */
 export const STAGES: readonly { id: Stage; label: string; badge: BadgeTone; tone: string; limit: number | null }[] = [
   { id: "applied", label: "Applied", badge: "secondary", tone: "gray", limit: 5 },
-  { id: "screen", label: "Screen", badge: "secondary", tone: "blue", limit: 5 },
+  { id: "screen", label: "Screening", badge: "secondary", tone: "blue", limit: 5 },
   { id: "interview", label: "Interview", badge: "default", tone: "violet", limit: 10 },
   { id: "offer", label: "Offer", badge: "warning", tone: "amber", limit: 7 },
   { id: "hired", label: "Hired", badge: "success", tone: "green", limit: null },

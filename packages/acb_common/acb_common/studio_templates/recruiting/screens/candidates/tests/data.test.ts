@@ -43,7 +43,7 @@ export default function dataTests({ test, expect }: TestKit): void {
     const plan = candidatePlan({ ...newCandidate(ASHA, "o1"), name: " Neha Joshi ", phone: "98765 43210", files: [file("file-1", "cv.pdf"), file(null, "preview.pdf")] }, NOW);
     expect(plan.action).toBe("object:candidate.create");
     expect(args(plan).data).toEqual({
-      name: "Neha Joshi", phone: "+919876543210", opening: "o1", resume: CV, owner: "asha@example.in", owner_name: "Asha Kulkarni", stage: "applied",
+      name: "Neha Joshi", phone: "+919876543210", opening: { id: "o1" }, resume: CV, owner: "asha@example.in", owner_name: "Asha Kulkarni", stage: "applied",
       stage_since: isoTime(NOW), added_by: "Asha Kulkarni", added_by_email: "asha@example.in", added_at: isoTime(NOW),
     });
     expect("resume" in args(candidatePlan({ ...newCandidate(ASHA, "o1"), name: "Neha" }, NOW)).data).toBe(false);
@@ -52,7 +52,7 @@ export default function dataTests({ test, expect }: TestKit): void {
   test("a save of a candidate names the resume, and never the stage or the owner", () => {
     const plan = candidatePlan(saved({ email: " Neha@Example.IN ", source: "referral" }), NOW);
     expect([plan.action, args(plan).id]).toEqual(["object:candidate.update", "c1"]);
-    expect(args(plan).data).toEqual({ name: "Neha Joshi", email: "neha@example.in", phone: null, opening: "o1", source: "referral", resume: CV });
+    expect(args(plan).data).toEqual({ name: "Neha Joshi", email: "neha@example.in", phone: null, opening: { id: "o1" }, source: "referral", resume: CV });
   });
 
   test("a step is one write with the time of the stage, and only a step that needs no form", () => {

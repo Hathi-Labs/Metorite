@@ -132,7 +132,7 @@ export function CandidateView(props: CandidateProps) {
 }
 
 const MOVE_WORDS: Record<Stage, string> = {
-  applied: "Move to Applied", screen: "Move to Screen", interview: "Move to Interview", offer: "Make an offer", hired: "Mark as hired", rejected: "Reject",
+  applied: "Move to Applied", screen: "Move to Screening", interview: "Move to Interview", offer: "Make an offer", hired: "Mark as hired", rejected: "Reject",
 };
 
 /** The next step of the candidate, the way out, and the owner. Each step is one write, and saves at once. */
@@ -310,12 +310,12 @@ function Interviews(props: CandidateProps) {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <CardTitle>Interview notes</CardTitle>
-            <CardDescription>{notes.length ? "The first interview comes first. Only this page shows the notes and the scores." : "Nobody wrote a note yet. Add one after each interview."}</CardDescription>
+            <CardDescription className="mt-1">{notes.length ? "The first interview comes first. Only this page shows the notes and the scores." : "Nobody wrote a note yet. Add one after each interview."}</CardDescription>
           </div>
           {average !== null ? (
-            <div className="text-right">
+            <div className="flex items-baseline gap-2">
               <p className="text-2xl font-semibold tabular-nums text-foreground">{average.toFixed(1)}</p>
-              <p className="text-xs text-muted-foreground">{["average of 5, from", plural(notes.filter((n) => n.score !== null).length, "note", "notes")].join(" ")}</p>
+              <p className="text-xs text-muted-foreground">{["of 5, the average of", plural(notes.filter((n) => n.score !== null).length, "note", "notes")].join(" ")}</p>
             </div>
           ) : null}
         </div>
@@ -500,7 +500,7 @@ export function OpeningView(props: OpeningProps) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <CardTitle>Candidates</CardTitle>
-              <CardDescription>{list.length ? plural(list.length, "candidate", "candidates") + ", by stage." : "No candidate for this opening yet."}</CardDescription>
+              <CardDescription className="mt-1">{list.length ? plural(list.length, "candidate", "candidates") + ", by stage." : "No candidate for this opening yet."}</CardDescription>
             </div>
             {props.sample || form.status === "closed" || props.block ? null : <Button variant="secondary" size="sm" icon="Plus" disabled={props.busy} onClick={props.onAdd}>Add a candidate</Button>}
           </div>

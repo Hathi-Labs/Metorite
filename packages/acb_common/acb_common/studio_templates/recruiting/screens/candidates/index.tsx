@@ -64,6 +64,9 @@ const viewOf = (s: Shown): Open => (s.kind === "candidate"
   ? { kind: "candidate", mode: "view", form: s.form, before: s.form }
   : { kind: "opening", mode: "view", form: s.form, before: s.form });
 
+/** The name of a record in a notice. */
+const nameOf = (s: Shown): string => (s.kind === "candidate" ? s.form.name : s.form.title).trim() || ["The", s.kind].join(" ");
+
 /** The result of the last action, shown at the top of the page. A screen sits in a frame as tall as its content, so a
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
@@ -367,14 +370,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (!fresh) throw new Error("no read");
       current = await readShown(what, before.form.id, fresh);
     } catch {
-      setNotice({ tone: "error", title: ["The", what, "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
+      setNotice({ tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
     }
     if (changedSince<CandidateForm | OpeningForm>(before.form, current?.form ?? null)) {
       if (openRun.current === at) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
-      setNotice({ tone: "error", title: ["This", what, "changed. Check it, then try again."].join(" "),
-        text: ["Another member changed it after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
+      // The member can have another record open by now, so the title names this one.
+      setNotice({ tone: "error", title: [nameOf(before), "changed. Check it, then try again."].join(" "),
+        text: ["Another member changed this", what, "after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
       return false;
     }
     return true;
@@ -396,14 +400,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         setNotice(notSaved(res.message, w.what));
         return;
       }
+      // The write landed. When the read after it fails, the page closes the record and says so, because what it
+      // shows is out of date, and a second save of a new record would make it twice.
       const id = w.before?.form.id ?? createdId(res.data);
       const fresh = await load();
-      const next = id && fresh ? await readShown(w.kind, id, fresh) : null;
+      const next = id && fresh ? await readShown(w.kind, id, fresh).catch(() => null) : null;
       if (w.note && openRun.current === at) setBoxVersion((n) => n + 1);
       showAfter(next, w.kind, id, at, w.opened);
       setTried(false);
-      setNotice(w.done);
+      setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it."].filter(Boolean).join(" ") });
     } catch {
+      if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
@@ -450,7 +457,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     if (left <= 0) return;
     const lost = opened && drafting ? "The text that you typed is not kept. Write it again if it is still needed." : "";
-    void write({ kind: "candidate", before: { kind: "candidate", form }, plan, typed: lost, what: "The change", done, opened, note: part === "note" });
+    void write({ kind: "candidate", before: { kind: "candidate", form }, plan, typed: lost, what: ["The change to", form.name].join(" "), done, opened, note: part === "note" });
   };
 
   const author = (at: number): Author => ({ name: me?.name || myEmail, email: myEmail, now: at });
@@ -498,7 +505,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     const plan = openingStatusPlan(form, to);
     if (!plan || !myEmail || left <= 0) return;
-    void write({ kind: "opening", before: { kind: "opening", form }, plan, typed: "", what: "The change", done, opened: true });
+    void write({ kind: "opening", before: { kind: "opening", form }, plan, typed: "", what: ["The change to", form.title].join(" "), done, opened: true });
   };
 
   /**
@@ -586,7 +593,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const head = (
     <>
-      {slow && !open ? <p role="status" className="text-xs text-muted-foreground">Approve the change in the card under the app</p> : null}
+      {/* New is off while a write runs, so the list says why. */}
+      {busy && !door.sample ? (
+        <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
+      ) : null}
       {budgetView}
       {noticeView}
       {failed ? (
@@ -649,7 +659,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                 {r.sample ? <Badge variant="outline">Sample</Badge> : null}
               </span>
               <span className="text-xs text-muted-foreground">{[jobOf(r), ownerText(r)].join(" · ")}</span>
-              <span className="text-xs text-muted-foreground">{joiningText(r) || stageText(r, now)}</span>
+              {isStuck(r, now) ? null : <span className="text-xs text-muted-foreground">{joiningText(r) || stageText(r, now)}</span>}
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1">
               {stage ? <Badge variant={stageOf(r.stage).badge}>{stageOf(r.stage).label}</Badge> : null}

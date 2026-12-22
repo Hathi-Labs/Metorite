@@ -290,7 +290,9 @@ export interface Plan {
  */
 export function candidatePlan(form: CandidateForm, now: number): Plan {
   const data: Record<string, unknown> = {
-    name: form.name.trim(), email: emailOf(form.email), phone: phoneOf(form.phone), opening: form.opening || null,
+    name: form.name.trim(), email: emailOf(form.email), phone: phoneOf(form.phone),
+    // The store takes a relation as `{ id }`, not as the bare id.
+    opening: form.opening ? { id: form.opening } : null,
     source: form.source || null, resume: filesValue(form.files),
   };
   if (form.id) return { action: "object:candidate.update", args: { id: form.id, data } };
