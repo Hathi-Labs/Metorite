@@ -1490,3 +1490,215 @@ def test_the_door_takes_the_lock_before_the_owner_counts() -> None:
     assert src.index("store.lock_org_owners(") < src.index(
         "store.membership_status("
     )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Task 6438 — the operator MAKE-OWNER door, ``POST /registry/members/make-owner``.
+# R8 for the same reason as the remove door: an advisory lock, a guarded UPDATE
+# whose row count is the idempotency claim, and a CITEXT read that must not
+# mint. A fake would agree with all of it.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _make_owner(client, headers: dict | None = None, **body) -> object:
+    return client.post("/registry/members/make-owner",
+                       headers=OP if headers is None else headers, json=body)
+
+
+def _audit_rows(db, *, org_id: str, action: str) -> list[tuple[str, dict]]:
+    with db.begin() as c:
+        return [
+            (str(r[0]), r[1])
+            for r in c.execute(
+                text("SELECT actor, detail FROM control_audit "
+                     "WHERE organization_id = :o AND action = :a ORDER BY created_at"),
+                {"o": org_id, "a": action},
+            )
+        ]
+
+
+def _staff_session(db, *, role: str) -> tuple[str, str]:
+    """One operator with one live session. Returns ``(token, email)``."""
+    from datetime import UTC, datetime, timedelta
+
+    from customer_console import operator_sessions
+
+    email = f"op-{uuid.uuid4().hex[:8]}@fracktal.in"
+    now = datetime.now(UTC)
+    issued = operator_sessions.issue(now=now)
+    with db.begin() as c:
+        operator_id = str(c.execute(
+            text("INSERT INTO operator (email, role, status) "
+                 "VALUES (:e, :r, 'active') RETURNING id"),
+            {"e": email, "r": role},
+        ).scalar_one())
+        store.operator_session_insert(
+            c, operator_id=operator_id, prefix=issued.prefix,
+            key_hash=issued.key_hash, expires_at=now + timedelta(hours=1),
+        )
+    return issued.token, email
+
+
+class TestTheMakeOwnerDoor:
+    def test_an_active_member_becomes_owner_and_the_founder_stays(self, client, db):
+        org = _new_org(client)
+        who = f"colleague@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who, role="admin")
+
+        r = _make_owner(client, org_slug=org["slug"], member_email=who)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["changed"] is True
+        assert r.json()["role"] == "owner"
+        assert _role(db, org_id=org["id"], email=who) == "owner"
+        # Additive: the owner the org had is still an active owner.
+        assert _role(db, org_id=org["id"], email=org["owner"]) == "owner"
+        assert _status(db, org_id=org["id"], email=org["owner"]) == "active"
+        rows = _audit_rows(db, org_id=org["id"], action="member.make_owner")
+        assert len(rows) == 1
+        assert rows[0][1]["email"] == who
+
+    def test_an_invited_member_may_become_owner_and_stays_invited(
+        self, client, db
+    ):
+        org = _new_org(client)
+        who = f"invitee@{org['slug']}.example"
+        added = client.post("/registry/members", headers=OP,
+                            json={"org_slug": org["slug"], "member_email": who})
+        assert added.status_code == 200, added.text
+
+        r = _make_owner(client, org_slug=org["slug"], member_email=who)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "invited"
+        assert _role(db, org_id=org["id"], email=who) == "owner"
+        assert _status(db, org_id=org["id"], email=who) == "invited"
+
+    def test_a_repeat_is_a_no_change_with_no_second_audit_row(self, client, db):
+        org = _new_org(client)
+        who = f"twice@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+
+        first = _make_owner(client, org_slug=org["slug"], member_email=who)
+        second = _make_owner(client, org_slug=org["slug"], member_email=who)
+
+        assert first.json()["changed"] is True
+        assert second.status_code == 200, second.text
+        assert second.json()["changed"] is False
+        assert len(_audit_rows(db, org_id=org["id"], action="member.make_owner")) == 1
+
+    def test_the_founder_is_already_owner_so_nothing_is_written(self, client, db):
+        org = _new_org(client)
+        r = _make_owner(client, org_slug=org["slug"], member_email=org["owner"])
+        assert r.status_code == 200, r.text
+        assert r.json()["changed"] is False
+        assert _role(db, org_id=org["id"], email=org["owner"]) == "owner"
+        assert _audit_rows(db, org_id=org["id"], action="member.make_owner") == []
+
+    def test_a_non_member_is_409_and_no_identity_is_minted(self, client, db):
+        org = _new_org(client)
+        stranger = f"stranger-{uuid.uuid4().hex[:6]}@nowhere.example"
+        r = _make_owner(client, org_slug=org["slug"], member_email=stranger)
+        assert r.status_code == 409, r.text
+        assert _identity_count(db, stranger) == 0
+
+    def test_a_member_of_another_org_is_409(self, client, db):
+        mine = _new_org(client)
+        other = _new_org(client)
+        r = _make_owner(client, org_slug=mine["slug"], member_email=other["owner"])
+        assert r.status_code == 409, r.text
+        assert _role(db, org_id=mine["id"], email=other["owner"]) is None
+
+    @pytest.mark.parametrize("held", ["removed", "suspended"])
+    def test_a_removed_or_suspended_member_is_409(self, client, db, held):
+        org = _new_org(client)
+        who = f"held@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        _set_status(db, org_id=org["id"], email=who, status=held)
+
+        r = _make_owner(client, org_slug=org["slug"], member_email=who)
+
+        assert r.status_code == 409, r.text
+        assert _role(db, org_id=org["id"], email=who) == "member"
+
+    def test_an_unknown_org_is_404(self, client):
+        r = _make_owner(client, org_slug=f"nope-{uuid.uuid4().hex[:6]}",
+                        member_email="a@b.example")
+        assert r.status_code == 404, r.text
+
+    def test_no_operator_credential_is_refused(self, client, db):
+        org = _new_org(client)
+        who = f"noauth@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        r = _make_owner(client, headers={}, org_slug=org["slug"], member_email=who)
+        assert r.status_code == 401, r.text
+        assert _role(db, org_id=org["id"], email=who) == "member"
+
+    def test_a_deployment_key_is_refused(self, client, db, member_key):
+        org = _new_org(client)
+        who = f"boxkey@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        r = _make_owner(client, headers={"Authorization": f"Bearer {member_key}"},
+                        org_slug=org["slug"], member_email=who)
+        assert r.status_code == 401, r.text
+        assert _role(db, org_id=org["id"], email=who) == "member"
+
+    def test_a_role_in_the_body_is_422(self, client, db):
+        org = _new_org(client)
+        r = _make_owner(client, org_slug=org["slug"], member_email=org["owner"],
+                        role="member")
+        assert r.status_code == 422, r.text
+
+    def test_an_editor_session_writes_and_the_audit_row_names_them(
+        self, client, db
+    ):
+        org = _new_org(client)
+        who = f"bysession@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        token, staff = _staff_session(db, role="editor")
+
+        r = _make_owner(client, headers={"Authorization": f"Bearer {token}"},
+                        org_slug=org["slug"], member_email=who)
+
+        assert r.status_code == 200, r.text
+        rows = _audit_rows(db, org_id=org["id"], action="member.make_owner")
+        assert [a for a, _ in rows] == [staff]
+
+    def test_a_viewer_session_is_403(self, client, db):
+        org = _new_org(client)
+        who = f"viewer@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        token, _ = _staff_session(db, role="viewer")
+
+        r = _make_owner(client, headers={"Authorization": f"Bearer {token}"},
+                        org_slug=org["slug"], member_email=who)
+
+        assert r.status_code == 403, r.text
+        assert _role(db, org_id=org["id"], email=who) == "member"
+
+    def test_the_door_waits_for_the_owner_lock(self, client, db):
+        import threading
+
+        org = _new_org(client)
+        who = f"locked@{org['slug']}.example"
+        _active_member(db, org_id=org["id"], email=who)
+        holder = db.connect()
+        tx = holder.begin()
+        store.lock_org_owners(holder, org_id=org["id"])
+        result: dict = {}
+
+        def _call() -> None:
+            result["r"] = _make_owner(client, org_slug=org["slug"], member_email=who)
+
+        worker = threading.Thread(target=_call)
+        worker.start()
+        try:
+            worker.join(1.0)
+            assert worker.is_alive(), "the make-owner door does not take the owner lock"
+            assert _role(db, org_id=org["id"], email=who) == "member"
+        finally:
+            tx.rollback()
+            holder.close()
+        worker.join(15.0)
+        assert not worker.is_alive()
+        assert result["r"].status_code == 200, result["r"].text
+        assert _role(db, org_id=org["id"], email=who) == "owner"

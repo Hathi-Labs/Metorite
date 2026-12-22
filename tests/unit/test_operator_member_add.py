@@ -340,7 +340,8 @@ def test_unset_act_list_allows_every_act(monkeypatch):
     from gateway.routes import operator as op
 
     _arm(monkeypatch, None)
-    for act in sorted(op.OPERATOR_ACTS):
+    # Task 6438: an opt-in act needs an explicit entry, so it is left out here.
+    for act in sorted(op.OPERATOR_ACTS - op.OPT_IN_ACTS):
         op._require_operator_token("t" * 40, act)
 
 
@@ -393,7 +394,7 @@ def test_every_door_route_names_a_known_act():
 
     src = Path(op.__file__).read_text(encoding="utf-8")
     named = re.findall(r'_require_operator_token\(x_operator_token, "([a-z_]+)"\)', src)
-    assert len(named) == 7 and set(named) == op.OPERATOR_ACTS
+    assert len(named) == 8 and set(named) == op.OPERATOR_ACTS
 
 
 # ── The hidden-conflict test of provision_member (task 6348, fix round) ─────
