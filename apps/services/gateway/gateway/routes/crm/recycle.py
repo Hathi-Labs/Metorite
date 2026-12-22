@@ -42,7 +42,8 @@ were left out. A record of more than :data:`MAX_RECORD` is deleted as it is toda
 **The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
 The delete for good and the daily clean-up remove them.
 
-**Not kept.** The labels and the vectors of the notes (they are made again), and the
+**Not kept.** The links that a job writes again (:data:`REBUILT_LINKS`). The labels and
+the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
 
 Fence: ``tests/unit/test_crm_recycle_r8.py``.
@@ -103,6 +104,14 @@ LINKS: dict[str, tuple[tuple[str, str], ...]] = {
     "organizations": (("crm_contacts", "company_id"), ("crm_deals", "company_id"),
                       ("crm_leads", "converted_organization_id")),
 }
+#: ``(entity, table, column)`` of each value that a delete clears and the bin does NOT
+#: hold, because a job writes it again. The nightly ``email.thread_counterparts`` job
+#: (MIQ-9) gives a mail thread its company again after a restore. ⚠️ Never move it to
+#: :data:`LINKS`. An admin reads the bin, and these are threads of private mailboxes
+#: (KG-31b, R-MIQ-7). They would also use up :data:`MAX_LINKS`. No code reads this set.
+REBUILT_LINKS: frozenset[tuple[str, str, str]] = frozenset({
+    ("organizations", "email_thread_counterparts", "counterpart_company_id"),
+})
 #: The columns of this record that name another record, and which.
 REFS: dict[str, dict[str, str]] = {
     "leads": {"converted_contact_id": "contacts", "converted_organization_id": "organizations",
