@@ -25,8 +25,14 @@ import {
   removePrompt,
   type MemberRemoveMode,
 } from "@/lib/memberRemove";
+import {
+  isSplitAnswer,
+  makeOwnerPrompt,
+  makeOwnerSummary,
+  rowOffersMakeOwner,
+} from "@/lib/makeOwner";
 import { renameBlocked } from "@/lib/orgRename";
-import { productName } from "@/lib/brand";
+import { brand, productName } from "@/lib/brand";
 import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
@@ -192,6 +198,13 @@ export function AccessActions({
  * keeps only "Delete permanently". The delete arms only when the operator
  * types the address, the same protocol as the purge's typed slug. On the row
  * of the only active owner, both confirm steps also need a new billing owner.
+ *
+ * **Make owner is an Aroh operator act (task 6438).** Each active or invited
+ * row that is not an owner offers "Make owner". A confirm names the person
+ * and the org. `/api/operator/members/make-owner` writes the Console, then
+ * the app, and the line under the table names both results. The act adds an
+ * owner and demotes nobody. The row reads `owner` at once, with no reload,
+ * so the line stays on the screen.
  */
 function MembersPanel({
   slug,
@@ -218,6 +231,15 @@ function MembersPanel({
   const [typed, setTyped] = useState("");
   // The new billing owner, when the person removed is the only active owner.
   const [newOwner, setNewOwner] = useState("");
+  // The one row whose "Make owner" waits for a confirmation (task 6438).
+  const [owning, setOwning] = useState<string | null>(null);
+  // The rows made owner on this screen, and the line that names both results.
+  const [madeOwner, setMadeOwner] = useState<string[]>([]);
+  const [ownerLine, setOwnerLine] = useState<string | null>(null);
+  // The rows that a failed press left split: the Console wrote, the app did
+  // not. Their button stays until a press succeeds (review P1).
+  const [splitOwner, setSplitOwner] = useState<string[]>([]);
+  const brandKey = brand().key;
 
   async function act(email: string, path: string) {
     setBusy(email);
@@ -246,9 +268,42 @@ function MembersPanel({
 
   function ask(email: string, mode: MemberRemoveMode) {
     setResult(null);
+    setOwnerLine(null);
+    setOwning(null);
     setTyped("");
     setNewOwner("");
     setConfirming({ email, mode });
+  }
+
+  function askOwner(email: string) {
+    setResult(null);
+    setOwnerLine(null);
+    setConfirming(null);
+    setOwning(email);
+  }
+
+  async function makeOwner(email: string) {
+    setBusy(email);
+    const r = await post("/api/operator/members/make-owner", {
+      org_slug: slug,
+      email,
+      confirm: email,
+    });
+    setBusy("");
+    setOwning(null);
+    if (r?.ok) {
+      // No reload: a reload would drop the line that names both results.
+      setResult(null);
+      setMadeOwner((done) => [...done, email]);
+      setSplitOwner((split) => split.filter((e) => e !== email));
+      setOwnerLine(makeOwnerSummary(email, r.text));
+    } else {
+      setOwnerLine(null);
+      setResult(r);
+      if (r !== null && isSplitAnswer(r.text)) {
+        setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+      }
+    }
   }
 
   return (
@@ -280,6 +335,8 @@ function MembersPanel({
                   const seat = seatControl(m);
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
+                  const role = madeOwner.includes(m.email) ? "owner" : m.role;
+                  const canOwn = rowOffersMakeOwner(m, brandKey, madeOwner, splitOwner);
                   return (
                     <Fragment key={m.email}>
                       <tr>
@@ -287,7 +344,7 @@ function MembersPanel({
                           {m.email}
                           {m.status !== "active" ? ` (${m.status})` : ""}
                         </td>
-                        <td>{m.role}</td>
+                        <td>{role}</td>
                         <td>
                           <strong>{seated ? "Seated" : "Unassigned"}</strong>
                           {seated && m.seats.length > 1
@@ -336,6 +393,21 @@ function MembersPanel({
                         <td>
                           {/* `nowrap`: the pair stays on one line (round 4). */}
                           <div className="rowactions nowrap">
+                            {canOwn && (
+                              <button
+                                type="button"
+                                className="linklike"
+                                title={
+                                  "Make this person an owner of the company, " +
+                                  "in the Console and in the app. The owners " +
+                                  "it has now stay owners."
+                                }
+                                disabled={busy !== "" || open !== null || owning !== null}
+                                onClick={() => askOwner(m.email)}
+                              >
+                                Make owner
+                              </button>
+                            )}
                             {label !== null && (
                               <button
                                 type="button"
@@ -347,7 +419,7 @@ function MembersPanel({
                                     : "Take this person's access away at " +
                                       "once. Their work stays."
                                 }
-                                disabled={busy !== "" || open !== null}
+                                disabled={busy !== "" || open !== null || owning !== null}
                                 onClick={() => ask(m.email, "remove")}
                               >
                                 {label}
@@ -360,7 +432,7 @@ function MembersPanel({
                                 "Remove this person and delete their own " +
                                 "data. This cannot be undone."
                               }
-                              disabled={busy !== "" || open !== null}
+                              disabled={busy !== "" || open !== null || owning !== null}
                               onClick={() => ask(m.email, "purge")}
                             >
                               Delete permanently
@@ -368,6 +440,18 @@ function MembersPanel({
                           </div>
                         </td>
                       </tr>
+                      {owning === m.email && canOwn && (
+                        <tr className="confirmrow">
+                          <td colSpan={5}>
+                            <ConfirmMakeOwner
+                              prompt={makeOwnerPrompt(m.email, slug)}
+                              busy={busy === m.email}
+                              onConfirm={() => makeOwner(m.email)}
+                              onCancel={() => setOwning(null)}
+                            />
+                          </td>
+                        </tr>
+                      )}
                       {open && (
                         // The confirm step gets a row of its own under the
                         // person, so its warning has the full width to wrap
@@ -403,6 +487,7 @@ function MembersPanel({
           </div>
         </>
       )}
+      {ownerLine !== null && <div className="result ok">✓ {ownerLine}</div>}
       {/* `refusedBy` reads the BFF's mark: the tenant plane, the operator
           console itself, or else the Console. A seat answer carries no mark,
           so it keeps "The Console refused". */}
@@ -411,6 +496,37 @@ function MembersPanel({
         who={result ? refusedBy(result.text) : undefined}
       />
     </form>
+  );
+}
+
+/**
+ * The confirmation for one row's "Make owner" (task 6438). It asks once and
+ * names the person and the org. Nothing needs typing, because the act adds
+ * a role and takes nothing away.
+ */
+function ConfirmMakeOwner({
+  prompt,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  prompt: string;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="confirmblock">
+      <div className="field-hint">{prompt}</div>
+      <div className="rowactions">
+        <button type="button" disabled={busy} onClick={onConfirm}>
+          {busy ? "…" : "Make owner now"}
+        </button>
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 

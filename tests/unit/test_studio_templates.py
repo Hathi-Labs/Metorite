@@ -415,6 +415,19 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
+def test_the_back_field_of_each_lines_relation_is_hot() -> None:
+    """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
+    seen = set()
+    for tid in CODE_IDS:
+        objects = {o["name"]: {f["key"]: f for f in o["fields"]} for o in reg.get_template(tid)["objects"]}
+        for name, fields in objects.items():
+            for field in fields.values():
+                if field.get("lines"):
+                    seen.add(tid)
+                    assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder"}
+
+
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
     """The list, the install and the publish ask `_template_served`. An org off
     `STUDIO_CODE_FIRST_ORGS` gets no reference app, and each block template stays served."""

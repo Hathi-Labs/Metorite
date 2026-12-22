@@ -34,7 +34,7 @@
       "name": "ticket_reply",
       "label": "Reply or note",
       "fields": [
-        {"key": "ticket", "type": "relation", "label": "Ticket", "to": "ticket"},
+        {"key": "ticket", "type": "relation", "label": "Ticket", "to": "ticket", "hot": true},
         {"key": "kind", "type": "select", "label": "Kind", "options": ["customer", "reply", "note"]},
         {"key": "body", "type": "longText", "label": "Text", "required": true},
         {"key": "author", "type": "text", "label": "Written by"},

@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "./console";
 import {
+  checkTenantOwner,
+  makeTenantOwner,
   removeTenantMember,
   renameTenantOrg,
   tenantDoorConfigured,
@@ -119,6 +121,54 @@ describe("renameTenantOrg", () => {
       const env = { ...ENV, [missing]: undefined };
       await expect(
         renameTenantOrg("acme", "X", { env, fetchImpl }),
+      ).rejects.toBeInstanceOf(TenantDoorUnconfigured);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+// Task 6438 "Make owner". The slug and the address go in the PATH, and there
+// is no body, so this console names no role.
+describe("makeTenantOwner", () => {
+  it("POSTs the member's make-owner path with no body", async () => {
+    const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+    await makeTenantOwner("acme co", "ana+1@acme.test", { env: ENV, fetchImpl });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].url).toBe(
+      "http://gateway.test/internal/operator/organizations/acme%20co" +
+        "/members/ana%2B1%40acme.test/make-owner",
+    );
+    expect(calls[0].init.body).toBeUndefined();
+    expect(calls[0].init.headers.Authorization).toBe("Bearer internal-secret");
+    expect(calls[0].init.headers["X-Operator-Token"]).toBe("door-secret");
+  });
+
+  it("asks the check mode with ?check=true and no body", async () => {
+    const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+    await checkTenantOwner("acme", "ana@acme.test", { env: ENV, fetchImpl });
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].url).toBe(
+      "http://gateway.test/internal/operator/organizations/acme" +
+        "/members/ana%40acme.test/make-owner?check=true",
+    );
+    expect(calls[0].init.body).toBeUndefined();
+    expect(calls[0].init.headers["X-Operator-Token"]).toBe("door-secret");
+  });
+
+  it("returns the door's status and body verbatim", async () => {
+    const door = JSON.stringify({ detail: "act not enabled on this deployment" });
+    const { fetchImpl } = captureFetch({ status: 403, body: door });
+    const result = await makeTenantOwner("acme", "ana@acme.test", { env: ENV, fetchImpl });
+    expect(result).toEqual({ status: 403, body: door });
+  });
+
+  it("fails CLOSED, before any request, when a value is missing", async () => {
+    for (const missing of ["url", "internalToken", "operatorToken"] as const) {
+      const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+      const env = { ...ENV, [missing]: undefined };
+      await expect(
+        makeTenantOwner("acme", "ana@acme.test", { env, fetchImpl }),
       ).rejects.toBeInstanceOf(TenantDoorUnconfigured);
       expect(calls).toHaveLength(0);
     }
