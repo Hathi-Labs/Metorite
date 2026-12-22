@@ -32,6 +32,23 @@ Done-when → test:
 | 7 | ``test_dw7_a_row_from_before_792_gets_no_report`` |
 | Reader gone | ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
 
+CH-TEAM-3d (task 6437, migration 795 ``team_channel_posts.digest_text``):
+
+| # | Test |
+|---|---|
+| 1 | ``test_3d_dw1_a_lost_standup_report_holds_the_exact_text`` |
+| 2 | ``test_3d_dw2_a_literal_post_keeps_no_text_and_the_same_report`` |
+| 3 | ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
+| 4 | ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
+| Old row | ``test_3d_a_standup_row_with_no_text_gets_the_report_with_no_text`` |
+| Clear | ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_send_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep`` |
+| Refused | ``test_3d_a_refused_standup_row_keeps_no_text`` |
+
+The standup of these tests is a second workflow of Asha with
+``"digest": "standup"``. Its computation (``channel_post.compute_digest``)
+gives a fixed text, because ``test_workflow_channel_post_digest_r8.py``
+proves the real one. The claim, the ledger, the send and the sweep are real.
+
 Run (real Postgres)::
 
     bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
@@ -45,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -54,8 +72,9 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.workflows", reason="gateway not installed")
 
 from acb_common import get_settings
-from gateway.routes.workflows import channel_post, park, scheduler
-from gateway.team_channels import post_levels, posts
+from gateway.routes.workflows import channel_post, park, scheduler, service
+from gateway.routes.workflows.engine.graph import compile_graph
+from gateway.team_channels import digest, post_levels, posts
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import _exec_file_alone
@@ -65,8 +84,11 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 from tests.unit.test_workflow_channel_post_ladder_r8 import (  # noqa: F401
+    _cap,
     _climb,
+    _put,
     _reports,
+    _user,
     lw,
 )
 from tests.unit.test_workflow_channel_post_r8 import (  # noqa: F401
@@ -76,11 +98,13 @@ from tests.unit.test_workflow_channel_post_r8 import (  # noqa: F401
     _admin_rows,
     _admin_sql,
     _email,
+    _node,
     _on_app,
     _posts,
     _run,
     _start,
     _use_adapter,
+    _workflow,
     w,
     world,
 )
@@ -545,3 +569,311 @@ def test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds(
         c.connection.cursor().execute(block.group(0))
     assert [r.reported_at is not None for r in _rows_of(rw, rw.a)] == [True]
     assert [r.reported_at is not None for r in _rows_of(rw, rw.b)] == [True]
+
+
+# ── CH-TEAM-3d: the stored text of a computed post (migration 795) ─────────
+
+#: The text that the fixed computation gives: two lines, with task titles.
+STANDUP_TEXT = ("Standup for 2026-12-22\n"
+                "Asha — done: 1 (Ship the brochure), focus: none, blocked: none\n"
+                "Ben — done: none, focus: 1 (Price list draft), blocked: none")
+
+
+def _migration_795() -> str:
+    [path] = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+              if "COMMENT ON COLUMN team_channel_posts.digest_text" in p.read_text(encoding="utf-8")]
+    return str(path)
+
+
+def _standup_serialized(channel: str) -> dict:
+    nodes = [_node("start", "trigger", {"kind": "schedule"}), _node("gate", "approval"),
+             _node("post", "channel_post", {"channel_id": channel, "digest": "standup"}),
+             _node("done", "output", {"value": "end"})]
+    edges = [{"id": f"{a}->{b}", "source": a, "target": b}
+             for a, b in (("start", "gate"), ("gate", "post"), ("post", "done"))]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
+def _fixed_standup(monkeypatch: pytest.MonkeyPatch, body: str = STANDUP_TEXT) -> list[str]:
+    """The computation gives *body*. Returns the list of the readers."""
+    readers: list[str] = []
+
+    async def compute(_db: Any, post: Any, reader: str) -> Any:
+        assert post.digest == digest.STANDUP
+        readers.append(reader)
+        return digest.DigestPost(day=date(2026, 12, 22), text=body)
+
+    monkeypatch.setattr(channel_post, "compute_digest", compute)
+    return readers
+
+
+async def _standup_at_act_and_report(ws: Any) -> tuple[str, dict]:
+    """A published standup workflow of Asha, moved up to Act and report."""
+    serialized = _standup_serialized(ws.ch)
+    wid = _workflow(ws.p, ws.a, OWNER, "Standup", serialized)
+    await _cap(ws, post_levels.ACT_AND_REPORT)
+    done = await _put(ws, _user(OWNER, ws.a), post_levels.ACT_AND_REPORT, wid=wid)
+    assert done["level"] == post_levels.ACT_AND_REPORT, done
+    return wid, serialized
+
+
+async def _start_standup(ws: Any, wid: str, serialized: dict) -> str:
+    async def body() -> str:
+        return await service.start_run(
+            workflow_id=wid, workflow_name="Standup", version=1, serialized=serialized,
+            trigger_kind="schedule", trigger_payload={"x": 1}, started_by="scheduler",
+            organization_id=ws.a)
+
+    return await _on_app(ws, body)
+
+
+async def _standup_ready(ws: Any, monkeypatch: pytest.MonkeyPatch, *,
+                         lose: bool = True) -> tuple[str, dict, list[Any]]:
+    """A standup of Asha at Act and report, with the fixed computation and
+    a spy on the send. *lose* drops the detached report of the run. Returns
+    the workflow, its graph, and the list that the spy fills with the
+    ``digest_text`` of each row at the send."""
+    _fixed_standup(monkeypatch)
+    if lose:
+        _lose_the_report(monkeypatch)
+    wid, serialized = await _standup_at_act_and_report(ws)
+    real = channel_post._deliver
+    at_send: list[Any] = []
+
+    async def deliver(facts: Any, post: Any) -> Any:
+        at_send.extend(r.digest_text for r in _posts(ws))
+        return await real(facts, post)
+
+    monkeypatch.setattr(channel_post, "_deliver", deliver)
+    return wid, serialized, at_send
+
+
+async def _lost_standup(ws: Any, monkeypatch: pytest.MonkeyPatch, *,
+                        lose: bool = True) -> list[Any]:
+    """One standup at Act and report that sent its post. *lose* drops its
+    report. Returns ``digest_text`` of the row, read at the send."""
+    wid, serialized, at_send = await _standup_ready(ws, monkeypatch, lose=lose)
+    run_id = await _start_standup(ws, wid, serialized)
+    assert _run(ws, run_id).status == "succeeded", _run(ws, run_id)
+    return at_send
+
+
+async def test_3d_dw1_a_lost_standup_report_holds_the_exact_text(rw, monkeypatch) -> None:
+    """The owner answer 5bdbbf8a: the report shows the exact text. The run
+    sends the standup at Act and report, and the process stops before the
+    report. The row held the text before the send. After the grace, the
+    sweep files ONE report with that exact text. Mutants F9 and F10 go red
+    here."""
+    at_send = await _lost_standup(rw, monkeypatch)
+    assert at_send == [STANDUP_TEXT], "the claim did not store the text before the send"
+    [(_blob, sent)] = rw.state["sends"]
+    assert STANDUP_TEXT in sent["body_text"]
+    [row] = _posts(rw)
+    assert (row.state, row.level, row.reported_at, row.digest_text) == (
+        "sent", "act_and_report", None, STANDUP_TEXT)
+    assert _reports(rw, SENT_TITLE) == []
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title == channel_post.report_sent_title(TITLE, STANDUP_TEXT)
+    assert report.description.startswith(channel_post.REPORT_SENT_TEXT)
+    assert STANDUP_TEXT in report.description
+    assert channel_post.REPORT_NO_DIGEST_TEXT not in report.description
+    assert channel_post.DIGEST_LABELS["standup"] not in report.description
+    assert await _sweep(rw) == 0
+    assert len(_reports(rw, SENT_TITLE)) == 1
+
+
+async def test_3d_a_standup_row_with_no_text_gets_the_report_with_no_text(
+    rw, monkeypatch,
+) -> None:
+    """A row from before migration 795 holds no text. The sweep files the
+    report of today: the channel, the run and the words of
+    ``REPORT_NO_DIGEST_TEXT``."""
+    await _lost_standup(rw, monkeypatch)
+    _admin_sql(rw.p, rw.a, "UPDATE team_channel_posts SET digest_text = NULL")
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title.startswith(f'{SENT_TITLE} "{TITLE}" in the run ')
+    assert channel_post.REPORT_NO_DIGEST_TEXT in report.description
+    assert STANDUP_TEXT not in report.description
+
+
+async def test_3d_dw2_a_literal_post_keeps_no_text_and_the_same_report(
+    rw, monkeypatch,
+) -> None:
+    """A literal post at Act and report keeps NULL, because its config
+    holds the text. Its swept report is the report of CH-TEAM-2f: the text
+    of the pinned graph, word for word. Mutant F11 goes red here."""
+    await _lost_run(rw, monkeypatch)
+    [row] = _posts(rw)
+    assert (row.state, row.level, row.digest_text) == ("sent", "act_and_report", None)
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [report] = _reports(rw, SENT_TITLE)
+    post = channel_post.pinned_post(rw.serialized, "post")
+    assert post is not None and post.digest is None
+    assert report.title == channel_post.report_sent_title(TITLE, TEXT)
+    assert report.description == channel_post.report_sent_detail(TITLE, post)
+
+
+async def test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again(
+    rw, monkeypatch,
+) -> None:
+    """The ladder applied 795. A second run, after a row holds a text,
+    changes no row and adds no column. Mutant F12 goes red here."""
+    shape = _admin_sql(rw.p, rw.a,
+                       "SELECT data_type, is_nullable, column_default FROM "
+                       "information_schema.columns WHERE table_name = 'team_channel_posts' "
+                       "AND column_name = 'digest_text'")
+    assert shape is not None, "migration 795 did not run"
+    assert (shape.data_type, shape.is_nullable, shape.column_default) == ("text", "YES", None)
+    await _lost_standup(rw, monkeypatch)
+    before = [(r.id, r.digest_text, r.updated_at) for r in _posts(rw)]
+    _exec_file_alone(rw.p.admin_engine, _migration_795())
+    assert [(r.id, r.digest_text, r.updated_at) for r in _posts(rw)] == before
+    count = _admin_sql(rw.p, rw.a,
+                       "SELECT count(*) AS n FROM information_schema.columns WHERE "
+                       "table_name = 'team_channel_posts' AND column_name = 'digest_text'")
+    assert count.n == 1
+
+
+def test_3d_dw4_digest_text_has_the_readers_of_its_table(clean_b, app_engine) -> None:  # noqa: F811
+    """The column widens no reader. It holds no column grant, so each role
+    reads it exactly when it reads the table. The FORCE RLS of 784 binds
+    it: the app role bound to org B reads no text of org A. Mutant F13 goes
+    red here."""
+    rw = clean_b
+    with rw.p.admin_engine.begin() as c:
+        acl = c.execute(text(
+            "SELECT attacl FROM pg_attribute WHERE attrelid = 'team_channel_posts'::regclass "
+            "AND attname = 'digest_text'")).scalar_one()
+        assert acl is None, f"a column grant on digest_text: {acl}"
+        wider = c.execute(text(
+            "SELECT rolname FROM pg_roles WHERE "
+            "has_column_privilege(oid, 'team_channel_posts', 'digest_text', 'SELECT') "
+            "<> has_table_privilege(oid, 'team_channel_posts', 'SELECT')")).fetchall()
+        assert wider == []
+    run = _seed_open(rw)
+    _admin_sql(rw.p, rw.a, "UPDATE team_channel_posts SET digest_text = :t "
+                           "WHERE run_id = CAST(:r AS uuid)", t=STANDUP_TEXT, r=run)
+    with app_engine.begin() as c:
+        assert c.execute(text("SELECT rolsuper OR rolbypassrls FROM pg_roles "
+                              "WHERE rolname = current_user")).scalar() is False
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": rw.b})
+        in_b = c.execute(text("SELECT digest_text FROM team_channel_posts")).fetchall()
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": rw.a})
+        in_a = c.execute(text("SELECT digest_text FROM team_channel_posts")).fetchall()
+    assert STANDUP_TEXT not in [r.digest_text for r in in_b]
+    assert [r.digest_text for r in in_a] == [STANDUP_TEXT]
+
+
+# ── CH-TEAM-3d: the text lives only until the report (review P2) ──────────
+
+
+async def test_3d_the_run_report_clears_the_text(rw, monkeypatch) -> None:
+    """The run files its own report (CH-TEAM-2e) with the text that it
+    holds in memory. The claim of that report sets ``digest_text`` to NULL,
+    so the task titles do not stay in the ledger. Mutant F15 goes red
+    here."""
+    at_send = await _lost_standup(rw, monkeypatch, lose=False)
+    assert at_send == [STANDUP_TEXT]
+    [row] = _posts(rw)
+    assert (row.state, row.reported_at is not None) == ("sent", True)
+    assert row.digest_text is None, "the report of the run kept the text"
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title == channel_post.report_sent_title(TITLE, STANDUP_TEXT)
+    assert STANDUP_TEXT in report.description
+
+
+async def test_3d_the_sweep_report_clears_the_text(rw, monkeypatch) -> None:
+    """The sweep reads the text before its claim, and the claim sets it to
+    NULL. The report holds the exact text. Mutant F15 goes red here."""
+    await _lost_standup(rw, monkeypatch)
+    [row] = _posts(rw)
+    assert row.digest_text == STANDUP_TEXT
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [row] = _posts(rw)
+    assert row.reported_at is not None
+    assert row.digest_text is None, "the swept report kept the text"
+    [report] = _reports(rw, SENT_TITLE)
+    assert STANDUP_TEXT in report.description
+    assert channel_post.REPORT_NO_DIGEST_TEXT not in report.description
+
+
+async def test_3d_a_failed_send_clears_the_text(rw, monkeypatch) -> None:
+    """The adapter refuses before the send starts, so the row ends
+    ``failed``. That row gets no report, so the finish sets the text to
+    NULL. The claim stored it first. Mutant F16 goes red here."""
+    from gateway.team_channels.adapters import ChannelSendRefused
+
+    async def refuse() -> None:
+        raise ChannelSendRefused("no_mailbox")
+
+    wid, serialized, at_send = await _standup_ready(rw, monkeypatch)
+    _use_adapter(refuse)
+    run_id = await _start_standup(rw, wid, serialized)
+    assert _run(rw, run_id).status == "failed", _run(rw, run_id)
+    assert at_send == [STANDUP_TEXT], "the claim did not store the text before the send"
+    [row] = _posts(rw)
+    assert (row.state, row.reason, row.level, row.reported_at) == (
+        "failed", "no_mailbox", "act_and_report", None)
+    assert row.digest_text is None, "a failed row kept the text"
+    _age(rw, 11)
+    assert await _sweep(rw) == 0
+    assert _reports(rw, SENT_TITLE) == [] and _reports(rw, UNSURE_TITLE) == []
+
+
+async def test_3d_a_failed_run_report_keeps_the_text_for_the_sweep(rw, monkeypatch) -> None:
+    """The report of the run fails in ``park.file_owner_report``. The fault
+    rolls back the claim and its clear together, so the row keeps the text.
+    The sweep after the grace files ONE report with that text, and then
+    the text is NULL."""
+    wid, serialized, _at_send = await _standup_ready(rw, monkeypatch, lose=False)
+    real = park.file_owner_report
+    calls = {"n": 0}
+
+    async def first_fails(db: Any, **kw: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the task store is down")
+        return await real(db, **kw)
+
+    monkeypatch.setattr(park, "file_owner_report", first_fails)
+    run_id = await _start_standup(rw, wid, serialized)
+    assert _run(rw, run_id).status == "succeeded", _run(rw, run_id)
+    assert calls["n"] == 1, "the run did not try its report"
+    [row] = _posts(rw)
+    assert (row.state, row.reported_at, row.digest_text) == ("sent", None, STANDUP_TEXT)
+    assert _reports(rw, SENT_TITLE) == []
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title == channel_post.report_sent_title(TITLE, STANDUP_TEXT)
+    assert STANDUP_TEXT in report.description
+    [row] = _posts(rw)
+    assert (row.reported_at is not None, row.digest_text) == (True, None)
+
+
+async def test_3d_a_refused_standup_row_keeps_no_text(rw, monkeypatch) -> None:
+    """Review P3. An admin pauses the posts. The standup at Act and report
+    computes its text, and the claim writes a ``refused`` row. That row
+    sent nothing, so it keeps NULL."""
+    from gateway.db import tenant_session
+
+    wid, serialized, at_send = await _standup_ready(rw, monkeypatch)
+
+    async def pause() -> Any:
+        async with tenant_session(rw.a) as db:
+            return await posts.set_pause(db, paused=True, by="admin@a.test")
+
+    await _on_app(rw, pause)
+    run_id = await _start_standup(rw, wid, serialized)
+    run = _run(rw, run_id)
+    assert run.status == "failed" and "(paused)" in run.error, run
+    assert at_send == [] and rw.state["sends"] == []
+    [row] = _posts(rw)
+    assert (row.state, row.reason, row.level, row.digest_text) == (
+        "refused", posts.PAUSED, "act_and_report", None)

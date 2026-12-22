@@ -819,6 +819,7 @@ uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/serv
 uv run pytest tests/unit/test_team_digest.py tests/unit/test_team_digest_r8.py tests/unit/test_my_day_prefs.py -q   # CH-TEAM-3a, after dev_db.sh
 uv run pytest tests/unit/test_workflow_channel_post_digest.py tests/unit/test_workflow_channel_post_digest_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_team_digest*.py -q -rs   # CH-TEAM-3b, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels/digest.py apps/services/gateway/gateway/routes/workflows tests/unit/test_workflow_channel_post_digest*.py   # CH-TEAM-3b
+uv run pytest tests/unit/test_workflow_channel_post_report_sweep.py tests/unit/test_workflow_channel_post_report_sweep_r8.py tests/unit/test_workflow_channel_post_digest.py tests/unit/test_workflow_channel_post_digest_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_order_nulls_last.py tests/unit/test_tenant_coverage.py tests/unit/test_migration*.py -q -rs   # CH-TEAM-3d, after dev_db.sh
 uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
 # FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
@@ -2340,7 +2341,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 |---|---|---|---|---|---|---|
 | **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b built, 2026-12-10) |
 | **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Five slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c, CH-TEAM-2d-1 and CH-TEAM-2d-2 |
-| **CH-TEAM-3** | 2444 (3a 6434, 3b 6435, 3c 6436) | The daily standup and other group digests | HIGH (audit 2026-12-22) | AGENT-SAFE. Q-CHT-5 answered (2026-11-08). The owner answered the two questions of 3b (answer 5bdbbf8a, 2026-12-22) | CH-TEAM-2 (merged) | `tests/unit/test_team_digest.py` (planned) |
+| **CH-TEAM-3** | 2444 (3a 6434, 3b 6435, 3c 6436, 3d 6437) | The daily standup and other group digests | HIGH (audit 2026-12-22) | AGENT-SAFE. Q-CHT-5 answered (2026-11-08). The owner answered the two questions of 3b (answer 5bdbbf8a, 2026-12-22) | CH-TEAM-2 (merged) | `tests/unit/test_team_digest.py` (planned) |
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
@@ -2353,7 +2354,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2d-2** | 6327 | Rung 2 of 2d. Mira's offer of the next level after five approved runs in a row with no edit. | HIGH. | AGENT-SAFE. A migration (`team_channel_posts.offered_at`). | CH-TEAM-2d-1. | `tests/unit/test_workflow_channel_post_offer.py` and `tests/unit/test_workflow_channel_post_offer_r8.py` (built 2026-12-14 on branch `ch-team-2d2`, dark, migration 791). |
 | **CH-TEAM-3a** | 6434 | BUILT (2026-12-22, branch `ch-team-3a`), dark, no migration. The body of a team digest: `team_digest_body(db, scope, people, day)`, cut by `channel_read_scope`, and the key `team_digest_line_off` of `my_day_prefs`. | HIGH (visibility). | AGENT-SAFE. No caller. | CH-TEAM-1b, the team pulse T1. | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py` and `tests/unit/test_my_day_prefs.py`. |
 | **CH-TEAM-3b** | 6435 | BUILT (2026-12-22, branch `ch-team-3b`), dark, no migration. `channel_post` takes `"digest": "standup"`. The step computes the text at each run with `digest.standup_post`: the org's local date, the working-day gate, and one line for each active member of the bound group. The park binds the exact text, and Act and report reports it. | HIGH (a send to a group, member data). | AGENT-SAFE. The owner answered the two questions (answer 5bdbbf8a, 2026-12-22). | CH-TEAM-3a, CH-TEAM-2f. | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py`. |
-| **CH-TEAM-3d** | 6437 | Backlog. The ledger keeps the text of a computed post, so the sweep of CH-TEAM-2f shows the exact text after a stop between the send and the report of CH-TEAM-2e. | HIGH. A migration. | AGENT-SAFE. | CH-TEAM-3b. | Named by the row's own audit. |
+| **CH-TEAM-3d** | 6437 | BUILT (2026-12-22, branch `ch-team-3d`), dark, migration 795. The ledger keeps the text of a computed post, so the sweep of CH-TEAM-2f shows the exact text after a stop between the send and the report of CH-TEAM-2e. | HIGH. A migration. | AGENT-SAFE. | CH-TEAM-3b. | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py`. |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
 | **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
@@ -3080,11 +3081,13 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **Status: CH-TEAM-3b BUILT (2026-12-22, branch `ch-team-3b`, task 6435), dark, with no migration and no new flag.** The step `channel_post` takes `"digest": "standup"` and computes the standup at each run. See "As built" in the CH-TEAM-3b block.
 
+**Status: CH-TEAM-3d BUILT (2026-12-22, branch `ch-team-3d`, task 6437), dark, migration 795, no new flag.** The ledger keeps the text of a computed post at Act and report, and the sweep of CH-TEAM-2f files that text. See the CH-TEAM-3d block.
+
 **Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. The owner answered the two questions of task 2444 (see "Answered"). CH-TEAM-3a does not depend on them.
 
 **Gate.** AGENT-SAFE. **Tier** HIGH: the slice reads member data under a visibility cut, and it sends to a group. **Unblocked** by the answer to Q-CHT-5 (owner, 2026-11-08). A line shows done, focus and blocked work, with no label. Each member can leave their own line out.
 
-**Dark.** Behind the three lists of `channel_post.org_allowed` (`TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and `WORKFLOW_UNATTENDED_ORGS`). No new flag and no migration.
+**Dark.** Behind the three lists of `channel_post.org_allowed` (`TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and `WORKFLOW_UNATTENDED_ORGS`). No new flag. Only CH-TEAM-3d adds a migration (795).
 
 **Non-goals.**
 
@@ -3108,6 +3111,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 | **CH-TEAM-3a** | 6434 | The digest read and the line-off key | HIGH | none (a read with no demo) | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py`, `tests/unit/test_my_day_prefs.py` |
 | **CH-TEAM-3b** | 6435 | `channel_post` computes a digest text, and the working-day gate | HIGH | The owner approves a real standup post | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py` |
 | **CH-TEAM-3c** | 6436 | The "Daily standup" template and the toggle of a member's line | STANDARD | The standup posts with no manual input | Named by the row's own audit |
+| **CH-TEAM-3d** | 6437 | The ledger keeps the text of a computed post, for the sweep of CH-TEAM-2f | HIGH (a migration, member data) | none (a report after a crash) | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py` |
 
 **CH-TEAM-3a. The digest read (task 6434).**
 
@@ -3140,12 +3144,28 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   - **An old text.** The payload also binds the org's local date of the park under `park.POST_DAY`. A yes on another local date sends nothing. The run fails with `digest_stale`, and the ledger holds a `refused` row. A yes on the same date sends the exact text.
   - **Act and report.** The step computes the text before the claim and sends it. The report after the node (CH-TEAM-2e) holds that exact text.
 - **Build decisions.** Each one is a fail-closed default, and the owner may change it.
-  - **The node result holds no text.** Each member with access to the workflows reads a run, and such a member may not read each task of the standup. So the node result holds only the kind. The sweep of CH-TEAM-2f has no text to show, and it files a report with no text for a computed post (`REPORT_NO_DIGEST_TEXT`). A report that shows the text after a hard crash needs a column, and so a migration. That is not in this slice.
+  - **The node result holds no text.** Each member with access to the workflows reads a run, and such a member may not read each task of the standup. So the node result holds only the kind. CH-TEAM-3d keeps the text in the ledger, and not in the run, so the sweep of CH-TEAM-2f can show it.
   - **The header line.** The post has one line that names the day above the lines of the people.
 - **Notes from the review (2026-12-22).** Neither blocks the slice.
   - Two runs on one day can post two standups. No key holds one post for each day. The daily cap of the channel is the only limit.
   - The stored level binds the label of the digest. It does not bind the group or the projects of the channel policy. An admin who changes the policy keeps the level of the step.
 - **Fence.** `tests/unit/test_workflow_channel_post_digest.py` (hermetic) and `tests/unit/test_workflow_channel_post_digest_r8.py` (R8, with a second org).
+
+**CH-TEAM-3d. The ledger keeps the text of a computed post (task 6437).**
+
+- **Status.** BUILT (2026-12-22, branch `ch-team-3d`), dark, migration 795, no new flag.
+- Migration 795 adds `team_channel_posts.digest_text`, a nullable text with no default. It adds no grant and no policy.
+- At Act and report, `run_post` puts the computed text in `PostFacts.digest_text`. `posts.claim_post` writes it in the INSERT of the `sending` row, in the claim transaction. So the text is in the ledger before the send starts.
+- `posts._kept_text` keeps the text only on a `sending` row at Act and report. A literal post, a post at Ask each run and a `refused` row keep NULL. The literal path does not change.
+- `posts.open_reports` reads the column. `channel_post.swept_post` gives a computed post with the stored text, so the sweep files the exact text to the owner of the row. A row with no text, such as a row from before 795, gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
+- **Privacy.** The text holds task titles that the owner's scope reads. The column takes the readers of its table: FORCE RLS of 784, and no column grant. Only `posts._OPEN_REPORTS_SQL` reads it. No route, node result or log line names it. The sweep files it only to the owner of the row, after `park._owner_in_org`.
+- **Retention.** The claim of the report sets the text to NULL, in the transaction of the report. The end state `failed` sets it to NULL too. An open row older than the lookback gets no report, so it keeps the text until the org goes. An org purge removes the row by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org, and that copy holds the same task titles in `pm_tasks`.
+- Done when:
+  1. A standup posted at Act and report, with a stop before the report of CH-TEAM-2e, gets a swept report with the exact text.
+  2. The literal `channel_post` path does not change: its `digest_text` stays NULL, and its swept report is the report of today.
+  3. The migration applies on a scratch database and runs again with no change.
+  4. The column widens no reader: no column grant, the readers of its table, and FORCE RLS.
+- **Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic, with mutations F9 to F16) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8). `tests/unit/test_workflow_channel_post_digest_r8.py` also runs the real standup through the sweep.
 
 **CH-TEAM-3c. The template and the toggle (task 6436).**
 
@@ -3155,7 +3175,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **Answered (owner, answer 5bdbbf8a, 2026-12-22): `report_group`.**
 
-1. At Ask each run, the step parks as before, and the parked question shows the exact computed text. At Act and report, a computed standup posts at once, and the report of CH-TEAM-2e shows the exact text that went. If the gateway stops between the send and the report of CH-TEAM-2e, the sweep of CH-TEAM-2f files its report with no text (`REPORT_NO_DIGEST_TEXT`). CH-TEAM-3d (task 6437) stores the text, and then the sweep shows it too.
+1. At Ask each run, the step parks as before, and the parked question shows the exact computed text. At Act and report, a computed standup posts at once, and the report of CH-TEAM-2e shows the exact text that went. If the gateway stops between the send and the report of CH-TEAM-2e, the sweep of CH-TEAM-2f files the report with the exact text too. CH-TEAM-3d (task 6437, migration 795) stores the text in the ledger before the send. Only a row from before 795 gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
 2. The lines of the post are the active members of the org group that the channel policy binds (`team_channel_policies.group_subject`, a `group:<slug>`). They are not the report scope of the workflow owner (§7.1).
 
 #### CH-TEAM-4. Mira in a WhatsApp group (task 2445)
