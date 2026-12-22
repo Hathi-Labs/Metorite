@@ -403,12 +403,76 @@ async def test_r8_a_busy_pool_holds_the_pass_back(box, monkeypatch) -> None:
         assert pool.total == before
 
 
+_REFUSED = type("TooManyConnectionsError", (Exception,), {"__module__": "asyncpg"})
+
+
+def _step_fails(monkeypatch: Any, step: str, fault: Any, times: int) -> tuple[list[int], list[int]]:
+    """The first *times* connects of the *step* that ``_ask`` runs meet *fault*.
+    The answer is those connects, and the marks of a busy database."""
+    connects: list[int] = []
+    marks: list[int] = []
+    real, real_mark = shared.get_session_factory, db_busy.mark
+
+    def _factory() -> Any:
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code is not bf._ask.__code__:
+            frame = frame.f_back
+        if frame is not None and frame.f_locals["read"].__qualname__.startswith(step):
+            connects.append(1)
+            if len(connects) <= times:
+                raise fault("no")
+        return real()
+
+    def _mark() -> None:
+        marks.append(1)
+        real_mark()
+
+    monkeypatch.setattr(db_busy, "BUSY_WINDOW_S", 0.1)
+    monkeypatch.setattr(db_busy, "mark", _mark)
+    monkeypatch.setattr(shared, "get_session_factory", _factory)
+    return connects, marks
+
+
+@pytest.mark.parametrize("step", [
+    "_mailboxes", "measure_stored_bytes", "older_files", "check_older", "charge_try",
+    "probe_files"])
+async def test_r8_a_refused_connect_of_a_step_waits_and_goes_on(
+    box, monkeypatch, step,
+) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 4)
+    got.files.update(f1=_http(503), f3=_http(503))
+    connects, marks = _step_fails(monkeypatch, step, _REFUSED, 1)
+    _counts, clean = await _go(w)
+    assert _status(w, *ids) == ["done", "failed", "done", "failed"] and clean
+    assert len(marks) == 1 and len(connects) > 1
+
+
+async def test_r8_a_connect_that_stays_refused_ends_the_mailbox(box, monkeypatch, capsys) -> None:
+    w = box
+    ids, _got = _files(w, monkeypatch, 1)
+    connects, marks = _step_fails(monkeypatch, "older_files", _REFUSED, 99)
+    _counts, clean = await _go(w)
+    assert "ended=database_busy" in capsys.readouterr().out and not clean
+    assert len(connects) == len(marks) == bf.MAX_FAULTS and _status(w, *ids) == [None]
+
+
+async def test_r8_another_error_of_a_step_ends_the_mailbox_at_once(
+    box, monkeypatch, capsys,
+) -> None:
+    w = box
+    _files(w, monkeypatch, 1)
+    connects, marks = _step_fails(monkeypatch, "check_older", RuntimeError, 1)
+    _counts, clean = await _go(w)
+    assert "ended=RuntimeError" in capsys.readouterr().out and not clean
+    assert (len(connects), marks) == (1, [])
+
+
 async def test_r8_a_refused_connect_costs_the_file_no_try(box, monkeypatch) -> None:
     w = box
     ids, got = _files(w, monkeypatch, 2)
     monkeypatch.setattr(db_busy, "BUSY_WINDOW_S", 0.1)
-    refused = type("TooManyConnectionsError", (Exception,), {"__module__": "asyncpg"})
-    got.files["f0"] = refused("too many clients")
+    got.files["f0"] = _REFUSED("too many clients")
     counts, clean = await _go(w)
     assert (counts["errors"], counts["done"], clean) == (1, 1, True)
     assert _status(w, *ids) == [None, "done"]
@@ -445,9 +509,7 @@ async def test_r8_a_bare_fault_of_our_connect_costs_no_try(
     assert h.text_row(w.p, ids[1]).tries == 1
 
 
-@pytest.mark.parametrize("fault", [
-    ConnectionRefusedError, TimeoutError,
-    type("TooManyConnectionsError", (Exception,), {"__module__": "asyncpg"})])
+@pytest.mark.parametrize("fault", [ConnectionRefusedError, TimeoutError, _REFUSED])
 async def test_r8_a_fault_of_our_connect_in_a_probe_is_no_outage(
     box, monkeypatch, capsys, fault,
 ) -> None:
@@ -719,6 +781,45 @@ async def test_r8_a_history_that_ended_at_its_date_is_read(box, monkeypatch) -> 
     cut = h.rows(w.p, f"SELECT {history_cut_sql('ea')} FROM email_accounts ea "
                  "WHERE ea.id = CAST(:a AS uuid)", a=w.aid)[0][0]
     assert cut is True
+
+
+@pytest.mark.parametrize(("since", "reached"), [(None, None), (None, 30), (60, None), (30, 30)])
+async def test_r8_a_first_import_is_no_cut_history(box, monkeypatch, since, reached) -> None:
+    """Each first import ends in the phase ``done``, with no ``history_before``."""
+    w = box
+    _dates(w, before=None, phase="done", since=since, reached=reached)
+    ids, _got = _files(w, monkeypatch, 2)
+    async with _scope(w):
+        assert (await bf._estimate([w.org], w.aid, False))["files"] == 2
+    await _go(w)
+    assert _status(w, *ids) == ["done", "done"]
+
+
+def _dates(w: Any, *, before: int | None, phase: str | None, since: int | None,
+           reached: int | None) -> None:
+    now = datetime.now(UTC)
+    h.seed(w.p, "UPDATE email_accounts SET history_before = :b, import_phase = :p, "
+           "import_since = :s, import_reached_at = :r WHERE id = CAST(:a AS uuid)",
+           a=w.aid, p=phase, **{name: None if days is None else now - days * DAY
+                                for name, days in (("b", before), ("s", since), ("r", reached))})
+
+
+@pytest.mark.parametrize(("before", "phase", "since", "reached", "cut"), [
+    (1, "done", 30, 30, True), (1, "done", 10, 30, True), (1, "done", 60, 30, False),
+    (1, "done", None, 30, True), (1, "done", 60, None, True), (1, "done", None, None, True),
+    (1, "history", 30, 30, False), (1, None, 30, 30, False),
+    (None, "done", 30, 30, False), (None, "done", None, None, False)])
+async def test_r8_the_dates_of_a_cut_history(box, before, phase, since, reached, cut) -> None:
+    """The answer is never NULL."""
+    w = box
+    _dates(w, before=before, phase=phase, since=since, reached=reached)
+    assert h.rows(w.p, f"SELECT {history_cut_sql('ea')} FROM email_accounts ea "
+                  "WHERE ea.id = CAST(:a AS uuid)", a=w.aid)[0][0] is cut
+
+
+def test_the_cut_takes_a_plain_alias_only() -> None:
+    with pytest.raises(ValueError, match="alias"):
+        history_cut_sql("ea; DROP")
 
 
 async def test_r8_a_removal_after_a_stop_keeps_the_mailbox_cut(box, monkeypatch, capsys) -> None:
