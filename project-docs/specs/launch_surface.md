@@ -635,7 +635,8 @@ The commands of the usage report are in §12.10.
 
 **🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
 migration 790, the index. 🟡 ORG-USAGE-2b is BUILT on branch `usage-2b-range`
-(task 6260): the range. ORG-USAGE-2c, 2d and ORG-USAGE-4 are SPEC ONLY.**
+(task 6260): the range. The CSV (ORG-USAGE-2 item 2), the date picker on the
+tab and ORG-USAGE-4 are SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1072,6 +1073,11 @@ the rules of the Console's `_usage_window`:
   (365). The gateway never clamps a range.
 - An end after today is allowed, as the Console door allows it. Those days
   count zero.
+- A start before 2000-01-01 gets 422 (`RANGE_FIRST_DAY`), and so does an end
+  more than `USAGE_MAX_DAYS` after today. Without these bounds, `9999-12-31`
+  overflows the cut and `0001-01-01` makes a time that Postgres refuses. So
+  each was a 500. The Console door has no bound, so it takes each range that
+  passes here.
 
 Each refusal comes after the gates and before any session or Console call.
 `range_window` makes the one India cut, and the 7-day default uses it too. The

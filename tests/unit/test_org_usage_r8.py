@@ -38,6 +38,7 @@ is not a pass.
 | M11 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses the probe of the live rule | ``test_a_recurring_copy_is_no_hand_act`` |
 | M12 | ``requested_window`` loses its 422 on the span (run on 2026-12-22) | ``test_b_366_days_is_422_and_365_days_is_200`` |
 | M13 | ``range_window`` cuts ``hi`` at midnight ON ``end``, one day early (2026-12-22) | ``test_a_november_counts_its_30_days_only`` |
+| M14 | ``requested_window`` loses its two date bounds (fix round 1, 2026-12-22) | ``test_b_an_unanswerable_range_is_422_before_any_read[start=9999-12-31…]`` |
 
 **ORG-USAGE-2b** (task 6260) adds the range, items (a) and (b) of
 ORG-USAGE-2. The fixture seeds the ``member`` of org A in November 2025, at
@@ -695,11 +696,12 @@ def _scans(node: dict[str, Any], relation: str) -> list[dict[str, Any]]:
 
 
 def test_l_the_window_read_carries_the_org_and_the_window(ns, app_engine) -> None:  # noqa: F811
-    """ADD 2 of §12.8 item (l). No index on ``chat_message.created_at`` exists
-    until ORG-USAGE-2, so the proof is the scan predicate: each scan of
+    """ADD 2 of §12.8 item (l). The proof is the scan predicate: each scan of
     ``chat_message`` in the plan carries the org and the ``created_at``
     window. So the cost is bounded by the org and the window. A tiny table
-    scans in sequence, so the test never asks for an index node."""
+    scans in sequence, so the test never asks for an index node. The index of
+    ORG-USAGE-2a (migration 790, ``idx_chat_message_org_created_user``) has
+    its own plan test, ``test_org_usage_index_r8.py``."""
     from gateway.routes.admin import usage
 
     _, _, lo, hi = usage.report_window()
@@ -1034,6 +1036,10 @@ async def test_b_366_days_is_422_and_365_days_is_200(ns) -> None:
 
 @pytest.mark.parametrize("query,reason", [
     ("start=2025-11-30&end=2025-11-01", "'end' is before 'start'"),
+    # Fix round 1: these two were a 500 (an overflow, and a bound that
+    # Postgres refuses).
+    ("start=9999-12-31&end=9999-12-31", "'end' is more than 365 days after today"),
+    ("start=0001-01-01&end=0001-01-02", "'start' is before 2000-01-01"),
     ("start=2025-11-01", "a range needs both 'start' and 'end'"),
     ("end=2025-11-30", "a range needs both 'start' and 'end'"),
 ])

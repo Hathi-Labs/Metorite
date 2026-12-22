@@ -311,6 +311,9 @@ class TestTheRange:
     * ``range_window`` makes ``hi`` midnight ON ``end``, one day early: red
       ``test_the_cut_is_midnight_in_india_on_both_edges`` and
       ``test_a_november_counts_its_30_days_only`` (R8).
+    * Fix round 1: ``requested_window`` loses its two date bounds: red
+      ``test_a_date_outside_the_bounds_is_422`` and the R8 case
+      ``test_b_an_unanswerable_range_is_422_before_any_read[start=9999-12-31…]``.
     """
 
     @pytest.fixture(autouse=True)
@@ -393,6 +396,41 @@ class TestTheRange:
             assert err.value.detail == "a range is at most 365 days"
         else:
             assert requested_window(start, end)[:2] == (start, end)
+
+    @pytest.mark.parametrize("start,end,reason", [
+        (date(9999, 12, 31), date(9999, 12, 31), "'end' is more than 365 days after today"),
+        (date(1, 1, 1), date(1, 1, 2), "'start' is before 2000-01-01"),
+        (date(1999, 12, 31), date(2000, 1, 1), "'start' is before 2000-01-01"),
+        (date(2026, 12, 14), date(2027, 12, 15), "'end' is more than 365 days after today"),
+    ])
+    def test_a_date_outside_the_bounds_is_422(self, start, end, reason) -> None:
+        """Fix round 1. Each of these was a 500. 13 December 2026 at 20:00
+        UTC is 14 December in India, so the last day is 14 December 2027."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from fastapi import HTTPException
+        from gateway.routes.admin.usage import requested_window
+
+        now = datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC"))
+        with pytest.raises(HTTPException) as err:
+            requested_window(start, end, now)
+        assert err.value.status_code == 422
+        assert err.value.detail == reason
+
+    @pytest.mark.parametrize("start,end", [
+        (date(2000, 1, 1), date(2000, 1, 1)),
+        (date(2026, 12, 15), date(2027, 12, 14)),
+    ])
+    def test_the_bound_itself_is_allowed(self, start, end) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from gateway.routes.admin.usage import RANGE_FIRST_DAY, requested_window
+
+        assert date(2000, 1, 1) == RANGE_FIRST_DAY
+        now = datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC"))
+        assert requested_window(start, end, now)[:2] == (start, end)
 
     def test_an_end_after_today_is_allowed_as_on_the_console(self) -> None:
         from datetime import datetime, timedelta
