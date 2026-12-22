@@ -3305,24 +3305,33 @@ def lock_org_owners(conn: Connection, *, org_id: str) -> None:
     )
 
 
-def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> None:
+def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> bool:
     """Set one membership's registry ``role`` to ``owner``.
 
-    The ONE role writer besides ``provision``'s founder INSERT. Its only caller
-    is the member-remove door, which hands ownership on when it removes the
-    last active owner (P1-b, the owner's decision of 2026-10-15). The caller
-    decides who inherits and checks that they are an active member. This
-    function only writes.
+    The ONE role writer besides ``provision``'s founder INSERT. It has two
+    callers. The member-remove door hands ownership on when it removes the
+    last active owner (P1-b, the owner's decision of 2026-10-15). The operator
+    door ``POST /registry/members/make-owner`` (task 6438) adds an owner and
+    demotes nobody. Each caller decides who becomes owner, checks the
+    membership status and takes :func:`lock_org_owners` first. This function
+    only writes.
+
+    It returns True when this call changed the row, and False when the row
+    was already ``owner`` or does not exist. The ``role <> 'owner'`` guard is
+    in the WHERE, so a repeat writes nothing and the caller can skip its
+    audit row. It touches one row and never another owner.
     """
-    conn.execute(
+    result = conn.execute(
         text(
             """
             UPDATE org_membership SET role = 'owner'
              WHERE organization_id = :org AND user_identity_id = :i
+               AND role <> 'owner'
             """
         ),
         {"org": org_id, "i": identity_id},
     )
+    return bool(result.rowcount)
 
 
 def active_owner_count(

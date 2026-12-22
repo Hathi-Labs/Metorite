@@ -91,7 +91,13 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   came of it. A lost answer is never a "no": the route reads the state again.
   `src/lib/formClose.ts` holds the rules. Fences: `forms/close/route.test.ts`
   and `formClose.test.ts`.
-  A fifth gateway act added here is a defect until a spec says otherwise.
+  Task 6348 added `addTenantMember`, and task 6438 added `makeTenantOwner`
+  (2026-12-22). `api/operator/members/make-owner` calls it, on the Aroh brand
+  only. That route reads the caller's rank BEFORE any write, and needs
+  `editor`. The Console makes the person a registry owner first. Then the
+  gateway adds the tenant `owner` role. `src/lib/makeOwner.ts` holds the
+  rules. Fences: `members/make-owner/route.test.ts` and `makeOwner.test.ts`.
+  A seventh gateway act added here is a defect until a spec says otherwise.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.
   Fails closed when unset.
