@@ -1490,6 +1490,27 @@ def test_a_picture_signature_goes_once() -> None:
     assert _signed_live(again, sig)[1] == again
 
 
+@pytest.mark.parametrize("link", [
+    '<a href="https://docs.example/d/plan-v7">plan</a>',
+    '<a href="https://somewhere.example/a">here</a>',
+    "<a href=https://x.example><span>the offer</span></a>",
+    '<a href="https://x.example/a" title="offer">offer</a>',
+], ids=["word-of-address", "letters-of-address", "nested", "title"])
+def test_a_link_alone_is_formatting(link) -> None:
+    assert link in _signed_live(f"<body><div>See {link}</div></body>")[1]
+
+
+@pytest.mark.parametrize("link", [
+    '<a href="mailto:asha@contoso.example">asha@contoso.example</a>',
+    "<a href='http://www.contoso.example/'>www.contoso.example</a>",
+    '<a name="top"></a>',
+], ids=["mail", "web", "anchor"])
+def test_a_link_that_a_server_makes_is_no_formatting(link) -> None:
+    from gateway.routes.email.signature import _is_formatted
+
+    assert not _is_formatted(f"<div>Hi {link}</div>")
+
+
 def test_a_blank_outlook_draft_goes_as_main_sends_it() -> None:
     from gateway.routes.email.signature import build_signed_bodies
 
@@ -1532,7 +1553,7 @@ def test_html_that_does_not_agree_with_the_text_goes_as_main_sends_it() -> None:
     assert sign_live_html("Asha", ("t", "PAIR"), "", unsigned="u", above_quote=False)[1] == "PAIR"
 
 
-@pytest.mark.parametrize("part", ["<a", "<div>", "</div>", "<!--", "<b>x", "<img src=", "&amp", "<a href=x>"])
+@pytest.mark.parametrize("part", ["<a", "<div>", "</div>", "<!--", "<b>x", "<img src=", "&amp", "<a href=x>", "<a href=x>x</a>", "<a "])
 def test_the_cut_of_the_live_html_is_linear(part) -> None:
     html = f"<p><b>Hi</b></p>{part * (300_000 // len(part))}"
     start = time.perf_counter()

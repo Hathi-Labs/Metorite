@@ -152,7 +152,9 @@ _FORMATTED = re.compile(
     r"|<[a-z][^<>]*\b(?:color|face|bgcolor|background|font-weight|font-style|font-family"
     r"|text-decoration)\s*[=:]"
     r"|<[a-z][^<>]*\bclass\s*=\s*[\"']?(?:Mso|WordSection|elementToProof)")
-_LINK = re.compile(r"(?i)<a\b([^<>]*)>([^<]*)</a\b")
+_LINK_START = re.compile(r"(?i)<a\s([^<>]*)>")
+_HREF = re.compile(r"(?i)\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"']+))")
+_LINK_END = re.compile(r"(?i)([^<]*)</a\b")
 _IMG_SRC = re.compile(r"(?i)<img\b[^<>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)")
 
 
@@ -162,8 +164,19 @@ def _is_formatted(seen: str) -> bool:
     of a bare address by itself, so such a link does not count."""
     if _FORMATTED.search(seen):
         return True
-    return any(unescape(text_).strip().rstrip("/").lower() not in unescape(attrs).lower()
-               for attrs, text_ in _LINK.findall(seen))
+    for link in _LINK_START.finditer(seen):
+        if (href := _HREF.search(link.group(1))) is None:
+            continue
+        shown = _LINK_END.match(seen, link.end())
+        if shown is None or _address(shown.group(1)) != _address(
+                next(filter(None, href.groups()), "")):
+            return True
+    return False
+
+
+def _address(value: str) -> str:
+    """An address of a link, or its text, with no scheme, to compare them."""
+    return re.sub(r"^(?:https?://|mailto:)", "", unescape(value).strip().lower()).rstrip("/")
 
 
 def sign_live_html(
