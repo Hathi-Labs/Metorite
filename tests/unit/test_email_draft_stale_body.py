@@ -1245,6 +1245,27 @@ class TestOneReflowedSignature:
 
         assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
 
+    async def test_a_reflowed_signature_in_the_quote_only_still_signs(
+        self, box, monkeypatch
+    ) -> None:
+        """The member replies in Outlook with no signature, under an earlier
+        mail of the member that holds it."""
+        _flag(monkeypatch, "*")
+        _sign(box, _BLOCK_SIG)
+        html = (
+            "<div>Hi Ravi, yes, Friday works.</div>"
+            "<div>From: Ravi</div><div>Sent: Monday</div><div>To: Asha</div><div>Subject: Quote</div>"
+            "<div>Thanks</div><div>From: Asha</div><div>Sent: Sunday</div><div>The price is 40.</div>"
+            f"{_with_source_lines(_BLOCK_SIG)}"
+        )
+        state = {"html": html, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, "Hi")
+
+        assert await _send(box, local) == {"sent": True}
+
+        assert "Contoso" in state["sent"][-1].split("From: Ravi")[0], state["sent"][-1]
+
     @_SPACED_SIGS
     async def test_an_imap_draft_of_a_chat_save_signs_once(self, box, monkeypatch, sig) -> None:
         """A chat save normalised the spacing of the stored text, and IMAP
@@ -1375,10 +1396,12 @@ def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:
     # The words inside a sentence are no signature, so the send signs.
     for prose in ("Ask Asha\u00a0Rao Contoso", "Asha\u00a0Rao Contoso called."):
         assert build_signed_bodies(text_, prose, None, spaced=True)[0].endswith(text_)
-    # A form in the quote only does not count for a rendered signature.
+    # A form in the quote only does not count, so a new reply gets its own.
     quoted = f"Hi,\n\n-----Original Message-----\nFrom: Asha\n\n{reflowed}"
-    signed = build_signed_bodies(text_, quoted, None, spaced=True, above_quote=True)[0]
-    assert signed.startswith(f"Hi,\n\n{text_}\n\n-----Original")
+    for above_quote in (True, False):  # a rendered and a ``custom`` signature
+        signed = build_signed_bodies(
+            text_, quoted, None, spaced=True, above_quote=above_quote)[0]
+        assert signed.startswith(f"Hi,\n\n{text_}\n\n-----Original"), signed
 
 
 @pytest.mark.parametrize("piece", ["Asha ", "Asha\n", " \n", "Asha Rao\n"])

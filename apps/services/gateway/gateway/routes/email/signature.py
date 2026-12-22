@@ -228,7 +228,11 @@ def _spaced_form(
                  _visible_spacing(sig_text)):
         if _held(form):
             return form
-    return next(filter(_held, _reflowed_forms(sig_text, body_text)), sig_text)
+    # Always above the quote, also without ``above_quote``. This search is not
+    # one of main, so it must not copy the limit of main: a signature in the
+    # quote of an earlier mail leaves a new reply with none.
+    return next((form for form in _reflowed_forms(sig_text, body_text)
+                 if held_above_quote(form, body_text, quoted_thread=quoted_thread)), sig_text)
 
 
 #: The most forms that :func:`_reflowed_forms` gives. A body holds one form
