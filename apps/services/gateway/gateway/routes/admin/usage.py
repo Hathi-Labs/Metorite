@@ -16,6 +16,15 @@ more days active), and ``questions`` sums their rows. An ``invited`` or a
 not counted. ``credits`` is the total of the whole company, so the rows and
 the rest line add up to it.
 
+``GET /admin/usage/members.csv`` is the same report as a CSV file
+(ORG-USAGE-2c). Both routes call ``_report``, so they read the same rows,
+with the same gates, parameters and 422s. ``report_csv`` writes the columns
+of the tab (``CSV_HEADINGS``), the rest line and the company line, and
+nothing more (§12.5 rule 5). It writes through the gateway's one CSV writer,
+``gateway.csv_export``, with the BOM and the formula guard. A credit that
+the Console did not give is an empty cell, never 0. The file name is
+``usage-<start>-to-<end>.csv``.
+
 ``GET /admin/usage/status`` is the check that the Organisation page asks on
 load. It has the gates of the report, runs no SQL, and answers
 ``{"on": true}``. The report read runs only when an admin opens the tab.
@@ -95,12 +104,14 @@ the index for the org and the window. ``test_org_usage_index_r8.py`` reads
 that plan.
 The last-active statement reads the last ``LAST_ACTIVE_DAYS`` (90) days, so
 the org and that window bound it too.
-``test_org_usage_r8.py`` reads the plan as the app role. The flag stays empty
-for each customer org until a person measures the read on production.
+``test_org_usage_r8.py`` reads the plan as the app role. ``MEMBER_USAGE_ORGS``
+is ``*`` since 2026-12-13 (owner answer 9de972db), so the read runs for each
+org.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
@@ -113,7 +124,8 @@ from acb_auth.console_resolve import (
     billing_read_on_console,
     is_wired,
 )
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Response
+from gateway.csv_export import attachment_headers, csv_document
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
@@ -166,6 +178,22 @@ _UNATTRIBUTED = "unattributed"
 _ACTIVITY_PAGE = 100
 
 _FOUR_PLACES = Decimal("0.0001")
+
+#: The columns of the CSV (ORG-USAGE-2c): the headings of the Usage tab, in
+#: its order (``usageTable.ts``, ``USAGE_COLUMNS``). The file holds no other
+#: column (§12.5 rule 5). ``test_org_usage_sql.py`` holds the two equal.
+CSV_HEADINGS: tuple[str, ...] = (
+    "Member", "Days active", "Questions", "AI used", "Apps used", "Last active",
+)
+
+#: The rupee value of one credit. The web app's ``RUPEES_PER_CREDIT``
+#: (``settings/billing/lib/billing.ts``) is the same number, and
+#: ``test_org_usage_sql.py`` holds the two equal. Only the company line of
+#: the CSV shows a rupee value (D273 point 5).
+RUPEES_PER_CREDIT = Decimal(10)
+
+#: The words of the rest line, as the tab writes them (``restLine``).
+CSV_REST_WORDS = "Credits with no member, or of people who are not on the roster"
 
 
 # ── The SQL. Counts and days only (§12.5 rule 1) ────────────────────────────
@@ -579,6 +607,107 @@ def _window_of(start: date, end: date) -> dict[str, Any]:
     }
 
 
+# ── The CSV (ORG-USAGE-2c) ───────────────────────────────────────────────────
+
+
+def _member_cell(row: dict[str, Any]) -> str:
+    """The name that the tab shows, else the email. A status that is not
+    ``active`` follows the name, as the tab marks the row."""
+    name = str(row.get("name") or "").strip() or str(row["email"])
+    return name if row["status"] == "active" else f"{name} ({row['status']})"
+
+
+#: The Latin letters that NFKD does not split, and the key that gives their
+#: ICU place (fix round 2, each order read in node 22, ICU 78.3). ICU sorts
+#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe".
+#: ``casefold`` already makes ß and ẞ "ss". ICU sorts the dotless i
+#: (U+0131) as a letter of its own, after each i and before j. So its key is
+#: "i" and then the highest code point. Þ is not here, because ICU sorts it
+#: after z, and so does its code point.
+_LETTER_FOLD = str.maketrans({
+    "Ł": "l", "ł": "l", "Ø": "o", "ø": "o", "Đ": "d", "đ": "d",
+    "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
+    "\u0131": "i\U0010ffff",
+})
+
+
+def _name_key(name: str) -> str:
+    """A sort key that folds case and accents, so "Émile" sorts as "emile".
+
+    The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU),
+    in the locale of the browser. In an English locale, this key gives the
+    tab's order for Latin letters with accents and for the letters of
+    ``_LETTER_FOLD``. The test pins that scope. It is not an ICU collation.
+    A non-Latin script, digits, punctuation, or a browser in another locale
+    (for example Danish or Swedish, which sort Ø and Æ after z) can sort in
+    another order.
+    """
+    decomposed = unicodedata.normalize("NFKD", name)
+    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return bare.translate(_LETTER_FOLD).casefold()
+
+
+def _csv_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The default order of the tab: the members of the set by name, then the
+    invited and suspended rows by name (§12.5 rule 4, one set of people).
+    The order is the tab's in an English locale, for the Latin letters that
+    ``_name_key`` folds. See ``_name_key`` for what can differ."""
+
+    def key(row: dict[str, Any]) -> tuple[bool, str, str]:
+        name = str(row.get("name") or "").strip() or str(row["email"])
+        return (row["status"] != "active", _name_key(name), str(row["email"]).lower())
+
+    return sorted(rows, key=key)
+
+
+def report_csv_rows(report: dict[str, Any]) -> list[list[Any]]:
+    """The body of the CSV: one line for each row, the rest line, the company line.
+
+    Each member line holds the six cells of ``CSV_HEADINGS``. A credit that
+    the Console did not give is ``None``, so the writer leaves its cell empty,
+    and never writes 0. The rest line comes only when the tab shows one. The
+    company line comes last, so the AI column adds up to it. Only its first
+    cell holds a rupee value (D273 point 5).
+    """
+    out: list[list[Any]] = []
+    for row in _csv_order(report["rows"]):
+        out.append([
+            _member_cell(row),
+            row["days_active"],
+            row["questions"],
+            row["credits"],
+            len(row["apps"]),
+            row["last_active"] or f"Not in {LAST_ACTIVE_DAYS} days",
+        ])
+    rest = report["rest"]["credits"]
+    if rest is not None:
+        out.append([CSV_REST_WORDS, None, None, rest, None, None])
+    company = report["company"]
+    words = f"Company: {company['used']} of {company['members']} members used the app"
+    if company["credits"] is not None:
+        rupees = (Decimal(company["credits"]) * RUPEES_PER_CREDIT).quantize(Decimal("0.01"))
+        words += f". {company['credits']} credits for the whole company (₹{rupees})"
+    out.append([words, None, company["questions"], company["credits"], None, None])
+    return out
+
+
+def report_csv(report: dict[str, Any]) -> str:
+    """The whole file, through the gateway's one CSV writer.
+
+    ``csv_document`` adds the BOM, writes RFC 4180 with Python's ``csv``
+    module, and guards each body cell: a cell that starts with ``=``, ``+``,
+    ``-``, ``@``, a tab or a CR gets a leading ``'``. A name is member text,
+    so the guard matters here.
+    """
+    return csv_document(CSV_HEADINGS, report_csv_rows(report))
+
+
+def csv_filename(report: dict[str, Any]) -> str:
+    """``usage-<start>-to-<end>.csv``, with the two India days of the window."""
+    window = report["window"]
+    return f"usage-{window['start']}-to-{window['end']}.csv"
+
+
 # ── The routes ───────────────────────────────────────────────────────────────
 
 
@@ -602,24 +731,13 @@ async def usage_status(
     return {"on": True}
 
 
-@router.get(
-    "/usage/members",
-    summary="The usage report: counts of each member over 7 days or a chosen range",
-    dependencies=[
-        Depends(require_member_usage_flag),
-        require_permission(AUDIT_READ),
-    ],
-)
-async def usage_members(
-    admin: UserContext = Depends(require_admin_user),
-    start: date | None = Query(None, description="The first India day of the range"),
-    end: date | None = Query(None, description="The last India day of the range"),
-) -> dict[str, Any]:
-    """One row for each roster member, the company line and the rest line.
+async def _report(admin: UserContext, start: date | None, end: date | None) -> dict[str, Any]:
+    """The report of both forms: the rows, the company line and the rest line.
 
-    ``start`` and ``end`` are dates only. No parameter names a person or an
-    org (R5). The rules of the range are in ``requested_window``, and each
-    refusal comes before any session and before the Console hop.
+    ``usage_members`` answers it as JSON, and ``usage_members_csv`` renders
+    it through ``report_csv`` (ORG-USAGE-2c). So the two forms read the same
+    rows and cannot drift. The rules of the range are in ``requested_window``,
+    and each refusal comes before any session and before the Console hop.
     """
     start, end, lo, hi = requested_window(start, end)
     async with _tenant_session() as db:
@@ -657,6 +775,62 @@ async def usage_members(
         },
         "ai": {"available": credits is not None},
     }
+
+
+@router.get(
+    "/usage/members",
+    summary="The usage report: counts of each member over 7 days or a chosen range",
+    dependencies=[
+        Depends(require_member_usage_flag),
+        require_permission(AUDIT_READ),
+    ],
+)
+async def usage_members(
+    admin: UserContext = Depends(require_admin_user),
+    start: date | None = Query(None, description="The first India day of the range"),
+    end: date | None = Query(None, description="The last India day of the range"),
+) -> dict[str, Any]:
+    """One row for each roster member, the company line and the rest line.
+
+    ``start`` and ``end`` are dates only. No parameter names a person or an
+    org (R5). The rules of the range are in ``requested_window``, and each
+    refusal comes before any session and before the Console hop.
+    """
+    return await _report(admin, start, end)
+
+
+@router.get(
+    "/usage/members.csv",
+    summary="The usage report as a CSV file, with the columns of the Usage tab",
+    dependencies=[
+        Depends(require_member_usage_flag),
+        require_permission(AUDIT_READ),
+    ],
+)
+async def usage_members_csv(
+    admin: UserContext = Depends(require_admin_user),
+    start: date | None = Query(None, description="The first India day of the range"),
+    end: date | None = Query(None, description="The last India day of the range"),
+) -> Response:
+    """The report of ``usage_members`` as a CSV file (ORG-USAGE-2c).
+
+    The same gates, the same parameters and the same 422s, because both
+    routes call ``_report``. The file holds the columns of the table and the
+    company line, and nothing more (§12.5 rule 5). The gateway's one CSV
+    writer adds the BOM and the formula guard (``gateway.csv_export``).
+    """
+    report = await _report(admin, start, end)
+    return Response(
+        content=report_csv(report),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            # Two ISO dates that the route parsed, so the name holds no
+            # member text. The writer refuses any other character.
+            **attachment_headers(csv_filename(report)),
+            "X-Export-Rows": str(len(report["rows"])),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def _own_email(user: UserContext) -> str:

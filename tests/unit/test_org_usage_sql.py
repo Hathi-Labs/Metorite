@@ -31,6 +31,7 @@ import asyncio
 import pathlib
 import re
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -227,12 +228,12 @@ class TestTheGate:
     def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
         """Both routes (the report and its status check) carry the same gates."""
         src = USAGE.read_text(encoding="utf-8")
-        # Four routes carry the flag: the report, its check, the own read and
-        # its check (ORG-USAGE-3a). Only the two admin routes carry the admin
-        # gates.
-        assert src.count("Depends(require_member_usage_flag)") == 4
-        assert src.count("require_permission(AUDIT_READ)") == 2
-        assert src.count("Depends(require_admin_user)") == 2
+        # Five routes carry the flag: the report, its CSV (ORG-USAGE-2c), its
+        # check, the own read and its check (ORG-USAGE-3a). Only the three
+        # admin routes carry the admin gates.
+        assert src.count("Depends(require_member_usage_flag)") == 5
+        assert src.count("require_permission(AUDIT_READ)") == 3
+        assert src.count("Depends(require_admin_user)") == 3
         assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
 
     def test_the_own_read_has_the_flag_and_no_admin_gate(self, usage_tree) -> None:
@@ -288,9 +289,10 @@ class TestTheGate:
         from gateway.routes.admin import me_router, router
 
         routes = list(router.routes) + list(me_router.routes)
-        dates = {"/admin/usage/members": {"start", "end"}}
-        for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage",
-                     "/auth/me/usage/status"):
+        dates = {"/admin/usage/members": {"start", "end"},
+                 "/admin/usage/members.csv": {"start", "end"}}
+        for path in ("/admin/usage/members", "/admin/usage/members.csv",
+                     "/admin/usage/status", "/auth/me/usage", "/auth/me/usage/status"):
             route = next(r for r in routes if getattr(r, "path", "") == path)
             query = route.dependant.query_params
             assert {p.name for p in query} == dates.get(path, set()), path
@@ -556,6 +558,227 @@ class TestTheOwnRead:
         assert _constants(usage_tree)["_ACTIVITY_PAGE"] == store["SPEND_PAGE_SIZE"]
 
 
+USAGE_TABLE = _ROOT / "workbench/control_plane/src/app/settings/organization/lib/usageTable.ts"
+BILLING_TS = _ROOT / "workbench/control_plane/src/app/settings/billing/lib/billing.ts"
+
+
+def _row(email: str, name: str = "", *, status: str = "active", days: int = 0,
+         questions: int = 0, credits: str | None = "0.0000", apps: tuple[str, ...] = (),
+         last: str | None = None) -> dict[str, Any]:
+    return {"email": email, "name": name, "status": status, "days_active": days,
+            "questions": questions, "credits": credits, "apps": list(apps),
+            "last_active": last}
+
+
+def _report(rows: list[dict[str, Any]], *, available: bool = True) -> dict[str, Any]:
+    """A report in the shape of ``_report``, with the totals of its rows."""
+    members = [r for r in rows if r["status"] == "active"]
+    shown = sum(Decimal(r["credits"] or "0") for r in rows)
+    total = shown + Decimal("1.2500")
+    return {
+        "window": {"start": "2025-11-01", "end": "2025-11-30", "days": 30,
+                   "tz": "Asia/Kolkata"},
+        "rows": rows,
+        "company": {
+            "members": len(members),
+            "used": sum(1 for r in members if r["days_active"] > 0),
+            "questions": sum(r["questions"] for r in members),
+            "credits": str(total.quantize(Decimal("0.0001"))) if available else None,
+        },
+        "rest": {"credits": "1.2500" if available else None},
+        "ai": {"available": available},
+    }
+
+
+def _parse(text: str) -> list[list[str]]:
+    import csv
+    import io
+
+    assert text.startswith("\ufeff"), "the file has no BOM"
+    return list(csv.reader(io.StringIO(text[1:])))
+
+
+class TestTheCsv:
+    """ORG-USAGE-2c (task 6260): the CSV of the report, the hermetic half.
+
+    The R8 half (``test_org_usage_r8.py``) reads the file from the real route
+    and compares it with the JSON of the same range.
+
+    **Mutations (R7)**, run on 2026-12-22. Each one turned a test red:
+
+    * ``report_csv`` calls ``csv.writer`` itself, with no ``csv_cell`` guard:
+      red ``test_a_formula_name_gets_a_leading_apostrophe`` and the R8
+      ``test_csv_c_a_formula_name_is_guarded``.
+    * ``CSV_HEADINGS`` and each member line gain an ``Email`` column: red
+      ``test_the_headings_are_the_headings_of_the_tab`` and the R8
+      ``test_csv_c_the_file_holds_the_rows_and_numbers_of_the_table``.
+    * Fix round 1: ``attachment_headers`` uses ``match`` with ``^...$``, not
+      ``fullmatch``: red ``test_an_unsafe_download_name_raises[a.csv\\n]``.
+    * Fix round 1: ``_csv_order`` sorts by ``casefold()`` alone: red
+      ``test_accented_names_sort_as_the_tab_sorts_them``.
+    * Fix round 2: ``_name_key`` loses ``_LETTER_FOLD``: red the first seven
+      cases of ``test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them``.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _gateway(self) -> None:
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+
+    def test_the_headings_are_the_headings_of_the_tab(self, usage_tree) -> None:
+        """§12.8 (c): no column outside §12.3. The file holds the columns of
+        ``USAGE_COLUMNS``, in its order, with its words."""
+        from gateway.routes.admin.usage import CSV_HEADINGS, report_csv
+
+        ts = USAGE_TABLE.read_text(encoding="utf-8")
+        block = ts[ts.index("export const USAGE_COLUMNS"):]
+        block = block[: block.index("];")]
+        labels = tuple(re.findall(r'label:\s*"([^"]+)"', block))
+        assert labels == CSV_HEADINGS == (
+            "Member", "Days active", "Questions", "AI used", "Apps used", "Last active",
+        )
+        lines = _parse(report_csv(_report([_row("a@x.test", "Asha")])))
+        assert tuple(lines[0]) == CSV_HEADINGS
+        assert all(len(line) == len(CSV_HEADINGS) for line in lines)
+
+    def test_the_rupee_rate_is_the_web_apps_rate(self) -> None:
+        from gateway.routes.admin.usage import RUPEES_PER_CREDIT
+
+        ts = BILLING_TS.read_text(encoding="utf-8")
+        rate = re.search(r"export const RUPEES_PER_CREDIT\s*=\s*(\d+(?:\.\d+)?)", ts)
+        assert rate and Decimal(rate.group(1)) == RUPEES_PER_CREDIT
+
+    def test_the_lines_are_the_rows_then_the_rest_then_the_company(self) -> None:
+        from gateway.routes.admin.usage import CSV_REST_WORDS, report_csv
+
+        rows = [
+            _row("b@x.test", "Bala", days=2, questions=5, credits="2.5000",
+                 apps=("chat", "projects"), last="2025-11-30"),
+            _row("i@x.test", "Ira", status="invited"),
+            _row("a@x.test", "", days=1, questions=1, credits="0.2500", apps=("chat",),
+                 last="2025-11-02"),
+        ]
+        lines = _parse(report_csv(_report(rows)))
+        # The tab's default order: the set by name (an empty name reads as
+        # the email), then the invited and suspended rows.
+        assert lines[1] == ["a@x.test", "1", "1", "0.2500", "1", "2025-11-02"]
+        assert lines[2] == ["Bala", "2", "5", "2.5000", "2", "2025-11-30"]
+        assert lines[3] == ["Ira (invited)", "0", "0", "0.0000", "0", "Not in 90 days"]
+        assert lines[4] == [CSV_REST_WORDS, "", "", "1.2500", "", ""]
+        company = lines[5]
+        assert company[0] == ("Company: 2 of 2 members used the app. 4.0000 credits for "
+                              "the whole company (₹40.00)")
+        assert company[1:] == ["", "6", "4.0000", "", ""]
+        assert len(lines) == 6
+        # The AI column adds up to the company total.
+        assert sum(Decimal(line[3]) for line in lines[1:5]) == Decimal(company[3])
+
+    def test_the_rupee_value_shows_only_on_the_company_line(self) -> None:
+        from gateway.routes.admin.usage import report_csv
+
+        lines = _parse(report_csv(_report([_row("b@x.test", "Bala", credits="2.5000")])))
+        assert "₹" in lines[-1][0]
+        assert not any("₹" in cell for line in lines[:-1] for cell in line)
+
+    def test_accented_names_sort_as_the_tab_sorts_them(self) -> None:
+        """Fix round 1. The tab sorts by ``localeCompare`` with ``sensitivity:
+        "base"``. Its order for these names, read in node 22, is pinned here.
+        A key of ``casefold()`` alone put "Émile" and "Öz" after "Zed"."""
+        from gateway.routes.admin.usage import report_csv
+
+        tab = ["_bot", "ada lovelace", "adalbert", "adam", "Émile", "Oscar", "Öz", "Zed"]
+        shuffled = ["Zed", "Öz", "adam", "Émile", "_bot", "Oscar", "adalbert", "ada lovelace"]
+        rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(shuffled)]
+        lines = _parse(report_csv(_report(rows)))
+        assert [line[0] for line in lines[1:1 + len(tab)]] == tab
+
+    @pytest.mark.parametrize("tab", [
+        ["Ła", "Lars", "Łukasz", "Lz", "Mia"],
+        ["Øa", "Oscar", "Øystein", "Oz", "Paul"],
+        ["Đa", "Dan", "Đặng", "Dz", "Eve"],
+        ["Adam", "Æsa", "Aez", "Af", "Bob"],
+        # ICU sorts the dotless i (U+0131) after each i and before j.
+        ["Ivan", "Izzy", "\u0131rmak", "Jo"],
+        ["Gil", "Ħa", "Ħana", "Hugo", "Hz"],
+        ["Odd", "Œdipe", "Oez", "Of", "Pia"],
+        ["Stra", "Strass", "Strauß", "Strav"],
+        # ICU sorts Þ after z, so the fold map has no Þ.
+        ["Zed", "Zz", "Þóra"],
+    ])
+    def test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them(self, tab) -> None:
+        """Fix round 2. NFKD does not split these letters. Each order is what
+        node 22 (ICU 78.3) gives with ``localeCompare`` and ``sensitivity:
+        "base"``. Without ``_LETTER_FOLD``, the first seven sort after z."""
+        from gateway.routes.admin.usage import report_csv
+
+        rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(reversed(tab))]
+        lines = _parse(report_csv(_report(rows)))
+        assert [line[0] for line in lines[1:1 + len(tab)]] == tab
+
+    def test_unavailable_credits_are_empty_cells_and_no_rest_line(self) -> None:
+        """``ai.available`` false: each credit cell is empty, never 0, and the
+        rest line is gone, as on the tab."""
+        from gateway.routes.admin.usage import CSV_REST_WORDS, report_csv
+
+        rows = [_row("b@x.test", "Bala", days=2, questions=5, credits=None)]
+        lines = _parse(report_csv(_report(rows, available=False)))
+        assert lines[1] == ["Bala", "2", "5", "", "0", "Not in 90 days"]
+        assert not any(line[0] == CSV_REST_WORDS for line in lines)
+        assert lines[-1] == ["Company: 1 of 1 members used the app", "", "5", "", "", ""]
+
+    @pytest.mark.parametrize("name", [
+        '=HYPERLINK("https://evil.test","x")', "+1+cmd", "-2+3", "@SUM(A1)",
+        "\t=cmd", "\r=cmd",
+    ])
+    def test_a_formula_name_gets_a_leading_apostrophe(self, name) -> None:
+        """A name is member text. A cell that starts with ``=``, ``+``, ``-``,
+        ``@``, a tab or a CR gets a leading ``'`` (``gateway.csv_export``)."""
+        from gateway.routes.admin.usage import report_csv
+
+        lines = _parse(report_csv(_report([_row("e@x.test", name)])))
+        # The tab trims a name (``displayName``), and so does the file. The
+        # guard still comes first on what is left.
+        assert lines[1][0] == "'" + name.strip()
+
+    def test_the_file_name_holds_the_two_days(self) -> None:
+        from gateway.routes.admin.usage import csv_filename
+
+        assert csv_filename(_report([])) == "usage-2025-11-01-to-2025-11-30.csv"
+
+    @pytest.mark.parametrize("name", ['a".csv', "a b.csv", "a\r\nX: y.csv", "ü.csv", "",
+                                      "a.csv\n", "\na.csv"])
+    def test_an_unsafe_download_name_raises(self, name) -> None:
+        from gateway.csv_export import attachment_headers
+
+        with pytest.raises(ValueError):
+            attachment_headers(name)
+        assert attachment_headers("usage-2025-11-01-to-2025-11-30.csv") == {
+            "Content-Disposition": 'attachment; filename="usage-2025-11-01-to-2025-11-30.csv"'
+        }
+
+    def test_both_forms_call_the_one_report(self, usage_tree) -> None:
+        """The JSON and the CSV read the same rows: each route calls
+        ``_report``, and only ``_report`` opens the session."""
+        fns = {n.name: ast.unparse(n) for n in ast.walk(usage_tree)
+               if isinstance(n, ast.AsyncFunctionDef)}
+        for name in ("usage_members", "usage_members_csv"):
+            assert "await _report(admin, start, end)" in fns[name], name
+            assert "_tenant_session" not in fns[name], name
+        assert "report_csv(report)" in fns["usage_members_csv"]
+        assert "_tenant_session" in fns["_report"] and "requested_window" in fns["_report"]
+
+    def test_the_csv_route_has_the_gates_of_the_report(self) -> None:
+        from gateway.routes.admin import router
+        from gateway.routes.admin.usage import require_member_usage_flag
+
+        def deps(path: str) -> list[Any]:
+            route = next(r for r in router.routes if getattr(r, "path", "") == path)
+            return [d.call for d in route.dependant.dependencies]
+
+        csv_deps = deps("/admin/usage/members.csv")
+        assert csv_deps[0] is require_member_usage_flag
+        assert len(csv_deps) == len(deps("/admin/usage/members"))
+
+
 def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
     """A skip of the R8 half is not a pass, so the guard must name it."""
     from tests.unit import _r8_lists as r8_lists
@@ -564,8 +787,9 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_org_usage_self_r8.py" in r8_lists.must_run()
 
 
-@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status",
-                                  "/auth/me/usage", "/auth/me/usage/status"])
+@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/members.csv",
+                                  "/admin/usage/status", "/auth/me/usage",
+                                  "/auth/me/usage/status"])
 def test_no_session_is_401(monkeypatch, path) -> None:
     """Fix round 2: a request with no session gets 401 from the app-wide
     guard, before the flag, the permission and any read."""
