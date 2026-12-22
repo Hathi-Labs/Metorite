@@ -281,16 +281,149 @@ class TestTheGate:
         assert "admin:audit:read" in CAPABILITIES
 
     def test_no_route_parameter_names_an_org_or_a_person(self) -> None:
-        """R5 and R11: the route takes no query, path or body parameter."""
+        """R5 and R11: no query, path or body parameter names an org or a
+        person. The report takes two dates only (ORG-USAGE-2b), and the other
+        three routes take no parameter."""
         pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
         from gateway.routes.admin import me_router, router
 
         routes = list(router.routes) + list(me_router.routes)
+        dates = {"/admin/usage/members": {"start", "end"}}
         for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage",
                      "/auth/me/usage/status"):
             route = next(r for r in routes if getattr(r, "path", "") == path)
-            params = route.dependant.query_params + route.dependant.path_params
-            assert params == [] and route.dependant.body_params == [], path
+            query = route.dependant.query_params
+            assert {p.name for p in query} == dates.get(path, set()), path
+            for param in query:
+                assert param.field_info.annotation == date | None, (path, param.name)
+            assert route.dependant.path_params == [], path
+            assert route.dependant.body_params == [], path
+
+
+class TestTheRange:
+    """ORG-USAGE-2b (task 6260): the range rules mirror the Console door.
+
+    **Mutations (R7)**, run on 2026-12-22. Each one turned a test red:
+
+    * ``requested_window`` loses its 422 on the span: red
+      ``test_a_span_over_the_maximum_is_422[366]`` and
+      ``test_b_366_days_is_422_and_365_days_is_200`` (R8).
+    * ``range_window`` makes ``hi`` midnight ON ``end``, one day early: red
+      ``test_the_cut_is_midnight_in_india_on_both_edges`` and
+      ``test_a_november_counts_its_30_days_only`` (R8).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _gateway(self) -> None:
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+
+    def test_the_maximum_is_the_consoles_maximum(self, usage_tree) -> None:
+        store = _constants(ast.parse(STORE.read_text(encoding="utf-8")))
+        assert _constants(usage_tree)["USAGE_MAX_DAYS"] == store["USAGE_MAX_DAYS"] == 365
+
+    def test_the_cut_is_midnight_in_india_on_both_edges(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from gateway.routes.admin.usage import range_window
+
+        start, end, lo, hi = range_window(date(2025, 11, 1), date(2025, 11, 30))
+        assert (start, end) == (date(2025, 11, 1), date(2025, 11, 30))
+        assert lo.isoformat() == "2025-11-01T00:00:00+05:30"
+        assert hi.isoformat() == "2025-12-01T00:00:00+05:30"
+        utc = ZoneInfo("UTC")
+        # 23:30 on 30 November in India is 18:00 UTC: inside.
+        assert lo <= datetime(2025, 11, 30, 18, 0, tzinfo=utc) < hi
+        # 00:10 on 1 December in India is 18:40 UTC on 30 November: outside.
+        assert not datetime(2025, 11, 30, 18, 40, tzinfo=utc) < hi
+        # 23:30 on 31 October in India is 18:00 UTC: outside, before the start.
+        assert datetime(2025, 10, 31, 18, 0, tzinfo=utc) < lo
+        # 00:10 on 1 November in India is 18:40 UTC on 31 October: inside.
+        assert lo <= datetime(2025, 10, 31, 18, 40, tzinfo=utc)
+
+    def test_the_default_and_the_range_share_one_cut(self, usage_tree) -> None:
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "report_window")
+        body = ast.unparse(fn)
+        assert "range_window(" in body and "datetime.combine" not in body
+
+    def test_no_dates_is_the_default_window(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from gateway.routes.admin.usage import report_window, requested_window
+
+        now = datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC"))
+        assert requested_window(None, None, now) == report_window(now)
+
+    @pytest.mark.parametrize("start,end", [
+        (date(2025, 11, 1), None), (None, date(2025, 11, 30)),
+    ])
+    def test_only_one_date_is_422(self, start, end) -> None:
+        from fastapi import HTTPException
+        from gateway.routes.admin.usage import requested_window
+
+        with pytest.raises(HTTPException) as err:
+            requested_window(start, end)
+        assert err.value.status_code == 422
+        assert "both" in err.value.detail
+
+    def test_an_end_before_the_start_is_422(self) -> None:
+        from fastapi import HTTPException
+        from gateway.routes.admin.usage import requested_window
+
+        with pytest.raises(HTTPException) as err:
+            requested_window(date(2025, 11, 30), date(2025, 11, 29))
+        assert err.value.status_code == 422
+        assert err.value.detail == "'end' is before 'start'"
+
+    @pytest.mark.parametrize("days,refused", [(1, False), (365, False), (366, True)])
+    def test_a_span_over_the_maximum_is_422(self, days, refused) -> None:
+        from datetime import timedelta
+
+        from fastapi import HTTPException
+        from gateway.routes.admin.usage import requested_window
+
+        start = date(2025, 1, 1)
+        end = start + timedelta(days=days - 1)
+        if refused:
+            with pytest.raises(HTTPException) as err:
+                requested_window(start, end)
+            assert err.value.status_code == 422
+            assert err.value.detail == "a range is at most 365 days"
+        else:
+            assert requested_window(start, end)[:2] == (start, end)
+
+    def test_an_end_after_today_is_allowed_as_on_the_console(self) -> None:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        from gateway.routes.admin.usage import requested_window
+
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        start, end, _lo, _hi = requested_window(today, today + timedelta(days=10))
+        assert (start, end) == (today, today + timedelta(days=10))
+
+    def test_the_window_reports_the_real_span(self) -> None:
+        from gateway.routes.admin.usage import _window_of
+
+        assert _window_of(date(2025, 11, 1), date(2025, 11, 30)) == {
+            "start": "2025-11-01", "end": "2025-11-30", "days": 30, "tz": "Asia/Kolkata"}
+        assert _window_of(date(2025, 11, 30), date(2025, 11, 30))["days"] == 1
+
+    @pytest.mark.parametrize("answered,usable", [(30, True), (7, False)])
+    def test_the_credits_must_answer_the_real_span(self, monkeypatch, answered, usable) -> None:
+        from gateway.routes.admin import usage
+
+        async def _read(door: str, **_: Any) -> Any:
+            return 200, {"rows": [{"member": "a@x.test", "credits": "1.5"}],
+                         "windowDays": answered}
+
+        monkeypatch.setattr(usage, "is_wired", lambda: True)
+        monkeypatch.setattr(usage, "billing_read_on_console", _read)
+        got = asyncio.run(usage._console_credits(
+            "a@x.test", date(2025, 11, 1), date(2025, 11, 30)))
+        assert (got is not None) is usable
 
 
 class TestTheConsoleClientWindow:
