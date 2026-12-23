@@ -742,6 +742,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.attachment_text_jobs_skipped", error=type(exc).__name__)
     try:
+        # The kind `email.thread_counterparts` and its seed hook register at
+        # import (WS-MIQ MIQ-9a,
+        # gateway/routes/email/automation/thread_counterparts.py). Dark: both
+        # need EMAIL_THREAD_COUNTERPARTS_ORGS. Its own try, for the reason above.
+        from gateway.routes.email.automation import (
+            thread_counterparts as _thread_counterparts,  # noqa: F401
+        )
+    except Exception as exc:
+        _log.warning("gateway.thread_counterpart_jobs_skipped", error=type(exc).__name__)
+    try:
         # The task vector kind and its prune hook register at import (WS-SF
         # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
         # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.

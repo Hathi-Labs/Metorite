@@ -148,6 +148,21 @@ describe("refuses an import outside the five", () => {
     expect(resolveScreenImport("../../a", "x/b.tsx", { "a.ts": "" }).kind).toBe("refused");
   });
 
+  it("names the dot rule and the rename for an import of a file whose name starts with a dot (task 5566)", () => {
+    // Mutation: drop the dotted branch, and the answer is the vague "is not a file of this screen" -> red.
+    // The compile map never holds a dotted file (`isScreenSource`), so the import finds none.
+    const out = resolveScreenImport("./lib/.helpers", "index.tsx", { "index.tsx": "" });
+    expect(out).toEqual({
+      kind: "refused",
+      why: 'The file "./lib/.helpers" has a name that starts with a dot (".helpers"). A screen never runs such a file. '
+        + 'Rename it without the dot, such as "lib/helpers", and import the new name.',
+    });
+    // A file that is only missing keeps the plain words.
+    expect(resolveScreenImport("./lib/helpers", "index.tsx", { "index.tsx": "" })).toEqual({
+      kind: "refused", why: 'The file "./lib/helpers" is not a file of this screen.',
+    });
+  });
+
   it("refuses a computed import(m) and require(n), with the file, the line and the column", async () => {
     for (const [name, body] of [
       ["import(m)", 'const m = "./part";\nexport async function load() { return import(m); }\n'],

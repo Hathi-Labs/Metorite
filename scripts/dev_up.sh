@@ -502,34 +502,62 @@ start_model() {
   done
 }
 
-# start_files: the MinIO of --files, and its bucket. The password reaches docker
-# by NAME only (-e MINIO_ROOT_PASSWORD), so it is never on the argv of a process.
-# mc inside the container reads it from the env of the container. The data stays
-# in the container until --down. Fence: tests/unit/test_dev_up.py (TestFiles).
+# files_run: a new MinIO container for --files. The password reaches docker by
+# NAME only (-e MINIO_ROOT_PASSWORD), so it is never on the argv of a process.
+files_run() {
+  port_busy "$FILES_PORT" && fail "port $FILES_PORT (the object store) is in use by another process"
+  say "  starting the object store (MinIO) on :$FILES_PORT"
+  MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \
+    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" \
+    -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
+    -p "$DB_BIND:$FILES_PORT:9000" "$FILES_IMAGE" server /data >/dev/null
+}
+
+# files_ready: 0 when the server in the container answers, within 30 s.
+files_ready() {
+  local i
+  for i in $(seq 1 30); do
+    dk exec "$NAME-files" curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# files_bucket: make the bucket with the password of THIS stack, so a container
+# that holds another password fails here (task 6463). mc reads the address and
+# the password from MC_HOST_local, which reaches docker by NAME only: no argv of
+# the host or of the container holds the password.
+files_bucket() {
+  local i
+  for i in 1 2 3; do
+    MC_HOST_local="http://$FILES_USER:$(files_password)@127.0.0.1:9000" \
+      dk exec -e MC_HOST_local "$NAME-files" mc mb --ignore-existing "local/$FILES_BUCKET" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# start_files: the MinIO of --files, and its bucket. The data stays in the
+# container until --down. A container of an older stack with the same name (a
+# worktree made again, so a new TOKEN) answers, but its password is not this
+# stack's: the gateway would get SignatureDoesNotMatch on each put. Its files
+# belong to no stack here, so it is made again, empty (task 6463, review P2 of
+# PR 4754). Fence: tests/unit/test_dev_up.py (TestFiles).
 start_files() {
   if [ "$(dk inspect -f '{{.State.Running}}' "$NAME-files" 2>/dev/null || true)" != true ]; then
     if dk inspect "$NAME-files" >/dev/null 2>&1; then
       dk start "$NAME-files" >/dev/null
     else
-      port_busy "$FILES_PORT" && fail "port $FILES_PORT (the object store) is in use by another process"
-      say "  starting the object store (MinIO) on :$FILES_PORT"
-      MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \
-        dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" \
-        -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
-        -p "$DB_BIND:$FILES_PORT:9000" "$FILES_IMAGE" server /data >/dev/null
+      files_run
     fi
   fi
-  local i
-  for i in $(seq 1 30); do
-    # shellcheck disable=SC2016  # the container expands these, not this shell
-    if dk exec "$NAME-files" sh -c \
-        'mc alias set local http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing "local/$0"' \
-        "$FILES_BUCKET" >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 1
-  done
-  fail "the object store in $NAME-files did not become ready. Its log: docker logs $NAME-files"
+  files_ready || fail "the object store in $NAME-files did not become ready. Its log: docker logs $NAME-files"
+  files_bucket && return 0
+  say "  the object store of an older stack holds another password, so it starts again, empty"
+  dk rm -f -v "$NAME-files" >/dev/null 2>&1 || true
+  files_run
+  files_ready && files_bucket && return 0
+  fail "the object store in $NAME-files does not take the password of this stack. Its log: docker logs $NAME-files"
 }
 
 # sync_files: the object store runs when FILES is 1. With --no-files it stops,
@@ -1316,7 +1344,10 @@ cmd_up() {
   fi
   [ -n "$PROFILES" ] && say "  Profile   $PROFILES"
   if [ "$FILES" = 1 ]; then
-    say "  Files     http://$DB_HOST:$FILES_PORT   a local MinIO, bucket $FILES_BUCKET. Studio file upload is on."
+    # The upload also needs code first, which the studio profile turns on (task 6463).
+    local upload="The Studio file upload needs --profile studio too."
+    case ",$PROFILES," in *,studio,*) upload="Studio file upload is on." ;; esac
+    say "  Files     http://$DB_HOST:$FILES_PORT   a local MinIO, bucket $FILES_BUCKET. $upload"
   fi
   say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
   say "  Logs      bash scripts/dev_up.sh --logs gateway|web"

@@ -717,7 +717,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/build/a
 python3 scripts/ai_studio_rows.py check
 ```
 
-Run slice 7 with `npx playwright test e2e/studio-pick-file.spec.ts`. Run slice 10 with `scripts/dev_up.sh` and its local store, then `npx playwright test e2e/studio-file-upload.spec.ts`.
+Run slice 7 with `npx playwright test e2e/studio-pick-file.spec.ts`. Run slice 10 with `bash scripts/dev_up.sh --profile studio --files`, then `E2E_APP_URL=http://localhost:<web port> npx playwright test -c playwright.devup.config.ts` from `workbench/control_plane`.
 
 ## Files
 
