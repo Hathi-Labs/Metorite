@@ -405,6 +405,8 @@ async def get_assistant_settings(
             # Each one equals ``signature_text`` while the flag is off.
             "signature_text_reply": signature_text(forms.of("reply")),
             "signature_text_forward": signature_text(forms.of("forward")),
+            # Each form that a stored draft can hold, in any ``reply_mode``.
+            "signature_texts_held": [signature_text(f) for f in forms.held()],
             "auto_run": auto_run,
             # Read-only (task 2267, rule of task 2305): true when the member
             # chose Auto-run, so the client can tell "the member chose" from
@@ -634,6 +636,8 @@ async def put_assistant_settings(
             # Each one equals ``signature_text`` while the flag is off.
             "signature_text_reply": signature_text(forms.of("reply")),
             "signature_text_forward": signature_text(forms.of("forward")),
+            # Each form that a stored draft can hold, in any ``reply_mode``.
+            "signature_texts_held": [signature_text(f) for f in forms.held()],
             "auto_run": auto_run,
             # Task 2305: the GET's rule over the row that the upsert
             # RETURNs. A save of another field is no choice.

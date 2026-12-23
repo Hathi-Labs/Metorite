@@ -12,7 +12,9 @@ Mutations this file catches (R7):
 * a writer that signs with no kind, or with ``None`` ->
   ``test_each_signed_draft_names_the_kind``;
 * a writer that signs around ``_signed_draft``, or takes the ``new`` form
-  itself -> ``test_only_the_named_paths_sign_without_a_kind``.
+  itself -> ``test_only_the_named_paths_sign_without_a_kind``;
+* a caller, or a test, that gives ``_apply_rule_actions`` the text of a
+  signature and not its forms -> ``test_each_rule_run_gets_the_forms``.
 """
 
 from __future__ import annotations
@@ -125,3 +127,42 @@ def test_the_signature_scans_can_go_red() -> None:
                "    append_signature_text(forms.of('new'), body)\n")
     assert _signs_with_no_kind(planted) == (3, [2, 3])
     assert _functions_that(planted, lambda c: _name(c) == "append_signature_text") == {"f"}
+
+
+#: ``forms`` is the eighth place of ``_apply_rule_actions``.
+_FORMS_PLACE = 7
+
+
+def _runs_with_a_text(source: str) -> tuple[int, list[int]]:
+    """How many calls of ``_apply_rule_actions`` *source* holds, and the line
+    of each one that passes a string where the forms go."""
+    found, bad = 0, []
+    for call in ast.walk(ast.parse(source)):
+        if not isinstance(call, ast.Call) or _name(call) != "_apply_rule_actions":
+            continue
+        found += 1
+        forms = call.args[_FORMS_PLACE] if len(call.args) > _FORMS_PLACE else next(
+            (k.value for k in call.keywords if k.arg == "forms"), None)
+        if isinstance(forms, ast.JoinedStr) or (
+                isinstance(forms, ast.Constant) and isinstance(forms.value, str)):
+            bad.append(call.lineno)
+    return found, bad
+
+
+def test_each_rule_run_gets_the_forms() -> None:
+    """The run catches each error of an action, so a string there gives no
+    draft and no error. The tests count too: most of them need a database, so
+    a run with none does not show it."""
+    found, bad = 0, []
+    for path in [*sorted(_EMAIL.rglob("*.py")), *sorted((ROOT / "tests").rglob("*.py"))]:
+        source = path.read_text(encoding="utf-8-sig")
+        if "_apply_rule_actions" not in source:
+            continue
+        calls, lines = _runs_with_a_text(source)
+        found += calls
+        bad += [f"{path.relative_to(ROOT)}:{line}" for line in lines]
+    assert found >= 10, "the scan no longer finds the runs of a rule"
+    assert not bad, f"pass a SignatureForms, or drafting._NO_FORMS: {bad}"
+    head = "await a._apply_rule_actions(db, p, 'm', 'pm', [], {}, '', "
+    planted = f"async def f():\n  {head}'', 'u')\n  {head}forms, 'u')\n  {head}f'x')\n"
+    assert _runs_with_a_text(planted) == (3, [2, 4])

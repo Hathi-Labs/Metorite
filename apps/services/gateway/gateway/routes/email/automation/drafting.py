@@ -4916,14 +4916,18 @@ async def send_draft_endpoint(
             # Task 6416: a signed send writes the text of the row over the
             # provider draft, and a chat card checks it. So the text is read
             # live first. An unsigned send with no card writes no body.
+            # Task 6457: ``spaced`` is by the flag and not by ``live``. An IMAP
+            # draft makes no live read, and its chat save changed the spacing
+            # too. The skip asks with the same ``spaced`` as the signature
+            # below. Else it skips the read of a draft that the send rewrites,
+            # and the stored text goes over an edit of the mail app.
+            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
             drow, live = await _live_draft_row(
                 provider, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_BODY_UNREAD_DETAIL,
                 skip=(req.expect is None
-                      and not draft_form(forms, drow.body_text, kind).strip()))
-            # Task 6457: by the flag and not by ``live``. An IMAP draft makes
-            # no live read, and its chat save changed the spacing too.
-            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
+                      and not draft_form(
+                          forms, drow.body_text, kind, spaced=spaced).strip()))
             signature = draft_form(forms, drow.body_text, kind, spaced=spaced)
             if req.expect is not None:
                 await _check_chat_send(

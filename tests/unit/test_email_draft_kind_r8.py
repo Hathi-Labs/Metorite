@@ -29,7 +29,11 @@ Mutations this file catches (R7):
   ``test_an_edit_signs_with_the_stored_kind_and_a_named_kind_wins``;
 * a seal or a strip misses the compact form ->
   ``test_a_second_chat_draft_updates_the_first`` and
-  ``test_a_narrowed_held_send_goes``.
+  ``test_a_narrowed_held_send_goes``;
+* the settings answer leaves out a form of another mode ->
+  ``test_a_compact_draft_keeps_one_form_after_the_mode_changed``;
+* the rule stores the sender and not the Reply-To in ``none`` mode ->
+  ``test_a_card_send_of_a_rule_draft_with_a_reply_to_goes``.
 
 Run (real Postgres)::
 
@@ -671,3 +675,67 @@ async def test_a_custom_row_in_none_drops_the_signature_and_in_short_keeps_it(
     assert row.body_text == want
     await _send(m, row.id)
     assert left == [want]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("mode", ["full", "none"])
+async def test_a_compact_draft_keeps_one_form_after_the_mode_changed(
+        m, monkeypatch, mode) -> None:
+    """The draft is of ``short`` mode, and the member then chose another. The
+    settings answer still names the compact form, so the composer opens with
+    the text as it is (``openingBody``, ``signature.test.ts``). The save and
+    the send then keep the one form."""
+    _template(m, monkeypatch, "short")
+    left = _sender(m, monkeypatch)
+    await _draft_reply_signed(m, monkeypatch)
+    [row] = _drafts(m)
+    with m.admin.begin() as c:
+        c.execute(text("UPDATE email_signature_settings SET reply_mode = :r"
+                       " WHERE account_id = CAST(:a AS uuid)"), {"r": mode, "a": m.aid})
+    async with _as_member(m):
+        got = await assistant.get_assistant_settings(account_id=m.aid, user=m.me)
+    assert got["signature_texts_held"] == [_FULL, _SHORT]
+    assert got["signature_text_reply"] == _FORM[mode]
+    # ``openingBody``: a text that holds a known form gets no other.
+    assert any(f in row.body_text for f in got["signature_texts_held"])
+    body = f"{row.body_text}\n\n{_CHAIN}"
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=body)
+    await _send(m, row.id)
+    assert left == [_signed("Drafted.", _SHORT, _CHAIN)]
+
+
+SALES = "sales@contoso.test"
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("mode", "read", "want"), [
+    ("none", "ok", SALES), ("none", "fails", RAVI), ("short", "ok", RAVI)])
+async def test_a_card_send_of_a_rule_draft_with_a_reply_to_goes(
+        m, monkeypatch, mode, read, want) -> None:
+    """``createReply`` of Outlook wrote the Reply-To of the mail on the draft.
+    An unsigned send compares the card with that draft, so in ``none`` mode
+    the row holds it and the card send goes. Each other mode, and a failed
+    read, keep the sender, as on main."""
+    _template(m, monkeypatch, mode)
+    left = _sender(m, monkeypatch)
+    make = m.box.provider
+
+    def provider() -> Any:
+        box = make()
+        box.get_draft_recipients = AsyncMock(
+            return_value={"to": [SALES], "cc": [], "bcc": []},
+            side_effect=RuntimeError("down") if read == "fails" else None)
+        return box
+
+    monkeypatch.setattr(m.box, "provider", provider)
+    await _rule(type="REPLY", content="Thanks.")(m, monkeypatch)
+    [row] = _drafts(m)
+    with m.admin.connect() as c:
+        people = c.execute(text("SELECT to_addresses FROM email_messages"
+                                " WHERE id = CAST(:i AS uuid)"), {"i": row.id}).scalar_one()
+    assert drafting._draft_addresses(people) == [want]
+    if read == "ok":
+        async with _as_member(m):
+            card = await drafting.draft_seal(account_id=m.aid, draft_id=row.id, user=m.me)
+        await _send(m, row.id, to=[want], text_digest=card["text_digest"])
+        assert left == [_signed("Thanks.", _FORM[mode])]

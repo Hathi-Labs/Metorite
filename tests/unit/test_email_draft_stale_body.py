@@ -1134,6 +1134,28 @@ class TestOneTemplateSignature:
         for sent in state["sent"]:
             assert sent.count("Contoso") == 1, repr(sent)
 
+    async def test_an_edit_of_a_none_reply_is_what_goes(self, box, monkeypatch) -> None:
+        """SG-5b part 2. In ``none`` mode the row holds a form in the spacing
+        of a live read, and the member edited the draft in Outlook. The skip
+        of the live read must see that form as the send does. Else the send
+        writes the stored text over the edit."""
+        _template_box(box, monkeypatch)
+        sig = draft_body.live_html_text(_OLD_SIG)
+        local = _seed(box, f"The price is 40.\n\n{sig}")
+        with box.admin.begin() as c:
+            c.execute(text("UPDATE email_signature_settings SET reply_mode = 'none'"
+                           " WHERE account_id = CAST(:a AS uuid)"), {"a": box.aid})
+            c.execute(text("UPDATE email_messages SET draft_kind = 'reply'"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": local})
+        state = {"text": "", "html": f"<p>The price is 50.</p>{_OLD_SIG}", "sent": []}
+        _provider_draft(box, state)
+
+        assert await _send(box, local) == {"sent": True}
+
+        [sent] = state["sent"]
+        assert "The price is 50." in sent and "40" not in sent
+        assert sent.count("Contoso") == 1
+
     @_FORMS
     async def test_the_held_card_seals_as_the_chat_card(self, box, monkeypatch, form) -> None:
         """The send checks the digest of either card, so the two are equal."""

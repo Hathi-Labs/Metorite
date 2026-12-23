@@ -10,6 +10,8 @@
  */
 
 import { getAssistantSettings } from "./api";
+import { swapSignature } from "./mailbox";
+import { splitQuotedText } from "./quoting";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
@@ -17,9 +19,12 @@ export interface SignatureForms {
   new: string;
   reply: string;
   forward: string;
+  /** Each form that a text of this mailbox can hold, in any reply mode. So a
+   *  compact draft reads as signed after the mode changed to `full`. */
+  held: string[];
 }
 
-export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "" };
+export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held: [] };
 
 // Signatures rarely change within a session; cache per account so every
 // composer open doesn't re-fetch the settings row.
@@ -42,23 +47,26 @@ export function signatureHtmlToText(html: string): string {
 }
 
 /** Each form of the account's signature, from one cached read (all "" when
- *  unset or on a failure). An older gateway sends one text, so each kind has it. */
+ *  unset or on a failure). An older gateway sends one text, so each kind has it.
+ *
+ *  `fresh` reads again and renews the cache. The signature can change during a
+ *  session, so the pop-out of a stored draft does not trust the cache. */
 export async function getSignatureForms(
   accountId?: string | null,
+  fresh = false,
 ): Promise<SignatureForms> {
   if (!accountId) return NO_FORMS;
-  const hit = _cache.get(accountId);
+  const hit = fresh ? undefined : _cache.get(accountId);
   if (hit !== undefined) return hit;
   try {
     const s = await getAssistantSettings(accountId);
-    const fresh =
+    const text =
       (s?.signature_text ?? "").trim() ||
       signatureHtmlToText((s?.signature || "").trim());
-    const forms = {
-      new: fresh,
-      reply: s?.signature_text_reply?.trim() ?? fresh,
-      forward: s?.signature_text_forward?.trim() ?? fresh,
-    };
+    const reply = s?.signature_text_reply?.trim() ?? text;
+    const forward = s?.signature_text_forward?.trim() ?? text;
+    const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
+    const forms = { new: text, reply, forward, held: [...new Set(known.filter(Boolean))] };
     _cache.set(accountId, forms);
     return forms;
   } catch {
@@ -77,9 +85,9 @@ export async function getSignatureText(
  *  compact text can be the start of the full one. */
 export function heldSignature(body: string, forms: SignatureForms): string {
   return (
-    [forms.new, forms.reply, forms.forward]
+    [...forms.held]
       .sort((a, b) => b.length - a.length)
-      .find((f) => f && (body || "").includes(f)) ?? ""
+      .find((f) => (body || "").includes(f)) ?? ""
   );
 }
 
@@ -87,12 +95,13 @@ export function heldSignature(body: string, forms: SignatureForms): string {
  *  it. Any other fresh body gets the signature of new mail.
  *
  *  `kept` is a text that a draft on the server holds, or that a send gives
- *  back. The server signs it by its kind, so nothing goes in: with no form in
- *  it, the member chose none. A mailbox with one form has no such choice, and
- *  its composer opens as it did before the kinds. */
+ *  back. The server signs it by its kind, so nothing goes in. A mailbox with
+ *  one form in every mode (no layout) has no such choice, and its composer
+ *  opens as it did before the kinds. */
 export function openingBody(body: string, forms: SignatureForms, kept: boolean): string {
   if (heldSignature(body, forms)) return body;
-  const oneForm = forms.reply === forms.new && forms.forward === forms.new;
+  const oneForm =
+    forms.held.length <= 1 && forms.reply === forms.new && forms.forward === forms.new;
   if (kept && !oneForm) return body;
   return appendSignature(body, forms.new);
 }
@@ -104,6 +113,20 @@ export function appendSignature(body: string, sig: string): string {
   if ((body || "").includes(sig)) return body;
   const base = (body || "").replace(/\s+$/, "");
   return base ? `${base}\n\n${sig}` : sig;
+}
+
+/** The body after a change of From, which makes a reply new mail (§23.3.6
+ *  decision 8). The form that it holds becomes the `new` form of the next
+ *  mailbox. A reply with none, because the member chose none for replies,
+ *  gets that form above the quote: the server adds it to new mail, so the
+ *  member sees it first. */
+export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
+  const held = heldSignature(body, from);
+  if (held) return swapSignature(body, held, to.new);
+  if (from.reply || !from.new || !to.new) return body;
+  const { main, quoted } = splitQuotedText(body);
+  const signed = appendSignature(main, to.new);
+  return quoted ? `${signed}\n\n${quoted}` : signed;
 }
 
 /** Body without the signature that it holds, in whichever form (first

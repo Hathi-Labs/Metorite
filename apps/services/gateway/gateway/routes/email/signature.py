@@ -608,6 +608,14 @@ class SignatureForms:
             return ""
         return self.short or self.full
 
+    def held(self) -> tuple[str, ...]:
+        """Each form that a text of this mailbox can hold, in ANY
+        ``reply_mode``. A mailbox with no layout has the stored form only.
+        :meth:`for_body` searches these, and the settings answer names their
+        texts (``signature_texts_held``). So the composer knows a compact
+        draft after the mode changed, as the send does."""
+        return tuple(dict.fromkeys(f for f in (self.full, self.short, self.stored) if f))
+
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
         spaced: bool = False,
@@ -653,7 +661,7 @@ class SignatureForms:
                 if held != signature and _in_body(held, body_text, spaced=spaced):
                     return held
             return signature
-        order = (signature, self.full, self.short, self.stored)
+        order = (signature, *self.held())
         if signature_text(signature) in signature_text(self.full):
             order = (self.full, *order)
         for held in dict.fromkeys(order):

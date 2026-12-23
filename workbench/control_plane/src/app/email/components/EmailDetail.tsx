@@ -11,7 +11,7 @@ import { Email } from "../lib/types";
 import { NO_DATE, fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope } from "../lib/emailStore";
 import {
-  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked, swapSignature,
+  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked,
 } from "../lib/mailbox";
 import { getSentFrom } from "../lib/api";
 import { withFailedFiles } from "../lib/attachmentRow";
@@ -40,7 +40,7 @@ import { ComposerBody, ComposerExpandButton, useComposerSize } from "./ComposerS
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureForms, getSignatureText, heldSignature, NO_FORMS, seededBody, stripSignature } from "../lib/signature";
+import { getSignatureForms, getSignatureText, moveSignature, NO_FORMS, seededBody, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -1240,7 +1240,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
     replyHasFileRef.current = false;
     replyDirty.current = true;
     // From another mailbox a reply goes as new mail, so it takes that form.
-    setReplyBody((prev) => swapSignature(prev, heldSignature(prev, oldForms), newForms.new));
+    setReplyBody((prev) => moveSignature(prev, oldForms, newForms));
     setFromPick({ mail: email.id, id: next });
   };
 
@@ -1303,8 +1303,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       subject: replySubject(),
       replyToBody: replyBody,   // the typed new text
       // The server holds this reply and signs it by its kind, so the composer
-      // adds no signature to it (WS-17 SG-5b).
-      keptBody: draftIdRef.current !== null,
+      // adds no signature to it (WS-17 SG-5b). A forward and a reply from
+      // another mailbox are new mail there, so the composer shows that form.
+      keptBody: draftIdRef.current !== null && replyMode !== "forward" && sameConversation,
       // The composer opens dirty in each case, so its first save writes the
       // text that the member sees, at the cost of one save. The drain cannot
       // tell a save that failed, and this closure cannot see `draftStatus`

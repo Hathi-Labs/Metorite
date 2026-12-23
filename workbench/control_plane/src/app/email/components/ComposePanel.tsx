@@ -13,13 +13,13 @@ import {
   fileToSendAttachment, getSentFrom,
   type SendAttachment, type ArtifactAttachmentRef,
 } from "../lib/api";
-import { fromWarning, sendBlocked, swapSignature } from "../lib/mailbox";
+import { fromWarning, sendBlocked } from "../lib/mailbox";
 import { FromRow } from "./FromRow";
 import { mailboxLabel } from "./MailboxChip";
 import { useDraftSession } from "../lib/useDraftSession";
 import { DraftAssistant } from "./DraftAssistant";
 import { splitQuotedText } from "../lib/quoting";
-import { getSignatureForms, heldSignature, NO_FORMS, openingBody, stripSignature } from "../lib/signature";
+import { getSignatureForms, moveSignature, NO_FORMS, openingBody, stripSignature } from "../lib/signature";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
@@ -206,8 +206,9 @@ export function ComposePanel({
     setBody(replyToBody || "");
     // Seed the signature into the body (idempotent — a popped-out reply or an
     // undo-send reopen may already carry it, in any form). Async: never
-    // clobber typing. A stored draft keeps its own text (`openingBody`).
-    void getSignatureForms(defaultFromId || accountId).then((forms) => {
+    // clobber typing. A stored draft keeps its own text (`openingBody`), and
+    // it reads the forms again: the signature can change during a session.
+    void getSignatureForms(defaultFromId || accountId, Boolean(keptBody)).then((forms) => {
       setBody((prev) => openingBody(prev, forms, Boolean(keptBody)));
     });
     sessionRef.current += 1;
@@ -474,7 +475,7 @@ export function ComposePanel({
     draftHasFileRef.current = false;
     dirty.current = true;
     // From another mailbox a reply goes as new mail, so it takes that form.
-    setBody((prev) => swapSignature(prev, heldSignature(prev, oldForms), newForms.new));
+    setBody((prev) => moveSignature(prev, oldForms, newForms));
     setFromPick({ base: accountId, id: next });
   };
 

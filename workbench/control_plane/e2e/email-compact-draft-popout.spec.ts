@@ -9,8 +9,10 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * form under the compact one, and the mail carried two.
  * Each test opens the stored draft with Reply, pops it out, edits it, and
  * counts the signatures in the box and in the PUT that follows.
- * Mutations caught: `ComposePanel` seeds with `appendSignature`, and the pane
- * names no `keptBody`.
+ * The last two tests change the signature after the draft was written.
+ * Mutations caught: `ComposePanel` seeds with `appendSignature`, the pane
+ * names no `keptBody`, the client drops `signature_texts_held`, and the
+ * pop-out trusts the forms that the session read first.
  */
 
 const ACCOUNT = {
@@ -55,7 +57,18 @@ function row(id: string, over: Record<string, unknown>) {
   };
 }
 
-async function openPoppedOut(page: Page, reply: string) {
+/** The settings answer of a layout mailbox: the reply form of its mode, and
+ *  each form that a stored draft can hold. */
+const layout = (reply: string) => ({
+  signature_text: FULL, signature_text_reply: reply, signature_text_forward: reply,
+  signature_texts_held: [FULL, SHORT],
+});
+
+/** `now` is the answer once the draft is open, when it differs from `first`. */
+async function openPoppedOut(
+  page: Page, reply: string, first: Record<string, unknown> = layout(reply), now = first,
+) {
+  let answer = first;
   const puts: Record<string, unknown>[] = [];
   const json = (route: Route, body: unknown) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -92,7 +105,7 @@ async function openPoppedOut(page: Page, reply: string) {
   await page.route(/.*\/api\/email\/assistant\/settings.*/, (r) =>
     json(r, {
       account_id: ACCOUNT.id, about: "", signature: "",
-      signature_text: FULL, signature_text_reply: reply, signature_text_forward: reply,
+      ...answer,
     }));
   await page.route(/.*\/api\/email\/drafts$/, (r) => {
     const body = JSON.parse(r.request().postData() ?? "{}");
@@ -107,6 +120,7 @@ async function openPoppedOut(page: Page, reply: string) {
   const inline = page.getByPlaceholder("Write your reply…");
   // Reply continues the stored draft, with its own text.
   await expect(inline).toHaveValue(text, { timeout: 15_000 });
+  answer = now;
   await page.getByRole("button", { name: "Pop out to full composer" }).click();
   const box = page.getByPlaceholder("Write your message...");
   await expect(box).toBeVisible();
@@ -135,6 +149,21 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
         expect(put.kind ?? null).toBeNull();
         expect(put.reply_to_message_id ?? null).toBeNull();
       }
+    });
+  }
+
+  const CHANGES = [
+    { name: "the mode is full now", first: layout(FULL), now: layout(FULL) },
+    // The session read the mailbox before the member chose the layout.
+    { name: "the layout came during the session", first: { signature_text: FULL }, now: layout(SHORT) },
+  ];
+  for (const { name, first, now } of CHANGES) {
+    test(`a compact draft, and ${name}: one signature`, async ({ page }) => {
+      const { box, puts, text } = await openPoppedOut(page, SHORT, first, now);
+      await page.waitForTimeout(500);
+      await expect(box).toHaveValue(text);
+      await expect.poll(() => puts.length, { timeout: 15_000 }).toBeGreaterThan(0);
+      for (const put of puts) expect(signatures(String(put.body))).toBe(1);
     });
   }
 });

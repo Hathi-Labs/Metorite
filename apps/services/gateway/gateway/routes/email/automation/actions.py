@@ -578,6 +578,28 @@ def _action_copies(action: dict[str, Any]) -> tuple[list[str] | None, list[str] 
     return ([cc] if cc else None), ([bcc] if bcc else None)
 
 
+async def _unsigned_reply_to(
+    provider: Any, draft_id: str, forms: SignatureForms, to: str,
+) -> list[str]:
+    """The To of a new reply draft, for its local row (WS-17 SG-5b).
+
+    ``createReply`` of Outlook sets the Reply-To of the mail, and the rule
+    knows the sender only. In ``none`` mode a send goes with no rewrite, so a
+    chat card compares its people with the provider draft. The row then holds
+    what the provider holds, or that send answers 409 for a draft that nobody
+    changed. In each other mode, and after a failed read, it is *to*, as on
+    main."""
+    if forms.reply_mode == "none":
+        try:
+            held = await provider.get_draft_recipients(draft_id)
+            return list(held.get("to") or []) or [to]
+        except NotImplementedError:
+            pass  # IMAP: its send takes the people of the row
+        except Exception as exc:  # the draft exists, so keep it
+            _log.warning("email.rule_draft_recipients_unread", error=type(exc).__name__)
+    return [to]
+
+
 async def _apply_rule_actions(
     db: Any, provider: Any, message_id: str, provider_msg_id: str,
     actions: list[dict[str, Any]], email: dict[str, str] | None = None,
@@ -789,12 +811,15 @@ async def _apply_rule_actions(
                 # in-thread immediately (matches the manual draft write-path).
                 # The From is the sending mailbox (MB-14, EM-T8e-1).
                 if draft_pid and account_id:
+                    held_to = ([to] if a.get("to_address") else
+                               await _unsigned_reply_to(provider, draft_pid, forms, to))
                     await _upsert_local_draft(
                         db, account_id, draft_pid, kind="reply",
                         thread_id=email.get("thread_id") or None,
                         owner_email=await _draft_from_address(
                             db, account_id, None if tmpl else draft_email, email),
-                        to_email=to, subject=subj, body=body, cc=cc, bcc=bcc,
+                        to_email=to, to_addresses=held_to,
+                        subject=subj, body=body, cc=cc, bcc=bcc,
                     )
                 # AI-written (non-template) drafts: remember for edit-learning.
                 # commit=False: every caller of _apply_rule_actions holds a

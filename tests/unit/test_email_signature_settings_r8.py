@@ -367,6 +367,8 @@ class TestTheResolverOnRealSql:
         for body in (got, put):
             assert (body["signature_text"], body["signature_text_reply"],
                     body["signature_text_forward"]) == (full, want, want)
+            # Each form that a stored draft can hold, in every mode.
+            assert body["signature_texts_held"] == [full, short, sig.signature_text(_STORED)]
 
 
 # ── The writer of SG-3a (§23.3.10) ──────────────────────────────────────────

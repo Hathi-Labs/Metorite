@@ -748,6 +748,9 @@ export interface AssistantSettings {
    *  means that the member chose none. An older gateway sends neither. */
   signature_text_reply?: string;
   signature_text_forward?: string;
+  /** Each form that a stored draft of this mailbox can hold, in any reply
+   *  mode. An older gateway does not send it. */
+  signature_texts_held?: string[];
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */
