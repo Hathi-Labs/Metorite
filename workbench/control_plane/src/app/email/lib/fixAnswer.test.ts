@@ -24,4 +24,19 @@ describe("fixProblems", () => {
       fixProblems({ status_correction: { label_changed: false } }, ""),
     ).toEqual(["The label did not change. Send the correction again."]);
   });
+
+  it("tells a busy thread from a mailbox that needs a new sign-in", () => {
+    const say = (label_problem: "busy" | "sign_in") =>
+      fixProblems(
+        { status_correction: { label_changed: false, label_problem } },
+        "",
+      )[0];
+    expect(say("busy")).toBe(
+      "The label did not change, because other work was using this thread. Send the correction again.",
+    );
+    expect(say("sign_in")).toBe(
+      "The label did not change. This mailbox needs a new sign-in. Reconnect to sign in again.",
+    );
+    expect(say("sign_in")).not.toContain("Send the correction again");
+  });
 });

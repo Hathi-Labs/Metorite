@@ -2658,7 +2658,10 @@ async def apply_thread_status_correction(
     also when the labels fail: the status is saved, and ``ok: False`` would
     tell the member that it is not. ``label_changed: False`` then says that the
     label of the thread is still the old one. The key is absent when the label
-    step ran.
+    step ran. ``label_problem`` names the cause when it is known: ``sign_in``
+    when the provider refused the sign-in, and ``busy`` when another writer held
+    the messages. The Fix of the member takes the short waits for such a writer
+    (``label_settle._MEMBER_FIRST_DELAYS``), and the learner takes the long ones.
 
     Task 3995: ``automated`` is for the label learner of the sync, a write
     that no member asked for. Its block A keeps a held row, and when the row
@@ -2703,7 +2706,7 @@ async def apply_thread_status_correction(
     if held:
         return {"ok": False, "held": True}
     # Best-effort: swap the provider/local labels to the corrected status.
-    changed = False
+    changed, problem = False, None
     try:
         async with _tenant_session() as db:
             acc = (await db.execute(text(
@@ -2711,23 +2714,26 @@ async def apply_thread_status_correction(
                 "WHERE id = :id"
             ), {"id": account_id})).fetchone()
         if acc:
-            changed = await _swap_labels(
+            problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
                 written_at=written_at, automated=automated)
+            changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
                      account_id=account_id, error=str(exc)[:160])
     return {"ok": True, "status": rz_status, "label": label,
-            **({} if changed else {"label_changed": False})}
+            **({} if changed else {"label_changed": False}),
+            **({"label_problem": problem} if problem else {})}
 
 
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool,
-) -> bool:
+) -> str | None:
     """The labels of a status correction. It opens no block across I/O. When
-    the provider refuses the sign-in, no label changes, as before. False when
-    the local label did not change because the step could not run."""
+    the provider refuses the sign-in, no label changes, as before. Returns None
+    when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
+    that did not answer the sign-in raises, and that names no cause."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -2735,15 +2741,16 @@ async def _swap_labels(
     mailbox = Mailbox(
         account_id, _instantiate_provider(acc.provider, creds), store)
     if not await mailbox.sign_in():
-        return False
+        return "sign_in"
     changed = await settle_thread(
-        mailbox, thread_id, status=status, label=label, written_at=written_at)
+        mailbox, thread_id, status=status, label=label, written_at=written_at,
+        member_waits=not automated)
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(
             mailbox.provider, account_id, [thread_id])
         await mailbox.keep()
-    return changed
+    return None if changed else "busy"
 
 
 # How many newly-detected outbound replies (sent threads) get the full AI status

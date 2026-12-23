@@ -1917,6 +1917,9 @@ export async function submitRuleFeedback(params: {
     /** Only sent as `false`: the status was saved, and the thread still has
      *  its old label. */
     label_changed?: boolean;
+    /** Why, when the gateway knows it: the provider refused the sign-in, or
+     *  other work held the messages of the thread. */
+    label_problem?: "sign_in" | "busy";
   } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */

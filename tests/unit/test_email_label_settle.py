@@ -16,8 +16,10 @@ Fences:
   full gate, full pool or provider error turns the answer into a failure, and
   no answer names a lesson that was not stored.
 * ``email-label-settle-newest-wins`` (R8). A write of the member during the
-  model call beats the reply job, a machine write does not. An older job never
-  leaves its labels over a newer status, here or at the provider.
+  model call beats the reply job, a machine write does not. In each order that
+  the tests here run, an older split job leaves no label over a newer status.
+  The orders that still end wrong have a test named ``..._known_limit``, and
+  §10.4.6 of the spec names the task that owns each one.
 
 Run (real Postgres)::
 
@@ -27,6 +29,7 @@ Run (real Postgres)::
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -358,8 +361,11 @@ async def test_a_failed_sign_in_stores_the_token_and_changes_no_label(
     assert len(env.db.creds) == 1
     assert env.db.labels() == before and env.provider.sent == []
     if path != "reply":
+        # A refused sign-in needs the member. A provider that did not answer
+        # proves nothing, so that answer names no cause.
+        why = {} if authed is not False else {"label_problem": "sign_in"}
         assert got == {"ok": True, "status": "AWAITING",
-                       "label": "Awaiting Reply", "label_changed": False}
+                       "label": "Awaiting Reply", "label_changed": False, **why}
 
 
 async def test_the_token_is_stored_when_each_label_block_fails(env):
@@ -438,24 +444,106 @@ async def test_the_first_block_waits_for_a_busy_row_with_no_session(env):
     env.db.busy = 3
     got = await _PATHS["fix"][0]()
     assert "label_changed" not in got
-    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:4]]
+    assert env.slept == [(d, 0) for d in label_settle._MEMBER_FIRST_DELAYS[1:4]]
     assert env.db.labels()["p3"] == ["Awaiting Reply"]
 
 
-async def test_rows_that_stay_busy_leave_the_label_and_say_so(env):
+@pytest.mark.parametrize("path", sorted(_PATHS))
+async def test_rows_that_stay_busy_leave_the_label_and_say_so(path, env):
+    """A Fix takes the short waits, because the member waits for its answer.
+    The reply job and the learner take the long ones."""
     env.db.busy = 999
     before = env.db.labels()
     with structlog.testing.capture_logs() as caps:
-        got = await _PATHS["fix"][0]()
-    assert got["ok"] is True and got["label_changed"] is False
+        got = await _PATHS[path][0]()
+    if path != "reply":
+        assert got["ok"] is True and got["label_changed"] is False
+        assert got["label_problem"] == "busy"
     assert env.db.labels() == before and env.provider.sent == []
-    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:]]
+    delays = (label_settle._MEMBER_FIRST_DELAYS if path == "fix"
+              else label_settle._FIRST_DELAYS)
+    assert env.slept == [(d, 0) for d in delays[1:]]
     [log] = [c for c in caps if c["event"] == "email.label_rows_busy"]
     assert log["thread_id"] == "t1"
 
 
+async def test_a_fix_answers_before_the_proxy_ends_the_request(env):
+    """The worst case for busy rows: each step gets the rows at its last try,
+    and each push finds a new difference. All waits stay under 15 s, so the
+    answer arrives before the proxy ends the request at 30 s."""
+    env.db.busy = len(label_settle._MEMBER_FIRST_DELAYS) - 1
+
+    async def _again(n):
+        # Another writer brings a new status and its label during each push.
+        env.db.busy = len(label_settle._MEMBER_LOOK_DELAYS) - 1
+        status, label = ("FYI", "FYI") if n <= 2 else (
+            "NEEDS_REPLY", "Needs Reply")
+        env.db.write(status, "Auto-classified")
+        env.db.messages[0].categories = [label]
+
+    env.provider.on_label = _again
+    got = await _PATHS["fix"][0]()
+    assert "label_changed" not in got
+    waits = [d for d, _open in env.slept]
+    assert waits == [
+        *label_settle._MEMBER_FIRST_DELAYS[1:],
+        *label_settle._MEMBER_LOOK_DELAYS[1:] * (label_settle._ROUNDS - 1)]
+    assert 10 < sum(waits) < 15
+
+
+async def test_mail_that_arrives_between_the_two_reads_gets_its_label(env):
+    """The sync adds a message between the two reads of the first block. The
+    label goes on it, and the provider must hear that label."""
+    def _mail() -> None:
+        env.db.messages.append(SimpleNamespace(
+            id="m4", provider_message_id="p4", folder="inbox", categories=[]))
+        env.provider.remote["p4"] = set()
+
+    env.db.after["SELECT id, provider_message_id, categories"] = _mail
+    await _PATHS["fix"][0]()
+    assert env.db.labels()["p4"] == ["Awaiting Reply"]
+    assert env.provider.remote["p4"] == {"Awaiting Reply"}
+
+
+async def test_a_label_of_another_writer_during_the_push_leaves_the_provider(
+        env):
+    """Another label job commits "Done" and sends it during the push. The
+    status is still the one of this job, so its look takes "Done" off here. The
+    provider must lose it too."""
+    async def _other(n):
+        if n == 1:
+            env.db.messages[2].categories = ["Done"]
+            env.provider.remote["p3"] = {"Done"}
+
+    env.provider.on_label = _other
+    await _PATHS["fix"][0]()
+    assert env.db.labels()["p3"] == ["Awaiting Reply"]
+    assert env.provider.remote["p3"] == {"Awaiting Reply"}
+
+
+@pytest.mark.parametrize("status,ends", [("DONE", ["Done"]),
+                                         ("NEEDS_REPLY", ["Needs Reply"])])
+async def test_a_closed_task_ends_done_and_a_reopen_after_it_does_not(
+        status, ends, env):
+    """A task closed during the wait: "Done" goes on the thread. With the flag
+    off, a reopen keeps the reason of the task, and its own job brings its
+    labels. So the status decides too."""
+    env.db.busy = 1
+    env.db.messages[2].categories = ["Needs Reply"]
+    env.db.after["SAVE"] = lambda: env.db.write(
+        status, mark_done.TASK_DONE_REASON)
+    await _PATHS["fix"][0]()
+    assert env.db.labels()["p3"] == ends
+
+
+def test_the_close_of_a_task_stores_the_reason_that_the_settle_step_reads():
+    source = inspect.getsource(email_link.propagate_task_done_to_thread)
+    assert source.count(f"'{mark_done.TASK_DONE_REASON}'") == 2
+
+
 async def test_a_look_that_gives_up_names_the_thread(env):
-    """The one case that can leave the provider wrong is in the log."""
+    """The rows stay busy after the push, so nobody can check it. The log says
+    which thread."""
     async def _busy(_n):
         env.db.busy = 999
 
@@ -463,7 +551,7 @@ async def test_a_look_that_gives_up_names_the_thread(env):
     with structlog.testing.capture_logs() as caps:
         got = await _PATHS["fix"][0]()
     assert "label_changed" not in got, "the local label did change"
-    assert env.slept == [(d, 0) for d in label_settle._LOOK_DELAYS[1:]]
+    assert env.slept == [(d, 0) for d in label_settle._MEMBER_LOOK_DELAYS[1:]]
     [log] = [c for c in caps if c["event"] == "email.label_look_gave_up"]
     assert set(log) == {"event", "log_level", "account_id", "thread_id",
                         "why"}
@@ -659,16 +747,20 @@ class _Remote(_FakeProvider):
 
 _WRITERS = ("fix", "reply", "rules", "done", "dismiss", "task")
 
-#: The pairs that can still end wrong, as on main. Each writer here reads the
-#: labels before it waits for a row, or holds a row across a provider call.
-#: §10.4.6 of the spec has the table. ⚠️ No pair here holds the Fix or the reply,
-#: and none may enter. EM-T4a-3 PR 5 and EM-T4a-4 take these out.
+#: The pairs that end wrong in the orders that :meth:`_pair` runs, as on main:
+#: two writers that wait for one held row, and a provider that signs in at once.
+#: Each writer here reads the labels before it waits for a row, or holds a row
+#: across a provider call. §10.4.6 of the spec has the table. ⚠️ This is not the
+#: list of all wrong ends. A slow sign-in has tests of its own
+#: (``test_a_slow_sign_in_beats_a_later_write_known_limit``). EM-T4a-3 PR 5 and
+#: EM-T4a-4 take these pairs out.
 _STILL_WRONG = {frozenset(p) for p in (
     ("dismiss", "done"), ("dismiss", "rules"), ("dismiss", "task"),
     ("done", "rules"), ("rules", "task"))}
 
 
-def test_no_pair_with_a_split_writer_is_excused():
+def test_the_matrix_excuses_no_pair_with_the_fix_or_the_reply():
+    """In the orders of the matrix only. It says nothing about other orders."""
     assert not {"fix", "reply"} & set().union(*_STILL_WRONG)
 
 
@@ -1027,6 +1119,9 @@ class TestTheLabelsOnPostgres:
                 db, SimpleNamespace(id="x", origin={
                     "kind": "email", "account_id": w.acc, "thread_id": w.tid}),
                 closer_email="b@contoso.test")
+            # The real callers write a timeline line and emit an event before
+            # their block commits the status.
+            await asyncio.sleep(0.03)
 
     def _writer(self, w, name: str, other: str):
         return {
@@ -1096,8 +1191,9 @@ class TestTheLabelsOnPostgres:
     def _quick(w, monkeypatch) -> None:
         """Short waits, a provider that takes time, and the owner check of the
         two routes as mocks."""
-        monkeypatch.setattr(label_settle, "_FIRST_DELAYS", (0, *[0.02] * 500))
-        monkeypatch.setattr(label_settle, "_LOOK_DELAYS", (0, *[0.02] * 500))
+        for name in ("_FIRST_DELAYS", "_LOOK_DELAYS", "_MEMBER_FIRST_DELAYS",
+                     "_MEMBER_LOOK_DELAYS"):
+            monkeypatch.setattr(label_settle, name, (0, *[0.02] * 500))
         monkeypatch.setattr(mark_done, "SETTLE_DELAYS", (0, *[0.02] * 500))
         monkeypatch.setattr(replyzero_mod, "_assert_account_owner", AsyncMock())
         monkeypatch.setattr(email_link, "_closer_owns_mailbox",
@@ -1105,7 +1201,7 @@ class TestTheLabelsOnPostgres:
         real = w.provider.set_labels
 
         async def _slow(pmid, add=None, remove=None):
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.06)  # longer than the tail of _closed_task
             await real(pmid, add=add, remove=remove)
 
         w.provider.set_labels = _slow
@@ -1115,7 +1211,8 @@ class TestTheLabelsOnPostgres:
     async def test_the_final_state_of_two_writers(
             self, first, held_on, world, monkeypatch):
         """Each pair in both orders, with each message row held. The status, the
-        local label and the provider agree at the end."""
+        local label and the provider agree at the end, except for the pairs of
+        ``_STILL_WRONG``. Each sign-in is quick here."""
         _flag(monkeypatch, held_on)
         self._quick(world, monkeypatch)
         wrong = {}
@@ -1249,6 +1346,71 @@ class TestTheLabelsOnPostgres:
             await self._fix(w, "AWAITING_REPLY")
             await jobs[0]
         assert self._all(w) == {"FYI"}
+        self._same_there(w)
+
+    # ── the known limits: each test asserts the wrong end of today ──
+
+    @pytest.mark.parametrize("second", ["fix", "reply"])
+    @pytest.mark.parametrize("first,held_on", [
+        ("dismiss", False), ("dismiss", True), ("done", False)])
+    async def test_a_slow_sign_in_beats_a_later_write_known_limit(
+            self, first, held_on, second, world, monkeypatch):
+        """⚠️ A known limit, as on main. The label job of a dismiss, or of a
+        Done by hand with the flag off, is slow at its sign-in. A Fix or a reply
+        runs whole meanwhile. The older job writes last. EM-T4a-4 (task 599)
+        splits ``_reconcile_labels_bg``, and it must turn this test around: the
+        label is then "Awaiting Reply"."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        w.provider.during = ("authenticate", lambda: (
+            self._fix(w, "AWAITING_REPLY") if second == "fix"
+            else self._reply(w)))
+        await self._writer(w, first, second)
+        assert self._status(w)[0] == "AWAITING"
+        assert self._all(w) == {"FYI" if first == "dismiss" else "Done"}
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("commit", ["push", "end"])
+    async def test_a_task_that_closes_after_a_fix(
+            self, commit, held_on, world, monkeypatch):
+        """The label job of a closed task commits before the status does, and
+        the Fix sets its label between the two. When the status commits during
+        the push, the look puts "Done" back. ⚠️ A known limit: when it commits
+        after the last look, the label of the Fix stays. Task 6520 commits the
+        status first, and "end" must then be "Done" too."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        labelled, free = asyncio.Event(), asyncio.Event()
+        jobs: list[asyncio.Task] = []
+
+        async def _close() -> None:
+            async with email_core._tenant_session() as db:
+                await email_link.propagate_task_done_to_thread(
+                    db, SimpleNamespace(id="x", origin={
+                        "kind": "email", "account_id": w.acc,
+                        "thread_id": w.tid}), closer_email="b@contoso.test")
+                labelled.set()
+                await free.wait()
+
+        async def _start() -> None:
+            jobs.append(asyncio.create_task(_close()))
+            await labelled.wait()
+            if commit == "push":
+                w.provider.during = ("set_labels", _commit)
+
+        async def _commit() -> None:
+            free.set()
+            await jobs[0]
+
+        w.provider.during = ("authenticate", _start)
+        async with asyncio.timeout(20):
+            await self._fix(w, "AWAITING_REPLY")
+            await _commit()
+        assert self._status(w) == ("DONE", "Task completed")
+        assert self._all(w) == {
+            "Done" if commit == "push" else "Awaiting Reply"}
         self._same_there(w)
 
     # ── the author of a machine write ──

@@ -1,7 +1,11 @@
 """Mark done: a Done by hand that stays Done (task 3995).
 
 Spec: ``email_app_master_plan.md`` §6.6. Dark behind ``EMAIL_MARK_DONE_ORGS``.
-With the flag off, nothing here runs a statement or changes one.
+With the flag off, the hold runs no statement and changes none. Four parts act
+with the flag on and off, since EM-T4a-3 PR 3. :func:`automated_reason` cleans
+the reason of a machine write. :func:`member_wrote_since_sql` guards the reply
+job. ``label_settle`` uses :func:`_take_thread_rows`, :func:`settle_labels` and
+:func:`strip_labels`.
 
 The member marks a thread done through ``POST /email/reply-zero/resolve``,
 the one route of Reply Zero. This module holds what that route does with the
@@ -685,11 +689,15 @@ async def owned_and_seen(
 _MEMBER_WRITE_REASONS = (*_MEMBER_REASONS, "Dismissed by the user",
                          "Fix correction", "Marked done")
 
-#: The reasons of a write that always brings its own labels in a job of its
-#: own: each write of a member, and the close of a task
-#: (``tasks/email_link.py``). ``label_settle`` leaves the labels to that job.
+#: The reason that the close of a task stores (``tasks/email_link.py``).
+TASK_DONE_REASON = "Task completed"
+
+#: The reasons of a write that starts a label job of its own: each write of a
+#: member, and the close of a task. ``label_settle`` leaves the labels of a member
+#: to that job. After the close of a task it puts "Done" back, because the job
+#: of the close commits its labels before the status.
 STATUS_REASONS_WITH_LABELS = frozenset(
-    (*_MEMBER_WRITE_REASONS, "Task completed"))
+    (*_MEMBER_WRITE_REASONS, TASK_DONE_REASON))
 
 
 def member_wrote_since_sql(row: str) -> str:

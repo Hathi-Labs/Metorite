@@ -16,10 +16,15 @@ The normal case is one push and one look. With nothing to push there is no
 second block. The loop has :data:`_ROUNDS` rounds at most, and it ends with no
 error when two workers still disagree.
 
+⚠️ This protects the labels against the writers that commit before the last
+look. A label job that starts later, or that is slow at its sign-in, can still
+write an older label after it. §10.4.6 of the spec lists each such order, under
+"Known limits of PR 3", with the task that owns it.
+
 **The status row decides, not the job.** Between two blocks another write can
 change the thread. The job compares ``classified_at`` with the value of its
-own write (:func:`_mirror_step`), so an older result never replaces the labels
-of a newer one here. The look puts the provider right.
+own write (:func:`_mirror_step`), so it does not put its own label over a newer
+status that it can read. A look then sends the provider what changed.
 
 **The lock comes before each read.** A read before the wait for a lock is old
 when the lock arrives, so it must decide no label. The lock is
@@ -62,10 +67,17 @@ _ROUNDS = 3
 #: The waits, in seconds, between the tries to lock the message rows, with no
 #: session open. The rules job holds its rows across its provider calls until
 #: EM-T4a-3 PR 5, and ``_reconcile_labels_bg`` until EM-T4a-4. Rows that nobody
-#: holds wait 0 s. The first block is the only one that sets the labels, so it
-#: waits 60 s at most. A look waits 15.5 s at most.
+#: holds wait 0 s. With no first block, no label of this job lands at all, so it
+#: waits longest: 60 s at most. A look waits 15.5 s at most.
 _FIRST_DELAYS: tuple[float, ...] = (0, 0.1, 0.4, 1, 2, 4, 8, 8, 8, 8, 10, 10.5)
 _LOOK_DELAYS: tuple[float, ...] = (0, 0.5, 1, 2, 4, 8)
+
+#: The same waits when a member waits for the answer: the Fix route. The proxy
+#: ends a request at 30 s, and the answer must arrive before that. One first
+#: block (7.5 s) and two looks (3 s each) wait 13.5 s at most, all together.
+#: The sign-in and each ``set_labels`` come on top.
+_MEMBER_FIRST_DELAYS: tuple[float, ...] = (0, 0.1, 0.4, 1, 2, 4)
+_MEMBER_LOOK_DELAYS: tuple[float, ...] = (0, 0.5, 1, 1.5)
 
 #: The labels that a status write can add or remove.
 _LABELS = frozenset((*mark_done._CONVERSATION_LABELS, *CLEANUP_CATEGORIES))
@@ -167,10 +179,14 @@ async def _apply(
     - The row is still the one of this job, or there is no row: *label* goes
       on the thread, as before the split. The same for a newer automated write
       of the same status.
-    - The member wrote it later. Each write of the member brings its own
-      labels in its own job, so this changes nothing. One exception: a held
-      thread gets "Done", because the job of the click leaves the rows to the
-      writer that held them.
+    - A closed task wrote it later (``tasks/email_link.py``). Its label job
+      commits before its status does, so this job can put its label over that
+      "Done". This puts "Done" back. ⚠️ It works when the status is committed
+      at the last look. Task 6520 owns the order of the two commits.
+    - The member wrote it later. A write of the member starts a label job of
+      its own, so this changes nothing. One exception: a held thread gets
+      "Done", because the job of the click leaves the rows to the writer that
+      held them.
     - An automated write came later with another status. Some of these writes
       bring no label: a filed thread, mail that no conversation rule matched,
       or Auto-run off. So this takes off each label that the new status does
@@ -181,7 +197,10 @@ async def _apply(
                 and row.reason not in mark_done.STATUS_REASONS_WITH_LABELS)):
         await mark_done.settle_labels(db, account_id, thread_id, label)
     elif row.reason in mark_done.STATUS_REASONS_WITH_LABELS:
-        if await mark_done.thread_is_held(db, account_id, thread_id):
+        # A reopen with the flag off keeps the reason of the task, so the
+        # status decides too.
+        closed = row.status == "DONE" and row.reason == mark_done.TASK_DONE_REASON
+        if closed or await mark_done.thread_is_held(db, account_id, thread_id):
             await mark_done.settle_labels(db, account_id, thread_id, "Done")
     else:
         await mark_done.strip_labels(
@@ -208,16 +227,24 @@ async def _mirror_step(
         return before, await _labels_of(db, account_id, thread_id)
 
 
-def _difference(old: _State, new: _State) -> _Push:
+def _difference(old: _State, new: _State, told: _State | None = None) -> _Push:
     """What turns the labels *old* into *new*, for each message of *new*. A
-    message that *old* does not know arrived later, and it is left out."""
+    message that *old* does not know arrived between the two reads. It counts
+    as one with no labels, so each label that it has now is sent. An add that
+    the provider has already changes nothing there.
+
+    *told* is what this job sent before. When *old* differs from it, another
+    writer changed the message, and nobody knows which push landed last. So an
+    add goes out unless both have the label, and a removal when one has it."""
     push: _Push = []
     for mid, (pmid, labels) in new.items():
-        if not pmid or mid not in old:
+        if not pmid:
             continue
-        had = old[mid][1]
-        if had != labels:
-            push.append((pmid, sorted(labels - had), sorted(had - labels)))
+        had = [state[mid][1] for state in (old, told or {}) if mid in state]
+        add = labels - frozenset.intersection(*had) if had else labels
+        remove = frozenset().union(*had) - labels
+        if add or remove:
+            push.append((pmid, sorted(add), sorted(remove)))
     return push
 
 
@@ -237,60 +264,63 @@ async def _when_free[T](
 
 async def settle_thread(
     mailbox: Mailbox, thread_id: str, *, status: str, label: str,
-    written_at: Any,
+    written_at: Any, member_waits: bool = False,
 ) -> bool:
     """Put the labels of a committed status write on the thread, here first and
     then at the provider. *written_at* is :func:`status_stamp` of that write.
     False when the local labels could not be set, because another writer held a
-    message row for the whole wait.
+    message row for the whole wait. *member_waits* takes the short waits
+    (:data:`_MEMBER_FIRST_DELAYS`), for a request that a member waits for.
 
     A message that the provider refuses is skipped, and the others go on. Its
     local label stays, as before the split. A block that gets no connection
     passes its error up: the first one after one retry. The status row is
     committed by then, so the caller must not report it as lost. A look that
-    fails raises nothing, because the local labels are right by then.
+    fails raises nothing, because the local labels are set by then.
 
-    ⚠️ One case leaves the provider wrong. A writer that holds the rows can
-    send its labels BEFORE a push of this job lands. When it then holds the rows
-    for longer than the look waits, nobody corrects this push, and the provider
-    shows both labels until the next change. The log
-    ``email.label_look_gave_up`` names the thread."""
+    ⚠️ A look that gives up can leave the provider wrong. A writer that holds
+    the rows can send its labels BEFORE a push of this job lands. When it then
+    holds the rows for longer than the look waits, nobody corrects this push,
+    and the provider shows both labels until the next change. The log
+    ``email.label_look_gave_up`` names the thread. The other known wrong ends
+    are in §10.4.6 of the spec."""
     account_id = mailbox.account_id
+    first_delays, look_delays = (
+        (_MEMBER_FIRST_DELAYS, _MEMBER_LOOK_DELAYS) if member_waits
+        else (_FIRST_DELAYS, _LOOK_DELAYS))
 
     async def _step() -> tuple[_State, _State] | None:
         return await _mirror_step(
             account_id, thread_id, status, label, written_at)
 
-    first = await _when_free(lambda: once_more(_step), _FIRST_DELAYS)
+    first = await _when_free(lambda: once_more(_step), first_delays)
     if first is None:
         _log.warning("email.label_rows_busy", account_id=account_id,
                      thread_id=thread_id)
         return False
-    there, here = first
+    before, here = first
+    told: _State | None = None
     for turn in range(1, _ROUNDS + 1):
-        push = _difference(there, here)
+        push = _difference(before, here, told)
         if not push:
             return True
         for pmid, add, remove in push:
             with contextlib.suppress(Exception):  # best effort, each message
                 await mailbox.provider.set_labels(pmid, add=add, remove=remove)
         await mailbox.keep()
-        there = here
+        told = here
         if turn == _ROUNDS:
             _log.info("email.label_rounds_spent", account_id=account_id,
                       thread_id=thread_id)
             return True
         why = "rows_busy"
         try:
-            looked = await _when_free(_step, _LOOK_DELAYS)
+            looked = await _when_free(_step, look_delays)
         except Exception as exc:
             looked, why = None, type(exc).__name__
         if looked is None:
             _log.warning("email.label_look_gave_up", account_id=account_id,
                          thread_id=thread_id, why=why)
             return True
-        # A message that arrived since the push has the labels of its sync, so
-        # only what this look changed on it is news for the provider.
         before, here = looked
-        there = {**before, **there}
     return True
