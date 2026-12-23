@@ -1462,8 +1462,9 @@ models work everywhere (chat, 2026-12-23).
 - A new version takes effect at the next start. A live process keeps its binary,
   and `/proc/<pid>/exe` names it. Four processes ran 2.1.355 while 2.1.357 was
   installed.
-- The native installer keeps the two newest versions only. So a return to an older
-  version needs `claude install <version>`, and not a kept file.
+- The vendor page says that the native installer deletes old versions. On this box
+  four versions were still there. So a return to an older version uses
+  `claude install <version>`, and does not count on a kept file.
 - `DISABLE_AUTOUPDATER=1` stops the background check. `DISABLE_UPDATES` stops each
   update. `minimumVersion` stops a move below one version.
 - `foreman agents` already reports each CLI that it finds, with its path and

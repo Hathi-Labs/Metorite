@@ -49,6 +49,12 @@ test('live versions count the processes of each version and skip what went away'
   assert.deepEqual(cliFacts('claude', link, fake(procs)).live, { '2.1.357': 2, '2.1.355': 1 });
 });
 
+test('only native Claude Code has live versions', () => {
+  const procs = { 1: [1000, at('2.1.357')] };
+  assert.ok(!('live' in cliFacts('claude', path.resolve('/usr/bin/claude'), fake(procs))));
+  assert.ok(!('live' in cliFacts('codex', path.resolve('/x/node_modules/codex/bin'), fake(procs))));
+});
+
 test('with no /proc the field is absent', () => {
   const none = fake({}, { readdir: () => { throw new Error('ENOENT'); } });
   assert.deepEqual(cliFacts('claude', link, none), { install: 'native', date: '2026-12-23' });
