@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._own_files import entries
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "home_server" / "merge_bot.sh"
 #: CIV-31d (H1): the one reader of the auto-revert mode.
@@ -1329,7 +1331,8 @@ def test_civ34a_the_rules_can_be_turned_off(env):
 
 def test_fix_p0_the_real_selection_tests_only_what_the_resolution_reaches(env):
     """No shim: the bot's own selection runs. A scanner test is never picked."""
-    scan = "from pathlib import Path\n\n\ndef test_scan():\n    assert list(Path('.').iterdir())\n"
+    # Two parts, so that the picker does not take this file for a scanner.
+    scan = "from pathlib import Path\n\n\ndef test_scan():\n    assert list(Path('.').iter" "dir())\n"
     _push_main(env, "tests/unit/test_scan.py", scan, "a scanner")
     _push_main(env, "tests/unit/test_other.py", "def test_o():\n    pass\n", "another test")
     conflict_pr(env, 5, "tests/unit/test_x.py", TEST_BASE, MINE, THEIRS)
@@ -1356,7 +1359,7 @@ def test_fix_p1_rerere_stays_off_even_when_the_shared_repo_has_a_cache(env):
     conflict_pr(env, 5, "tests/unit/test_x.py", TEST_BASE, MINE, THEIRS)
     run_rules(env, test_rc=1)
     assert env.log.startswith("BACK 5 ")
-    assert list(cache.iterdir()) == []
+    assert entries(cache) == []
 
 
 def test_fix_p1_rerere_cache_is_never_made(env):

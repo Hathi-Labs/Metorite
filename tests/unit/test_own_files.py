@@ -1,0 +1,35 @@
+"""The listing helper of the tests refuses a folder of the repository (task 4037)."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.unit._own_files import _REPO, committed, entries, files_below
+
+
+@pytest.mark.parametrize("folder", [_REPO, _REPO / "scripts", _REPO.parent, Path(_REPO.anchor)])
+def test_a_folder_of_the_repository_is_refused(folder: Path) -> None:
+    for call in (entries, files_below, lambda f: committed(f, "HEAD")):
+        with pytest.raises(ValueError, match="not a folder of the test"):
+            call(folder)
+
+
+def test_a_link_to_the_repository_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to(_REPO / "scripts", target_is_directory=True)
+    with pytest.raises(ValueError, match="not a folder of the test"):
+        files_below(tmp_path / "link")
+
+
+def test_it_lists_what_the_test_made(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "x.txt").write_text("x", encoding="utf-8")
+    assert entries(tmp_path) == [tmp_path / "a"]
+    assert files_below(tmp_path) == files_below(tmp_path, "*.txt") == [tmp_path / "a" / "x.txt"]
+    assert files_below(tmp_path, "*.md") == []
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    for step in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "one"]):
+        subprocess.run([*git, *step], check=True, capture_output=True, timeout=60)
+    assert committed(tmp_path, "HEAD") == ["a/x.txt"]

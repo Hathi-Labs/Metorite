@@ -55,6 +55,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._own_files import entries
 from tests.unit.test_box_token_secret_rules import _FAKE_CLAUDE, _assert_no_token, _token
 
 pytestmark = pytest.mark.skipif(
@@ -306,7 +307,7 @@ def test_the_one_command_connects_a_fresh_box(fresh: _Fresh, app: _App, ours: st
     _assert_no_token((fresh.home / ".claude.json").read_text(encoding="utf-8"), fresh.token)
     # One download, with no header. The temp copy of the helper is gone.
     assert app.requests == [("/connect-box.sh", None)]
-    assert list(fresh.tmp.iterdir()) == []
+    assert entries(fresh.tmp) == []
 
 
 def test_no_claude_call_of_a_replace_gets_the_terminal(fresh: _Fresh) -> None:
@@ -442,8 +443,7 @@ def test_a_cut_download_runs_nothing(ours: str, tmp_path: Path) -> None:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     # Each external command that the script can call only records its name.
-    for name in ("bash", "cat", "chmod", "claude", "env", "grep", "head", "id", "mkdir",
-                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout"):
+    for name in "bash cat chmod claude env grep head id mkdir mktemp mv python3 rm sed stat timeout".split():
         stub = stubs / name
         stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 1\n', encoding="utf-8")
         stub.chmod(0o755)
@@ -487,7 +487,7 @@ def test_a_run_of_another_brand_says_no_other_brand(
     env_file = fresh.env_file("aroh")
     assert env_file.read_text(encoding="utf-8") == f"AROH_BOX_TOKEN={fresh.token}\n"
     assert not (fresh.home / ".config" / "metorite").exists()
-    assert sorted(p.name for p in fresh.helper().parent.iterdir()) == ["mcp-box-headers"]
+    assert [p.name for p in entries(fresh.helper().parent)] == ["mcp-box-headers"]
     assert fresh.entries()["aroh"]["headersHelper"] == f"{fresh.helper()} {env_file}"
     assert "metorite" not in fresh.entries()
     run = subprocess.run([str(fresh.helper())], env=fresh.env(), capture_output=True,
@@ -617,7 +617,7 @@ def test_a_yes_installs_claude_and_the_script_goes_on(
     assert out.index(_INSTALL_PROMPT) < out.index(_PROMPT), "the offer comes before the token prompt"
     assert fresh.env_file().exists()
     assert fresh.calls()[0]["argv"][:2] == ["mcp", "add-json"]
-    assert list(fresh.tmp.iterdir()) == [], "the temp file of the installer is gone"
+    assert entries(fresh.tmp) == [], "the temp file of the installer is gone"
     (call,) = offer.curl_calls()
     assert call["argv"][-1] == "https://claude.ai/install.sh"
     assert "-fsSL" in call["argv"]
@@ -768,7 +768,7 @@ def test_a_bigger_installer_download_stops(fresh: _Fresh, offer: _Offer) -> None
     assert "Nothing was installed." in out
     assert not offer.installer_log.exists()
     assert not offer.installed()
-    assert list(fresh.tmp.iterdir()) == []
+    assert entries(fresh.tmp) == []
     fresh.nothing_written()
 
 
@@ -780,7 +780,7 @@ def test_a_failed_download_stops_and_writes_nothing(fresh: _Fresh, offer: _Offer
     assert len(offer.curl_calls()) == 1
     assert not offer.installer_log.exists(), "a failed download runs no installer"
     assert not offer.installed()
-    assert list(fresh.tmp.iterdir()) == [], "no temp file stays"
+    assert entries(fresh.tmp) == [], "no temp file stays"
     fresh.nothing_written()
 
 
@@ -789,7 +789,7 @@ def test_an_empty_download_runs_nothing(fresh: _Fresh, offer: _Offer) -> None:
     assert rc == 4, out
     assert "was empty. Nothing was installed." in out
     assert not offer.installer_log.exists()
-    assert list(fresh.tmp.iterdir()) == []
+    assert entries(fresh.tmp) == []
     fresh.nothing_written()
 
 
@@ -798,7 +798,7 @@ def test_a_failed_installer_stops_before_the_token(fresh: _Fresh, offer: _Offer)
     assert rc == 4, out
     assert "the Claude Code installer failed (exit 3)" in out
     assert _PROMPT not in out
-    assert list(fresh.tmp.iterdir()) == []
+    assert entries(fresh.tmp) == []
     fresh.nothing_written()
 
 
@@ -817,8 +817,7 @@ def test_the_script_installs_no_other_tool(fresh: _Fresh, offer: _Offer, tmp_pat
     one installer."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("bash", "cat", "chmod", "cp", "dirname", "env", "grep", "head", "id", "mkdir",
-                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout", "tr", "readlink"):
+    for name in "bash cat chmod cp dirname env grep head id mkdir mktemp mv python3 rm sed stat timeout tr readlink".split():
         real = shutil.which(name, path="/usr/bin:/bin")
         if real and name != "python3":
             (tools / name).symlink_to(real)
@@ -847,8 +846,7 @@ def test_a_missing_tool_stops_before_the_token(
         fresh: _Fresh, tmp_path: Path, tool: str, words: str) -> None:
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("bash", "cat", "chmod", "curl", "dirname", "env", "grep", "head", "id", "mkdir",
-                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout"):
+    for name in "bash cat chmod curl dirname env grep head id mkdir mktemp mv python3 rm sed stat timeout".split():
         real = shutil.which(name, path="/usr/bin:/bin")
         if real and name != tool:
             (tools / name).symlink_to(real)

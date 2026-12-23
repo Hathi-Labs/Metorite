@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._own_files import committed, entries, files_below
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -389,8 +391,8 @@ DAY = time.strftime("%Y%m%d", time.gmtime(NOW))
 def full_snapshot(path: Path) -> tuple:
     """Files, index bytes, HEAD and branch: what a save must leave byte-equal."""
     index = Path(git(path, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
-    files = sorted((str(f.relative_to(path)), f.read_bytes()) for f in path.rglob("*")
-                   if f.is_file() and ".git" not in f.parts)
+    files = sorted((str(f.relative_to(path)), f.read_bytes()) for f in files_below(path)
+                   if ".git" not in f.parts)
     return snapshot(path), index.read_bytes(), files
 
 
@@ -601,7 +603,7 @@ def test_an_ignored_file_stays_out_of_the_rescue(machine):
         os.utime(machine.dirty / f, (OLD, OLD))
     rescue(machine)
     sha = origin_refs(machine)[f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"]
-    files = git(machine.origin, "ls-tree", "-r", "--name-only", sha).split()
+    files = committed(machine.origin, sha)
     assert "wip.txt" in files and ".gitignore" in files
     assert "secret.log" not in files and "build/o.bin" not in files
 
@@ -610,7 +612,7 @@ def test_a_deleted_file_is_absent_from_the_rescue(machine):
     (machine.dirty / "README").unlink()
     rescue(machine)
     sha = origin_refs(machine)[f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"]
-    assert "README" not in git(machine.origin, "ls-tree", "-r", "--name-only", sha).split()
+    assert "README" not in committed(machine.origin, sha)
     assert not (machine.dirty / "README").exists()  # and the worktree keeps the deletion
 
 
@@ -703,7 +705,7 @@ def test_a_found_save_reports_the_sha_origin_holds(machine):
 
 def gh_calls(m) -> list[list[str]]:
     out = []
-    for f in sorted(m.gh_calls.iterdir(), key=lambda p: int(p.name)):
+    for f in sorted(entries(m.gh_calls), key=lambda p: int(p.name)):
         out.append(f.read_bytes().decode("utf-8").split("\0")[:-1])
     return out
 

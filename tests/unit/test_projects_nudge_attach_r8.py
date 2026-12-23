@@ -55,6 +55,7 @@ from fastapi import Request
 from skill_projects.client import GatewayRefusal, post, post_file
 from skill_projects.refusals import refusals_as_text
 
+from tests.unit._own_files import entries
 from tests.unit._projects_agent_fakes import approve, deny
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -359,7 +360,7 @@ async def test_r8_a_declined_attach_writes_nothing(world, monkeypatch, tmp_path)
     out = await _attach(world, monkeypatch, root, ALICE, task, "brief.pdf")
     assert out.startswith("Declined:"), out  # HRD-7: the one table
     assert _files(world, task) == []
-    assert not (tmp_path / "files").exists() or not list((tmp_path / "files").iterdir())
+    assert not (tmp_path / "files").exists() or not entries(tmp_path / "files")
 
 
 async def test_r8_a_file_over_the_task_budget_is_refused_before_the_card(

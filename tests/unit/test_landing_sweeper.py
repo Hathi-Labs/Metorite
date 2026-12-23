@@ -43,6 +43,8 @@ import sys
 
 import pytest
 
+from tests.unit._own_files import entries
+
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is missing")
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -282,7 +284,7 @@ def test_dry_one_line_for_each_open_pr_and_read_calls_only(w):
     w.queue("merge-bot-queue.tsv", q)
     w.queue("merge-bot.log", ["DONE 3 x"])
     w.queue("merge-queue.tsv", ["REQUEUE\t9\t1\tbox\tn"])
-    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir()}
+    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in entries(w.lanes)}
     assert w.sweep() == 0
     rep = w.report()
     assert sorted(rep) == [1, 2, 3]
@@ -293,7 +295,7 @@ def test_dry_one_line_for_each_open_pr_and_read_calls_only(w):
         assert "-X" not in argv and "--method" not in argv
         assert not set(argv) & {"merge", "edit", "comment", "ready", "close"}
     own = ("landing-sweeper.tsv", "landing-sweeper.lock")  # the report and the empty run lock
-    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir() if p.name not in own}
+    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in entries(w.lanes) if p.name not in own}
     assert {k: v for k, v in before.items()} == after
     # one run, one line per PR, appended (a second run appends again)
     w.sweep()
@@ -1039,12 +1041,12 @@ def test_on_freeze_that_starts_mid_run_gives_no_act(w):
 
 def test_dry_and_off_make_no_write_call(w):
     _full_world(w)
-    before = {p.name: p.read_bytes() for p in w.lanes.iterdir()}
+    before = {p.name: p.read_bytes() for p in entries(w.lanes)}
     for mode in ("off", "dry"):
         w.sweep(mode)
         assert _writes(w) == [], mode
         assert _handovers(w) == [], mode
-        after = {p.name: p.read_bytes() for p in w.lanes.iterdir()
+        after = {p.name: p.read_bytes() for p in entries(w.lanes)
                  if p.name not in ("landing-sweeper.tsv", "landing-sweeper.lock")}
         assert after == before, mode
     assert {r[1] for r in w.report().values()} >= {"UPDATE", "REQUEUE", "HANDOVER", "LAND"}

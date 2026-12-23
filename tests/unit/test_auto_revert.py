@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._own_files import entries
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "home_server" / "auto_revert.py"
 PREMERGE = ROOT / "scripts" / "premerge.sh"
@@ -614,7 +616,7 @@ class Box:
     def assert_clean(self, main: str | None = None) -> None:
         """No worktree, no temp dir and no lock stay behind. The pass never moves main."""
         assert len(git(self.repo, "worktree", "list").splitlines()) == 1
-        assert list(self.temp.glob("auto-revert*")) == []
+        assert not [p for p in entries(self.temp) if p.name.startswith("auto-revert")]
         assert not (self.tmp / "state" / "lock.d").exists()
         assert self.remote_heads()["refs/heads/main"] == (main or self.tip)
 
@@ -1264,7 +1266,7 @@ def test_the_state_file_is_written_in_one_step(
     assert len(moves) == 1 and moves[0][1] == target
     assert moves[0][0].parent == target.parent and moves[0][0] != target
     assert json.loads(target.read_text(encoding="utf-8")) == data
-    assert sorted(p.name for p in target.parent.iterdir()) == ["900.json"]
+    assert [p.name for p in entries(target.parent)] == ["900.json"]
 
 
 def test_a_probe_that_cannot_start_writes_one_line_and_the_pass_goes_on(

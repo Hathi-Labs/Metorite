@@ -18,14 +18,14 @@ import functools
 import hashlib
 import hmac
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 from acb_auth import require_internal_auth, require_llm_api_auth
 from acb_auth.deps import _get_internal_token, _get_llm_api_token
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 IDENTITY = "sk-identity-secret"
 LLM_KEY = "sk-llm-api-key"
@@ -241,6 +241,11 @@ _LLM = (
     r"(?:litellm_master_key|LITELLM_MASTER_KEY|\bllm_api_key\b|\bLLM_API_KEY\b"
     r"|_get_llm_api_token\s*\(|\bLITELLM_KEY\b)"
 )
+#: The names in ``_LLM`` and in the two legacy regexes.
+_LLM_NAMES = (
+    "litellm_master_key", "LITELLM_MASTER_KEY", "llm_api_key", "LLM_API_KEY",
+    "_get_llm_api_token", "LITELLM_KEY",
+)
 #: ``else`` is the Python ternary: ``a if a else b`` falls back to ``b``.
 _OR = r"(?:\bor\b|\belse\b|\|\||\?\?)"
 
@@ -310,7 +315,14 @@ def _code_lines(text: str) -> list[tuple[int, str]]:
 
 
 def scan(text: str) -> list[tuple[str, int]]:
-    """Every hit in *text*, as (shape, line number)."""
+    """Every hit in *text*, as (shape, line number).
+
+    Each shape needs a read of the LLM key, so a text with no such name has no
+    hit. The search of a name is far faster than the shapes (task 4037)."""
+    return _shapes(text) if any(name in text for name in _LLM_NAMES) else []
+
+
+def _shapes(text: str) -> list[tuple[str, int]]:
     lines = _code_lines(text)
     hits: list[tuple[str, int]] = []
 
@@ -679,8 +691,28 @@ _TOKEN_NAMES = frozenset({"GATEWAY_INTERNAL_TOKEN", "gateway_internal_token"})
 _COPY_NAMES = frozenset({"_internal_token", "internal_token", "internal_service_token"})
 
 
+#: The end of one string literal and the start of the next. Python joins them.
+_JOIN = re.compile(r"""["']+(?:\s|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+""")
+#: An escape that can stand for a letter, a digit, ``_`` or ``-``.
+_LETTER_ESCAPE = re.compile(r"\\(?:x[2-7]|u00[2-7]|U0{6}[2-7]|N\{|[0-7]{2,3})")
+
+
+def _may_hold(text: str, words: Iterable[str]) -> bool:
+    """False when no name and no string of the Python *text* holds a word.
+
+    A parse of each file took a minute (task 4037). Python joins two literals
+    that stand side by side, so the second look drops the quotes between them.
+    An escape can hide a letter, so a text with one always gives True.
+    """
+    if any(word in text for word in words):
+        return True
+    joined = _JOIN.sub("", text.replace("\\\n", ""))
+    return any(word in joined for word in words) or bool(_LETTER_ESCAPE.search(text))
+
+
 def _py_modules() -> list[tuple[str, object]]:
-    """(path, AST) of each code file. A file that does not parse fails."""
+    """(path, AST) of each code file that may hold a token name. Such a file that
+    does not parse fails."""
     import ast
 
     out = []
@@ -690,7 +722,9 @@ def _py_modules() -> list[tuple[str, object]]:
                 continue
             rel = p.relative_to(ROOT).as_posix()
             # utf-8-sig: deps.py starts with a BOM, and a skip would hide it.
-            out.append((rel, ast.parse(p.read_text(encoding="utf-8-sig"), rel)))
+            text = p.read_text(encoding="utf-8-sig")
+            if _may_hold(text, ("internal_token", "INTERNAL_TOKEN", "internal_service_token")):
+                out.append((rel, ast.parse(text, rel)))
     return out
 
 
@@ -728,6 +762,25 @@ def token_hits(rel: str, mod) -> list[str]:
             if _COPY_NAMES & set(names):
                 hits.append(f"{rel}:{line} (copy)")
     return hits
+
+
+@pytest.mark.parametrize("source", [
+    'x = "GATEWAY_INTERNAL_TOKEN"',
+    'x = "GATEWAY_INTER" "NAL_TOKEN"',
+    'x = ("GATEWAY_"  # it\'s a note\n  f"INTERNAL_TOKEN")',
+    "x = 'GATEWAY_' \\\n  'INTERNAL_TOKEN'",
+    'x = "GATEWAY_INTER\\\nNAL_TOKEN"',
+    'x = "GATEWAY\\x5fINTERNAL_TOKEN"',
+    'x = "GATEWAY\\137INTERNAL_TOKEN"',
+    'x = "GATEWAY\\N{LOW LINE}INTERNAL_TOKEN"',
+])
+def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
+    """Task 4037. ``_may_hold`` skips the parse, so it must miss no form."""
+    import ast
+
+    assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"
+    assert _may_hold(source, ("INTERNAL_TOKEN",))
+    assert not _may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', ("INTERNAL_TOKEN",))
 
 
 def test_no_copy_of_the_internal_token_reader() -> None:
@@ -878,7 +931,6 @@ def test_no_header_gets_a_clean_401_from_the_gateway(unprovisioned) -> None:
     ``LocalProtocolError``, so the caller crashed before any answer came.
     """
     import h11
-
     from acb_common.settings import internal_auth_headers
 
     def _send(headers: dict[str, str]) -> None:
@@ -995,6 +1047,8 @@ def placeholder_hits(rel: str, text: str, values: frozenset[str]) -> list[tuple[
         if _DEV_LLM_KEY in line:
             hits.add((n, _DEV_LLM_KEY))
     if rel.endswith(".py"):
+        if not _may_hold(text, values):
+            return sorted(hits)
         mod = ast.parse(text, rel)
         docstrings = {
             id(n.body[0].value) for n in ast.walk(mod)
@@ -1009,7 +1063,7 @@ def placeholder_hits(rel: str, text: str, values: frozenset[str]) -> list[tuple[
                     if _token_rx(value).search(node.value):
                         hits.add((node.lineno, value))
     else:
-        for value in values:
+        for value in (v for v in values if v in text):
             for m in _token_rx(value).finditer(text):
                 hits.add((text.count("\n", 0, m.start()) + 1, value))
     return sorted(hits)

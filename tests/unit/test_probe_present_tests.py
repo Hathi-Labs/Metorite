@@ -37,6 +37,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._own_files import committed
+
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts" / "probe_present_tests.sh"
 BISECT = ROOT / "scripts" / "bisect_main.sh"
@@ -661,7 +663,7 @@ def test_the_bisect_names_the_commit_that_added_a_failing_test(tmp_path: Path) -
         shas[pr] = git(repo, "rev-parse", "HEAD")
     # No probed commit holds the helper. Only an absolute path can reach it.
     for sha in shas.values():
-        assert "probe_present_tests.sh" not in git(repo, "ls-tree", "-r", "--name-only", sha)
+        assert "probe_present_tests.sh" not in committed(repo, sha)
 
     assert BASH is not None
     got = subprocess.run(
