@@ -786,7 +786,6 @@
       "tests/unit/test_studio_rollup_r8.py",
       "tests/unit/test_studio_route_gate_r8.py",
       "tests/unit/test_studio_row_rules_r8.py",
-      "tests/unit/test_studio_run_as_access.py",
       "tests/unit/test_studio_run_as_access_r8.py",
       "tests/unit/test_studio_run_as_r8.py",
       "tests/unit/test_studio_saved_views_r8.py",

@@ -10,7 +10,8 @@ the non-privileged app role, so FORCE RLS binds each statement. Mia of org A
 consents on the install of ``ops`` and on the org install. Each case then calls
 the REAL admin route.
 
-Without the database every test here SKIPS. A skip is not a pass.
+Without ``TENANT_LADDER_DATABASE_URL`` every test here SKIPS. A skip is not a
+pass.
 """
 
 from __future__ import annotations
