@@ -973,7 +973,8 @@ async def seal_of(
         async with provider_session(db, owner, account_id=account_id) as sess:
             row, live = await _live_draft_row(
                 sess.provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
-            signature = held_form(forms, row.body_text, spaced=draft_stale_body_on())
+            signature = held_form(
+                forms, row.body_text, spaced=draft_stale_body_on(), seal=True)
             if shown is not None:
                 shown["text"] = str(row.body_text or "")
                 if live is not None:  # the text is the live read

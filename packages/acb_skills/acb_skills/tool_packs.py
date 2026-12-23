@@ -1828,8 +1828,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   "screen", gap}. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
   only when the answer is ok. Never say built, live or published before ok:
-  ok means the screen drew with data and threw no error. 6 Publish last, once all
-  the edits are done.
+  ok means each view drew with no error and no "undefined" or "NaN". 6 Publish
+  last, once all the edits are done.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1840,7 +1840,18 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok.
+  not ok. A create gives the new record in res.data.record, so its id is
+  res.data.record.id. After a write, read the lists again. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
+  shows a page, and a More button when the page is full. A total or a count
+  covers every row, never one page: read pages of 100 with offset until a page
+  is short or the offset passes 10000, then filter and add up.
+- FORMS. The save button of a form is <Button type="submit"> inside the <form>,
+  and onSubmit calls e.preventDefault() first. A save button outside the form
+  (AppShell actions, a footer) takes form="<id of the form>". Every other button
+  in a form is type="button".
+- WHO MAY ACT. Approve, reject, pay and close compare useMe().email with the
+  field that names who may act. Nobody approves or pays their own record. When
+  either email is empty, or the viewer may not act, hide the button or say why.
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
@@ -1871,9 +1882,13 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   FilterBar({search, onSearchChange, filters:[{id,label,active}], onFilterToggle, actions}).
   const {toast} = useToast(); toast({title, description, variant: "destructive"}).
   Timeline({items:[{id, who?, what, when, detail?, icon?, tone?}]}).
-  RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}).
+  RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}). The
+  actions of a record (approve, reject, pay) sit in its footer, never on a tab.
   CalendarMonth({events:[{id, title, date, end?, tone?}], date?, onEventClick, onDayClick}).
   BarChartCard({title, data, xKey, series:[{key, label}], stacked?}). OverflowTip({children}).
+  StudioBlockState({loading, error, onRetry, noun}) around a view draws a skeleton,
+  the error with Retry, or the view. Badge({variant}): default, secondary, outline,
+  destructive, success or warning.
   An unknown item key in a list prop also fails the check.
 - FIELD VALUES. A link is {id}: compare with sameLink(a, b), linkId(v) or linkIds(v),
   never link === text. Money is {minor, currency}: moneyValue(v) gives rupees,
@@ -1912,7 +1927,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   check fails on a repeated heading and on two search boxes. Each view has one
   primary action, placed in the AppShell actions.
 - FIGURES. A computed figure agrees with the data: the on-time rate, totals and
-  counts. Show money with formatMoney and numbers with formatNumber from
+  counts. A total leaves out rejected and cancelled records unless its label
+  names them. Show money with formatMoney and numbers with formatNumber from
   @cc/ui/blocks, never by hand. Wrap text that may be cut in OverflowTip.
 - The last message to the member shows no id such as purchase_request. Say the
   plural label, such as Purchase requests.
@@ -2021,6 +2037,29 @@ _STUDIO_LOGO_RULES = """STUDIO LOGO TOOL. You hold studio_logo, the tool that ma
 _STUDIO_LOGO_WORDS = (
     "logo for my studio app", "logo of my studio app", "logo for my app", "logo of my app",
     "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
+)
+
+#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that makes a graphic of a Studio app. Use it yourself.
+- Call it with the package id and a name such as hero or orders. For a new name also give the
+  kind: icon, illustration, banner or cover. Put what it shows in the subject.
+- Make each graphic ONCE, after the member approved the plan and the app is saved. Make a few, and
+  make one again only when the member asks, because each picture is charged.
+- A screen draws it with AppImage of @cc/ui/blocks: AppImage({door,name,alt,fallback,className}).
+  Give a fallback of the same size. The app must look right and work with no picture at all.
+- Never put a name of a person, a number or a word to draw in the subject.
+- Read the app first. Its graphics list shows the names it has. A call with one of them replaces
+  that picture, so use a new name unless the member asks for a change.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-art`` pack (STU-ART). Each names a picture of an app.
+_STUDIO_ART_WORDS = (
+    "icon for my app", "icons for my app", "icons for my studio app", "graphics for my app",
+    "graphics for my studio app", "banner for my app", "illustration for my app",
+    "cover image for my app", "picture for my app",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
@@ -3205,6 +3244,15 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOGO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
+    # WS-STU STU-ART (task 6546): the one tool of a graphic of an app. As ``studio-logo``: no
+    # surface and NOT in FOLLOWS.
+    "studio-art": Pack(
+        slug="studio-art",
+        when="Load to make an icon, a banner or a picture of a Studio app.",
+        rules=_STUDIO_ART_RULES,
+        words=_STUDIO_ART_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
     # ``studio-workflows``: no surface, so a plain Studio turn holds no new tool,
     # and NOT in FOLLOWS, so it stays off until the owner adds a TOOL_PACKS line.
@@ -3587,6 +3635,7 @@ FOLLOWS: dict[str, str] = {
     # (:data:`CODE_FIRST_FOLLOWS`, :func:`with_followers` with the org).
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-ART: ``studio-art`` is NOT here for the same reason.
     # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
     # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }
