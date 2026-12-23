@@ -1583,13 +1583,13 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
     # STU-MAPS MAPS-1b-i (task 6256): maps, the map card, comes next.
     # TC-WA-3b (task 6231): whatsapp-groups is last of all.
-    assert list(tp.PACKS)[-41:] == [
+    assert list(tp.PACKS)[-42:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",
         "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
+        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
         "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
         "maps", "whatsapp-groups"]  # CRX-1b, CRX 4f, MAPS-1b-i, TC-WA-3b: the dark packs are last

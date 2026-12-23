@@ -11,23 +11,25 @@
 
 import { Textarea } from "@/components/ui/Input";
 
-import type { BlockPlace } from "../lib/agentBlock";
+import { type PickPlace, pickKey } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { MAX_INSTRUCTION } from "../lib/askAgent";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
 
 interface Props {
-  places: readonly BlockPlace[];
-  place: BlockPlace;
+  places: readonly PickPlace[];
+  place: PickPlace;
   text: string;
   onText: (text: string) => void;
   picking: boolean;
   onPicking: (on: boolean) => void;
-  onPick: (id: string) => void;
+  onPick: (key: string) => void;
+  /** CLD-3b: the list ends with the link that adds a place. */
+  addPlace?: boolean;
   busy: boolean;
 }
 
-export function QuickAskFields({ places, place, text, onText, picking, onPicking, onPick, busy }: Props) {
+export function QuickAskFields({ places, place, text, onText, picking, onPicking, onPick, addPlace, busy }: Props) {
   return (
     <div className="space-y-3" data-quick-ask="">
       <label className="block space-y-1">
@@ -55,9 +57,10 @@ export function QuickAskFields({ places, place, text, onText, picking, onPicking
       {picking && !busy ? (
         <PlaceList
           places={places}
-          placeId={place.id}
-          onPick={(id) => {
-            onPick(id);
+          placeId={pickKey(place)}
+          addPlace={addPlace}
+          onPick={(key) => {
+            onPick(key);
             onPicking(false);
           }}
         />

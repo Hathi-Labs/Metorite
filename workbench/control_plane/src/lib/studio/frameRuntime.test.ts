@@ -31,7 +31,7 @@ import * as AppBoard from "@/components/studio/StudioBoard";
 import * as AppTable from "@/components/studio/StudioTable";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
-import * as AppCheckbox from "@/components/ui/Checkbox";
+import * as KitCheckbox from "./kit/checkbox";
 import * as AppInput from "@/components/ui/Input";
 import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
@@ -148,7 +148,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Icon).toBe(AppIcon.default);
     expect(blocks.Input).toBe(AppInput.Input);
     expect(blocks.Textarea).toBe(AppInput.Textarea);
-    expect(blocks.Checkbox).toBe(AppCheckbox.default);
+    // The kit checkbox wraps the app checkbox and adds `onCheckedChange` (task 6673).
+    expect(blocks.Checkbox).toBe(KitCheckbox.Checkbox);
     // The kit hook wraps the app hook and adds `toast()` (STU-CF-R3, task 5554).
     expect(blocks.useToast).toBe(KitToast.useToast);
     // The first 13 names are the app parts. The rest are the shadcn-named parts of
