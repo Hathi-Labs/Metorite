@@ -101,9 +101,12 @@ The script prints one JSON object. Its keys:
   `--compare`.
 - `truncated`: a note for each list that a limit cut short. The note of a run
   list gives the time from which it is complete.
-- `errors`: the calls that failed. Their metrics are `null`. A note "the time
-  ended" means that the numbers rest on fewer runs. For `batch_main`, `from`
-  then moves to the first day that was read.
+- `errors`: the calls that failed. A metric that needs all of a failed list is
+  `null`. One unread batch makes `red_main_minutes_per_day` and
+  `selection_misses` `null`. One unread pr-check run only makes the sample
+  smaller: see `runs_read` and `red_runs_read`.
+- A note "the time ended" in `errors` means that the numbers rest on fewer
+  runs. For `batch_main`, `from` is then later.
 
 ### 2. Measure the Metorite items
 

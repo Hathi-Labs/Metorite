@@ -527,6 +527,24 @@ def test_batches_that_the_time_cut_leave_the_span(dm, tmp_path, monkeypatch):
     assert 50 < out["quality"]["red_main_minutes_per_day"] < 60
 
 
+@pytest.mark.parametrize("dead", [("runs/401/jobs",), ("runs/402/jobs",)])
+def test_one_unread_batch_leaves_no_red_time_and_no_miss_count(dm, tmp_path, dead):
+    """An unread red batch hides red time, and an unread green one makes it longer."""
+    batch = [_push(400, NOW - timedelta(hours=9), 0, "success"), _push(401, NOW - timedelta(hours=10), 0, "failure"),
+             _push(402, NOW - timedelta(hours=20), 0, "success"), _push(403, NOW - timedelta(hours=21), 0, "failure")]
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch, dead=dead), tmp_path)
+    assert out["quality"]["red_main_minutes_per_day"] is None and out["selection_misses"] is None
+    assert out["batch_main"]["runs"] == 4 and out["batch_main"]["no_verdict"] == 1
+    assert "quality.red_main_minutes_per_day: the jobs of 1 batch runs were not read" in out["errors"]
+
+
+def test_no_batch_that_could_be_read_is_no_data(dm, tmp_path):
+    batch = [_push(400, NOW - timedelta(hours=9), 0, "failure"), _push(401, NOW - timedelta(hours=10), 0, "failure")]
+    out = _collect(dm, PagedGh([], {}, batch_runs=batch, dead=("/jobs",)), tmp_path)
+    assert out["batch_main"] is None and out["selection_misses"] is None
+    assert out["quality"]["red_main_minutes_per_day"] is None
+
+
 def test_a_cut_sample_is_still_even_over_the_window(dm, tmp_path, monkeypatch):
     _cut_after(dm, monkeypatch, 8)
     runs = _spread(64)
@@ -702,19 +720,19 @@ def test_the_single_suite_job_of_a_run_from_before_civ4d_counts(dm, tmp_path):
 
 
 def test_a_run_with_no_unit_batch_verdict_is_never_green(dm, tmp_path):
-    """Fail closed. Run 202 passed, but no suite job is in its jobs, and the
-    jobs read of run 203 failed. Neither ends the stretch. Run 204 does."""
+    """Fail closed. Runs 202 and 203 passed, but no suite job is in their jobs.
+    Neither ends the stretch. Run 204 does. A failed read is another case:
+    test_one_unread_batch_leaves_no_red_time_and_no_miss_count."""
     t = NOW - timedelta(days=2)
     runs = [_push(201, t, 10, "failure"), _push(202, t + timedelta(minutes=20), 10, "success"),
             _push(203, t + timedelta(minutes=40), 10, "success"),
             _push(204, t + timedelta(minutes=90), 10, "success")]
-    out = _quality(dm, tmp_path, batch_runs=runs, fail=("runs/203/jobs",),
-                   batch_jobs={202: [_job("Lint & type-check", "success", 0)]})
+    out = _quality(dm, tmp_path, batch_runs=runs,
+                   batch_jobs={202: [_job("Lint & type-check", "success", 0)], 203: []})
     assert out["quality"]["red_main_minutes_per_day"] == round(90 / 7, 2)
     bm = out["batch_main"]
     assert bm["runs"] == 4 and bm["no_verdict"] == 2
     assert bm["red_rate"] == 0.5
-    assert any("jobs of run 203" in e for e in out["errors"])
 
 
 def test_the_verdict_reads_only_the_suite_jobs(dm):

@@ -270,8 +270,8 @@ def _batch_green(run):
 def _with_verdicts(gh, runs, since, errors):
     """Put the unit batch verdict on each run. A failed jobs read gives None.
 
-    Returns the runs and the time from which they are complete. The reads go
-    from new to old, so when the time ends the old runs are missing. Those days
+    Returns the runs, the time from which they are complete, and the number of
+    failed jobs reads. The reads go from new to old, so when the time ends the old runs are missing. Those days
     then leave the span: a day with no verdict must not read as a green day."""
     jobs, late = _jobs(gh, runs, errors, "the main batches")
     if late:
@@ -281,7 +281,16 @@ def _with_verdicts(gh, runs, since, errors):
             raise OutOfTime("no batch was read before the time ended")
     for r in runs:
         r[UNIT_BATCH] = batch_verdict(jobs[r["id"]]) if r["id"] in jobs else None
-    return runs, since
+    unread = sum(r["id"] not in jobs for r in runs)
+    if unread and unread == len(runs):
+        raise RuntimeError("the jobs of no batch were read")
+    return runs, since, unread
+
+
+def _need_every_batch(unread):
+    """One unknown batch can hide a red stretch, or make it longer."""
+    if unread:
+        raise RuntimeError(f"the jobs of {unread} batch runs were not read")
 
 
 def _wait_of(sample, jobs, live_jobs, now):
@@ -459,7 +468,7 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
     try:
         pushes, listed = _fetch_runs(gh, BATCH_WORKFLOW, "&event=push&branch=main", start, now, max_runs,
                                      trunc=trunc)
-        batch, batch_since = _with_verdicts(gh, _finished(pushes), listed, errors)
+        batch, batch_since, unread = _with_verdicts(gh, _finished(pushes), listed, errors)
     except Exception as e:
         errors.append(f"batch_main: {e}")
     if batch is not None:
@@ -500,7 +509,11 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
     guard("open_prs_older_than_2d", lambda: _old_prs(gh, now))
     guard("built_not_live", lambda: _built_not_live(gh, now))
     if batch is not None and pr_runs is not None:
-        guard("selection_misses", lambda: _selection_misses(gh, batch, pr_runs))
+        def misses():
+            _need_every_batch(unread)
+            return _selection_misses(gh, batch, pr_runs)
+
+        guard("selection_misses", misses)
     else:
         out["selection_misses"] = None
         errors.append("selection_misses: needs both the pr-check and batch runs")
@@ -523,8 +536,12 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
         # Over the span that the list covers. A short list divided by the whole
         # window read as a quiet week (175 for a real 293, task 5755).
         covered = max((now - batch_since).total_seconds() / 86400, 1 / 24)
-        qguard("red_main_minutes_per_day",
-               lambda: _red_main_minutes_per_day(batch, batch_since, now, covered))
+
+        def red_minutes():
+            _need_every_batch(unread)
+            return _red_main_minutes_per_day(batch, batch_since, now, covered)
+
+        qguard("red_main_minutes_per_day", red_minutes)
     else:
         q["red_main_minutes_per_day"] = None
         errors.append("quality.red_main_minutes_per_day: needs the batch runs")
