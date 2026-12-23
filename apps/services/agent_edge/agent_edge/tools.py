@@ -1467,6 +1467,12 @@ class Tool:
     #: STU-MCP S0. A sentence that :meth:`describe` adds for an organization of
     #: ``agent_oauth.studio_folder_allowed`` only, so no other one reads of Studio.
     studio_note: str = ""
+    #: STU-MCP S1 (§6.9). True for ``studio_publish``. It shows only for an
+    #: organization of ``agent_oauth.studio_publish_allowed``.
+    studio_publish: bool = False
+    #: STU-MCP S1. A sentence that :meth:`describe` adds for an organization of
+    #: ``agent_oauth.studio_publish_allowed`` only.
+    publish_note: str = ""
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -1476,6 +1482,8 @@ class Tool:
         images = agent_oauth.image_upload_allowed(organization_id)
         note = (self.studio_note if self.studio_note
                 and agent_oauth.studio_folder_allowed(organization_id) else "")
+        if self.publish_note and agent_oauth.studio_publish_allowed(organization_id):
+            note += self.publish_note
         return {
             "name": self.name,
             "title": self.title,
@@ -9859,9 +9867,10 @@ POST_PROJECT_UPDATE = Tool(
 # Metorite reads the draft of a Studio app as a folder, checks a folder, and
 # saves a folder as a new draft revision. The edge joins nothing and
 # validates nothing: each tool calls one gateway route, and the gateway runs
-# the one join of ONE-3. ⚠️ No tool publishes, installs or shares. The member
-# opens the draft in Studio (``studio_url``) and publishes there. Each tool
-# needs ``studio:write``, and shows only for an organization of
+# the one join of ONE-3. ``studio_publish`` (STU-MCP S1, §6.9) publishes a
+# draft on the route of the Studio page. ⚠️ No tool installs, shares or
+# approves. A push never publishes. Each tool needs ``studio:write``, and shows
+# only for an organization of
 # ``agent_oauth.studio_folder_allowed``.
 
 STUDIO_PACKAGES_ROUTE = "/studio/packages"
@@ -10217,6 +10226,9 @@ STUDIO_CHECK = Tool(
 
 # studio_push
 
+#: STU-MCP S1. What a push adds while the publish flag of the organization is on.
+_PUBLISH_NOTE = " When the member asks you to publish, call studio_publish with the new tree_sha."
+
 _STUDIO_PUSH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -10325,6 +10337,197 @@ STUDIO_PUSH = Tool(
     alt_writes=(("POST", STUDIO_CREATE_ROUTE),),
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
+    publish_note=_PUBLISH_NOTE,
+)
+
+
+# studio_publish (STU-MCP S1, ai_studio.md §6.9, task 6505)
+
+STUDIO_VERSIONS_ROUTE = "/studio/packages/{package_id}/versions"
+
+#: The longest release notes. A copy of ``packages_store.MAX_NOTES_CHARS`` of
+#: the gateway. ``test_mcp_edge_studio_publish.py`` pins the two equal.
+STUDIO_NOTES_MAX = 2000
+
+TEXT_PUBLISH_OFF = (
+    "Publishing by an agent is turned off for this organization. Give the member"
+    " studio_url: the member publishes the app in Studio.")
+TEXT_PUBLISH_STALE = (
+    "The draft changed since you read it. Nothing was published by this call. Call"
+    " studio_pull again, look at the change, and send the new tree_sha.")
+TEXT_PUBLISH_CODE_OFF = (
+    "This member may not publish code files in Studio now, so nothing was"
+    " published. Ask an admin for the code right.")
+TEXT_PUBLISH_TOOL = (
+    "The live version of this app is a stored tool, so a publish of the draft is"
+    " refused. Nothing was published.")
+TEXT_PUBLISH_RIGHT = "This member may not publish this app. Nothing was published."
+
+#: The 409 codes of the publish route, each with its fixed text.
+_PUBLISH_CODES: Mapping[str, str] = {
+    "draft_changed": TEXT_PUBLISH_STALE,
+    "sandbox_tool_publish_refused": TEXT_PUBLISH_TOOL,
+}
+
+_STUDIO_PUBLISH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The draft to publish. An id from studio_pull or"
+                                      " studio_push."},
+        "tree_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                     "description": "The tree_sha that studio_push or studio_pull gave. It"
+                                    " names the exact draft that goes live."},
+        "notes": {"type": "string", "maxLength": STUDIO_NOTES_MAX,
+                  "description": "What changed in this version, for the people who use the"
+                                 " app."},
+    },
+    "required": ["package_id", "tree_sha"],
+    "additionalProperties": False,
+}
+
+_STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
+    "published": {"type": "boolean"},
+    "created": {"type": "boolean"},
+    "package_id": {"type": "string"},
+    "version": {"type": ["integer", "null"]},
+    "studio_url": {"type": "string"},
+    "reason": {"type": ["string", "null"], "enum": ["not_valid", "objects_out_of_sync", None]},
+    "problems": {"type": "array", "items": _STUDIO_PROBLEM_SCHEMA},
+    "unchecked_screens": {"type": "array", "items": _SHAPED_OR_NULL},
+    "installs_behind": {"type": "array", "items": _object({
+        "scope": _SHAPED_OR_NULL, "version": {"type": ["integer", "null"]}})},
+    "shared_people": {"type": "integer"},
+    "objects_created": {"type": "array", "items": _SHAPED_OR_NULL},
+    "fields_added": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
+})
+
+#: The name of a table or a field in a manifest.
+_OBJECT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
+#: A scope of an install: ``org`` or ``group:<slug>``.
+_INSTALL_SCOPE_RE = re.compile(r"org|group:[a-z0-9][a-z0-9_-]{0,99}")
+
+
+def _publish_refused(pid: str, reason: str, problems: list[Any]) -> dict[str, Any]:
+    """The answer of a publish that a check refused. Nothing went live. It is
+    no tool error, so the agent reads each problem as ``studio_check`` gives it."""
+    return {"published": False, "created": False, "package_id": pid, "version": None,
+            "studio_url": studio_url(pid), "reason": reason,
+            "problems": [p for p in (_problem_out(x) for x in problems) if p],
+            "unchecked_screens": [], "installs_behind": [], "shared_people": 0,
+            "objects_created": [], "fields_added": []}
+
+
+def _sync_problem(problem: Any) -> dict[str, Any] | None:
+    """One problem of ``objects_out_of_sync`` in the shape of a check: the
+    file is the data file of the object."""
+    if not isinstance(problem, dict):
+        return None
+    name = problem.get("object")
+    return {"file": f"data/{name}.json" if isinstance(name, str) else None,
+            "line": None, "path": None, "message": problem.get("message")}
+
+
+async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_publish``: one POST on the publish route of the Studio page.
+
+    It takes no ``idempotency_key``. ``tree_sha`` names one draft, and the
+    route answers the live version with ``created`` false when that version
+    holds the same draft. So a repeat after a lost answer makes no second
+    version. A 422 and ``objects_out_of_sync`` come back as problems."""
+    pid = str(args["package_id"])
+    body: dict[str, Any] = {"tree_sha": str(args["tree_sha"])}
+    if args.get("notes") is not None:
+        body["notes"] = str(args["notes"])
+        try:
+            body["notes"].encode("utf-8")
+        except UnicodeEncodeError:
+            raise ToolError(TEXT_STUDIO_TEXT) from None
+    try:
+        answer = await gateway_write(
+            ctx.key, ctx.caller.lookup, "POST", STUDIO_VERSIONS_ROUTE, json_body=body,
+            path_params={"package_id": pid}, query=[], session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_BAD_REQUEST) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if answer.status == 422 and isinstance(detail, dict):
+        found = detail.get("errors")
+        rows = found if isinstance(found, list) and found else [
+            {"message": detail.get("message")}]
+        return _publish_refused(pid, "not_valid", rows)
+    if answer.status == 409 and isinstance(detail, dict) and code == "objects_out_of_sync":
+        found = detail.get("problems")
+        return _publish_refused(pid, "objects_out_of_sync", [
+            _sync_problem(p) for p in found] if isinstance(found, list) else [])
+    if answer.status == 409 and isinstance(code, str) and code in _PUBLISH_CODES:
+        raise ToolError(_PUBLISH_CODES[code])
+    if answer.status == 403 and isinstance(code, str):
+        raise ToolError(TEXT_PUBLISH_CODE_OFF if code in ("code_off", "code_paused")
+                        else TEXT_PUBLISH_RIGHT)
+    out = _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
+    version = out.get("version") if isinstance(out, dict) else None
+    number = version.get("version") if isinstance(version, dict) else None
+    if not isinstance(number, int) or isinstance(number, bool):
+        raise ToolError(TEXT_BUSY)
+    behind = out.get("installs_behind")
+    shared = out.get("shared_people")
+    screens = out.get("unchecked_screens")
+    # A publish that changed nothing has no ``sync``.
+    sync = out.get("sync") if isinstance(out.get("sync"), dict) else {}
+    made, added = sync.get("objects_created"), sync.get("fields_added")
+    return {
+        "published": True, "created": out.get("created") is True, "package_id": pid,
+        "version": number, "studio_url": studio_url(pid), "reason": None, "problems": [],
+        "unchecked_screens": [shaped(s, _STUDIO_PATH_RE) for s in screens
+                              if isinstance(s, str)] if isinstance(screens, list) else [],
+        "installs_behind": [
+            {"scope": shaped(i.get("scope"), _INSTALL_SCOPE_RE),
+             "version": i.get("version") if isinstance(i.get("version"), int) else None}
+            for i in behind if isinstance(i, dict)] if isinstance(behind, list) else [],
+        "shared_people": shared if isinstance(shared, int) and not isinstance(shared, bool) else 0,
+        "objects_created": [shaped(n, _OBJECT_NAME_RE) for n in made]
+        if isinstance(made, list) else [],
+        "fields_added": [{"object": shaped(p[0], _OBJECT_NAME_RE),
+                          "field": shaped(p[1], _OBJECT_NAME_RE)}
+                         for p in added if isinstance(p, list) and len(p) == 2]
+        if isinstance(added, list) else [],
+    }
+
+
+STUDIO_PUBLISH = Tool(
+    name="studio_publish",
+    title="Publish a Studio app",
+    description=(
+        branded("Publish the draft of a Studio app of this member, so that it becomes the"
+        " live version. Call it only when the member asks you to publish. Send"
+        " package_id and the tree_sha that studio_push or studio_pull gave. When the"
+        " draft changed since then, nothing is published. Metorite runs the checks of"
+        " the Studio page first. With published false, reason and problems say what to"
+        " fix, and nothing went live. created is false when this draft was live"
+        " already, so you may repeat a call that got no answer. Metorite has no"
+        " compiler for the screens: unchecked_screens lists each screen that no browser"
+        " compiled, so run npm run check of the Studio kit first. shared_people is the"
+        " number of people who get the new version at once. installs_behind lists the"
+        " organization and group installs that keep the old version until the owner"
+        " updates them in Studio. This tool installs and shares nothing.") + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_WRITE,
+    input_schema=_STUDIO_PUBLISH_INPUT,
+    output_schema=_STUDIO_PUBLISH_OUTPUT,
+    route=STUDIO_VERSIONS_ROUTE,
+    params={"package_id": "package_id"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_publish,
+    # The route reads a raw body and no model, as PUT .../tree does.
+    edge_inputs=frozenset({"tree_sha", "notes"}),
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    studio=True,
+    studio_publish=True,
 )
 
 
@@ -16866,7 +17069,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     CREATE_PROJECT, UPDATE_PROJECT, PREVIEW_MOVE_TASKS, MOVE_TASKS, POST_PROJECT_UPDATE,
     # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
     # shows only for an organization of studio_folder_allowed. None publishes.
-    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH,
+    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -16924,6 +17127,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_DISPATCH_RECORD_OFF
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return TEXT_STUDIO_OFF
+    if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
+        return TEXT_PUBLISH_OFF
     return TEXT_WRITES_OFF
 
 
@@ -16945,7 +17150,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     too (SW-77b). ``dispatch_task`` only for an organization that
     ``agent_dispatch_record_orgs`` names (SW-108b-1). The three Studio folder
     tools only for an organization of ``agent_oauth.studio_folder_allowed``
-    (STU-ONE-5)."""
+    (STU-ONE-5), and ``studio_publish`` only for one of
+    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -16963,6 +17169,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return False
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
+        return False
+    if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False

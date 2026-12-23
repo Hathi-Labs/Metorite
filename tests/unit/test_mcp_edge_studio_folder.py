@@ -66,9 +66,9 @@ CHECK = f"/studio/packages/{PID}/tree/check"
 
 _post, _rpc, _tool, _text = w._post, w._rpc, w._tool, w._text
 
-#: The words of a route that publishes, installs, shares, keeps or restores
+#: The words of a route that approves, installs, shares, keeps or restores
 #: an app, or that writes the code files past the folder join (rules 4, 5).
-_NEVER = ("/versions", "/install", "/share", "/keep", "/restore", "/files")
+_NEVER = ("/approval", "/install", "/share", "/keep", "/restore", "/files")
 
 
 class _Gateway(w._Gateway):
@@ -137,16 +137,17 @@ def _structured(result: dict[str, Any]) -> dict[str, Any]:
     return result["structuredContent"]
 
 
-# ── Rule 4: no tool publishes ──────────────────────────────────────────────
+# ── Rule 4: one tool publishes ─────────────────────────────────────────────
 
 
-def test_no_tool_publishes():
+def test_one_tool_publishes_and_none_installs_or_shares():
     """§6.5 rule 4 (D255). Each pair that a Studio tool can reach is a pair
-    of ``STUDIO_ROUTES``, and no pair of ``MCP_ROUTES`` publishes, installs,
-    shares, keeps, restores or writes the code files of a Studio app. No tool
-    of the edge has a publish in its name."""
+    of ``STUDIO_ROUTES``, and no pair of ``MCP_ROUTES`` approves, installs,
+    shares, keeps, restores or writes the code files of a Studio app. STU-MCP
+    S1 (§6.9) amends the rule: ``studio_publish`` is the ONE tool that
+    publishes, and the publish route is its only route."""
     reached: set[tuple[str, str]] = set()
-    for name in ("studio_pull", "studio_check", "studio_push"):
+    for name in ("studio_pull", "studio_check", "studio_push", "studio_publish"):
         tool = tools.TOOLS[name]
         pairs = {(tool.method, tool.route), *(("GET", r) for r in tool.routes),
                  *tool.alt_writes}
@@ -157,7 +158,12 @@ def test_no_tool_publishes():
     assert studio == agent_oauth.STUDIO_ROUTES
     for _, path in studio:
         assert not any(word in path for word in _NEVER), path
-    assert not any("publish" in name for name in tools.TOOLS)
+    publish = ("POST", "/studio/packages/{package_id}/versions")
+    assert [p for p in sorted(studio) if "/versions" in p[1]] == [publish]
+    assert [n for n in tools.TOOLS if "publish" in n] == ["studio_publish"]
+    assert [n for n, t in tools.TOOLS.items()
+            if publish in {(t.method, t.route), *t.alt_writes}] == ["studio_publish"]
+    assert tools.STUDIO_PUBLISH.studio_publish and tools.STUDIO_PUBLISH.studio
     assert "never publishes" in tools.STUDIO_PUSH.description
 
 

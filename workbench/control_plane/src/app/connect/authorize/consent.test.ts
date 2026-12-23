@@ -49,6 +49,7 @@ import {
   toggleScope,
   refusalFor,
   SCOPE_COPY,
+  STUDIO_PUBLISH_DETAIL,
   scopeRows,
   type CheckView,
 } from "./consent";
@@ -162,6 +163,16 @@ describe("the scopes", () => {
     expect(grantedScopes(view, initialChoice(view))).not.toContain("studio:write");
     const on = toggleScope(view, initialChoice(view), "studio:write");
     expect(grantedScopes(view, on)).toContain("studio:write");
+  });
+
+  it("studio:write says publish only when the gateway says an agent may (STU-MCP S1)", () => {
+    const detail = (publish?: boolean) =>
+      scopeRows(["projects:read", "studio:write"], publish).map((r) => r.detail)[1];
+    expect(detail()).toBe("Read and save the drafts of your Studio apps. You publish them yourself.");
+    expect(detail(false)).toBe(detail());
+    expect(detail(true)).toBe(STUDIO_PUBLISH_DETAIL);
+    // No other scope changes its words.
+    expect(scopeRows(["projects:read"], true)).toEqual(scopeRows(["projects:read"]));
   });
 
   it("narrowing drops a scope, and offline_access stays", () => {

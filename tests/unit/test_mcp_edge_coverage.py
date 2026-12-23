@@ -183,13 +183,18 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-ONE-5. `studio_check` checks a whole folder. It writes nothing"
         " (ai_studio.md §6.5 rule 1)."
     ),
+    ("POST", "/studio/packages/{package_id}/versions"): (
+        "STU-MCP S1. `studio_publish` publishes the draft that its tree_sha names,"
+        " on the route of the Studio page (ai_studio.md §6.9)."
+    ),
 }
 NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 
 #: STU-ONE-5 (§6.5 rule 11, owner answer 0b9c93d6). The tools whose scope is
 #: ``studio:write`` in place of ``projects:write``. The one exception of
 #: rule 3. A new entry needs a spec amendment.
-STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push"})
+#: STU-MCP S1 (§6.9) adds ``studio_publish``.
+STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish"})
 
 #: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
 #: writes nothing, and it is not a route of the Projects manifest.
@@ -398,6 +403,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/packages/tree"),
         ("POST", "/studio/packages/{package_id}/tree/check"),
         ("POST", "/studio/folder/check"),
+        # STU-MCP S1: `studio_publish` (ai_studio.md §6.9).
+        ("POST", "/studio/packages/{package_id}/versions"),
         # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
         ("POST", "/projects/tasks/batch"),
     }
@@ -440,10 +447,10 @@ NEVER_ON_THE_EDGE = (
     ("GET", "/projects/answer-stand-ins/candidates"),
     ("POST", "/projects/answer-stand-ins"),
     ("DELETE", "/projects/answer-stand-ins/{record_id}"),
-    # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool publishes,
+    # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool approves,
     # installs, shares, keeps or restores a Studio app, and no tool writes the
-    # code files of a draft past the folder join.
-    ("POST", "/studio/packages/{package_id}/versions"),
+    # code files of a draft past the folder join. STU-MCP S1 (§6.9, D255 point
+    # 5 as amended) took the publish out of this list, for `studio_publish`.
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("POST", "/studio/packages/{package_id}/install"),
     ("DELETE", "/studio/packages/{package_id}/install"),
@@ -933,6 +940,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_push", "files"),
     ("studio_check", "package_id"),
     ("studio_check", "files"),
+    # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
+    ("studio_publish", "tree_sha"),
+    ("studio_publish", "notes"),
 })
 
 #: The reads of EA-15 (§12.4). Each composes routes that are already in

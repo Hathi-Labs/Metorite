@@ -83,6 +83,8 @@ export interface CheckView {
   state: string | null;
   issuer: string;
   deny_redirect_to: string;
+  /** STU-MCP S1: an agent may publish a Studio app here. Absent on an old gateway. */
+  studio_publish?: boolean;
 }
 
 export function isCheckView(value: unknown): value is CheckView {
@@ -142,7 +144,7 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
     detail: "As you, where you may change them.",
   },
   // STU-ONE-5 (ai_studio.md §6.5 rule 11): the three Studio folder tools.
-  // No other scope gives it, and it never publishes an app.
+  // No other scope gives it. `scopeCopy` changes the words when an agent may publish.
   "studio:write": {
     label: "Build your Studio apps",
     detail: "Read and save the drafts of your Studio apps. You publish them yourself.",
@@ -158,6 +160,15 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
   },
 };
 
+/** STU-MCP S1 (ai_studio.md §6.9): the words of `studio:write` while an agent may publish. */
+export const STUDIO_PUBLISH_DETAIL = "Read, save and publish your Studio apps.";
+
+/** The words of one scope. Pass the `studio_publish` that the gateway answered. */
+export function scopeCopy(scope: string, studioPublish = false): { label: string; detail: string } {
+  const copy = SCOPE_COPY[scope] ?? { label: scope, detail: "" };
+  return studioPublish && scope === "studio:write" ? { ...copy, detail: STUDIO_PUBLISH_DETAIL } : copy;
+}
+
 export interface ScopeRow {
   scope: string;
   label: string;
@@ -166,11 +177,12 @@ export interface ScopeRow {
   fixed: boolean;
 }
 
-export function scopeRows(scopes: readonly string[]): ScopeRow[] {
-  return scopes.map((scope) => {
-    const copy = SCOPE_COPY[scope] ?? { label: scope, detail: "" };
-    return { scope, ...copy, fixed: scope === OFFLINE_ACCESS };
-  });
+export function scopeRows(scopes: readonly string[], studioPublish = false): ScopeRow[] {
+  return scopes.map((scope) => ({
+    scope,
+    ...scopeCopy(scope, studioPublish),
+    fixed: scope === OFFLINE_ACCESS,
+  }));
 }
 
 /**

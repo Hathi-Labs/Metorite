@@ -393,6 +393,7 @@ _READERS = {
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_LOGO_ORGS": ("gateway.routes.studio.flags", "logo_allowed"),
+    "STUDIO_MCP_PUBLISH_ORGS": ("gateway.routes.studio.flags", "mcp_publish_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
     "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
@@ -431,6 +432,8 @@ _READERS = {
 
 #: A flag → the flags that its reader needs too.
 _NEEDS = {
+    # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
+    "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),

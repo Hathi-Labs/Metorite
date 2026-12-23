@@ -335,6 +335,9 @@ class AuthorizeView(BaseModel):
     issuer: str
     #: Where the consent page sends the browser when the member says no.
     deny_redirect_to: str
+    #: STU-MCP S1 (``ai_studio.md`` §6.9): True when an agent may publish a
+    #: Studio app in this organization. The words of ``studio:write`` then say so.
+    studio_publish: bool = False
 
 
 # ── Errors ──────────────────────────────────────────────────────────────────
@@ -795,6 +798,7 @@ async def check_authorize(
         state=req.state,
         issuer=agent_oauth.issuer(),
         deny_redirect_to=_redirect(req, {"error": "access_denied"}),
+        studio_publish=agent_oauth.studio_publish_allowed(current_tenant()),
     )
 
 
@@ -941,6 +945,9 @@ class AgentConnectionsOut(BaseModel):
     #: no text. The admin list leaves it False, because a start is the
     #: member's own.
     quick_start: bool = False
+    #: STU-MCP S1: as ``AuthorizeView.studio_publish``. Change access shows the
+    #: same words as the consent page.
+    studio_publish: bool = False
 
 
 def connection_out(
@@ -1084,6 +1091,7 @@ async def list_my_connections(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
         quick_start=forge_checks.forge_allowed(org),
+        studio_publish=agent_oauth.studio_publish_allowed(org),
     )
     return JSONResponse(body.model_dump(), headers=_NO_STORE)
 

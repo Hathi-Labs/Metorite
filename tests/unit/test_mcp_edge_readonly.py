@@ -138,6 +138,8 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # of `studio_folder_allowed`, which reads both flags.
     monkeypatch.setattr(settings, "studio_orgs", "*")
     monkeypatch.setattr(settings, "studio_folder_orgs", "*")
+    # STU-MCP S1: `studio_publish` also needs `studio_mcp_publish_orgs`.
+    monkeypatch.setattr(settings, "studio_mcp_publish_orgs", "*")
     monkeypatch.setattr(settings, "agent_box_tokens_enabled", True)
     runner = (agent_oauth.BOX_RUNNER,)
     armed.store.tokens[RUNNER] = dataclasses.replace(

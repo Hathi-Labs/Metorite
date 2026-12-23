@@ -293,7 +293,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
 }) {
   const { access, loading: accessLoading } = useAccess();
   const orgName = organizationName(access.organization);
-  const rows = useMemo(() => scopeRows(view.scopes).filter((r) => !r.fixed), [view.scopes]);
+  const rows = useMemo(() => scopeRows(view.scopes, view.studio_publish === true).filter((r) => !r.fixed), [view.scopes, view.studio_publish]);
   const [chosen, setChosen] = useState<Set<string>>(() => initialChoice(view));
   const [mode, setMode] = useState<ProjectMode>("all");
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);

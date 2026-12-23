@@ -2470,6 +2470,22 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
+`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
+member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
+`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
+agent. `*` lists every org, and the default is empty. Empty means that the edge
+hides the tool and the route answers 404 to an agent. A person never meets this
+flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
+`gateway.routes.studio.flags.mcp_publish_allowed` calls.
+
+The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
+env, so `flag_flip.py` refuses a flip that opens this flag while the two files
+hold different `STUDIO_FOLDER_ORGS` values. The words of the consent page change
+with the flag. A connection that holds `studio:write` can publish from the flip
+on, and its member read the older words. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
+then changes apps that other members use.
+
 `STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
 a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
 app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in

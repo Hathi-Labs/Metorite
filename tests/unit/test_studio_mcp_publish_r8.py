@@ -1,0 +1,205 @@
+"""STU-MCP S1 (``ai_studio.md`` §6.9, task 6505): a publish by ``tree_sha`` on a real database (R8).
+
+Without the database every test here SKIPS, and the run reads green. A skip
+is not a pass.
+
+**Acceptance.** A stale ``tree_sha`` writes no version, also when a save lands
+between the checks and the lock. A match publishes the draft files. The same
+draft never makes a second version. A screen with a known fault does not
+publish. With ``STUDIO_MCP_PUBLISH_ORGS`` off, an agent gets 404 and a person
+publishes as before.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_auth.roles import AgentScope
+from acb_common import get_settings
+from fastapi import HTTPException
+from gateway.routes.studio import packages
+from gateway.studio import screen_checks
+from sqlalchemy import text
+
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_draft_files_r8 import (  # noqa: F401 - fixtures
+    _assert_non_priv,
+    _call,
+    _create,
+    _each,
+    _Request,
+    _run,
+    _user,
+    world,
+)
+from tests.unit.test_studio_folder_r8 import _get_tree, _is_http, _put_tree
+
+pytestmark = _DB_GATE
+
+SCREEN = "export default function App() { return null }\n"
+BAD = 'import pad from "left-pad";\nexport default () => pad;\n'
+VIA = "mcp:claude.ai:claude-code"
+
+
+@pytest.fixture(autouse=True)
+def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("studio_folder_orgs", "studio_mcp_publish_orgs", "studio_code_open_orgs"):
+        monkeypatch.setattr(get_settings(), name, "*")
+
+    async def none(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(screen_checks, "read_checks", none)
+
+
+def _agent(key: str, org: str) -> Any:
+    return dataclasses.replace(_user(key, org), agent=AgentScope(
+        connection_id="c1", scopes=("studio:write",), actor_via=VIA))
+
+
+async def _publish(user: Any, pid: str, body: dict[str, Any]) -> Any:
+    return await _call(user, packages.publish, package_id=pid, request=_Request(body))
+
+
+async def _draft(user: Any, files: dict[str, str]) -> tuple[str, str]:
+    pid = await _create(user)
+    base = (await _get_tree(user, pid))["tree_sha"]
+    saved = await _put_tree(user, pid, base, files)
+    assert not isinstance(saved, HTTPException), saved.detail
+    return pid, saved["tree_sha"]
+
+
+def _rows(w: Any, sql: str, pid: str) -> list[tuple[Any, ...]]:
+    with w.p.admin_engine.connect() as c:
+        return [tuple(r) for r in c.execute(text(sql), {"p": pid})]
+
+
+def _versions(w: Any, pid: str) -> list[int]:
+    return [r[0] for r in _rows(w, "SELECT version FROM app_versions WHERE app_id = "
+                                   "CAST(:p AS uuid) ORDER BY version", pid)]
+
+
+def _publish_audits(w: Any, pid: str) -> list[dict[str, Any]]:
+    found = _rows(w, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                     "AND kind = 'publish' ORDER BY id", pid)
+    return [json.loads(r[0]) if isinstance(r[0], str) else dict(r[0]) for r in found]
+
+
+def test_r8_an_agent_publishes_the_draft_that_it_names_once(world, app_engine) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    ana = _agent("ana", world.a)
+
+    async def go() -> Any:
+        pid, tree = await _draft(ana, {"pages/App.tsx": SCREEN})
+        first = await _publish(ana, pid, {"tree_sha": tree, "notes": "One"})
+        again = await _publish(ana, pid, {"tree_sha": tree})
+        return pid, first, again
+
+    pid, first, again = _run(world, go)
+    for found in (first, again):
+        assert not isinstance(found, HTTPException), found.detail
+    assert first["created"] is True and first["version"]["version"] == 1
+    assert first["unchecked_screens"] == ["pages/App.tsx"]
+    assert first["installs_behind"] == [] and first["shared_people"] == 0
+    # One draft, one version.
+    assert again["created"] is False and again["version"]["version"] == 1
+    assert _versions(world, pid) == [1]
+    assert [d.get("via") for d in _publish_audits(world, pid)] == [VIA]
+
+
+def test_r8_a_stale_tree_sha_writes_no_version(world, monkeypatch) -> None:  # noqa: F811
+    """Done-when 2. The first call is stale before the checks. The second one
+    goes stale after the checks, so only the compare under the row lock stops it."""
+    ana = _agent("ana", world.a)
+    checks = packages._tree_checks
+
+    async def go() -> Any:
+        pid, old = await _draft(ana, {"pages/App.tsx": SCREEN})
+        new = (await _put_tree(ana, pid, old, {"AGENTS.md": "# Rules\n"}))["tree_sha"]
+        early = await _publish(ana, pid, {"tree_sha": old})
+
+        async def then_a_save(user: Any, p: str, tree: str) -> list[str]:
+            found = await checks(user, p, tree)
+            saved = await _put_tree(ana, pid, new, {"AGENTS.md": "# Other\n"})
+            assert not isinstance(saved, HTTPException)
+            return found
+
+        monkeypatch.setattr(packages, "_tree_checks", then_a_save)
+        late = await _publish(ana, pid, {"tree_sha": new})
+        return pid, early, late
+
+    pid, early, late = _run(world, go)
+    for found in (early, late):
+        assert _is_http(found, 409) and found.detail["code"] == "draft_changed"
+    assert _versions(world, pid) == []
+
+
+def test_r8_a_screen_with_a_known_fault_does_not_publish(world, monkeypatch) -> None:  # noqa: F811
+    """Done-when 3. A refused import, and an error that a browser found."""
+    ana = _agent("ana", world.a)
+
+    async def go() -> Any:
+        bad, bad_tree = await _draft(ana, {"pages/App.tsx": BAD})
+        imports = await _publish(ana, bad, {"tree_sha": bad_tree})
+
+        async def failed(_org: str, _who: str, _pid: str, _sha: str, screens: Any,
+                         **_: Any) -> dict[str, Any]:
+            return {s: {"ok": False, "errors": ["Line 1: no such name"]} for s in screens}
+
+        pid, tree = await _draft(ana, {"pages/App.tsx": SCREEN})
+        with monkeypatch.context() as m:
+            m.setattr(screen_checks, "read_checks", failed)
+            compiled = await _publish(ana, pid, {"tree_sha": tree})
+
+        async def down(*_: Any, **__: Any) -> Any:
+            raise screen_checks.CheckUnavailable("redis")
+
+        with monkeypatch.context() as m:
+            m.setattr(screen_checks, "read_checks", down)
+            no_redis = await _publish(ana, pid, {"tree_sha": tree})
+        return bad, imports, compiled, no_redis
+
+    bad, imports, compiled, no_redis = _run(world, go)
+    assert _is_http(imports, 422) and "left-pad" in imports.detail["errors"][0]["message"]
+    assert imports.detail["errors"][0]["file"] == "pages/App.tsx"
+    assert _versions(world, bad) == []
+    assert _is_http(compiled, 422)
+    assert compiled.detail["errors"][0]["message"] == "Line 1: no such name"
+    # A Redis fault stops nothing. It names the screen as not compiled.
+    assert not isinstance(no_redis, HTTPException), no_redis.detail
+    assert no_redis["unchecked_screens"] == ["pages/App.tsx"]
+
+
+def test_r8_the_flag_gates_an_agent_and_never_a_person(world, monkeypatch) -> None:  # noqa: F811
+    """Done-when 4, and the two forms of the body."""
+    ana, person = _agent("ana", world.a), _user("ana", world.a)
+    bob, other_org = _agent("bob", world.a), _agent("ana", world.b)
+
+    async def go() -> Any:
+        pid, tree = await _draft(person, {"pages/App.tsx": SCREEN})
+        out = {"no_tree": await _publish(ana, pid, {}),
+               "both": await _publish(ana, pid, {"tree_sha": tree, "based_on": tree}),
+               "bob": await _publish(bob, pid, {"tree_sha": tree}),
+               "org_b": await _publish(other_org, pid, {"tree_sha": tree})}
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "")
+        out["off"] = await _publish(ana, pid, {"tree_sha": tree})
+        before = _versions(world, pid)
+        return pid, out, before, await _publish(person, pid, {"tree_sha": tree})
+
+    pid, out, before, by_person = _run(world, go)
+    for name, status in (("no_tree", 422), ("both", 422), ("bob", 404), ("org_b", 404),
+                         ("off", 404)):
+        assert _is_http(out[name], status), name
+    assert before == []
+    assert not isinstance(by_person, HTTPException), by_person.detail
+    assert _versions(world, pid) == [1]
+    assert ["via" in d for d in _publish_audits(world, pid)] == [False]

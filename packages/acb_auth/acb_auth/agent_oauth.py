@@ -1011,6 +1011,21 @@ def studio_folder_allowed(organization_id: object) -> bool:
             and _studio_listed(getattr(settings, "studio_folder_orgs", ""), organization_id))
 
 
+def studio_publish_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_MCP_PUBLISH_ORGS`` holds *organization_id* and
+    :func:`studio_folder_allowed` allows it (STU-MCP S1, ``ai_studio.md`` §6.9).
+
+    The ONE reader of the flag, for both units. The edge hides
+    ``studio_publish`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.mcp_publish_allowed`` calls it, so the
+    publish route answers 404 to an outside agent. A person never meets it.
+    The caller passes the organization of the session or of the token row
+    (R5). Fence: ``tests/unit/test_flag_reload.py``."""
+    return (studio_folder_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_mcp_publish_orgs", ""),
+                               organization_id))
+
+
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
 #
 # ONE copy of each rule of the heartbeat body, for both units: the gateway
@@ -1960,14 +1975,16 @@ STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
 #: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
 #: check routes write nothing, and they are writes only because each is a
 #: POST. ``PUT .../tree`` saves a draft, and ``POST /studio/packages/tree``
-#: makes a new private draft. ⚠️ No route of a publish, an install, a share,
-#: a keep or a restore is here, and ``PUT /studio/packages/{package_id}/files``
-#: stays out too (§6.5 rules 4 and 5).
+#: makes a new private draft. STU-MCP S1 (§6.9, the amendment of D255 point 5):
+#: ``POST .../versions`` is the publish of the page. ⚠️ No route of an install,
+#: a share, a keep, an approval or a restore is here, and ``PUT
+#: /studio/packages/{package_id}/files`` stays out too (§6.5 rules 4 and 5).
 STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("PUT", "/studio/packages/{package_id}/tree"),
     ("POST", "/studio/packages/tree"),
     ("POST", "/studio/packages/{package_id}/tree/check"),
     ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/{package_id}/versions"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -2989,6 +3006,7 @@ __all__ = [
     "sequence_marks_allowed",
     "studio_folder_allowed",
     "studio_folder_on",
+    "studio_publish_allowed",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",
