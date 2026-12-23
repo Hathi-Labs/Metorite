@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -781,6 +782,33 @@ async def test_r8_a_history_that_ended_at_its_date_is_read(box, monkeypatch) -> 
     cut = h.rows(w.p, f"SELECT {history_cut_sql('ea')} FROM email_accounts ea "
                  "WHERE ea.id = CAST(:a AS uuid)", a=w.aid)[0][0]
     assert cut is True
+
+
+async def test_r8_a_rate_with_no_time_reads_unknown(box, monkeypatch, capsys) -> None:
+    w = box
+    _files(w, monkeypatch, 1)
+    real = job.store_file
+
+    async def _store(*a: Any, **kw: Any) -> Any:
+        return replace(await real(*a, **kw), fetch_s=0.0)
+
+    monkeypatch.setattr(job, "store_file", _store)
+    await _go(w)
+    assert "files_a_minute=unknown" in capsys.readouterr().out
+
+
+async def test_r8_a_mailbox_that_was_paused_before_the_run_is_no_fault(
+    box, monkeypatch, capsys,
+) -> None:
+    w = box
+    h.seed(w.p, "UPDATE email_accounts SET sync_enabled = false WHERE id = CAST(:a AS uuid)",
+           a=w.aid)
+    _ids, got = _files(w, monkeypatch, 1)
+    async with _scope(w):
+        await bf._estimate([w.org], w.aid, False)
+    assert "state=paused" in capsys.readouterr().out
+    _counts, clean = await _go(w)
+    assert clean and got.calls == [] and "ended=paused" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("since", "reached"), [(None, None), (None, 30), (60, None), (30, 30)])
