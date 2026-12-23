@@ -3122,6 +3122,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
+    # a Studio app reads the records that another Studio app exports
+    # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
+    # it. `*` opens every org. Empty, the default, opens none: the catalog
+    # holds no export, and the door answers `not_in_catalog`. Reader:
+    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
+    # declares such a read saves no record for a member who is not its owner
+    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
+    studio_app_exports_orgs: str = ""
+
     # WS-STU BRAIN-1 (task 6533): STUDIO_APP_INDEX_ORGS lists the org ids where
     # each chat turn of Mira holds the index of the Studio apps that the member
     # can open, and where the package list shows the installed apps. `*` opens
@@ -3243,18 +3255,6 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/L1.md, L1b.
     studio_code_screens_orgs: str = ""
-
-    # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
-    # a Studio app reads the records that another Studio app exports
-    # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
-    # it. `*` opens every org. Empty, the default, opens none: the catalog
-    # holds no export, and the door answers `not_in_catalog`. Reader:
-    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
-    # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
-    # declares such a read saves no record for a member who is not its owner
-    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
-    # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
-    studio_app_exports_orgs: str = ""
 
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes

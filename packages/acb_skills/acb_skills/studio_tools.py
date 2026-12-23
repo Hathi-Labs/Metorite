@@ -7944,6 +7944,16 @@ _APPROVE_CLASSES = ("A", "B", "C")
 _APPROVE_HIDDEN_TAIL = "No person sees them."
 
 
+def _approve_class(uses: Any, classes: dict[str, str]) -> str | None:
+    """The class of *uses* for an approver. BRAIN-9a: an export of another app is a
+    read by its grammar. The catalog of the approver holds it only when the approver
+    can open that app, and an approver judges the app without that."""
+    ref = parse_uses(uses)
+    if ref is not None and ref.source == "app_export":
+        return "A"
+    return action_class(uses, classes)
+
+
 def _approve_action_rows(manifest: dict[str, Any],
                          classes: dict[str, str]) -> tuple[list[tuple[str, str]], int, int]:
     """The action rows of an approve card, the count of the actions that the
@@ -7953,7 +7963,7 @@ def _approve_action_rows(manifest: dict[str, Any],
     of no class gives no row: the count is not 0, and the approve refuses."""
     raw = manifest.get("actions")
     items = [a for a in raw if isinstance(a, dict)] if isinstance(raw, list) else []
-    found = [(action_class(a.get("uses"), classes), a) for a in items]
+    found = [(_approve_class(a.get("uses"), classes), a) for a in items]
     refused = sum(1 for cls, _ in found if cls not in _APPROVE_CLASSES)
     if refused:
         return [], refused, 0
@@ -8285,6 +8295,8 @@ CONSENT_LABELS: dict[str, str] = {
     "reads": "Reads",
     "writes": "Writes",
     "links": "Reads from other apps",
+    "app_reads": "Reads from",
+    "exports": "Other apps can read",
     "sends": "Sends",
     "connections": "Connections",
     "viewers": "Who sees it",
@@ -8312,6 +8324,8 @@ INSTALL_LABELS: dict[str, str] = {
     "reads": "Records it reads",
     "writes": "Records it changes",
     "links": "Records of other apps it reads",
+    "app_reads": "Reads from",
+    "exports": "Other apps can read",
     "sends": "What it sends",
     "connections": "Accounts it connects to",
     "viewers": "Who sees it",
@@ -8537,6 +8551,12 @@ def _pnames(value: Any) -> str:
     return ", ".join(_pname(x) for x in _plist(value))
 
 
+def _prows(value: Any) -> list[dict[str, Any]]:
+    """The rows of *value* that name an object."""
+    return [r for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
+        if isinstance(value, list) else []
+
+
 def _pobjects(value: Any) -> list[str]:
     return [r["object"] for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
         if isinstance(value, list) else []
@@ -8623,6 +8643,11 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
     if core:
         read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
+    apps: dict[str, list[str]] = {}
+    for row in _prows(consent.get("app_reads")):
+        apps.setdefault(str(row.get("app")), []).append(_pname(row["object"]))
+    for app, objects in apps.items():
+        read_lines.append(f"Reads from {app}: {_pand(objects)}, with the access of the person who uses it.")
     if _pnames(consent.get("knowledge")):
         read_lines.append(f"Knowledge: {_pnames(consent.get('knowledge'))}.")
 
@@ -8642,6 +8667,10 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         sees.append(f"Only some roles see: {plurals(viewers.get('restricted'))}.")
     if not sees:
         sees.append("Everyone who opens the app.")
+    for row in _prows(consent.get("exports")):
+        fields = _pand([_pname(f) for f in _plist(row.get("fields"))])
+        sees.append(f"Other apps can read: {fields} in {_pname(row['object'])}, with the access of "
+                    "the person who uses them.")
     sensitive = [f"{_pname(r['field'])} in {noun(r['object'])}"
                  for r in (consent.get("sensitive_fields") or [])
                  if isinstance(r, dict) and isinstance(r.get("object"), str)
@@ -8872,6 +8901,29 @@ def _wlist(value: Any, each: Any) -> list[str]:
 
 def _wlinks(value: Any) -> list[str]:
     return _wlist(value, lambda x: _wsent(f"reads {_wrecords(_wjson(x))}"))
+
+
+def _wapp_reads(value: Any) -> list[str]:
+    """``app_reads`` (BRAIN-9a): what the app reads of another app. The app is the text of
+    :func:`_named_apps`, so it shows as it is."""
+    def each(row: Any) -> str:
+        if not isinstance(row, dict) or "object" not in row or not isinstance(row.get("app"), str):
+            return _wsent(f"reads from another app: {_wval(row, True)}")
+        return _wsent(f"{_wdoes(row.get('ops'))} {_wrecords(row['object'])} of {row['app']}"
+                      f"{_wrest(row, 'app', 'object', 'ops', table=True)}")
+
+    return _wlist(value, each)
+
+
+def _wexports(value: Any) -> list[str]:
+    """``exports`` (BRAIN-9a): what other apps read of this app."""
+    def each(row: Any) -> str:
+        if not isinstance(row, dict) or "object" not in row or "fields" not in row:
+            return _wsent(f"other apps can read {_wval(row, True)}")
+        return _wsent(f"other apps can read {_wval(row['fields'])} of {_wrecords(row['object'])}"
+                      f"{_wrest(row, 'object', 'fields', table=True)}")
+
+    return _wlist(value, each)
 
 
 def _wsends(value: Any) -> list[str]:
@@ -9273,6 +9325,7 @@ def _wshapes(value: Any) -> list[str]:
 #: The words of each key of the answer. A key that is not here gets :func:`_wgeneric`.
 _WORD_PARTS: dict[str, Any] = {
     "reads": _wops, "writes": _wops, "links": _wlinks, "sends": _wsends,
+    "app_reads": _wapp_reads, "exports": _wexports,
     "connections": _wconnections, "viewers": _wviewers,
     "knowledge": lambda v: _wlist(v, lambda x: _wsent(f"reads the knowledge {_wval(x)}")),
     "hooks": _whooks, "runtime": _wruntime, "sensitive_fields": _wprivate,
@@ -9341,6 +9394,39 @@ def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
                                   and re.fullmatch(_HEX64, files, re.ASCII)):
         return None
     return data
+
+
+#: BRAIN-9a. The words of an app that the member cannot open, on an install card.
+_OTHER_APP = "another app"
+
+
+def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
+    """*read* with the UUID of each other app replaced by its name and its owner
+    (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
+    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
+    app, so the owner always stands after it, and the name cannot close its quotes."""
+    consent_in = read["consent"]
+    rows = consent_in.get("app_reads")
+    if not isinstance(rows, list):
+        return read
+    names = read.get("apps") if isinstance(read.get("apps"), dict) else {}
+
+    def shown(app: Any) -> str:
+        found = names.get(app) if isinstance(app, str) else None
+        name = found.get("name") if isinstance(found, dict) else None
+        owner = found.get("owner") if isinstance(found, dict) else None
+        if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
+            return _OTHER_APP
+        plain = name.replace('"', "")
+        return f'"{plain}" (owner {owner})'
+
+    named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
+    widens = read["widens"]
+    for r in rows if widens else []:
+        app = r.get("app") if isinstance(r, dict) else None
+        if isinstance(app, str) and app:
+            widens = [w.replace(f"the app `{app}`", shown(app)) for w in widens]
+    return {**read, "consent": {**consent_in, "app_reads": named}, "widens": widens}
 
 
 def _install_words() -> bool:
@@ -9450,7 +9536,7 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
         return _result(True, [], [], package_id=pid, scope=scope, version=version,
                        installed_version=version, changed=False,
                        note=_INS_SAME.format(version=version)), {}
-    rows, dropped = _install_rows(pid, name, scope, read)
+    rows, dropped = _install_rows(pid, name, scope, _named_apps(read))
     if dropped or _hidden_in(read) or _hidden_in(name):
         return _refusal(_INS_HIDDEN), {}
     if scope == "org":

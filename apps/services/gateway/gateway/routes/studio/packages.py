@@ -527,6 +527,7 @@ from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
+    app_exports,
     account_approvals,
     app_index,
     layout_reports,
@@ -2953,7 +2954,9 @@ async def install_consent(
     takes, and ``widens``: what the live version adds to the installed one,
     or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
     the hash of the files of the live version, or null for a version with no
-    files. The install sends it back. A read: no audit row."""
+    files. The install sends it back. BRAIN-9a: ``apps`` gives the name and the
+    owner of each other app that the version reads, by its UUID, when the caller
+    can open that app. The hash does not bind it. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2989,12 +2992,16 @@ async def install_consent(
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
+        asked = consent(version.manifest)
+        apps = await app_exports.app_names(
+            db, member=user.email, org=user.organization_id,
+            ids=frozenset(str(r["app"]) for r in asked.get("app_reads", ())))
     member = None if run_as is None else run_as.run_as
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
             "consent_hash": consent_hash(version.manifest), "widens": lines,
-            "files_sha256": files_sha}
+            "files_sha256": files_sha, "apps": apps}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────
