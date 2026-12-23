@@ -748,3 +748,6 @@ def test_the_idle_time_of_the_trigger_reaches_the_pause(world, flows):
     [started] = _say(p, p.org_b, str(uuid.uuid4()))
     [pause] = _pauses(p, started["run_id"])
     assert pause.snapshot["idle_timeout_minutes"] == 5
+    # The second wait of the run has the idle time of the first.
+    assert _resume(p, p.org_b, started["run_id"], pause.id, _payload(str(uuid.uuid4())))["ok"]
+    assert [x.snapshot["idle_timeout_minutes"] for x in _pauses(p, started["run_id"])] == [5, 5]
