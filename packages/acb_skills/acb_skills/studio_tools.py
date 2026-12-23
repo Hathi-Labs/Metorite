@@ -6785,7 +6785,7 @@ _FOLDED_NOTE = (" The groups are the ones with the most records, and not the one
                 "sums. other_groups holds the rest, and folded is their count. So do not name a "
                 "largest or a smallest group. Narrow the filter first.")
 _CUT_NOTE = (" The groups are cut here, and the total also covers the groups that are not shown. Say "
-             "so, or narrow the filter.")
+             "so, or narrow the filter. A group that is not shown can be the largest one.")
 _MONEY_NOTE = (" A money amount of a record is in minor units: 1000000 with INR is INR 10,000.00.")
 _NAMES_NOTE = " The names block gives the name of each linked record by its id."
 _GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. Read the records with "
@@ -6866,7 +6866,8 @@ def _named_cells(frame: Any, rows: list[dict[str, Any]], names: Any) -> tuple[di
         return {}, _RECORDS_NOTE + _MONEY_NOTE
     text = json.dumps(dict(list(known.items())[:MAX_NAMED_CELLS]), ensure_ascii=False,
                       separators=(",", ":"))
-    return {"names": frame.wrap("STUDIO RECORDS", text)}, _RECORDS_NOTE + _MONEY_NOTE + _NAMES_NOTE
+    more = {"more_names": len(known) - MAX_NAMED_CELLS} if len(known) > MAX_NAMED_CELLS else {}
+    return {"names": frame.wrap("STUDIO RECORDS", text), **more}, _RECORDS_NOTE + _MONEY_NOTE + _NAMES_NOTE
 
 
 async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:

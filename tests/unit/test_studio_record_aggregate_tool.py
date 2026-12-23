@@ -155,8 +155,16 @@ async def test_one_record_opens_by_its_id_with_the_names_of_its_links(gw) -> Non
     assert _framed(out["record"]) == {"id": RID, "data": {"title": "Press", "customer": {"id": RID}}}
     assert _framed(out["names"]) == {RID: "Acme"}
     assert "minor units" in out["note"]
+    assert "more_names" not in out
     out = await st.studio_record_list(PID, "visit", open_record="not an id")
     assert out["ok"] is False and len(gw.bodies) == 1
+
+
+async def test_a_cut_of_the_names_counts_the_rest(gw, monkeypatch) -> None:
+    """Mutation: drop ``more_names`` -> red."""
+    monkeypatch.setattr(st, "MAX_NAMED_CELLS", 0)
+    out = await st.studio_record_list(PID, "visit", open_record=RID)
+    assert _framed(out["names"]) == {} and out["more_names"] == 1
 
 
 async def test_a_record_that_is_not_there_gives_one_sentence(gw) -> None:
