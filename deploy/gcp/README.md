@@ -158,6 +158,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id. ⚠️ Ignored while `aroh-metorite-parity` is `on` (§5c) |
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 | `aroh-chat-summary-orgs` | `none` (always written) | The org ids whose private chats get a summary: `ASSISTANT_CHAT_SUMMARY_ORGS` (PZ-33). `AROH_CHAT_SUMMARY_ORGS` of the settings file writes it. The summary job spends the AI credits of each org with no request of a member, so an org goes on the list only after a named approver on task 6305. `*` is refused (task 6439) |
+| `aroh-team-chats-off-orgs` | `none` (always written) | The org ids that support took off Team chats, separated by `;`: `TEAM_CHATS_OFF_ORGS` of the gateway. Set `AROH_TEAM_CHATS_OFF_ORGS` in the conf file. The list wins over the `*` of the parity overlay. `*` and a typo are refused (task 6472, `docs/team_chats_runbook.md` §4) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 | `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
@@ -245,7 +246,8 @@ after it proves the arm.
 **A flag flip on Aroh lasts until the next render.** The render writes `.env`
 again at each boot and each `redeploy`. So `flag_flip.sh --off` of a parity
 key comes back as `*` at the next boot. To close a flag for good, take it out
-of the overlay, or turn `aroh-metorite-parity` off.
+of the overlay, or turn `aroh-metorite-parity` off. To keep Team chats closed
+for one org, set the key `aroh-team-chats-off-orgs` too (task 6472).
 
 **Credit stops email triage.** With decide on, `email.rule_match` and
 `email.thread_status` run in `on` for every org, as on Metorite. When the
@@ -362,7 +364,8 @@ and `TEAM_CHATS_ORGS=*`).
    gateway answers a plain 404. So a held-back overlay or `parity=off` never
    gives a secret to a gateway that turns each message away.
 3. Each deploy runs `wa_link.sh apply` after the gateway is up, as step 7c.
-   It builds the binary from the root clone in the image `golang:1.26.12`.
+   It builds the binary from the root clone in the Go image that `WA_GO_IMAGE`
+   of `wa_link.sh` pins by digest (task 6404).
    It builds only when the git tree of the service or the image changed. It
    installs the
    Hostinger unit with the drop-in `60-aroh-wa-link.conf`, then enables the

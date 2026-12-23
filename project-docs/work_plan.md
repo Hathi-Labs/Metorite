@@ -7433,6 +7433,7 @@ Fence: `tests/unit/test_projects_plain_capture_r8.py` (new, PF-3). Advisory unti
 | Groups admin UI + seeding | **WS-13 / Centers B** | groups_sessions_authority §6.5 · org_access §8 Ph2 · multiplayer §4.5 |
 | Team-instanced agents | **WS-14 / Centers C3** (mechanism per D3) | `docs/multiplayer/agent-kinds.md` §6/§8 — **note the path: it is under `docs/multiplayer/`, not `project-docs/specs/`**, and its §6 roster is a **design proposal, not a work list** (seven of its twelve agents do not exist; it contradicts three shipped `config.json` files — both annotated there 2026-08-03) · agent_architecture §6/§12A · memory_architecture §6.1 · groups §6.2 |
 | **The offer and the account model**: seat tiers, the AI allowance, individual mode, the upgrade to a team, one person in many orgs, and global sales || **WS-PLN — `specs/seat_plans.md`** (D152) | `launch_surface.md` §4 keeps the flat offer until PLN-50 · `customer_console.md` owns the catalog tables · `credit_pricing.md` owns the worth of a credit |
+| **Sign-in and joining**: the landing decision at sign-in, join by a proved email domain, the seat rule at the join, and what an operator may do to a member | **WS-SGN — `specs/signin_and_joining.md`** (PROPOSED 2026-12-23, task 6610) | `customer_console.md` CP-2b, CP-2c, CP-2f, CP-2h and CP-2i (the registry and the resolve) · `seat_plans.md` §8a (many companies) · `onboarding.md` OB-22 · `colleague_onboarding.md` §6 · `navigation_shell.md` (the no-company screen) |
 | Shared mailboxes | ⚠️ **OWNERLESS IN FACT — do not dispatch** (measured 2026-08-03) | D5 assigns implementation to `email_app_master_plan.md`, sequenced by WS-14. That spec contains **zero** occurrences of "shared mailbox", and `email_account_member` — cited as Phase-2 content by `department_centers.md` and `org_access_control.md:311` — **exists nowhere in the repo** (0 hits in `*.sql` and `*.py`). D5's *sequencing* stands; its *ownership* is nominal. **Next action is a doc action, not a build:** either `email_app_master_plan.md` gains a section for it, or this row names a different owner. Recorded in `department_centers.md` C2. | org_access §8 Ph2 · groups §1 · research §16.7 |
 | Per-Center approvals routing | **WS-14 C4 — 🔴 OWNER-DECISION, not dispatchable** | `org_access_control.md:405` Q2 is open verbatim (*"who is asked? … per-module approvers is a Phase 2 question"*), **and there is no column to route on**: `infra/postgres/66_pending_actions.sql:13-38` carries no requesting-member, group or Center column. ⚠️ **Corrected 2026-08-03** — this cell used to add "(`actor` is the proposing *agent*)", which is **false**: two of `actor`'s six writers put the requesting human in the string (`routes/apps/tools.py:393`, `routes/apps/actions.py:345`, both `actor=f"app:{slug}:{email}"`), so a group **is** derivable there. The verdict holds on the real evidence — `actor` is free text with five shapes (`app:<slug>:<email>` · `app:<slug>` · `workflow:<name>` · `tasks:<provider>` · `tasks:clickup:ws:<id>`) and a human in only **two of six** proposers, so a Center inbox filtered on it would be silently empty for every workflow-, publish- and provider-originated proposal. The new column must be written by every proposer, not parsed from an ad-hoc string. Evidence: `department_centers.md` C4. The ticket is "answer Q2, then add a column", never "add a filter" |
 | Cost attribution | **WS-6** (D1) | multiplayer §5.3/Ph4 · agent-kinds §9 Q4 · Centers D |
@@ -7771,6 +7772,13 @@ and one thing that cannot be written until a second person exists.
 >
 > Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
+>
+> **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
+> *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
+> With the flag on, the "Where to run" picker shows the places in groups. It
+> adds no start and no credential. Off, the default, the read is as before. The
+> flip changes what each member of the org sees, so it is an owner act under
+> `specs/metorite_forge.md` §19, fenced by `tests/unit/test_agent_place.py`.
 >
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*

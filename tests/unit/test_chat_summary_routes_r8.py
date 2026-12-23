@@ -288,7 +288,7 @@ async def test_the_removal_door_clears_every_summary_of_the_member(db) -> None:
             # Alice is not an owner, so the owner rule lets her go.
             async with tenant_session(db.org_a) as session:
                 member = await get_member(session, db.org_a, ALICE)
-                await remove_member_rows(session, db.org_a, member)
+                await remove_member_rows(session, db.org_a, member, actor_email="admin@example.test")
         mine = [await _read(db.org_a, w[k]) for k in ("mine", "also", "off")]
         bobs = await _read(db.org_a, w["bobs"])
         other = await _read(db.org_b, w["elsewhere"])
