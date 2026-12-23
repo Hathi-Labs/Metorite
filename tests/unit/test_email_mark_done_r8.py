@@ -2459,7 +2459,7 @@ class _GraphServer:
 
 #: The label ids of the Gmail server of :func:`_live_world`.
 _LIVE = {"Newsletter": "Label_1", "Needs Reply": "Label_2", "FYI": "Label_3",
-         "To Reply": "Label_4"}
+         "To Reply": "Label_4", "Tips": "Label_5"}
 
 
 def _live_world(db, monkeypatch, kind: str) -> Any:
@@ -2583,10 +2583,9 @@ async def test_a_label_that_only_metorite_removed_teaches_no_add(
     that. The next read brings it back. Nobody added it. A label that the
     member adds to the same mail still teaches."""
     w = _live_world(db, monkeypatch, kind)
-    _rule(db, w.box, "FYI", "FYI", None)
-    _rule(db, w.box, "To Reply", "To Reply", "REPLY")
+    _rule(db, w.box, "Tips", "Tips", None)
     pid = w.arrive("Newsletter")
-    both = w.arrive("FYI", sender="tips@example.com")
+    both = w.arrive("Tips", sender="tips@example.com")
     async with _as_member(db, db.org_b):
         await w.sync()
         _set_labels(db, w.mid(pid), [])
@@ -2596,11 +2595,11 @@ async def test_a_label_that_only_metorite_removed_teaches_no_add(
         await w.sync()
         assert w.patterns() == {("LABEL_ADDED", "tips@example.com", False)}
     assert w.stored(pid) == {"Newsletter"}
-    assert w.stored(both) == {"FYI", "Newsletter"}
+    assert w.stored(both) == {"Tips", "Newsletter"}
     with db.admin_engine.connect() as c:
         rows = c.execute(text("SELECT count(*) FROM email_rule_patterns "
                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box})
-        assert rows.scalar_one() == 1, "FYI came back, and it is no add"
+        assert rows.scalar_one() == 1, "Tips came back, and it is no add"
 
 
 @pytest.mark.parametrize(("kind", "before", "labels", "remote", "want"), [

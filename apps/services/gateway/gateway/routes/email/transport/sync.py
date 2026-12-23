@@ -95,9 +95,13 @@ async def _learn_from_label_changes(
     A label can go missing, or come back, with no act of the user on this mail.
     So the scheduler sends no mail whose label list is not honest (task 6635),
     and it writes ``msg.label_moves``: the labels that the PROVIDER added and took
-    since its last read. Only those teach (task 6640). A label that Metorite wrote
-    and the provider does not have is not among them, and neither is a label that
-    the user deleted or renamed for the whole mailbox.
+    since its last read. Only those teach a pattern (task 6640). A label that
+    Metorite wrote and the provider does not have is not among them, and neither
+    is a label that the user deleted or renamed for the whole mailbox.
+
+    A status correction does not read ``label_moves``. The user can put the old
+    label back after our push and before the next sync, and the provider set then
+    looks unmoved. ``stale_labels`` judges a stale status label (task 6501).
 
     ⚠️ One case is still open. A sync that read the mail before our push erases
     our label here. The next sync brings it back, and that looks like an add of
@@ -120,9 +124,6 @@ async def _learn_from_label_changes(
     old_s = {str(c).strip().lower() for c in (old_categories or [])}
     new_s = {str(c).strip().lower() for c in (new_categories or [])}
     added, removed = new_s - old_s, old_s - new_s
-    moves = getattr(msg, "label_moves", None)
-    if moves is not None:
-        added, removed = added & moves[0], removed & moves[1]
     if not added and not removed:
         return
     try:
@@ -132,6 +133,8 @@ async def _learn_from_label_changes(
     except Exception:  # noqa: BLE001
         return
     tid = getattr(msg, "thread_id", None)
+    # ``(added, taken)`` by the provider, or None for a mail nobody judged.
+    moves = getattr(msg, "label_moves", None)
     for cat, exclude, src, why in (
         *[(c, False, "LABEL_ADDED", "Label added in the mail client")
           for c in added],
@@ -148,7 +151,7 @@ async def _learn_from_label_changes(
             if not exclude and tid:
                 status_corrections[tid] = conv_key
             continue
-        if not sender:
+        if not sender or (moves is not None and cat not in moves[exclude]):
             continue
         try:
             await _upsert_rule_pattern(
