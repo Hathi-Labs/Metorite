@@ -1051,7 +1051,8 @@ _PY_READ = re.compile(
     r"""|\bgetenv|\benviron\.get|\b_?env(?:_[a-z]+)?)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']"""
     r"""|os\.environ\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]"""
 )
-_GO_READ = re.compile(r"""(?:os\.Getenv|os\.LookupEnv|\benv[A-Za-z]*)\(\s*"([A-Za-z_][A-Za-z0-9_]*)\"""")
+#: `getenv(` is the injected `os.Getenv` of apps/services/wa_group_trial/config.go.
+_GO_READ = re.compile(r"""(?:os\.Getenv|os\.LookupEnv|\bgetenv|\benv[A-Za-z]*)\(\s*"([A-Za-z_][A-Za-z0-9_]*)\"""")
 _TS_READ = re.compile(
     r"""process\.env\.([A-Za-z_][A-Za-z0-9_]*)|process\.env\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]"""
 )
