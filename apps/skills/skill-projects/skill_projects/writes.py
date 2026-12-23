@@ -4945,8 +4945,11 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
         for node in nodes or []:
             if not isinstance(node, dict):
                 continue
+            # Task 3885. A node under a hidden parent has no parent id, and
+            # it is no top-level sibling of anything: skip it.
             if (
                 not node.get("archived_at")
+                and node.get("parent_hidden") is not True
                 and (node.get("parent_project_id") or None) == (parent_id or None)
                 and str(node.get("name") or "").strip().casefold() == want
             ):
