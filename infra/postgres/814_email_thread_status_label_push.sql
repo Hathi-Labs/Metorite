@@ -1,11 +1,11 @@
 -- ============================================================================
--- 812_email_thread_status_label_push.sql - the labels that an act of the
+-- 814_email_thread_status_label_push.sql - the labels that an act of the
 -- member replaced, and the end of its label push (WS-17, Metorite task 6501)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §6.6 · R1 · R5 · R6.
 --
--- R1: main held 809 on 2026-12-23, and open branches hold 810 and 811. Check
---   the number again at merge (scripts/premerge.sh).
+-- R1: main held 809 on 2026-12-23, and open branches hold 810 to 813.
+--   Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: a member sets the status of a thread, and the label at the mail server
 --   changes a moment later. A sync that read the mail before that moment brings

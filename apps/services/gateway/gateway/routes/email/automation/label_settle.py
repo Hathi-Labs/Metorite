@@ -280,9 +280,10 @@ async def settle_thread(
 
     A message that the provider refuses is skipped, and the others go on. Its
     local label stays, as before the split. ``mailbox.push`` counts it, and one
-    ``email.label_push_refused`` line names the mailbox and the thread. A block that gets no connection
-    passes its error up: the first one after one retry. The status row is
-    committed by then, so the caller must not report it as lost. A look that
+    ``email.label_push_refused`` line names the mailbox and the thread.
+
+    A block that gets no connection passes its error up: the first one after
+    one retry. The status row is committed by then, so the caller must not report it as lost. A look that
     fails raises nothing, because the local labels are set by then.
 
     ⚠️ A look that gives up can leave the provider wrong. A writer that holds
