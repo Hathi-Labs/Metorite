@@ -102,7 +102,7 @@ function MemberRow({
           value={member.role}
           defaultValue={member.role}
           options={ROLE_OPTIONS}
-          widthClass="w-[8.5rem]"
+          widthClass="w-[9.5rem]"
           align="end"
           disabled={busy}
           onChange={(role) => {
@@ -204,7 +204,7 @@ export function MembersView({
             value={role}
             defaultValue="member"
             options={ROLE_OPTIONS}
-            widthClass="w-[8.5rem]"
+            widthClass="w-[9.5rem]"
             align="end"
             disabled={busy}
             onChange={(next) => setRole(next as MemberRole)}
