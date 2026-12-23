@@ -578,7 +578,8 @@ describe("the screen SDK (L1a D4, D5)", () => {
     // STU-CF-R4: `me` is a value, the viewer of the screen.
     expect(Object.keys(cc)).toEqual(["door", "me", "walk", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`. STU-FILE: the file methods come only with `uploads`.
-    expect(Object.keys(cc.door)).toEqual(["read", "run"]);
+    // Task 6459: `door.changes` only reads the counts of the page.
+    expect(Object.keys(cc.door)).toEqual(["read", "run", "changes"]);
     expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
@@ -1359,6 +1360,34 @@ describe("the click write of the screen dispatcher (STU-L1e)", () => {
     expect(await codeOf(d({ method: "door.run", args: ["object:visit.create", {}, { clicked: true }] }))).toBe("door_refused");
   });
 
+  // Task 6459. Mutation: leave `clicks` out of `door.changes` -> the second check fails.
+  it("tells the screen how many changes are left, and whether a card waits", async () => {
+    const { w, gate } = world();
+    let end: (v: unknown) => void = () => undefined;
+    let hold = false;
+    const ask = () => (hold ? new Promise<unknown>((r) => { end = r; }) : Promise.resolve({ ok: true }));
+    const LEFT = { method: "door.changes", args: [] };
+    const total = SCREEN_CALL_LIMITS.asks_per_mount + SCREEN_CALL_LIMITS.click_writes_per_mount;
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    expect(await d(LEFT)).toEqual({ left: total, card: false });
+    w.active = true;
+    await d(RUN());
+    expect(await d(LEFT)).toEqual({ left: total - 1, card: false });
+    w.active = false;
+    hold = true;
+    const waits = d(RUN());
+    expect(await d(LEFT)).toEqual({ left: total - 2, card: true });
+    end({ ok: true });
+    await waits;
+    expect(await d(LEFT)).toEqual({ left: total - 2, card: false });
+    // With no click writes, the page has its cards only.
+    hold = false;
+    const cards = screenDispatcher({ door: door(), navigate: () => undefined, ask, limits: many });
+    expect(await cards(LEFT)).toEqual({ left: SCREEN_CALL_LIMITS.asks_per_mount, card: false });
+    for (let i = 0; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) await cards(RUN());
+    expect(await cards(LEFT)).toEqual({ left: 0, card: false });
+  });
+
   it("the flag off keeps L1c, with no read of the gate", async () => {
     let reads = 0;
     const gate = createClickGate({ activation: () => { reads += 1; return true; } });
@@ -1486,8 +1515,8 @@ describe("the screen SDK off STUDIO_CODE_FIRST_ORGS (STU-LAND)", () => {
     const off = runScreenSdk("n-u", undefined, true, false);
     const on = runScreenSdk("n-u", undefined, true, true);
     const keys = (r: typeof on) => Object.keys((r.win.cc as { door: object }).door).sort();
-    expect(keys(off)).toEqual(["read", "run"]);
-    expect(keys(on)).toEqual(["download", "file", "pickFile", "read", "run"]);
+    expect(keys(off)).toEqual(["changes", "read", "run"]);
+    expect(keys(on)).toEqual(["changes", "download", "file", "pickFile", "read", "run"]);
     expect(off.sdk).not.toMatch(/PICK_MS|pickFile/);
     for (const r of [off, on]) expect(r.sdk).not.toMatch(/__(SF|CF|PICK)_[A-Z]+__/);
   });

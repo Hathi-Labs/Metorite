@@ -17,7 +17,7 @@ Task: 6611
 - **No access.** A 403 of the CRM or of Projects gives one sentence: "You do not have access to these records. Ask an admin of your workspace for access."
 - **A preview** gives no row for a core read. The sample rows are visits, and they must not look like CRM records.
 
-**The no-save rule counts each version.** A tab can stay open on an old version. So a member who is not the owner saves nothing when ANY version of the app declares a core read (`packages_store.ever_reads_core`). This is stricter than the words of the owner on task 6541, and the owner can change it.
+**The no-save rule counts each version.** A tab can stay open on an old version. So a member who is not the owner saves nothing when ANY version of the app declares a core read (`packages_store.ever_reads_core`). The door, the upload and `package.can` take the one answer of `viewer.core_app`. This is stricter than the words of the owner on task 6541, and the owner can change it.
 
 **The tool-gap hint** of the chat offers no skill of a core read, because the skill route refuses one.
 

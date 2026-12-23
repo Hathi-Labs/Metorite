@@ -9,10 +9,6 @@
  */
 export const WAITING_SENTENCE = "This change waits for an approval, so it is not saved yet.";
 
-/** BRAIN-8c. A core write whose result nobody knows: the app gave no answer. The page never sends it again. */
-export const RESULT_UNKNOWN_SENTENCE =
-  "Metorite does not know if this change was saved. Open the record and look before you ask for it again.";
-
 /**
  * BRAIN-8c. The sentence of the CRM or of Projects in an answer of the door, which can name a record. Only the card of
  * the host draws it, and `message` is the sentence for the frame. It is not in `DoorAnswer`, because the kit gives that

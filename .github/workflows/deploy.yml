@@ -497,7 +497,7 @@ jobs:
       - name: Typecheck
         working-directory: workbench/control_plane
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npx next typegen
           npx tsc --noEmit -p tsconfig.json

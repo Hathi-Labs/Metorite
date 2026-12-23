@@ -31,7 +31,7 @@ Two actions, and no other:
 - **The screen gets no sentence of the CRM or of Projects.** Such a sentence can name a record. The card of the host shows it. The frame of the screen gets a fixed sentence of ours. A refused ask opens no card, so the screen gets the fixed sentence only.
 - **The spend goes first.** The door spends the approval and commits. Then it sends the write, with no session open. Then it records the result. So one approval sends at most one write.
 - **A refusal is not a success.** When the CRM or Projects refuses the write, the state of the request is `refused`. A deal that moved after the card gives 412.
-- **An unknown result is said as unknown.** A timeout or a fault of the app gives the code `result_unknown` and the state `unknown`. Nothing sends the write again.
+- **An unknown result is said as unknown.** A timeout or a fault of the app gives the code `result_unknown` and the state `unknown`. Nothing sends the write again. The second try of an object write after a lost answer (task 6499) never applies to a core write.
 - **The answer** holds the id of the record and `updated_at`, and no other value. The PATCH of a deal answers the whole deal, so the door drops the rest.
 - **The keys.** A deal takes `name`, `status_id`, `amount`, `currency`, `probability`, `expected_close_date`, `lost_reason_id`, `lost_note`, `next_step` and `description`. A task takes `project_id`, `title`, `description`, `importance`, `estimate_mins`, `start_date` and `due_at`. Each other key is refused at the ask. A null value is refused too, because the call builder drops it.
 - **Dark.** `STUDIO_CORE_WRITES_ORGS` is empty by default. It also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and `APP_REQUESTS_ORGS`.

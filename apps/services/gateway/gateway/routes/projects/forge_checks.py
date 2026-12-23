@@ -78,6 +78,22 @@ def places_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def forge_cli_allowed(organization_id: str | None) -> bool:
+    """True when ``FORGE_CLI_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    CLI-3a (``metorite_forge.md`` §20.5). The one reader of the flag, in the
+    shape of :func:`forge_allowed`. The org comes from the session, never from
+    request input (R5). It reads ``get_settings()`` on each call, so a flag
+    reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "forge_cli_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def forge_fix_allowed(organization_id: str | None) -> bool:
     """True when ``FORGE_FIX_ORGS`` holds the org, or holds ``*``. Default OFF.
 

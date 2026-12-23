@@ -206,7 +206,7 @@ async def test_a_viewer_never_saves_in_an_app_that_reads_the_core(
         assert pid == "p"
         return ever
 
-    monkeypatch.setattr(invoke.packages_store, "ever_reads_core", _ever)
+    monkeypatch.setattr(invoke._viewer, "ever_reads_core", _ever)
     monkeypatch.setattr(invoke.packages_store, "get_package", _owned)
     monkeypatch.setattr(invoke, "live_package", _live)
     monkeypatch.setattr(invoke, "package_host_allowed", lambda _o: True)

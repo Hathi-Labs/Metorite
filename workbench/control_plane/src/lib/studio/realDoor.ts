@@ -62,7 +62,7 @@ import { fetchPlace, fetchRoute } from "@/lib/maps/host";
 import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
-import { type HostSentence, RESULT_UNKNOWN_SENTENCE, WAITING_SENTENCE } from "./doorWords";
+import { type HostSentence, WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
@@ -73,6 +73,7 @@ import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutRep
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { isCoreRead, isCoreWrite, unknownActionMessage } from "./doorVet";
+import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
   FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
@@ -580,7 +581,7 @@ export const CORE_REFUSED_BY_CODE: Readonly<Record<string, string>> = Object.fre
 /**
  * BRAIN-8c. The answer of an ask or a spend of a core write. `message` goes to the screen, so it is always a fixed
  * sentence of ours. `host` is the sentence of the CRM or of Projects, for the card only. A result that nobody knows
- * gets {@link RESULT_UNKNOWN_SENTENCE}.
+ * gets {@link UNSURE_SENTENCE}.
  */
 function coreAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
   const out = doorAnswer(status, body, retryAfter);
@@ -588,7 +589,7 @@ function coreAnswer(status: number, body: unknown, retryAfter?: string | null): 
   const { code } = out;
   const answer = (message: string, host?: string | null): DoorAnswer & HostSentence =>
     ({ ok: false, status, ...(code === undefined ? {} : { code }), message, ...(host ? { host } : {}) });
-  if (code === "result_unknown") return answer(RESULT_UNKNOWN_SENTENCE);
+  if (code === "result_unknown") return answer(UNSURE_SENTENCE);
   if (code === "bad_args") return answer(CORE_WRITE_ARGS_SENTENCE);
   const refused = status >= 400 && status < 500 && status !== 401 && status !== 429;
   // Each sentence of `mapAnswer` for these is a constant of this file.
@@ -640,16 +641,17 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
 
   // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
   // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
-  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<ActionResult> {
-    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<DoorAnswer> {
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 403 };
     const id = verbs[action];
-    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 403 };
     try {
       const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
-      return mapAnswer(out.status, out.body, out.wait);
+      return doorAnswer(out.status, out.body, out.wait);
     } catch (err) {
-      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
-      return { ok: false, message: ACTION_FAILED };
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 400 };
+      // Task 6499: status 0 says that the answer was lost, so the card model can ask again with the same key.
+      return { ok: false, message: ACTION_FAILED, status: 0 };
     }
   }
 

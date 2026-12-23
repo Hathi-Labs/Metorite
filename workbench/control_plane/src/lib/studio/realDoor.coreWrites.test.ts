@@ -9,12 +9,13 @@
 import { describe, expect, it } from "vitest";
 
 import { CORE_WRITES, unknownActionMessage } from "./doorVet";
-import { PREVIEW_WRITE_SENTENCE, RESULT_UNKNOWN_SENTENCE } from "./doorWords";
+import { PREVIEW_WRITE_SENTENCE } from "./doorWords";
 import { previewControls } from "./packagePreview";
 import {
   CORE_NO_ACCESS_SENTENCE, CORE_REFUSED_BY_CODE, CORE_REFUSED_SENTENCE, CORE_WRITE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE,
   NOT_OPEN_SENTENCE, createRealDoor, isAskAction, readActions, viewerActions,
 } from "./realDoor";
+import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { makeSampleDoor } from "./sampleDoor";
 import { makeTestDoor } from "./sampleRows";
 
@@ -59,7 +60,7 @@ describe("the core writes of a live app (BRAIN-8c)", () => {
     const d = door(200, { result: { id: "a" } });
     for (const action of [...CORE_WRITES, "move", "todo"]) {
       expect(await d.door.run(action, { record_id: "a" })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
-      expect(await d.door.run(action, { record_id: "a" }, { click: RID })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+      expect(await d.door.run(action, { record_id: "a" }, { click: RID })).toMatchObject({ ok: false, message: NOT_OPEN_SENTENCE });
     }
     expect(d.calls).toEqual([]);
   });
@@ -107,7 +108,7 @@ describe("the core writes of a live app (BRAIN-8c)", () => {
 
   it("never gives a screen the words that are for an agent", async () => {
     expect(await refused(409, "result_unknown", "send it with ask=1").spend!("crm.update_deal", RID))
-      .toMatchObject({ ok: false, code: "result_unknown", message: RESULT_UNKNOWN_SENTENCE });
+      .toMatchObject({ ok: false, code: "result_unknown", message: UNSURE_SENTENCE });
     expect(await refused(422, "bad_args", "Send the args as JSON.").ask!("crm.update_deal", {}))
       .toMatchObject({ ok: false, message: CORE_WRITE_ARGS_SENTENCE });
     for (const [status, code] of [[409, "request_spent"], [403, "not_in_catalog"], [403, "no_person_present"]] as const) {
