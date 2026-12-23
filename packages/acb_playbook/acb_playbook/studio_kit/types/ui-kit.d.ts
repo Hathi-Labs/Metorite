@@ -265,7 +265,8 @@ export interface ChartTheme {
 
 export declare function Checkbox(props: KitCheckboxProps): ReactElement;
 
-export type CheckboxProps = AppCheckboxProps & {
+export type CheckboxProps = Omit<AppCheckboxProps, "checked"> & {
+    checked?: boolean | "indeterminate";
     onCheckedChange?: (checked: boolean) => void;
 };
 
@@ -659,7 +660,8 @@ export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
     truncate?: boolean;
 };
 
-export type KitCheckboxProps = AppCheckboxProps & {
+export type KitCheckboxProps = Omit<AppCheckboxProps, "checked"> & {
+    checked?: boolean | "indeterminate";
     onCheckedChange?: (checked: boolean) => void;
 };
 

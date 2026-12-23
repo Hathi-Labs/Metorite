@@ -85,8 +85,8 @@ export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/But
 export { Input, Textarea } from "@/components/ui/Input";
 export type { InputProps, InputSize, TextareaProps } from "@/components/ui/Input";
 // Task 6673: the kit checkbox also takes onCheckedChange(checked), as the kit Switch does.
-export { Checkbox } from "@/lib/studio/kit/parts";
-export type { KitCheckboxProps as CheckboxProps } from "@/lib/studio/kit/parts";
+export { Checkbox } from "@/lib/studio/kit/checkbox";
+export type { KitCheckboxProps as CheckboxProps } from "@/lib/studio/kit/checkbox";
 export type { CheckboxSize } from "@/components/ui/Checkbox";
 // The runtime of the frame mounts the provider of these toasts (`screenRuntime.ts`).
 // STU-CF-R3: the kit hook adds `toast(...)`, the shadcn form that Mira writes, to the methods of the app hook.

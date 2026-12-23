@@ -4,7 +4,7 @@
  * the colour mode, the density and the accent.
  */
 import { createContext, useContext, useState } from "react";
-import type { ChangeEvent, ImgHTMLAttributes, LabelHTMLAttributes, ReactElement, ReactNode } from "react";
+import type { ImgHTMLAttributes, LabelHTMLAttributes, ReactElement, ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import { BADGE_BASE, badgeTone } from "@/components/ui/Badge";
@@ -12,8 +12,6 @@ import type { BadgeTone } from "@/components/ui/Badge";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { Skeleton as AppSkeleton } from "@/components/ui/Skeleton";
 import AppSwitch from "@/components/ui/Switch";
-import AppCheckbox from "@/components/ui/Checkbox";
-import type { CheckboxProps as AppCheckboxProps } from "@/components/ui/Checkbox";
 
 import { cx, useControllable } from "./cx";
 import type { KitDivProps } from "./cx";
@@ -60,23 +58,6 @@ export interface KitSwitchProps {
 export function Switch({ checked, defaultChecked = false, onCheckedChange, disabled, id, className, ...rest }: KitSwitchProps): ReactElement {
   const [on, setOn] = useControllable<boolean>(checked, defaultChecked, onCheckedChange);
   return <AppSwitch id={id} checked={on} onChange={setOn} disabled={disabled} label={rest["aria-label"]} className={className} />;
-}
-
-export type KitCheckboxProps = AppCheckboxProps & {
-  /** The new checked value: the shadcn shape, as the kit Switch takes it (task 6673). `onChange` still works. */
-  onCheckedChange?: (checked: boolean) => void;
-};
-
-/**
- * The checkbox of a screen. It is the app's checkbox, and it also takes `onCheckedChange(checked)`, the shape that
- * Mira writes and that the kit Switch takes. Round 5 (task 6673): a screen passed `onCheckedChange` to the app's
- * checkbox, which reads only `onChange`, so no checklist box could be ticked.
- */
-export function Checkbox({ onCheckedChange, onChange, ...rest }: KitCheckboxProps): ReactElement {
-  const handle = onChange || onCheckedChange
-    ? (e: ChangeEvent<HTMLInputElement>) => { onChange?.(e); onCheckedChange?.(e.currentTarget.checked); }
-    : undefined;
-  return <AppCheckbox {...rest} onChange={handle} />;
 }
 
 export interface KitSeparatorProps {

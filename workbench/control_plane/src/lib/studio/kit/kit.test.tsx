@@ -956,6 +956,15 @@ describe("task 6673: the kit Checkbox takes onCheckedChange, as the kit Switch d
   it("passes no handler when the screen gives none, so a read-only box stays one", () => {
     expect(handlerOf(blocks.Checkbox({ checked: true, readOnly: true }))).toBeUndefined();
   });
+  it("maps shadcn's indeterminate to the dash, and a click from the dash reports true", () => {
+    const seen: boolean[] = [];
+    const el = blocks.Checkbox({ checked: "indeterminate", onCheckedChange: (v: boolean) => seen.push(v) });
+    const props = (el as { props: { checked?: boolean; indeterminate?: boolean } }).props;
+    expect(props.checked).toBe(false);
+    expect(props.indeterminate).toBe(true);
+    handlerOf(el)?.({ currentTarget: { checked: true } });
+    expect(seen).toEqual([true]);
+  });
   it("draws the app's checkbox", () => {
     const html = renderToStaticMarkup(<blocks.Checkbox aria-label="Done" checked onCheckedChange={() => undefined} />);
     expect(html).toContain('type="checkbox"');
