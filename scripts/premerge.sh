@@ -54,7 +54,7 @@
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
 # wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py.
+# later. Fence: tests/unit/test_premerge.py and the two test_premerge_*_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -359,7 +359,7 @@ run_tsc() {
   [ "$cap" -ge "$TSC_TIMEOUT" ] && { cap=$TSC_TIMEOUT; tsc_cut=0; }
   tsc_cap_s=$(( cap > 0 ? cap : 0 ))
   if [ "$cap" -lt 20 ]; then echo "no time left for the type check" > "$1"; return 124; fi
-  ( cd workbench/control_plane && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" \
+  ( cd workbench/control_plane && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=6144}" \
       timeout -k 10 "$cap" bash -c "$TSC_CMD" ) > "$1" 2>&1
 }
 if [ "$merge_test" = 1 ] && [ "${PREMERGE_TSC:-1}" != 0 ] \

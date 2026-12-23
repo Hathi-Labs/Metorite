@@ -1,6 +1,40 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** BUILT, NOT MERGED, on branch `mt-a24105e5-imap-learner`. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner saw a label that the member removed. It stored an EXCLUDE pattern, and the rule stopped for that sender.
+> **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** BUILT, NOT MERGED, on branch `mt-5290bc76-label-removal`. No flag and no migration. It closes the four cases that task 6635 left open.
+
+> The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
+
+> `scheduler._judge_label_moves` compares each new read with that column. It writes the labels that the provider added and took on the message (`EmailMessage.label_moves`). The learner stores a sender pattern from those only. The hook still gets each mail, because the cleaner of task 3995 needs a label that came back.
+
+> A status correction does not read `label_moves`, so a status label works as before this task. The member can put the old status label back after our push and before the next sync. The provider set then looks unmoved, and the status must follow the member. `stale_labels` judges a stale status label (task 6501).
+
+> **Case 1, a label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. A system id is never unknown. An id that stays unknown makes `categories_authoritative` False.
+
+> Such a read is still news for each label that the list names. `scheduler._add_named_labels` adds those to the stored labels, and they teach. It removes nothing. The provider set takes the named ids only, so the next honest read still finds a removal and the label that had no name.
+
+> **Case 2, a label that Metorite wrote.** The provider set did not move, so a failed push teaches nothing. A label that Metorite takes off teaches nothing when it goes on both sides, and also when the provider never gets the removal.
+
+> **Case 3, a label that the member deleted or renamed.** A renamed Gmail label keeps its id, so it did not move. When the provider took a label that we still store, the scheduler reads the label list once (`labels_listed_now`). One label that went and is not in the list makes the whole mail teach nothing. So an Outlook mailbox that refuses its category list (403) teaches no removal.
+
+> **Case 4, an empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
+
+> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns races 2, 3 and 4.
+
+> Race 1: a sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
+
+> Race 2: the label is at the provider, and the local write commits later. `apply_label` does this while an AI draft follows in the same block. A sync in between stores a false LABEL_ADDED.
+
+> Race 3: the label is off at the provider, and the local write commits later. `remove_label` does this inside a Fix, also with `pin_sender` False. A sync in between stores a false LABEL_REMOVED, which is an EXCLUDE pattern.
+
+> Race 4: the member removes a rule label in Metorite. A sync that read the mail before the push writes the label back here. The push then removes it, and the next sync stores a false LABEL_REMOVED.
+
+> **What teaches nothing, on purpose.** A row with a NULL label set teaches nothing until its next honest read. A rule label that the member removes before the first sync after the rule wrote it teaches nothing. When a label went and the label list does not answer, the mail teaches nothing, also not its added label.
+
+> **The undo of a rule (review of PR 4899).** `undo_execution` took the labels off at the provider only. So each undo stored a false EXCLUDE pattern at the next sync. It now also calls `actions.mirror_removal`, after the provider took them. When the provider refuses, our copy keeps the labels.
+
+> The stored copy of a mail follows the next honest read of that mail. So a deleted label leaves our copy when the sync reads the mail again. For Gmail, that is when its history names the mail, or at a resync. A deleted Outlook category stays on a mail for as long as Graph still sends it. Fences: sections 6c and 6d of `tests/unit/test_email_mark_done_r8.py` (R8), `tests/unit/test_gmail_parse.py`, and the writer scan in `tests/unit/test_email_persist_refuse.py`.
+
+> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** Merged, PR #4867. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner took the missing labels as a removal by the member. It stored an EXCLUDE pattern, and the rule stopped for that sender.
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
@@ -17921,6 +17955,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-45** | **No CRM act on a Sales card** (owner, 2026-10-07, the answer to Q-IN-3). The owner revisits it when CRM goes live. |
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
 | **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
+| **D-EM-77** | **Equal facts with no number: sent again within 21 days, ordered again after that** (task 6500, MIQ-9e). Two facts with an amount, no `ref`, and one type, amount, currency and sender are ONE fact when they are in one mail or in one thread. They are also one when their mails are at most 21 days apart. Else they are two. A fact with a `ref` and an equal fact with none are also one, from two sources of one mail or from two mails of one thread. The sender is then the domain, and the address at a free-mail host. The one with the `ref` always stays, whole, at each confidence and with the date of its own mail. The gap is the one to the mail of the stored row, and the window never slides. `mail_intelligence.md` §6.2 holds the rule, its cases and its wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-23). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -18052,6 +18087,9 @@ eval set before the build.
      last part is the FULL sender address. Two people at one free mail domain who each send an
      invoice of INR 5000 then stay two cards. With a `ref`, the last part stays the domain. So one
      vendor that bills from `billing@` and `ar@` with one invoice number stays one card.
+   - **Amended (D-EM-77, 2026-12-23, task 6500).** With no `ref` and an amount, that text is the
+     start of the key. The rule of "ordered again, or sent again" gives the rest
+     (`mail_intelligence.md` §6.2). Two equal orders 30 days apart are then two facts.
 7. **Confidence, set by code.**
    - 0.9: the quote is in the source, and each field of the type that the quote holds parses.
    - 0.6: the quote is in the source, and one of those fields does not parse.
@@ -26035,7 +26073,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 - **The order.** The check runs after the `update_only` branch, so an Outlook stub keeps its read and flag write (task 5248). It runs before the reclaim, so a refused shell never re-keys a row and never writes an attachment.
 - **The result.** A refusal returns False, never None, because the scheduler counts `is not False`. It raises nothing, writes nothing and marks no invite. So one bad message never stops a batch.
 - **The log.** Each refusal writes `email.upsert_refused account=<id> class=empty_shell`. Each write of the scheduler with a refusal writes one `email.sync_refused account=<id> count=<n>`. A line holds no subject, address, id value or body. `upsert_message` takes no provider parameter.
-- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one.
+- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one. `scheduler._judge_label_moves` then names the labels that the provider moved, and the learner stores a pattern from those only (task 6640).
 - **The counts.** `scheduler._storable` leaves out a refused message, so the cycle count, the import count and the import mark leave it out. `scheduler._write_messages` keeps it in the list that it returns, because the reconcile reads the listed set. The folder backfill (`transport/folders.py`) does not count it in `synced`.
 - **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
 - **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.

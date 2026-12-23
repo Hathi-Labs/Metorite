@@ -105,6 +105,8 @@ async def test_a_repeated_id_reads_its_row_again(upserts) -> None:
                                 learn_labels=True, reclaim=False)
     reads = [s for s in db.sql if "categories" in s]
     assert len(reads) == 2 and "ANY(:pids)" not in reads[1]
+    # Task 6640: both reads carry the label set of the provider too.
+    assert all("categories, labels FROM" in s for s in reads)
 
 
 async def test_without_learn_labels_no_categories_read(upserts) -> None:
