@@ -4991,6 +4991,13 @@ class NamedTree:
     live: PackageVersion | None
 
 
+async def live_version(db: Any, package_id: str) -> int | None:
+    """The live version of the package now (STU-MCP S3b-2). The caller holds the
+    row lock of :func:`name_draft_tree`, so no publish changes it after this read."""
+    return (await db.execute(text("SELECT live_version FROM apps WHERE id = CAST(:pid AS uuid)"),
+                             {"pid": package_id})).scalar_one()
+
+
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
                           ) -> NamedTree | None:
     """Lock the draft of *member* and name it by its ``tree_sha`` (STU-MCP S1,

@@ -2327,6 +2327,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                     return {"version": _version_out(named.live), "created": False,
                             **await _reach_out(db, user, pid, named.live.version)}
                 expected, files_expected = named.manifest_hash, named.files_sha256
+            # The row lock is held from here, so no other publish moves this number.
+            live_version = await store.live_version(db, pid) if migration is not None else None
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
                                                   expected_hash=expected,
                                                   files_expected_hash=files_expected,
@@ -2336,7 +2338,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 raise _not_found()
             objects = version.manifest.get("objects") or []
             plan = None if migration is None else await _start_move(
-                db, user, pid, migration, objects, current.live_version, version.version)
+                db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects)
             if result is None:
@@ -2345,16 +2347,15 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             rows = await objects_store.list_objects(db, pid)
             reach = ({} if tree is None
                      else {"created": True, **await _reach_out(db, user, pid, version.version)})
+            answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+                      "sync": _sync_out(result), **reach}
             if migration is not None and plan is not None:
-                return await _end_move(db, user, migration, plan, objects, {
-                    "version": _version_out(version), "objects": [_object_out(o) for o in rows],
-                    "sync": _sync_out(result), **reach})
+                answer = await _end_move(db, user, migration, plan, objects, answer)
     if result.changed:
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
             app_version=version.version, detail=_sync_audit(version.version, result))
-    return {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-            "sync": _sync_out(result), **reach}
+    return answer
 
 
 @dataclass(frozen=True)
