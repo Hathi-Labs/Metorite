@@ -215,9 +215,26 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 audit of task 6614 cleared a safe reading for each one.
 
 - **A1. The flag on one side only.** The landing call carries a marker, the object `landing`. A gateway with its flag off answers `landing: "off"`. It makes no Console call and no write. The control plane then runs its old path, with the old resolve flag and the two old proof variables. A call with no marker gets the old answer, byte for byte.
-- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. Until SGN-2, a paused or removed person sees the no-company screen of today.
+- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. Until SGN-2, a paused or removed person sees the no-company screen of today. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
 - **A3. A person with no row also gets the Console step.** A Console refusal refuses that person. An answer with no org gives case 7 or 8. The step also repairs a lost shadow row, so the landing reads the row again after it.
 - **A4. The Console org is not the org of the row.** The landing refuses with `ConsoleUnavailable`, writes nothing in the tenant plane, and logs an error. The report of §4.8 lists each such member. The Console has already answered, so it may have given a seat in the other org.
+
+**No seat is a refusal, in each form of the answer.** The Console admits a
+person whose Console membership is removed or suspended, and it gives no seat
+(`not_allocated`). The landing refuses that person as case 3, and it forgets an
+older cached admission. When the state of the company locks seat writes, the
+same word refuses nobody.
+
+**"Open" means that the next request also works.** With `IDENTITY_CUTOVER` on,
+the gate of a request reads the `org_membership` row. One failed mirror can
+leave that row at `invited` for an active member. The landing repairs it with
+the one promotion, and it reads that row again before it says "open".
+
+**One gap stays.** Each table can hide a person at once: the shadow row is
+lost, and the Console lists the person nowhere. That person reads as case 7,
+so the sign-up form opens. A read of the hidden row needs a scan of each
+tenant, or the `SECURITY DEFINER` function that §4.2 rules out. The form makes
+no second company, because the database refuses an address that has one.
 
 **A refusal never opens the sign-up form.** The Console can list no org for a
 person who holds a row. That answer is a refusal here, and `signup_eligible` is
@@ -312,6 +329,8 @@ waits for the person who decides (§7).
 | The same, on Aroh | The Console lifecycle rule starts. A company that the Console holds as suspended or deleted cannot sign in |
 | The same, on Aroh | A member whom the Console lists in no org gets no company. The Console answers "no org" for that address |
 | The same | A Microsoft sign-in with no `xms_edov` is refused. That person signs in with Google or the email code |
+| The same, on Aroh | The first sign-in writes the Console state of the company and the end of its trial (`registry_status`, `registry_trial_ends_at`). Its admins then see `AccountStateBanner` on each page: "Free trial", "Your free trial has ended", a late payment, a suspension or a cancellation. No other member sees it, and it locks nothing |
+| The same, on Aroh | A member whom the Console holds as removed or suspended is refused, although the tenant row is active |
 | The same | A paused or removed person sees the new screens |
 | `DOMAIN_JOIN_ORGS` for a company | Nothing, until the owner of that company turns the join on |
 | The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
@@ -322,7 +341,9 @@ waits for the person who decides (§7).
 - Each member who would get the waiting card. When more members have no seat than there are free seats, the sign-in order decides. The report then lists each of them, with both counts.
 - Each member whom the Console does not list.
 - Each member whom the Console lists in another company, or in more than one.
+- Each member whose Console membership is removed or suspended, with no seat.
 - Each org that the Console would refuse.
+- The Console state and the end of the trial of each org, for the banner.
 
 The report stops on an app box, because the resolve takes no seat there. Before
 the first flip on a box, Ishaan reads the report. He decides for each line, for
