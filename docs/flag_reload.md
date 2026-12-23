@@ -1668,7 +1668,8 @@ text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
 (`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
-Claude cloud place (CLD-3a). That record holds no credential and opens no run.
+Claude cloud place (CLD-3a), and start a task there with a prompt that they
+send on claude.ai (CLD-3b). That record holds no credential and opens no run.
 Off, the default, the read and the picker are as before, and
 `/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway

@@ -7776,8 +7776,9 @@ and one thing that cannot be written until a second person exists.
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
 > With the flag on, the "Where to run" picker shows the places in groups. A
-> member can also store a Claude cloud place (CLD-3a, task 6562). That record
-> holds no credential, and it opens no run. Off, the default, the read is as
+> member can also store a Claude cloud place (CLD-3a, task 6562) and hand a
+> task to claude.ai with a prompt (CLD-3b). That record holds no credential, and
+> it opens no run. Off, the default, the read is as
 > before, and `/agent-access/cloud-places` answers 404.
 >
 > The flip changes what each member of the org sees, so it is an owner act under
