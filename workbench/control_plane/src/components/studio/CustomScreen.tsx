@@ -72,7 +72,7 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
+import { useStudioArtOn, useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
@@ -144,6 +144,8 @@ interface ScreenJob {
   codeFirst: boolean;
   /** STU-FILE. The org may also upload files (`studio_file_upload`). Off, the SDK has no file method. */
   uploads: boolean;
+  /** STU-ART. The org has the graphics of an app (`studio_art`). Off, the SDK has no `cc.door.asset`. */
+  art: boolean;
   /**
    * STU-MAPS MAPS-1a. The `studio_maps` fact, with the code-first fact. Off: the CSP is `FRAME_CSP`, `cc.maps` is
    * absent, and the compile refuses the two map imports. A flip starts a new compile and a new frame.
@@ -259,6 +261,9 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const fileUpload = useStudioFileUploadOn();
   // Task 6001: a file upload reaches the outside, so the test view has no picker and no file method.
   const uploads = codeFirst && fileUpload && !isTestDoor(door);
+  // STU-ART: a read of a picture of the app itself, so the test view shows it too.
+  const artFact = useStudioArtOn();
+  const art = codeFirst && artFact;
   // STU-L1e (task 6191): a real click on Save stores a create or an update at once, for an org on
   // STUDIO_SCREEN_CLICK_WRITES_ORGS. A test door writes on memory anyway, so it takes no click path.
   const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);
@@ -270,8 +275,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const mapsRoute = maps && mapsRouteFact;
   const mapsPlaceFact = useStudioMapsPlaceOn();
   const mapsPlace = maps && mapsPlaceFact;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walkViews]);
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, art, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, art, maps, mapsRoute, mapsPlace, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -490,7 +495,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace, art: job.art })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       // MAPS-1a D3: a screen that imports the map part gets its icons too.
       const mapIcons = job.maps && result.vendors.includes("@cc/ui/maps");

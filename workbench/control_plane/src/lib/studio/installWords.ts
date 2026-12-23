@@ -639,6 +639,24 @@ const objectsOf = (v: unknown): string[] => (Array.isArray(v)
 
 const names = (v: unknown): string => list(v).map(humanName).join(", ");
 
+/** What a core read of another app reads, in words (BRAIN-8a). The twin is `_CORE_READ_WORDS` in `studio_tools.py`. */
+export const CORE_READ_WORDS: Readonly<Record<string, string>> = {
+  "crm.list_leads": "CRM leads", "crm.get_lead": "CRM leads",
+  "crm.list_deals": "CRM deals", "crm.get_deal": "CRM deals",
+  "crm.list_contacts": "CRM contacts", "crm.get_contact": "CRM contacts",
+  "crm.list_organizations": "CRM companies", "crm.get_organization": "CRM companies",
+  "projects.list_tasks": "project tasks", "projects.get_task": "project tasks",
+};
+
+/** The words of the core reads, each once, and the other door ops. */
+function coreReads(ops: string[]): { reads: string[]; others: string[] } {
+  const known = (o: string) => Object.hasOwn(CORE_READ_WORDS, o);
+  return {
+    reads: [...new Set(ops.filter(known).map((o) => CORE_READ_WORDS[o]))],
+    others: ops.filter((o) => !known(o)),
+  };
+}
+
 /** The label of each object by name, for the plain summary. An object with no label has no entry. */
 export function objectLabels(objects: ReadonlyArray<{ name: string; label: string | null }>): Record<string, string> {
   return Object.fromEntries(objects.flatMap((o) => (o.label?.trim() ? [[o.name, o.label.trim()]] : [])));
@@ -707,6 +725,8 @@ export function plainSummaryOf(
   if (reads.length > 0) readLines.push(`${joinAnd(reads.map(plural))}.`);
   const links = names(consent.links);
   if (links) readLines.push(`Records of other apps: ${links}.`);
+  const core = coreReads(list(get("sends").door_ops));
+  if (core.reads.length > 0) readLines.push(`With the access of the person who uses it: ${core.reads.join(", ")}.`);
   const knowledge = names(consent.knowledge);
   if (knowledge) readLines.push(`Knowledge: ${knowledge}.`);
 
@@ -741,7 +761,7 @@ export function plainSummaryOf(
   if (list(sends.app_workflows).length > 0) sendLines.push("Runs workflows of its own.");
   const logic = names(sends.logic);
   if (logic) sendLines.push(`Runs logic: ${logic}.`);
-  const doors = names(sends.door_ops);
+  const doors = names(core.others);
   if (doors) sendLines.push(`Uses actions of other apps: ${doors}.`);
   const unknown = names(sends.unknown);
   if (unknown) sendLines.push(`Uses actions that this screen cannot describe: ${unknown}.`);

@@ -532,13 +532,15 @@ PROJECTS_DOOR = App(
               title="Close an active cycle, with a choice for each task that is not done.",
               plain=PLAIN),
         # ── tasks.py ─────────────────────────────────────────────────────────
-        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True,
+              studio_op="list_tasks", studio_title="List the project tasks that you can see"),
         # MCP-G19a (task 1957): the count read. The chat tool is task 2223.
         Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
         # MCP-G21 (task 2216): the members a task can go to. The chat tool waits.
         Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED,
               sandbox=True),
-        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True,
+              studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
         Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
