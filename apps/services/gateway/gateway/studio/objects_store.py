@@ -505,6 +505,7 @@ from acb_common.studio_rules import (
     rollup_result,
     rule_reads,
     run_formulas,
+    source_reads,
     stored_rules,
     touched_keys,
     tree_moves,
@@ -2076,6 +2077,105 @@ async def sensitive_keys_of_copy(db: Any, package_id: str, shape: Sequence[Any]
     found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
              for oid, name in names.items()}
     return {oid: keys for oid, keys in found.items() if keys}
+
+
+@dataclass(frozen=True)
+class MoveGuard:
+    """What a migration may not touch, because an agent cannot see it (STU-MCP S3b,
+    SHARE-2). Each part is by table name, and it comes from the definitions only.
+    So no answer of an import or of a migration tells what a hidden value is."""
+
+    #: The changes of the draft that no migration may make: table, key and text.
+    problems: tuple[tuple[str, str | None, str], ...]
+    #: The sensitive keys.
+    secret: Mapping[str, frozenset[str]]
+    #: The visible keys that a rule reads together with a sensitive one.
+    pinned: Mapping[str, frozenset[str]]
+    #: The tables that lose no record.
+    stay: frozenset[str]
+
+
+_GUARD_FIELD = ("Field `{key}` of `{name}` is sensitive, so this migration cannot change or remove it. The "
+                "member can change it in Studio first.")
+_GUARD_TABLE = "Table `{name}` holds a sensitive field, so this migration cannot remove it."
+_GUARD_RULE = ("Rule `{rule}` of `{name}` is new or changed, and it reads a sensitive field, so this migration "
+               "cannot add it. The member can add it in Studio.")
+#: These two decide nothing in a migration.
+_GUARD_SKIPS = (TIMER, STATE_MACHINE)
+
+
+def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
+               copied: Mapping[str, Collection[str]]) -> MoveGuard:
+    """The guard of a migration from the *live* objects to the *objects* of the draft.
+    *copied* holds the sensitive keys of the backup by table name. A table that
+    the draft cannot give raises :class:`ObjectsOutOfSync`."""
+    held = {o.name: o for o in live}
+    levels = package_levels([LevelObject(
+        o.name, [replace(f, sensitivity=f.level) for f in o.fields], o.constraints)
+        for o in live])
+    secret = {name: frozenset(copied.get(name, ())) | {
+        k for k, level in levels.get(name, {}).items() if level != NORMAL}
+        for name in {*held, *copied}}
+    draft: dict[str, _Item] = {}
+    problems: list[tuple[str, str | None, str]] = []
+    for entry in objects:
+        found: list[SyncProblem] = []
+        item = _read_entry(entry, found, _held_of(
+            held.get(entry.get("name")) if isinstance(entry, Mapping) else None))
+        if item is None:
+            raise ObjectsOutOfSync(found)
+        draft[item.name] = item
+    for name, keys in sorted(secret.items()):
+        if not keys or name not in held:
+            continue
+        if name not in draft:
+            problems.append((name, None, _GUARD_TABLE.format(name=name)))
+            continue
+        now = {f.key: f for f in held[name].fields}
+        then = {f.key: f for f in draft[name].fields}
+        problems += [(name, k, _GUARD_FIELD.format(name=name, key=k)) for k in sorted(keys & set(now))
+                     if k not in then or set(_changed_attrs(now[k], then[k])) - {"label"}]
+    old_forms = {o.name: {_rule_form(r) for r in o.constraints} for o in live}
+    rules = [(o.name, r) for o in live for r in o.constraints]
+    for name, item in draft.items():
+        for r in item.rules:
+            if _rule_form(r) in old_forms.get(name, ()):
+                continue
+            rules.append((name, r))
+            if r.kind not in _GUARD_SKIPS and (
+                    rule_reads(r) & secret.get(name, frozenset())
+                    or set(source_reads(r)) & secret.get(str(r.source), frozenset())):
+                problems.append((name, None, _GUARD_RULE.format(name=name, rule=r.name)))
+    pinned = _pinned(rules, secret)
+    aimed = {str(f.to) for o in live for f in o.fields
+             if f.type == "relation" and f.key in secret[o.name]}
+    return MoveGuard(tuple(problems), secret, pinned, frozenset(
+        {n for n, keys in secret.items() if keys} | set(pinned) | aimed))
+
+
+def _pinned(rules: Sequence[tuple[str, Rule]],
+            secret: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    """The visible keys whose value could test a hidden one: each key that a rule
+    reads beside a sensitive key, and then each input of a rule that fills one of
+    these keys, also in another table."""
+    none: frozenset[str] = frozenset()
+    todo = [(name, k) for name, r in rules if r.kind not in _GUARD_SKIPS
+            and rule_reads(r) & secret.get(name, none) for k in rule_reads(r)]
+    seen: set[tuple[str, str]] = set()
+    while todo:
+        node = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        for name, r in rules:
+            if r.kind in (FORMULA, ROLLUP, LOOKUP) and (name, str(r.target)) == node:
+                todo += [(name, k) for k in rule_reads(r)]
+                todo += [(str(r.source), k) for k in source_reads(r) if r.source is not None]
+    out: dict[str, set[str]] = {}
+    for name, key in seen:
+        if key not in secret.get(name, none):
+            out.setdefault(name, set()).add(key)
+    return {name: frozenset(keys) for name, keys in out.items()}
 
 
 def _rules_json(rules: Sequence[Rule]) -> str:

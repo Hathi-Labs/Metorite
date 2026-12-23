@@ -36,7 +36,6 @@ from acb_common.studio_fields import (
     RecordError,
     autonumber_fields,
     filled_fields,
-    is_blank,
     record_json,
     validate_record,
 )
@@ -87,6 +86,11 @@ _STAGE_SQL = (
     "size_bytes = EXCLUDED.size_bytes, "
     "created_by = EXCLUDED.created_by, via = EXCLUDED.via, updated_at = now()"
 )
+#: Two imports of two apps count one after the other, until the transaction ends.
+_COUNT_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended("
+    f"'studio_migration_rows:' || {_BOUND_ORG}::text, 0))"
+)
 #: The staged records of the backup, then the records and the bytes of the org.
 _TOTAL_SQL = (
     "SELECT count(*) FILTER (WHERE backup_id = CAST(:bid AS uuid)), count(*), "
@@ -100,12 +104,10 @@ TWICE = "This call holds the record more than once."
 OTHER_TABLE = "The record is in another table of the backup. Name that table to remove it."
 SENSITIVE = ("Field `{key}` is sensitive, so no import can set it. Leave it out, and the record "
              "keeps its value.")
-SENSITIVE_STAYS = ("The record holds a value in the sensitive field `{key}`, so an import cannot "
-                   "remove the record or move it to another table.")
-SENSITIVE_FIELD_GONE = ("The record holds a value in the sensitive field `{key}`, and the table of "
-                        "the draft has no such field. Keep the field in the draft.")
-SENSITIVE_MISFIT = ("The record holds a value in the sensitive field `{key}` that does not fit the "
-                    "draft. Keep the field of the draft as it is now.")
+SENSITIVE_STAYS = ("Table `{name}` has a sensitive field, or a rule or a relation reads it with one. So "
+                   "an import cannot remove its records or move them to another table.")
+PINNED = ("A rule reads field `{key}` together with a sensitive field, so an import cannot set it. "
+          "Leave it out, and a record of the backup keeps its value.")
 STORE_FILLS = ("The store fills field `{key}`. Leave it out, or send the value that the backup "
                "holds.")
 NO_FILE = "Field `{key}` names a file that the backup does not hold."
@@ -211,38 +213,38 @@ def _parse(records: Sequence[Any], call: _Call) -> list[tuple[int, str | None, A
     return out
 
 
-def _check(call: _Call, draft: _Draft, i: int, rid: str | None, data: Mapping[str, Any],
-           old: Mapping[str, Any], withheld: Sequence[str], target: Sequence[str],
-           *, moves: bool) -> dict[str, Any] | None:
-    """The values to stage for one record, or None with a problem. *old* is the
-    record of the backup, and it is empty for a new record. *withheld* holds the
-    sensitive keys of its table, and *target* those of the table that takes it."""
-    keys = {f.key for f in draft.fields}
-    held = [k for k in withheld if not is_blank(old.get(k))]
-    if moves and held:
-        call.refuse(i, rid, held[0], SENSITIVE_STAYS.format(key=held[0]))
-        return None
+def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
+           data: Mapping[str, Any], old: Mapping[str, Any],
+           guard: objects_store.MoveGuard) -> dict[str, Any] | None:
+    """The values to stage for one record of the table *name*, or None with a
+    problem. *old* is the record of the backup in this table, and it is empty for
+    a new record and for one that comes from another table.
+
+    ⚠️ No answer depends on a hidden value, because the agent writes the draft and
+    could then read the value from the answers (SHARE-2). So the check never
+    reads one, and the guard keeps the definition of each sensitive field."""
+    secret = guard.secret.get(name, frozenset())
     values = dict(data)
-    for key in sorted(k for k in values if isinstance(k, str) and (k in withheld or k in target)):
+    for key in sorted(k for k in values if isinstance(k, str) and k in secret):
         call.refuse(i, rid, key, SENSITIVE.format(key=key))
-        return None
-    gone = [k for k in held if k not in keys]
-    if gone:
-        call.refuse(i, rid, gone[0], SENSITIVE_FIELD_GONE.format(key=gone[0]))
         return None
     for key in sorted(draft.filled & set(values)):
         if values.pop(key) != old.get(key):
             call.refuse(i, rid, key, STORE_FILLS.format(key=key))
             return None
-    # The record keeps each value that the agent cannot send, so the whole
-    # record is what must fit.
-    kept = {k: old[k] for k in held}
+    for key in sorted(guard.pinned.get(name, frozenset()) - draft.filled):
+        if key in values and values[key] != old.get(key):
+            call.refuse(i, rid, key, PINNED.format(key=key))
+            return None
+        if key in old and any(f.key == key for f in draft.fields):
+            values[key] = old[key]
+    # A record of this table keeps its hidden values, so only the others must fit.
+    fields = [f for f in draft.fields if not (old and f.key in secret)]
     try:
-        whole = validate_record(draft.fields, {**values, **kept})
+        whole = validate_record(fields, values)
         record_json(whole)
     except FieldError as exc:
-        text_ = SENSITIVE_MISFIT.format(key=exc.field) if exc.field in kept else exc.message
-        call.refuse(i, rid, exc.field, text_)
+        call.refuse(i, rid, exc.field, exc.message)
         return None
     except RecordError as exc:
         call.refuse(i, rid, None, str(exc))
@@ -251,14 +253,13 @@ def _check(call: _Call, draft: _Draft, i: int, rid: str | None, data: Mapping[st
         value = whole.get(key)
         for one in value if isinstance(value, list) else [value] if value else []:
             call.files.append((i, rid, key, one["id"]))
-    return {k: v for k, v in whole.items() if k not in kept}
+    return whole
 
 
 def _remove(call: _Call, i: int, rid: str | None, home: str | None, name: str,
-            old: Mapping[str, Any], withheld: Sequence[str]) -> bool:
+            guard: objects_store.MoveGuard) -> bool:
     """Stage the removal of one record of the table *home*. A new record only
     leaves the staged rows. Answers False with a problem."""
-    held = next((k for k in withheld if not is_blank(old.get(k))), None)
     if rid is None:
         call.refuse(i, None, None, NEW_IS_NULL)
     elif home is None:
@@ -266,8 +267,8 @@ def _remove(call: _Call, i: int, rid: str | None, home: str | None, name: str,
         return True
     elif home != name:
         call.refuse(i, rid, None, OTHER_TABLE)
-    elif held is not None:
-        call.refuse(i, rid, held, SENSITIVE_STAYS.format(key=held))
+    elif home in guard.stay:
+        call.refuse(i, rid, None, SENSITIVE_STAYS.format(name=home))
     else:
         call.rows.append({"id": rid, "is_new": False, "data": None})
         return True
@@ -285,6 +286,19 @@ async def _check_files(db: Any, backup: data_backups.Backup, call: _Call) -> Non
             call.refuse(i, rid, key, NO_FILE.format(key=key))
 
 
+async def _guard(db: Any, backup: data_backups.Backup, live: Sequence[objects_store.StudioObject],
+                 objects: Sequence[Any]) -> objects_store.MoveGuard:
+    """The guard of the sensitive fields, or :class:`DoesNotFit` when the draft
+    changes one. Then no record of any table is staged."""
+    withheld = await data_backups.sensitive_keys(db, backup)
+    guard = objects_store.move_guard(live, objects, {
+        str(o["name"]): withheld.get(str(o["id"]), ()) for o in backup.summary["objects"]})
+    if guard.problems:
+        raise DoesNotFit([{"index": None, "id": None, "field": key, "message": message}
+                          for _table, key, message in guard.problems])
+    return guard
+
+
 async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any, name: str,
                 records: Sequence[Any], *, key: str, via: str | None = None,
                 start_over: bool = False) -> Staged:
@@ -297,7 +311,8 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
     locked = (await db.execute(text(_LOCK_SQL), {"bid": backup.id})).first()
     if locked is None or locked[0] is not None:
         raise BackupUsed
-    draft = _draft(objects, name, await objects_store.list_objects(db, backup.package_id))
+    live = await objects_store.list_objects(db, backup.package_id)
+    draft = _draft(objects, name, live)
     if start_over:
         await db.execute(text(_CLEAR_SQL), {"bid": backup.id})
 
@@ -312,28 +327,28 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
             "bid": backup.id, "oids": list(names), "ids": ids})).all()}
         staged_new = {r[0] for r in (await db.execute(
             text(_NEW_SQL), {"bid": backup.id, "ids": ids})).all()}
-    withheld = await data_backups.sensitive_keys(db, backup)
-    target = next((withheld.get(oid, []) for oid, n in names.items() if n == name), [])
+    guard = await _guard(db, backup, live, objects)
 
     out: list[str] = []
     for i, rid, data in parsed:
-        home, before = old.get(rid or "", ("", {}))
-        secret = withheld.get(home, [])
-        if rid is not None and not home and rid not in staged_new:
+        oid, before = old.get(rid or "", ("", {}))
+        home = names.get(oid)
+        if rid is not None and home is None and rid not in staged_new:
             call.refuse(i, rid, None, NOT_IN_BACKUP)
         elif data is None:
-            if _remove(call, i, rid, names.get(home), name, before, secret):
+            if _remove(call, i, rid, home, name, guard):
                 out.append(str(rid))
+        elif home not in (None, name) and home in guard.stay:
+            call.refuse(i, rid, None, SENSITIVE_STAYS.format(name=home))
         else:
-            values = _check(call, draft, i, rid, data, before, secret, target,
-                            moves=bool(home) and names[home] != name)
+            values = _check(call, draft, name, i, rid, data, before if home == name else {}, guard)
             if values is None:
                 continue
             made = rid or new_id(backup.id, name, key, i)
             if rid is None and made in ids:
                 call.refuse(i, made, None, TWICE)
                 continue
-            call.rows.append({"id": made, "is_new": not home, "data": values})
+            call.rows.append({"id": made, "is_new": home is None, "data": values})
             out.append(made)
 
     await _check_files(db, backup, call)
@@ -345,6 +360,7 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
         await db.execute(text(_STAGE_SQL), {
             "bid": backup.id, "name": name, "me": member, "via": via,
             "rows": json.dumps(call.rows, ensure_ascii=False)})
+    await db.execute(text(_COUNT_LOCK_SQL))
     total, of_org, size = (await db.execute(text(_TOTAL_SQL), {"bid": backup.id})).one()
     if of_org > MAX_RECORDS_PER_ORG or size > MAX_RECORD_BYTES_PER_ORG:
         raise TooMuch
