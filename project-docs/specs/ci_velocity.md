@@ -1245,8 +1245,16 @@ check of each hot row takes a slow plan. A forced case of the rollup seed took
 184 s, and 12 s with an `ANALYZE` between the two inserts. Both fixtures now
 run it. This rule is advisory (R7): no test fails when a new seed omits it.
 
-**Left.** `r8-suite` runs each shard in one process. pytest-xdist there is the
-large lever, and it edits `deploy.yml` (HIGH: deploy path).
+**CIV-9e (task 6590, HIGH: release path).** Each `r8-suite` shard runs four
+pytest-xdist workers, one file at a time each, as pr-check does. Each worker has
+its own two databases (`tests/conftest.py`), and both services keep their data in
+memory. The file list goes through `scripts/pytest_only_selected.py`. The list,
+the split, the guard and the 90-minute limit do not change.
+**Measured 2026-12-23** on commit `54d673e743`. The slowest shard took 26 minutes
+with four workers (trial run 51272487920) and 47 with one process (release run
+51256744738). The same 36,806 test ids ran with the same results, and no test
+needed a retry. The lowest free memory was 3.0 GB.
+Fence: `tests/unit/test_deploy_pipeline.py`.
 
 **Files:** `tests/unit/_tenant_ladder.py`, `tests/unit/_customer_console_ladder.py`,
 `tests/unit/test_crm_field_studio_r8.py`, `.test_durations`.
