@@ -309,6 +309,13 @@ that the viewer can read. ``test_studio_row_rules.py`` fails each call of
 these eight that passes no viewer. C2d-a: :func:`aggregate_records` takes a REQUIRED
 ``viewer`` too, and it reads what :func:`query_records` reads.
 
+**The sensitive fields (SHARE-2b).** :func:`_build_view` builds each view, from
+the stored levels. ``studio_access.scope_for`` puts a sensitive key that a role
+does not reveal beside its ``hide`` keys, so the rules above bind it too.
+``studio_access.withheld_keys`` names the keys that leave the answer of a viewer
+who has the right. A restricted key takes no filter, sort, group or measure.
+``test_studio_sensitivity_r8.py`` runs each reader on a real Postgres.
+
 **The object options (OPM-1a).** Migration ``studio_append_only`` (562 at
 build) adds ``studio_objects.append_only`` and ``studio_objects.writer``, and
 only the sync of a publish writes them (:func:`_sync_options`).

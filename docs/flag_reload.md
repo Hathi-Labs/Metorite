@@ -2503,7 +2503,8 @@ OWNER-GATE (`enforcement-flip`).
 
 ⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
 level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
-value may go. Until then a `restricted` field reads as a normal field. Code from
+value may go. Until SHARE-2c, the chat, the search and the export give a value to
+each viewer with the right. Code from
 before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
