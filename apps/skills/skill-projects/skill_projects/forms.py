@@ -69,11 +69,8 @@ from skill_projects.writes import (
     _fits_on_card,
     _follow_new_task,
     _held_chat,
-<<<<<<< HEAD
     _join_rows,
-=======
     _local,
->>>>>>> pjm-6-grants
     _matches_by_name,
     _NewTask,
     _node,
