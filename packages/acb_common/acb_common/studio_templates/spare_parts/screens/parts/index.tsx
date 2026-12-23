@@ -7,11 +7,11 @@ import {
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  MAX_FILES, NO_VIEWER, afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, editProblems, movedOn, movesOf, newKey, newPart, orderPlan, partFormOf,
-  partRowOf, partWithNumber, savePlan, stockDone, stockPlan, takenText, viewerEmail, whoseChange,
-  type Author, type EditForm, type OrderDraft, type PartForm, type PartRow, type Plan, type StockDraft,
+  MAX_FILES, NO_VIEWER, afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, editProblems, holdsPlan, lineText, movedOn, movesOf, newKey, newPart, orderPlan, partFormOf,
+  partRowOf, partWithNumber, sameBoxes, sameDraft, savePlan, stockDone, stockPlan, takenText, viewerEmail, whoseChange,
+  type Author, type EditForm, type OrderDraft, type PartForm, type PartRow, type Plan, type StockDraft, type Whose,
 } from "./data";
-import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
 import { FILE_TYPES, PHOTO_TYPES, PartEditor, type PickField } from "./editor";
 import {
   isLate, isLow, isOnOrder, isOut, isoDay, numberText, orderText, partNumber, quantityText, readQuantity, reorderGroups, stockBadge, summaryOf, toReorder, urgency,
@@ -111,6 +111,14 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 /** What a refused write says about the typed text: words, or a function of the part as it is now. */
 type Dropped = string | ((fresh: PartForm) => string);
 const KEPT = "What you typed is still here.";
+/** One write that this page sent. `draft` holds the boxes of a change of the stock. */
+interface Sent {
+  plan: Plan;
+  draft?: StockDraft;
+}
+/** The words of a page that shows a part after an answer was lost, when nobody can say whose change it is. */
+const SHOWN_NOW = "The connection dropped during your last change. The page now shows what is stored.";
+const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored twice.";
 const NO_DRAFTS: Record<DraftPart, boolean> = { stock: false, order: false };
 
 type PageId = "parts" | "reorder";
@@ -164,8 +172,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const { left, card: slow } = useChangesLeft(door, busy);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lost = useRef<LostWrites>(new Map());
-  // The stock changes of each part that this page sent, until one settles. A line of the history then names its sender.
-  const sent = useRef<Map<string, Plan[]>>(new Map());
+  // The changes of each part whose answer is not known. A change stays here until a read shows its end (`settle`).
+  const sent = useRef<Map<string, Sent[]>>(new Map());
+  const [stored, setStored] = useState<{ n: number; draft: StockDraft } | null>(null);
   const run = (plan: Plan, key: string) => sendOnce(door, lost.current, key, plan, ["number", "name", "added_by_email"], (records ?? []).map((r) => String(r.id)));
 
   const [q, setQ] = useState("");
@@ -282,6 +291,34 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (window.matchMedia?.("(pointer: fine)").matches) setTimeout(() => listBox.current?.querySelector("input")?.focus(), 0);
   };
 
+  /**
+   * Sort the open writes of a part by a fresh read of it. Only a write that can still land (`absent`) stays open. `just`
+   * is the write that this click sent: its end is told apart from the end of an earlier one.
+   */
+  const settle = (id: string, fresh: PartForm, just: Plan | null) => {
+    const by = { mine: [] as Sent[], other: [] as Sent[], absent: [] as Sent[], unknown: [] as Sent[] };
+    let own: Whose | null = null;
+    for (const one of sent.current.get(id) ?? []) {
+      const whose = whoseChange(one.plan, fresh);
+      if (one.plan === just) own = whose;
+      else by[whose].push(one);
+      if (whose === "mine" && one.draft) setStored({ n: Date.now(), draft: one.draft });
+    }
+    const open = (sent.current.get(id) ?? []).filter((one) => whoseChange(one.plan, fresh) === "absent");
+    if (open.length) sent.current.set(id, open);
+    else sent.current.delete(id);
+    return { ...by, own };
+  };
+  type Settled = ReturnType<typeof settle>;
+
+  /** The words about the earlier writes that a read settled. Empty when there are none. */
+  const earlyText = ({ mine, other }: Settled, fresh: PartForm): string => {
+    const name = (one: Sent) => lineText(one.plan, fresh.unit);
+    // Two tries of one change stand for one place, so a stored one settles the others.
+    return mine.length ? ["Your earlier change is stored: ", name(mine[0]), "."].join("")
+      : other.length ? ["Your earlier change is not saved, because another one came first: ", name(other[0]), "."].join("") : "";
+  };
+
   const openPart = async (row: { id: string; number: string }, start: MoveKind = "out") => {
     if (busy || working.current) return;
     const at = turn();
@@ -301,8 +338,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return;
       }
       lost.current.delete(row.id);
-      sent.current.delete(row.id);
+      const early = earlyText(settle(row.id, fresh.form, null), fresh.form);
       setOpen(viewOf(fresh.form, start));
+      if (early) setNotice({ tone: "error", title: ["Check part", row.number].join(" "), text: early });
     } catch {
       if (at !== openRun.current) return;
       setOpening(null);
@@ -419,60 +457,88 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * Show a part after the write `at`, or the list when it is gone. The member can go away while the card waits, and the
    * end of the write must not replace what is open then. A leave question of before is out of date. A write of the
    * reorder list starts with nothing open (`opened` false), so its end opens nothing.
+   *
+   * `keep`: the write did not go. An open editor then keeps its boxes, on the part as it is now.
    */
-  const showAfter = (next: PartForm | null, id: string | null, at: number, opened: boolean) => {
+  const showAfter = (next: PartForm | null, id: string | null, at: number, opened: boolean, keep = false) => {
     if (openRun.current === at) setLeaving(null);
     if (!opened) return;
-    setOpen((o) => (!stillOpen(o, id, at) ? o : next ? viewOf(next, o?.mode === "view" ? o.start : "out") : null));
+    setOpen((o) => (!stillOpen(o, id, at) ? o : !next ? null : keep && o?.mode === "edit" ? { ...o, part: next } : viewOf(next, o?.mode === "view" ? o.start : "out")));
   };
 
   /**
-   * Read the part again just before a write, and compare it with the read of the page. When another member changed any
-   * field, the stock or a file, write nothing: show the part as it is now, and say so. Answers true when the write may
-   * go. A new part needs no check. `dropped` says what the page keeps and what it does not.
+   * Read the part again just before a write, and after a write with no clear answer. When the part changed, write nothing:
+   * show it as it is now, and say what happened. Answers true when the part is as the page read it. A new part needs no check.
    *
-   * After a lost answer, the line at the place of the change says whose change the store holds (`whoseChange`).
+   * `state` is `before` for the check of a click, `unsure` after a lost answer, and `refused` when the store took another
+   * change first. Only `unsure` can say that THIS change is stored. A line of an earlier click is named as the earlier one,
+   * and what the member typed after it stays (`settle`).
    *
    * Each update also names `files`, so the platform refuses the write when the part changed before Approve
    * (`record_changed`). And each new line names its `slot`, so the store refuses the second of two changes that rest on
    * one stock.
    */
-  const checkFresh = async (before: PartForm | null, dropped: Dropped, at: number, opened: boolean): Promise<boolean> => {
+  const checkFresh = async (w: Write, at: number, state: "before" | "unsure" | "refused"): Promise<boolean> => {
+    const { before, opened } = w;
     if (!before?.id) return true;
     const { id, number } = before;
-    let fresh: Fresh | null = null;
+    let read: Fresh | null = null;
     try {
-      fresh = await readPart(door, id);
+      read = await readPart(door, id);
     } catch {
-      setNotice(lost.current.has(id)
+      setNotice(sent.current.has(id)
         ? { tone: "error", title: ["The change to part", number, "may be saved"].join(" "), text: READ_FAILED }
         : { tone: "error", title: ["Part", number, "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
     }
-    if (!changedSince(before, fresh?.form ?? null)) return true;
-    patch(id, fresh?.record ?? null);
-    showAfter(fresh?.form ?? null, id, at, opened);
-    const wasLost = lost.current.delete(id);
-    const whose = fresh ? (sent.current.get(id) ?? []).map((p) => whoseChange(p, fresh.form)) : [];
-    sent.current.delete(id);
-    const mine = whose.includes("mine");
-    if (fresh && (mine || (wasLost && !whose.includes("other")))) {
-      // The change is stored, or it can be, so its boxes start empty: a second click must not send it again.
-      if (openRun.current === at) { setBoxVersion((n) => n + 1); setOrdering(false); setOrderFor(null); }
-      const stock = ["The stock is", quantityText(fresh.form.onHand, fresh.form.unit), "now."].join(" ");
-      setNotice(mine ? { tone: "success", title: ["Your change to part", number, "is stored"].join(" "), text: ["The connection dropped during it.", stock].join(" ") }
-        : { tone: "error", title: ["Check part", number].join(" "), text: [STORED_NOW, stock].join(" ") });
+    if (!changedSince(before, read?.form ?? null)) return true;
+    patch(id, read?.record ?? null);
+    lost.current.delete(id);
+    if (!read) {
+      sent.current.delete(id);
+      showAfter(null, id, at, opened);
+      setNotice({ tone: "error", title: ["Part", number, "is not in the app any more"].join(" "), text: "Another member took it out. Nothing is saved." });
       return false;
     }
-    setNotice(!fresh
-      ? { tone: "error", title: ["Part", number, "is not in the app any more"].join(" "), text: "Another member took it out. Nothing is saved." }
-      : {
-        tone: "error", title: ["Part", number, "changed. Check it, then try again."].join(" "),
-        text: [
-          fresh.form.moveCount !== before.moveCount && whose.includes("other") ? "Another change of the stock came first. Your change is not saved." : "Somebody else changed this part after you opened it. Nothing is saved.",
-          ["The stock is", quantityText(fresh.form.onHand, fresh.form.unit), "now."].join(" "), typeof dropped === "string" ? dropped : dropped(fresh.form),
-        ].filter(Boolean).join(" "),
-      });
+    const fresh = read.form;
+    const stock = ["The stock is", quantityText(fresh.onHand, fresh.unit), "now."].join(" ");
+    const ends = settle(id, fresh, state === "unsure" ? w.plan : null);
+    const here = openRun.current === at;
+
+    // The part holds this change already: the edit, the order or the line that this click sent.
+    if (ends.own === "mine" || holdsPlan(fresh, w.plan)) {
+      showAfter(fresh, id, at, opened);
+      if (here) w.after?.();
+      const early = earlyText(ends, fresh);
+      setNotice(ends.own === "mine"
+        ? { tone: "success", title: ["Your change to part", number, "is stored"].join(" "), text: ["The connection dropped during it.", stock].join(" ") }
+        : { tone: early ? "error" : "success", title: ["Part", number, "holds your change now"].join(" "), text: [early, stock].filter(Boolean).join(" ") });
+      return false;
+    }
+
+    // An edit writes the boxes only. So it stays open when no box moved, and one more press saves it.
+    const editing = !!w.editor;
+    const keep = editing && sameBoxes(before, fresh);
+    showAfter(fresh, id, at, opened, keep);
+    const again = ends.mine.some((one) => one.draft && w.draft && sameDraft(one.draft, w.draft));
+    // The place is too old to read. The change can be stored, so its boxes start empty.
+    const hidden = [...ends.unknown.map((one) => lineText(one.plan, fresh.unit)), ends.own === "unknown" ? lineText(w.plan, fresh.unit) : ""].find(Boolean);
+    if (hidden && here) setBoxVersion((n) => n + 1);
+    const kept = again ? "The boxes are empty now, so it does not go out twice."
+      : hidden && w.draft ? ["The boxes are empty now. Look in the history for this change:", [hidden, "."].join("")].join(" ")
+        : keep ? "Your edits are still here, and they are not saved yet. Save them again."
+          : [typeof w.dropped === "string" ? w.dropped : w.dropped(fresh), ends.mine.length && w.draft ? "It is not saved, and it would be one more change." : ""].filter(Boolean).join(" ");
+    const open = ends.own === "absent" || ends.absent.length > 0;
+    const why = earlyText({ ...ends, other: w.draft ? [] : ends.other }, fresh)
+      || (w.draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change of the stock came first. Your change is not saved."
+        : open ? ["Somebody else changed this part, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan, fresh.unit), "."].join("")].join(" ")
+          : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
+            : "Somebody else changed this part after you opened it. Nothing is saved.");
+    setNotice({
+      tone: "error",
+      title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ") : ["Part", number, "changed. Check it, then try again."].join(" "),
+      text: [why, stock, kept, open && w.draft && !ends.mine.length ? LOOKS_FIRST : ""].filter(Boolean).join(" "),
+    });
     return false;
   };
 
@@ -483,6 +549,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     what: string;
     done: Notice;
     opened: boolean;
+    /** The boxes of a change of the stock. */
+    draft?: StockDraft;
+    /** True for the write of the editor. */
+    editor?: boolean;
     /** What a stale read keeps and drops, in words. */
     dropped: Dropped;
     /** A last check before the send. It answers false after it told the member why. */
@@ -502,24 +572,25 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     try {
-      if (!(await checkFresh(w.before, w.dropped, at, w.opened))) return;
+      if (!(await checkFresh(w, at, "before"))) return;
       if (w.guard && !(await w.guard(key))) return;
-      if (w.before) sent.current.set(key, [...(sent.current.get(key) ?? []), w.plan]);
+      if (w.before) sent.current.set(key, [...(sent.current.get(key) ?? []), { plan: w.plan, draft: w.draft }]);
       const res = await run(w.plan, key);
       if (res.unsure) {
-        if (await checkFresh(w.before, w.dropped, at, w.opened)) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: res.message });
+        if (await checkFresh(w, at, "unsure")) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: res.message });
         return;
       }
+      // The end of this write is known. An earlier one can still be open.
+      sent.current.set(key, (sent.current.get(key) ?? []).filter((one) => one.plan !== w.plan));
+      if (!sent.current.get(key)?.length) sent.current.delete(key);
       if (!res.ok) {
         // The store took the change of another member first. Show the part as it is now.
-        if (movedOn(res.message) && !(await checkFresh(w.before, w.dropped, at, w.opened))) return;
-        if (!lost.current.has(key)) sent.current.delete(key);
+        if (movedOn(res.message) && !(await checkFresh(w, at, "refused"))) return;
         setNotice(notSaved(res.message, w.what));
         return;
       }
       // The write landed. When the read after it fails, the page closes the part and says that it is saved, because what
       // it shows is out of date, and a second save of a new part would make it twice.
-      sent.current.delete(key);
       const id = w.before?.id ?? createdId(res.data);
       const fresh = id ? await readPart(door, id).catch(() => null) : null;
       if (id && fresh) patch(id, fresh.record);
@@ -529,9 +600,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         w.after?.();
       }
       showAfter(fresh?.form ?? null, id, at, w.opened);
+      // An earlier use that landed late shows in this read. A change of the stock took its place, so there is no news then.
+      const early = fresh && w.before ? earlyText(settle(key, fresh.form, null), fresh.form) : "";
+      const done = early && !w.draft ? { tone: "error" as const, title: ["Check part", fresh?.form.number ?? ""].join(" "), text: [[w.done.title, "."].join(""), early].join(" ") } : w.done;
       const edited = res.edited || (res.edited === false && !!fresh && !!w.asTyped && !w.asTyped(fresh.form));
       setNotice(edited ? { tone: "error", title: ["Check part", fresh?.form.number ?? ""].join(" ").trim(), text: FIRST_SAVE_TEXT }
-        : fresh ? w.done : { ...w.done, text: "It is saved, but the page could not read it again. Open it from the list to check it." });
+        : fresh ? done : { ...w.done, text: "It is saved, but the page could not read it again. Open it from the list to check it." });
     } catch {
       if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the part from the list to check, then try again." });
@@ -560,7 +634,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const what = ["Part", number].join(" ");
     const level = readQuantity(edit.reorderAt, edit.unit, true).value ?? null;
     void write({
-      before, plan, what, opened: true,
+      before, plan, what, opened: true, editor: true,
       done: { tone: "success", title: [what, "is saved"].join(" ") },
       dropped: "Your typed edits and the files that you added are not kept. Edit it again if it still needs your change.",
       asTyped: (stored) => stored.reorderAt === level,
@@ -583,7 +657,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   /** One change of a saved part: the stock or the order. A sample changes on this page only. */
-  const step = (w: { form: PartForm; plan: Plan | null; done: Notice; what: string; opened: boolean; dropped: Dropped; after: () => void }) => {
+  const step = (w: { form: PartForm; plan: Plan | null; done: Notice; what: string; opened: boolean; dropped: Dropped; draft?: StockDraft; after: () => void }) => {
     if (busy || working.current) return;
     if (!myEmail) {
       setNotice({ tone: "error", title: "Nothing is saved", text: NO_VIEWER });
@@ -599,7 +673,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     if (left <= 0) return;
-    void write({ before: w.form, plan: w.plan, what: w.what, done: w.done, opened: w.opened, dropped: w.dropped, after: w.after });
+    void write({ before: w.form, plan: w.plan, what: w.what, done: w.done, opened: w.opened, dropped: w.dropped, draft: w.draft, after: w.after });
   };
 
   const onStock = (draft: StockDraft) => {
@@ -614,7 +688,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       isOnOrder(next) ? "" : isOut(next) ? "It is out now. Reorder it." : isLow(next) && !isLow(part) ? "It is low now. Reorder it." : "",
     ].filter(Boolean).join(" ");
     step({
-      form: part, plan, opened: true, what: ["The change to", part.number].join(" "),
+      form: part, plan, opened: true, draft, what: ["The change to", part.number].join(" "),
       dropped: (fresh) => (drafts.order && isOnOrder(part) && !isOnOrder(fresh) ? "The stock boxes keep what you typed. The order is closed now, so its form is closed too." : KEPT),
       done: { tone: "success", title: stockDone(part, plan, draft.kind), text: text || undefined }, after: () => setBoxVersion((n) => n + 1),
     });
@@ -1036,7 +1110,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           onChange={(change) => setOpen((o) => (o?.mode === "edit" ? { ...o, edit: change(o.edit) } : o))} />
       ) : (
         <PartView key={open.form.id} form={open.form} sample={sample} today={today} door={door} busy={busy} canWrite={sample || left > 0} block={myEmail ? null : NO_VIEWER}
-          start={open.start} version={boxVersion} ordering={ordering} onOrdering={setOrdering} onStock={onStock} onOrder={onOrder} onCancelOrder={onCancelOrder}
+          start={open.start} version={boxVersion} stored={stored} ordering={ordering} onOrdering={setOrdering} onStock={onStock} onOrder={onOrder} onCancelOrder={onCancelOrder}
           onOlder={open.end ? undefined : () => void readOlder()} loadingOlder={loadingOlder} onDraft={onDraft} />
       )}
     </div>

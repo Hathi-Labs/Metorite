@@ -296,19 +296,24 @@ function lineOf(kind: MoveKind, change: number, after: number, reason: string, p
 /** The words of the first line of a part that starts with a stock. */
 export const FIRST_STOCK = "First stock";
 
+/** The stored value of each box and each file of the editor. */
+function boxData(form: EditForm): Record<string, unknown> {
+  const cost = paiseOf(form.unitCost);
+  return {
+    number: partNumber(form.number), name: form.name.trim(), bin: orNull(form.bin), supplier: orNull(form.supplier), unit: form.unit,
+    unit_cost: cost === null ? null : { minor: cost, currency: "INR" },
+    reorder_at: boxValue(form.reorderAt, form.unit), order_qty: boxValue(form.orderQty, form.unit), notes: orNull(form.notes),
+    photo: form.photo?.id ? { id: form.photo.id } : null, files: filesValue(form.files),
+  };
+}
+
 /**
  * The one write of the editor. A create with a stock also writes the first line of the history. An update writes each
  * box and names the files, and never the stock. Null when the session gives no email.
  */
 export function savePlan(form: EditForm, by: Author): Plan | null {
   if (!viewerEmail(by)) return null;
-  const cost = paiseOf(form.unitCost);
-  const data: Record<string, unknown> = {
-    number: partNumber(form.number), name: form.name.trim(), bin: orNull(form.bin), supplier: orNull(form.supplier), unit: form.unit,
-    unit_cost: cost === null ? null : { minor: cost, currency: "INR" },
-    reorder_at: boxValue(form.reorderAt, form.unit), order_qty: boxValue(form.orderQty, form.unit), notes: orNull(form.notes),
-    photo: form.photo?.id ? { id: form.photo.id } : null, files: filesValue(form.files),
-  };
+  const data = boxData(form);
   if (form.id) return { action: "object:part.update", args: { id: form.id, data } };
   const stock = boxValue(form.startStock, form.unit) ?? 0;
   const at = isoTime(by.now);
@@ -332,6 +337,11 @@ export interface StockDraft {
   quantity: string;
   reason: string;
   order: OrderEffect;
+}
+
+/** True when the boxes hold the same change. The choice for the order counts for a receipt only. */
+export function sameDraft(a: StockDraft, b: StockDraft): boolean {
+  return a.kind === b.kind && a.quantity.trim() === b.quantity.trim() && a.reason.trim() === b.reason.trim() && (a.kind !== "in" || a.order === b.order);
 }
 
 /** What stops a change of the stock: the words for each box. Empty means it can go. */
@@ -378,19 +388,53 @@ export function stockPlan(part: PartForm, draft: StockDraft, by: Author): Plan |
   return { action: "object:part.update", args: { id: part.id, data } };
 }
 
+/** The one line of the history that a plan adds, or null for an edit or an order. */
+function lineIn(plan: Plan): Move | null {
+  const line = ((plan.args.data as { moves?: { data: Record<string, unknown> }[] }).moves ?? [])[0]?.data;
+  return line ? movesOf([line])[0] : null;
+}
+
+/** Whose change the store holds, for a plan whose answer was lost. */
+export type Whose = "mine" | "other" | "absent" | "unknown";
+
 /**
  * Whose change stands at the place that a plan wrote, after an answer that was lost. `mine`: the line there is the line of
- * the plan. `other`: another line stands there or none does, so the plan is not stored, because one write holds the
- * stock and its line. `unknown`: the plan has no line, or the place is older than the lines that the page read.
+ * the plan. `other`: another line stands there, so the plan is never stored, because one place holds one line. `absent`: no
+ * line stands there, so the plan is not stored YET, and it can still land. `unknown`: the plan has no line, or the place is
+ * older than the lines that the page read.
  */
-export function whoseChange(plan: Plan, fresh: PartForm): "mine" | "other" | "unknown" {
-  const line = ((plan.args.data as { moves?: { data: Record<string, unknown> }[] }).moves ?? [])[0]?.data;
-  if (!line) return "unknown";
-  const [sent] = movesOf([line]);
+export function whoseChange(plan: Plan, fresh: PartForm): Whose {
+  const sent = lineIn(plan);
+  if (!sent) return "unknown";
   const there = fresh.moves.find((m) => m.position === sent.position);
-  if (there) return there.authorEmail === sent.authorEmail && there.movedAt === sent.movedAt ? "mine" : "other";
+  if (there) {
+    const same = (["authorEmail", "movedAt", "kind", "change", "after", "reason"] as const).every((k) => there[k] === sent[k]);
+    return same ? "mine" : "other";
+  }
   const oldest = fresh.moves[fresh.moves.length - 1]?.position ?? lineCount(fresh) + 1;
-  return lineCount(fresh) >= sent.position && oldest > sent.position ? "unknown" : "other";
+  return lineCount(fresh) >= sent.position && oldest > sent.position ? "unknown" : "absent";
+}
+
+/** What the line of a plan did, in words: "used 2 pieces". Empty for an edit or an order. */
+export function lineText(plan: Plan, unit: Unit): string {
+  const line = lineIn(plan);
+  if (!line) return "";
+  if (line.kind === "count") return ["counted", quantityText(line.after, unit)].join(" ");
+  return [line.kind === "out" ? "used" : "received", quantityText(Math.abs(line.change), unit)].join(" ");
+}
+
+/** True when each box and each file of the editor is the same in two reads. An edit of one then never writes over the other. */
+export function sameBoxes(a: PartForm, b: PartForm): boolean {
+  return JSON.stringify(boxData(editFormOf(a))) === JSON.stringify(boxData(editFormOf(b)));
+}
+
+/** True when a part holds each value of an edit, of an order or of a cancelled order. A change of the stock is named by its line only. */
+export function holdsPlan(part: PartForm, plan: Plan): boolean {
+  if (lineIn(plan)) return false;
+  const stored: Record<string, unknown> = {
+    ...boxData(editFormOf(part)), ordered_qty: part.orderedQty, ordered_on: part.orderedOn || null, expected_on: part.expectedOn || null,
+  };
+  return Object.entries(plan.args.data as Record<string, unknown>).every(([key, value]) => JSON.stringify(stored[key]) === JSON.stringify(value));
 }
 
 /** The words after a change of the stock: what moved, and what the shelf holds now. */

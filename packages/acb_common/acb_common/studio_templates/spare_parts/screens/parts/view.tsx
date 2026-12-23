@@ -7,7 +7,7 @@ import {
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  lineCount, orderLeft, orderProblems, stockProblems, type OrderDraft, type OrderEffect, type PartForm, type StockDraft,
+  lineCount, orderLeft, orderProblems, sameDraft, stockProblems, type OrderDraft, type OrderEffect, type PartForm, type StockDraft,
 } from "./data";
 import { Field, errorProps } from "./editor";
 import {
@@ -39,6 +39,8 @@ interface ViewProps {
   start: MoveKind;
   /** Changes after each change of the stock, so its boxes start empty. */
   version: number;
+  /** The last change whose answer was lost and that the page found stored. Boxes that still hold it start empty. */
+  stored: { n: number; draft: StockDraft } | null;
   /** True while the form of an order is open. */
   ordering: boolean;
   onOrdering: (open: boolean) => void;
@@ -160,6 +162,16 @@ function StockCard(props: ViewProps) {
   const { form, busy, canWrite, block, sample, onDraft } = props;
   const [draft, setDraft] = useState<StockDraft>({ kind: props.start, quantity: "", reason: "", order: "part" });
   const [tried, setTried] = useState(false);
+  // A stored change must not go out twice, so its words leave the boxes. Words that the member typed after it stay.
+  const { stored } = props;
+  const [cleared, setCleared] = useState(stored?.n ?? 0);
+  if (stored && stored.n !== cleared) {
+    setCleared(stored.n);
+    if (sameDraft(draft, stored.draft)) {
+      setTried(false);
+      setDraft({ kind: draft.kind, quantity: "", reason: "", order: "part" });
+    }
+  }
   const problems = tried ? stockProblems(form, draft) : {};
   // Use of more than the stock shows at once, because the member can act on it before the save.
   const now = stockProblems(form, draft);

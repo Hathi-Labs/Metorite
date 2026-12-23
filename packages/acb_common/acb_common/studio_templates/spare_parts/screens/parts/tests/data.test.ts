@@ -3,7 +3,7 @@
  * stops them, and when a read is stale. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, editProblems, lineCount, movesOf, newPart, orderPlan, orderProblems, partFormOf, partRowOf,
+  afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, holdsPlan, lineText, sameBoxes, editProblems, lineCount, movesOf, newPart, orderPlan, orderProblems, partFormOf, partRowOf,
   partWithNumber, rowOf, savePlan, slotOf, stockDone, stockPlan, stockProblems, whoseChange,
   type EditForm, type PartForm, type StockDraft,
 } from "../data";
@@ -76,12 +76,36 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(whoseChange(sent, afterPlan(mine, stockPlan(mine, draft("in", "1"), { ...BY, email: "ben@example.in" })!))).toBe("mine");
     expect(whoseChange(sent, after({}))).toBe("other");
     expect(whoseChange(sent, after({ author_email: "asha@example.in", moved_at: "2026-12-23T09:59:00Z" }))).toBe("other");
-    // The part changed in another way, and no line stands at the place: the change is not stored.
-    expect(whoseChange(sent, saved({ name: "X" }))).toBe("other");
+    // The part changed in another way, and no line stands at the place: the change can still land.
+    expect(whoseChange(sent, saved({ name: "X" }))).toBe("absent");
+    // One member can send two changes in one second. The kind, the quantity, the stock and the reason tell them apart.
+    for (const d of [draft("in", "2"), draft("out", "3"), draft("out", "2", { reason: "Job 7" })]) expect(whoseChange(sent, afterPlan(saved(), stockPlan(saved(), d, BY)!))).toBe("other");
+    expect(whoseChange(sent, afterPlan(saved({ on_hand: 9 }), stockPlan(saved({ on_hand: 9 }), draft("out", "2"), BY)!))).toBe("other");
     // An order has no line of the history, so nobody can tell.
     expect(whoseChange(orderPlan(saved(), { quantity: "5", expected: TODAY }, TODAY, BY)!, saved())).toBe("unknown");
     // More lines followed than one read takes, so the place is out of sight.
     expect(whoseChange(sent, partFormOf(record({ move_count: 300 }), movesOf([{ position: 300, kind: "in", quantity: 1 }])))).toBe("unknown");
+  });
+
+  test("the words of a sent line name the change", () => {
+    const words = (d: StockDraft) => lineText(stockPlan(saved(), d, BY)!, "piece");
+    expect([words(draft("out", "2")), words(draft("in", "1")), words(draft("count", "5"))]).toEqual(["used 2 pieces", "received 1 piece", "counted 5 pieces"]);
+    expect(lineText(orderPlan(saved(), { quantity: "5", expected: TODAY }, TODAY, BY)!, "piece")).toBe("");
+  });
+
+  test("an edit still fits when only the stock or the order moved, and not when a box or a file did", () => {
+    expect(sameBoxes(saved(), saved({ on_hand: 5, move_count: 4, ordered_qty: 3 }))).toBe(true);
+    for (const change of [{ name: "X" }, { files: [] }, { photo: null }, { reorder_at: 5 }, { unit: "box" }]) expect(sameBoxes(saved(), saved(change))).toBe(false);
+  });
+
+  test("a part holds an edit, an order or a cancel when each value of it is stored", () => {
+    const bin = savePlan({ ...editFormOf(saved()), bin: "Z9" }, BY)!;
+    expect([holdsPlan(saved({ bin: "Z9", on_hand: 5 }), bin), holdsPlan(saved(), bin)]).toEqual([true, false]);
+    const order = orderPlan(saved(), { quantity: "5", expected: TODAY }, TODAY, BY)!;
+    const on = { ordered_qty: 5, ordered_on: TODAY, expected_on: TODAY };
+    expect([holdsPlan(saved(on), order), holdsPlan(saved({ ...on, ordered_qty: 6 }), order), holdsPlan(saved(), cancelOrderPlan(saved(on), BY)!)]).toEqual([true, false, true]);
+    // A change of the stock is named by its line, never by its values.
+    expect(holdsPlan(saved({ on_hand: 5 }), stockPlan(saved(), draft("out", "2"), BY)!)).toBe(false);
   });
 
   test("a row that a read gives twice counts once, and the last read of it wins", () => {
