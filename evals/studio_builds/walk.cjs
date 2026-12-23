@@ -12,30 +12,42 @@
 //   name=@closebtn     click the Close button of the open dialog
 //   name=@role:tab:Text  click the element with this role and name
 //   name=@auto         click every nav item and tab of the frame in turn (no write words), Escape after each
+//   name=@key:Tab      press a key (Tab, Shift+Tab, Enter, ArrowDown...). The log names the element
+//                      that has the focus, and its outline and box-shadow (the focus ring check)
+//   name=@fill:Label:value    type a value into the field with this label or placeholder
+//   name=@select:Label:Option pick an option of the select with this label
+//   name=@approve      press Approve on the approval card of the PAGE (a screen write asks there)
+//   name=@reject       press Reject on that card
+// A step with a write word (Save, Approve) is the reviewer's choice: only @auto skips them.
 // Captures go to <app dir>/<prefix>-walk-<name>.png. The frame text, the dialog count and each
 // console error go to <prefix>-walk.txt. WxH defaults to 1600x1300. ide (the default) walks the
-// IDE preview, and page walks the app page.
+// IDE preview, page walks the app page (Draft, sample data), and a path such as /apps/x walks
+// that page of the app URL. Add ":dark" to the last argument (ide:dark) for the dark look.
 const fs = require("fs");
 const path = require("path");
-const { playwright, appUrl, LAUNCH, newPage, paintedFrame } = require("./lib.cjs");
+const { playwright, appUrl, LAUNCH, newPage, settle, paintedFrame } = require("./lib.cjs");
 
 // Words that change data. @auto never clicks a control that holds one.
-const WRITE_WORDS = /approve|reject|decline|save|delete|remove|submit|send|pay|post|publish|install|move|log stock|stock in|stock out|claim\b|assign|mark|new |add |create|upload|attach|sign/i;
+// Whole words only: "Payouts" and "Approvals" are views, "Pay" and "Approve" are writes.
+const WRITE_WORDS = /\b(approve|reject|decline|save|delete|remove|submit|send|pay|post|publish|install|move|log stock|stock in|stock out|claim|assign|mark|new|add|create|upload|attach|sign)\b/i;
 
 (async () => {
-  const [dir, prefix = "r5", stepsArg = "@auto", size = "1600x1300", where = "ide"] = process.argv.slice(2);
+  const [dir, prefix = "r5", stepsArg = "@auto", size = "1600x1300", whereArg = "ide"] = process.argv.slice(2);
+  const dark = whereArg.endsWith(":dark");
+  const where = dark ? whereArg.slice(0, -5) : whereArg;
   if (!dir) { console.error('usage: node walk.cjs <app dir> <prefix> "<steps>" [WxH] [ide|page]'); process.exit(2); }
   const APP = appUrl();
   const pkg = fs.readFileSync(path.join(dir, "pkg"), "utf-8").trim();
   const [w, h] = size.split("x").map(Number);
-  const url = where === "page" ? `${APP}/studio/package-preview?pkg=${pkg}` : `${APP}/studio/build?pkg=${pkg}`;
+  const url = where.startsWith("/") ? `${APP}${where}`
+    : where === "page" ? `${APP}/studio/package-preview?pkg=${pkg}` : `${APP}/studio/build?pkg=${pkg}`;
   const { chromium } = playwright();
   const browser = await chromium.launch(LAUNCH);
   const log = [];
   let step = "load";
   let fr = null, p = null;
   for (let attempt = 1; attempt <= 2 && !fr; attempt++) {
-    p = await newPage(browser, w, h);
+    p = await newPage(browser, w, h, { light: !dark });
     p.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) log.push(`[${step}] console.error: ${m.text().slice(0, 300)}`); });
     p.on("pageerror", (e) => log.push(`[${step}] pageerror: ${String(e).slice(0, 300)}`));
     await p.goto(url, { waitUntil: "domcontentloaded", timeout: 90000 }).catch((e) => log.push(`(attempt ${attempt}: ${String(e).split("\n")[0].slice(0, 160)})`));
@@ -51,6 +63,7 @@ const WRITE_WORDS = /approve|reject|decline|save|delete|remove|submit|send|pay|p
     await browser.close();
     return;
   }
+  await settle(p);
   await p.waitForTimeout(3000);
   const body = () => fr.evaluate(() => document.body.innerText.replace(/\s+\n/g, "\n").slice(0, 3000)).catch(() => "");
   const dialogs = () => fr.evaluate(() => document.querySelectorAll('[role="dialog"]').length).catch(() => -1);
@@ -98,6 +111,38 @@ const WRITE_WORDS = /approve|reject|decline|save|delete|remove|submit|send|pay|p
             await p.keyboard.press("Escape");
           } catch (e) { log.push(`=== ${nm}: step failed: ${String(e).split("\n")[0].slice(0, 200)}`); }
         }
+        continue;
+      }
+      if (raw.startsWith("@key:")) {
+        await p.keyboard.press(raw.slice(5));
+        await p.waitForTimeout(600);
+        const focus = await fr.evaluate(() => {
+          const el = document.activeElement;
+          if (!el || el === document.body) return "focus: none (the body)";
+          const s = getComputedStyle(el);
+          const label = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || "").trim().slice(0, 40);
+          return `focus: <${el.tagName.toLowerCase()}> "${label}" outline=${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} box-shadow=${s.boxShadow.slice(0, 80)}`;
+        }).catch((e) => `focus: the frame did not answer (${String(e).slice(0, 80)})`);
+        log.push(`(${name}: ${focus})`);
+        await record(name, raw);
+        continue;
+      }
+      if (raw.startsWith("@fill:") || raw.startsWith("@select:")) {
+        const [, label, ...rest] = raw.split(":");
+        const value = rest.join(":");
+        let field = fr.getByLabel(label, { exact: false }).first();
+        if (!(await field.count())) field = fr.getByPlaceholder(label, { exact: false }).first();
+        if (raw.startsWith("@fill:")) await field.fill(value, { timeout: 8000 });
+        else await field.selectOption({ label: value }, { timeout: 8000 });
+        await record(name, raw);
+        continue;
+      }
+      if (raw === "@approve" || raw === "@reject") {
+        const card = p.getByRole("button", { name: raw === "@approve" ? /^approve$/i : /^reject$/i }).last();
+        await card.waitFor({ state: "visible", timeout: 30000 });
+        await card.click();
+        await p.waitForTimeout(4000);
+        await record(name, raw);
         continue;
       }
       if (raw === "@row") await hit(fr.locator("tbody tr").first(), name);
