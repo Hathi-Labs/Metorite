@@ -10517,7 +10517,9 @@ _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
                                       " studio_push."},
         "tree_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
                      "description": "The tree_sha that studio_push or studio_pull gave. It"
-                                    " names the exact draft that goes live."},
+                                    " names the draft that goes live. The logo and the"
+                                    " graphics of the draft go live too, and tree_sha does"
+                                    " not cover them."},
         "notes": {"type": "string", "maxLength": STUDIO_NOTES_MAX,
                   "description": "What changed in this version, for the people who use the"
                                  " app."},

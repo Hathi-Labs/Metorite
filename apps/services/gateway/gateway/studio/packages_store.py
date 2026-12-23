@@ -5000,7 +5000,11 @@ async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
     end of the transaction. So no save lands between this compare and the
     :func:`publish_version` that follows in the same session. A stored draft
     whose ``tree_sha`` is not *expected* raises :class:`DraftChanged`, and
-    nothing is written."""
+    nothing is written.
+
+    ``manifest_hash`` leaves the graphics and the logo out, so ``live`` compares
+    them too. Without that, a draft with a new graphic reads as live, and an
+    agent can never publish it."""
     m = _member(member)
     pid = _package_id(package_id)
     row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
@@ -5013,8 +5017,10 @@ async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
         raise DraftChanged(DRAFT_CHANGED_TEXT)
     live = (None if current.live_version is None
             else await get_version(db, m, pid, current.live_version))
-    if live is None or live.manifest is None or manifest_hash(live.manifest) != found or (
-            await version_files_sha256(db, m, pid, live.version) != sha):
+    if (live is None or live.manifest is None or manifest_hash(live.manifest) != found
+            or not _same_pictures(live.manifest, current.manifest)
+            or live.manifest.get("logo") != current.manifest.get("logo")
+            or await version_files_sha256(db, m, pid, live.version) != sha):
         live = None
     return NamedTree(found, sha, live)
 

@@ -131,6 +131,35 @@ def test_r8_an_agent_publishes_the_draft_that_it_names_once(world, app_engine) -
     assert [d.get("via") for d in _publish_audits(world, pid)] == [VIA]
 
 
+@pytest.mark.parametrize("key,value", [
+    ("assets", {"hero": {"stamp": "c" * 64, "kind": "banner"}}), ("logo", "a" * 12)])
+def test_r8_a_draft_with_a_new_picture_is_not_live_already(
+        world, key: str, value: Any) -> None:  # noqa: F811
+    """``tree_sha`` leaves the graphics and the logo out. So the same ``tree_sha``
+    makes version 2 when only a picture changed, and a repeat makes no version 3."""
+    ana = _agent("ana", world.a)
+
+    async def go() -> Any:
+        pid, tree = await _draft(ana, {"pages/App.tsx": SCREEN})
+        first = await _publish(ana, pid, {"tree_sha": tree})
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE apps SET manifest = CAST(manifest AS jsonb) || "
+                           "CAST(:m AS jsonb) WHERE id = CAST(:p AS uuid)"),
+                      {"m": json.dumps({key: value}), "p": pid})
+        assert (await _get_tree(ana, pid))["tree_sha"] == tree
+        return pid, first, await _publish(ana, pid, {"tree_sha": tree}), await _publish(
+            ana, pid, {"tree_sha": tree})
+
+    pid, first, second, again = _run(world, go)
+    for found in (first, second, again):
+        assert not isinstance(found, HTTPException), found.detail
+    assert [(f["created"], f["version"]["version"]) for f in (first, second, again)] == [
+        (True, 1), (True, 2), (False, 2)]
+    live = _rows(world, "SELECT manifest FROM app_versions WHERE app_id = CAST(:p AS uuid) "
+                        "AND version = 2", pid)[0][0]
+    assert (json.loads(live) if isinstance(live, str) else live)[key] == value
+
+
 def test_r8_a_stale_tree_sha_writes_no_version(world, monkeypatch) -> None:  # noqa: F811
     """Done-when 2. The first call is stale before the checks. The second one
     goes stale after the checks, so only the compare under the row lock stops it."""
