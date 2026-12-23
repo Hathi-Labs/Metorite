@@ -610,10 +610,28 @@ def _validate_trigger_specs(triggers: list[TriggerSpec]) -> None:
             )
         if trig.kind == "event" and trig.config.get("filter") is not None:
             _validate_event_filter(trig.config)
+        if trig.kind == "event" and "idle_timeout_minutes" in trig.config:
+            _validate_idle_timeout(trig.config)
         if trig.kind == "event" and "timer" in trig.config:
             # STU-E9a: the rule of a timer is `filter.timer`, never a key of
             # its own, so no stray key reads as a timer.
             raise HTTPException(status_code=422, detail="A timer trigger names its rule as filter.timer")
+
+
+def _validate_idle_timeout(config: dict[str, Any]) -> None:
+    """422 on a bad idle time of a WhatsApp conversation (WB-46b-1). Only the
+    WhatsApp trigger has one: whole minutes, from 1 to 1440."""
+    from gateway.routes.workflows.catalog import CHANNEL_SOURCE
+    from gateway.routes.workflows.conversation import IDLE_FIELD, IDLE_MAX, IDLE_MIN
+
+    if str(config.get("source") or "").strip() != CHANNEL_SOURCE:
+        raise HTTPException(status_code=422, detail="Only a WhatsApp trigger has an idle time")
+    value = config.get(IDLE_FIELD)
+    if isinstance(value, bool) or not isinstance(value, int) or not IDLE_MIN <= value <= IDLE_MAX:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The idle time is whole minutes, from {IDLE_MIN} to {IDLE_MAX}",
+        )
 
 
 def _validate_form_filter(flt: dict[str, Any], keys: tuple[str, ...]) -> None:

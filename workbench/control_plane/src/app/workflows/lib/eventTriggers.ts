@@ -256,9 +256,39 @@ export function setSource(
   const config: Record<string, unknown> = { ...t.config, source };
   const type = String(config.event_type ?? "");
   if (source !== STUDIO_SOURCE) delete config.filter;
+  if (source !== WHATSAPP_SOURCE) delete config.idle_timeout_minutes;
   if (typeOwner(type) !== sourceOwner(source)) delete config.event_type;
   if (source === CRM_SOURCE) config.event_type = crmType;
   if (source === WHATSAPP_SOURCE) config.event_type = WHATSAPP_CHANNEL_MESSAGE;
+  return patchAt(triggers, index, { config });
+}
+
+/**
+ * WB-46b-1: how long a run waits for the next WhatsApp message, in minutes.
+ * The gateway owns the limits (`conversation.py`: 1 to 1440, blank = 30), and
+ * its save refuses any other value.
+ */
+export const IDLE_DEFAULT = 30;
+export const IDLE_MAX = 1440;
+
+/** The idle time as the field shows it. Blank means the default. */
+export function idleTimeout(t: TriggerSpec): string {
+  const v = t.config.idle_timeout_minutes;
+  return typeof v === "number" ? String(v) : "";
+}
+
+/** Set the idle time. A blank text removes the key. */
+export function setIdleTimeout(
+  triggers: TriggerSpec[],
+  index: number,
+  value: string,
+): TriggerSpec[] {
+  const t = triggers[index];
+  if (!t) return triggers;
+  const config = { ...t.config };
+  const n = Number(value);
+  if (value.trim() === "" || !Number.isFinite(n)) delete config.idle_timeout_minutes;
+  else config.idle_timeout_minutes = n;
   return patchAt(triggers, index, { config });
 }
 
