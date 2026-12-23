@@ -90,6 +90,19 @@ In a git project, each task gets its own copy of the project, with its own branc
 - An agent with `--commands` acts as you. It has your git and SSH sign-ins.
 - A setting that it writes to `.git/config` stays there after the job.
 
+### Open the session of a job
+
+Run `foreman config remoteControl on`. The default is `off`.
+
+With this setting, `foreman watch` starts each job as `claude --bg` with Remote Control. You can open the session in the Claude app, or run `claude attach <id>` on this machine.
+
+- The session name is the task number and a short title.
+- The watcher sends Metorite the session id, the link, the name and a masked account address, such as `v***@example.com`.
+- The job ends when the turn ends. The session stays open, so you can write to it. `foreman stop <id>` closes it, and so does a new job for the same task.
+- The watcher closes a session that nobody used for 12 hours.
+- Run `claude` in the folder one time and accept the trust question. Else the job starts without Remote Control, and `foreman read <id>` says so.
+- Claude Code does not document the file that holds the link. When a later version changes it, the job fails after 90 seconds and says so.
+
 ### When no agent could take a task
 
 Foreman tries a press three times. Then `foreman watch --status` names the task and the reason. Run `foreman watch --on` to try again.
@@ -106,7 +119,7 @@ The watcher asks Metorite every 20 seconds which runs wait. It starts a job only
 
 A press goes before an answer. A run with a live job on this machine starts no second one.
 
-One press starts one session, and so does one answer. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher only reads Metorite. The agent does the writing.
+One press starts one session, and so does one answer. One file for each start, in `watch/attempts`, holds that rule over two watchers, a crash and a restart. The watcher reads Metorite, and the agent does the writing. The watcher writes one thing: the reach of a session that you can open (see below).
 
 When Metorite does not answer, the watcher says so one time and tries again more slowly. `watch/watch.log` holds its lines, with no token and no text of a run.
 

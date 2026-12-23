@@ -23,7 +23,9 @@ import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob } fr
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
-import { allowedFolders, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { allowedFolders, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson, testNumber } from './store.mjs';
+import { sessionName } from './bg.mjs';
+import { closeIdle, closeSessionsOf, rememberRun, reportReach, sessionWorks } from './reach.mjs';
 import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
@@ -42,7 +44,6 @@ const MAX_LOG = 256 * 1024;
 const MAX_WAIT_MS = 300 * 1000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const testNumber = (name) => { const v = Number(process.env[name]); return testOn() && process.env[name] && Number.isFinite(v) ? v : null; };
 const tickMs = () => testNumber('FOREMAN_TICK_MS') ?? 20000;
 const lostSeenMs = () => testNumber('FOREMAN_LOST_SEEN_MS') ?? 60000;
 export const freeMb = () => testNumber('FOREMAN_TEST_FREE_MB') ?? os.freemem() / 1048576;
@@ -265,7 +266,7 @@ const newest = (all, wake) => all.filter((a) => a.wake === wake).sort((a, b) => 
 function nextAttempt(c, w, now) {
   const all = attemptsOf(c.id);
   for (const a of all) if (canAct(a, c.id, w, now)) return null; // one run, one session
-  for (const j of listJobs({ all: true })) if (j.task === c.taskId && /^ask-/.test(j.name || '') && jobActs(j.id, w, now)) return null; // one task, one session
+  for (const j of listJobs({ all: true })) if (j.task === c.taskId && /^ask-/.test(j.name || '') && (jobActs(j.id, w, now) || sessionWorks(j))) return null; // one task, one session
   const last = newest(all, c.wake);
   if (!last) return { n: 1 };
   if (last.n >= MAX_TRIES) return { dead: last };
@@ -387,6 +388,8 @@ export async function tick(w) {
   if (!w.me || now - w.meAt > 600000) { w.me = await whoIs(w.reader); w.meAt = now; }
   const me = w.me;
   if (!me.machine) throw new Error('Metorite gave no name for this machine, so no agent starts. Make a new box token with a short name. Run: foreman connect');
+  await reportReach(w.reader);
+  closeIdle(now);
   const runs = await listRuns(w.reader);
   pruneAttempts(now, new Set(runs.map((r) => uuid(r && r.id)).filter(Boolean)));
   const started = [];
@@ -446,6 +449,16 @@ export async function placeFor(w, c) {
   return { ...copy, folderName: path.join(path.basename(path.dirname(copy.folder)), path.basename(copy.folder)), commands };
 }
 
+/** The name of the session of a task: its number and a short title. @param {any} reader @param {string} taskId */
+async function titleOf(reader, taskId) {
+  const fallback = `task ${taskId.slice(0, 8)}`;
+  try {
+    const { task } = await reader.read('get_task', { task_id: taskId });
+    const title = task && typeof task.title === 'object' && task.title ? task.title.untrusted_text : task?.title;
+    return sessionName(task?.task_number, title, fallback);
+  } catch { return fallback; }
+}
+
 /** Take the attempt and start the job. Returns the job, or null. @param {Watcher} w @param {Wake} c @param {number} n */
 async function startOne(w, c, n) {
   const mine = takeAttempt(c.id, c.wake, n);
@@ -460,7 +473,11 @@ async function startOne(w, c, n) {
   try {
     const place = await placeFor(w, c);
     if (worksIn(listJobs(), place.folder)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // a person works on with a job there
-    job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
+    const background = settings().remoteControl && Boolean(getAdapter(w.agent).bg);
+    const title = background ? await titleOf(w.reader, c.taskId) : null;
+    if (background) closeSessionsOf(c.taskId);
+    job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig(), ...(title ? { background, title } : {}) });
+    if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title });
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
     later(w, c.id, Date.now());
