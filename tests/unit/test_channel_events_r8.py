@@ -878,8 +878,8 @@ def test_the_scan_ends_a_run_whose_approval_nobody_can_give(talk, world, card, e
         keys = {"action_id": None, "decision_id": action}
     else:
         _exec(p, "INSERT INTO pending_actions (id, organization_id, actor, action, target, "
-              "status) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), 'workflow:x', "
-              "'workflow.resume_run', :t, :s)", i=action, o=world.org,
+              "authority, disposition, status) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), 'workflow:x', "
+              "'workflow.resume_run', :t, 'suggest', 'needs_approval', :s)", i=action, o=world.org,
               t=f"workflow_run:{run_id}", s=card)
     _exec(p, "UPDATE workflow_run_pauses SET reason = 'approval', "
           "snapshot = snapshot || CAST(:k AS jsonb) WHERE run_id = CAST(:i AS uuid)",
