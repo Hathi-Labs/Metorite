@@ -432,7 +432,8 @@ def test_the_hidden_keys_of_a_viewer(row: Any, viewer: tuple[str, tuple[str, ...
     from acb_common.studio_access import Viewer
     from gateway.studio import objects_store
 
-    db = _HiddenDB(row, _FIELDS)
+    # The name of the object and its stored levels (SHARE-2b) close the row.
+    db = _HiddenDB(None if row is None else [*row, "site", None], _FIELDS)
     got = asyncio.run(objects_store.query_hidden_keys(
         db, package_id=PID, object_id=VID, viewer=Viewer(viewer[0], frozenset(viewer[1]))))
     assert got == want

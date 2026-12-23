@@ -314,7 +314,7 @@ def test_the_pack_sits_before_the_share_pack() -> None:
     order = list(tp.PACKS)
     at = order.index("studio-look")
     # STU-LOGO (task 5588): the logo pack sits between the look pack and the share pack.
-    assert order[at - 1:at + 3] == ["studio-code", "studio-look", "studio-logo", "studio-share"]
+    assert order[at - 1:at + 4] == ["studio-code", "studio-look", "studio-logo", "studio-art", "studio-share"]
 
 
 @pytest.mark.parametrize("words", [
