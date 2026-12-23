@@ -394,6 +394,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-LOGO (task 5588): the logo of an app, in the dark pack studio-logo.
     "studio_logo": ("make a logo for my studio app",
                     "make a new logo for my studio app"),
+    # BRAIN-4a (task 6662): the saved versions of a draft, in the dark pack studio-history.
+    "studio_revisions": ("which versions of my claims app do I have?",
+                         "undo my last change to the app",
+                         "put back the version of yesterday"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

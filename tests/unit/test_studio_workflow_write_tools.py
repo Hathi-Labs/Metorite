@@ -868,19 +868,22 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # WS-STU G16a (task 4787): the code pack comes after it, before the share pack.
     # WS-STU LOOK-4c-1 (task 5074): the look pack comes after the code pack.
     # STU-LOGO (task 5588): the logo pack comes after the look pack.
+    # BRAIN-4a (task 6662): the history pack comes after the logo pack.
     # CRX-1b (task 2734): the dark crm-modules pack of the CRM owner comes after all of these.
     # TC-3b (task 6037): the team-chats pack of org-admin comes after its notes pack.
     # CRX 10f-1 (task 6199): the dark crm-prices pack of the CRM owner comes after
     # crm-modules, so each position moves back by one more.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack comes next, one place more.
     # TC-WA-3b (task 6231): the hidden whatsapp-groups pack is last, one place more.
-    assert sf.pack_slugs()[-25:-14] == ("studio", "studio-more", "studio-approvals", PACK,
+    assert sf.pack_slugs()[-26:-14] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-code", "studio-look", "studio-logo", "studio-share"), (
+                                      "studio-code", "studio-look", "studio-logo", "studio-history",
+                                      "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-code", "studio-look", "studio-logo", "studio-share")
+                                      "studio-code", "studio-look", "studio-logo", "studio-history",
+                                      "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs

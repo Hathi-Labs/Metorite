@@ -1426,6 +1426,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU BRAIN-4a (task 6662): the tool that lists the saved versions of the draft of an
+    # app and restores one. A pack of the same owner, after studio-logo and before studio-share.
+    # It has no surface, and it is NOT in tool_packs.FOLLOWS, because a Studio turn is at its
+    # tool cap. Only the owner's pack list turns it on. Fence: test_studio_revision_tool.py.
+    "studio-history": {
+        "label": "AI Studio version history",
+        "summary": (
+            "List the saved versions of the draft of a Studio app, or restore one."
+        ),
+        "description": (
+            "A tool pack: the one tool that lists the saved versions of the draft of an app of "
+            "the member and restores one. A restore always shows one card first, and it never "
+            "changes the live app. A run loads a pack only where tool packs are on, so until "
+            "then this switch has no effect."
+        ),
+        "tools": (
+            "studio_revisions",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
