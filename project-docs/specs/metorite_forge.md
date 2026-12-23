@@ -940,7 +940,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
 | STEER-3 (6528) | Owner preview of STEER-2 | 2 | LOW | AGENT-SAFE | none | STEER-2 | none |
 | CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
-| CLI-2 (6653) | Update each CLI with its vendor's updater, check it, and go back on a failure (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
+| CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
+| CLI-2b (6663) | The daily check in the Foreman, off by default (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
 | CLI-3 (6654) | The machine row shows the version, with "Update now" and the chat act (§20) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-2 | none |
 | CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
@@ -1498,6 +1499,52 @@ models work everywhere (chat, 2026-12-23).
 | With no `/proc`, the field is absent and the command still works | The same file |
 | The output shows no path of a session and no argument of a process | The same file |
 
+### 20.4 The update command (CLI-2)
+
+`foreman agents update claude` updates one CLI. A person starts it.
+
+- Only native Claude Code is in this slice. For each other CLI and each other
+  install method, Foreman runs nothing and says why.
+- Foreman reads the version. With no `N.N.N` version, it runs nothing.
+- Foreman runs `claude update`. The vendor gets and installs the program.
+- After it, Foreman runs `claude --version` and `claude --help`, through the same
+  launcher path. Both start no model, so they cost nothing. Both must end with
+  code 0.
+- When a check fails, Foreman runs `claude install <version before>`. The return
+  is good only when `claude --version` shows the version before.
+- When `claude update` fails or takes too long, Foreman runs the two checks. If
+  they pass and the version did not change, the result is "failed" and Foreman
+  installs nothing. If a check fails, it returns to the version before.
+- An unchanged version after a good update reads "no newer version".
+- `update` and `install` have a limit of 10 minutes each. Foreman shows the last
+  lines of their output through `redact`. A refusal or a failure ends non-zero.
+- The background updater of the vendor can install the new version again. The
+  output of a return says so.
+- A setting of the vendor can block an update, such as `DISABLE_UPDATES`.
+  Foreman shows the vendor's answer and changes no setting.
+- One update runs at a time for each Foreman home. The lock is its own file and
+  holds the process id. A live process holds it.
+- Foreman stops no session and restarts none. The output shows the live counts
+  from §20.2, so a person sees which versions still run.
+- Foreman has no wire, chat, job or screen path to this command. An agent with a
+  shell can still run it, so for such an agent the rule is advisory (R7).
+
+Known limits. When a person or a signal stops Foreman between `update` and the
+checks, no return runs. The two checks show that the program starts, and not that
+a model call works. Nobody has run a real return with `claude install` yet.
+
+| Check | Fence |
+|---|---|
+| An npm install, an unknown install and another CLI run no program, and give the reason | `apps/connectors/foreman/test/cli-update.test.mjs`, with a fake `claude` |
+| A good update runs `update` one time, then the two checks, and reports both versions | The same file |
+| A failed check runs `install <version before>`, and the result says failed | The same file |
+| A second update at the same time is refused, and a lock of a dead process is not held | The same file |
+| With no readable version nothing runs, a failed `update` with good checks installs nothing, and an unchanged version reads "no newer version" | The same file |
+| No other module of `src/` imports the update module | The same file |
+| No version text that is not `N.N.N` reaches `install` | The same file |
+
+Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
+
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -1515,3 +1562,4 @@ models work everywhere (chat, 2026-12-23).
 - 2026-12-23. FORGE-STEER (task 6524): §11.9 records the spike and PR 1, the report of how to reach a live session.
 - 2026-12-23. FORGE-CLOUD (task 6532): §19, the design of places, the one picker, the add flows and the slices CLD-1 to CLD-9. It waits for the owner.
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
+- 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663).
