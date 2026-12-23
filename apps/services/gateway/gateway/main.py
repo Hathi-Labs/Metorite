@@ -3074,6 +3074,17 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # CLD-3a (metorite_forge.md §19.5) — the cloud places of a member: one
+    # add and one delete. Authenticated by the app-wide `require_authenticated`
+    # above and deliberately NOT in PUBLIC_ROUTES. Ships dark behind
+    # `FORGE_PLACES_ORGS`: off, both routes answer 404.
+    from gateway.routes.agent_cloud_places import router as _agent_cloud_places_router
+
+    app.include_router(_agent_cloud_places_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # WS-MCP MCP-P1a — the two list routes of the app door
     # (external_agent_access.md §19.4): `GET /agent-access/apps` and
     # `GET /agent-access/apps/{app}`. A signed agent of branch 0 reads them,

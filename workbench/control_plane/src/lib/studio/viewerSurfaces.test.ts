@@ -112,7 +112,7 @@ const OWNER_ROUTES = /^\/(objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|fil
  * STU-FILE Q6 (task 5775): `fileRef.ts` builds the serve path of that file for `door.file` and `door.download` of a
  * screen, after each part passed its grammar. It is the one module that builds it for the real door.
  */
-const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$|logo\?size=\$\{[^}]+\}&v=\$\{[^}]+\}$)/;
+const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$|logo\?size=\$\{[^}]+\}&v=\$\{[^}]+\}$|assets\/\$\{[^}]+\}\?view=\$\{[^}]+\}$)/;
 
 /** STU-RUN-2 (task 6019): the route itself, as the app runs: the published version, for the owner too. */
 const LIVE = "?live=1";
@@ -134,9 +134,9 @@ describe("each workbench caller of a package path", () => {
       for (const tail of tails.filter((t) => t !== "" && t !== LIVE && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
-  it("only the views door, the file link of the recordPdf block, the run_as consent, the screen read and the logo picture send a route that a viewer reaches", () => {
+  it("only the views door, the file link of the recordPdf block, the run_as consent, the screen read, the logo picture and an app graphic send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users.sort()).toEqual(["lib/studio/fileRef.ts", "lib/studio/installConsent.ts", "lib/studio/logoApi.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/fileRef.ts", "lib/studio/installConsent.ts", "lib/studio/logoApi.ts", "lib/studio/realDoor.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))
