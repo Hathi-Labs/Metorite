@@ -1652,6 +1652,14 @@ reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
 
+`FORGE_STEER_ORGS` turns on the reach of a live session for each org
+(`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
+started a session reports how to reach it with `report_session_reach`. A member
+then sees "Open session" on their own run. The gateway and the edge both read
+it, so set it in both env files. The one reader is
+`acb_auth.agent_oauth.forge_steer_allowed`, and the default is empty. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
 reload does not apply the master. With the master on, an empty list turns
