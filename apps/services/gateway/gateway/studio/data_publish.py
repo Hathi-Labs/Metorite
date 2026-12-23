@@ -22,6 +22,7 @@ the transaction of the publish, so the app never migrates twice from one backup.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -130,6 +131,18 @@ class Plan:
     usage: tuple[int, int]
     #: The place of each file: ``id``, ``table``, ``rid`` and ``key``.
     files: list[dict[str, str]]
+
+
+async def limit_time(db: Any, deadline: float) -> None:
+    """Stop each statement of this transaction at *deadline*, a ``time.monotonic``."""
+    left = max(1, int((deadline - time.monotonic()) * 1000))
+    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(left)})
+
+
+def timed_out(exc: Exception) -> bool:
+    """True when the database stopped a statement at its time limit."""
+    orig = getattr(exc, "orig", None)
+    return "57014" in (getattr(orig, "sqlstate", None), getattr(orig, "pgcode", None))
 
 
 async def claim(db: Any, backup_id: str, tree: str) -> bool:

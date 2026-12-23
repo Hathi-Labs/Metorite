@@ -778,7 +778,9 @@ def test_each_upload_statement_names_the_bound_org() -> None:
         if sql.startswith("INSERT INTO studio_record_files"):
             columns = sql[sql.index("(") + 1:sql.index(")")]
             assert "organization_id" not in columns, name
-            assert bound not in sql, name
+            # STU-MCP S3b-2: the rows that go back come from a backup of the bound org.
+            reads = "studio_backup_files b" in sql
+            assert sql.count(bound) == reads, name
             continue
         refs = len(_TABLE_REF.findall(sql))
         assert refs >= 1 and sql.count(bound) >= refs, name

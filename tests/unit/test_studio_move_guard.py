@@ -6,7 +6,6 @@ guess. The guard decides from the definitions only.
 """
 from __future__ import annotations
 
-import dataclasses
 from typing import Any
 
 import pytest
@@ -123,23 +122,21 @@ def test_a_pinned_key_keeps_its_definition_and_may_go_with_its_rule() -> None:
     assert _guard(_pay(old), new).problems == ()
 
 
-def _rule(**kw: Any) -> Any:
-    rule = parse_rules([_sum("total", "bonus", "hours")])[0]
-    return dataclasses.replace(rule, **{"expr": None, **kw})
+def test_a_lookup_by_a_hidden_key_pins_what_it_reads() -> None:
+    """A lookup that finds its row by a hidden key answers a guess: no row, or one."""
+    old = _pay([])
+    old[0]["fields"][0].update(type="text", hot=True)
+    old[2]["fields"] += [{"key": "ref", "type": "text"}, {"key": "who", "type": "text"}]
+    old[2]["rules"] = [{"name": "look", "kind": "lookup", "target": "who", "source": "pay",
+                        "field": "note", "match": [{"field": "salary", "ref": "ref"}]}]
+    assert _guard(old, old).pinned == {"other": {"ref"}, "pay": {"note"}}
 
 
-def test_a_rule_that_reads_a_hidden_key_of_its_source_pins_what_it_reads(monkeypatch) -> None:
-    """A lookup that finds its row by a hidden key answers a guess, and a roll-up of
-    hidden amounts answers by the lines that the agent picks."""
-    secret = {"pay": frozenset({"salary"}), "line": frozenset({"cost"})}
-    look = _rule(name="look", kind="lookup", target="memo", source="pay", field="hours")
-    roll = _rule(name="roll", kind="rollup", target="bonus", source="line")
-    monkeypatch.setattr(objects_store, "rule_reads",
-                        lambda r: frozenset({"ref"}) if r.kind == "lookup" else frozenset())
-    monkeypatch.setattr(objects_store, "source_reads",
-                        lambda r: ("salary", "hours") if r.kind == "lookup" else ("cost", "pay", "state"))
-    assert objects_store._pinned([("other", look), ("pay", roll)], secret) == {
-        "other": {"ref"}, "pay": {"hours"}, "line": {"pay", "state"}}
+def test_a_rollup_of_a_hidden_amount_pins_the_line() -> None:
+    """The agent could pick the hidden amounts that one sum holds."""
+    old = _pay([ROLL])
+    old[1]["fields"][1]["sensitivity"] = "personal"
+    assert _guard(old, old).pinned == {"line": {"pay"}}
 
 
 def test_the_size_of_a_hidden_value_decides_no_answer() -> None:

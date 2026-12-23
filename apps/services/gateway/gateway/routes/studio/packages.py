@@ -547,8 +547,6 @@ from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio import screen_imports as screen_import_check
 from gateway.studio.access import members_holding_studio
-from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
            "FILES_UNNAMED", "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
@@ -2383,9 +2381,7 @@ async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration
                       version: int) -> data_publish.Plan:
     """The first half of a migration: the records are out, and the tables are
     ready for the sync. S3d opens an app with an install of the org or a group."""
-    left_ms = max(1, int((migration.deadline - time.monotonic()) * 1000))
-    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
-                     {"ms": str(left_ms)})
+    await data_publish.limit_time(db, migration.deadline)
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
     if behind:
         raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
@@ -2600,13 +2596,9 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
     except objects_store.ObjectStoreError as exc:
         failed = HTTPException(status_code=409, detail={
             "code": "not_published", "message": str(exc)})
-    except DBAPIError as exc:
-        state = str(getattr(exc.orig, "sqlstate", "") or getattr(exc.orig, "pgcode", "") or "")
-        _log.warning("studio.data_migrate.failed", backup=backup_id, sqlstate=state)
-        failed = slow if state == "57014" else _busy(exc)
     except Exception as exc:
         _log.warning("studio.data_migrate.failed", backup=backup_id, error=type(exc).__name__)
-        failed = HTTPException(status_code=503, detail={
+        failed = slow if data_publish.timed_out(exc) else HTTPException(status_code=503, detail={
             "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
             "Try again."})
     finally:
