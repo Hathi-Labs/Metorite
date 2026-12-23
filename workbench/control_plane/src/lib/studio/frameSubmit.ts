@@ -11,13 +11,19 @@
  * This file lets a screen's own form work, and keeps `allow-forms` off. The sandbox stays the seam
  * that holds tenant code: a real submission could move the frame to another address.
  *
- *  - A click on a submit button of a form (a `<button>` of type submit, which is the default, or an
+ *  - A click on an EXPLICIT submit button of a form (a `<button type="submit">`, or an
  *    `<input type="submit|image">`), that the screen did not cancel itself, is cancelled, so the
  *    browser has nothing to block. The form's fields are checked (`reportValidity`, unless the form
  *    or the button says `novalidate`). Then a `submit` event goes to the form, with the button as
  *    its submitter. React's `onSubmit` hears it.
- *  - Enter in a one-line field of a form with NO submit button does the same. With a submit button,
- *    the browser's own implicit submission clicks it, and the first rule takes that click.
+ *  - A `<button>` with NO type attribute does not count, although a browser treats it as a submit
+ *    button. Kit parts draw buttons with no type (a Tabs segment, a calendar arrow, a table sort, a
+ *    dialog close), and a screen can put them in its form: each of them would then submit the form
+ *    (review of PR 4860). So the screen names its submit button: `<Button type="submit">`.
+ *  - Enter in a one-line field of a form with NO button and only ONE such field does the same, as the
+ *    browser's implicit submission does. With a button, the browser clicks the first one itself, and
+ *    the first rule takes that click when it is an explicit submit button. With two or more fields,
+ *    the browser submits nothing, and neither does this file.
  *  - The listeners are on `window`, in the bubble phase, so each handler of the screen runs first. A
  *    screen that calls `preventDefault` in its own click or key handler keeps that choice.
  *  - The `submit` event that this file sends has no default action, so the frame never navigates.
@@ -33,12 +39,15 @@ export interface ControlLike {
   disabled?: boolean;
   form?: FormLike | null;
   hasAttribute?(name: string): boolean;
+  getAttribute?(name: string): string | null;
 }
 
 /** The parts of a form that the decisions read. */
 export interface FormLike {
   noValidate?: boolean;
   querySelector?(selector: string): unknown;
+  /** The controls of the form (`HTMLFormElement.elements`), also those that a `form=` attribute ties to it. */
+  elements?: ArrayLike<ControlLike>;
 }
 
 /** The submit buttons of a form: what the browser's implicit submission would click. */
@@ -50,14 +59,24 @@ const ENTER_SUBMITS: ReadonlySet<string> = new Set([
   "datetime-local", "number",
 ]);
 
-/** True for a control that submits its form on a click. */
+/** True for a control that names itself a submit control: `<button type="submit">`, `<input type="submit|image">`. */
 export function isSubmitControl(el: ControlLike | null | undefined): boolean {
   if (!el) return false;
   const tag = el.tagName.toUpperCase();
+  if (tag === "BUTTON") {
+    // The ATTRIBUTE, not the `type` property: a button with no type attribute reads "submit" there.
+    const attr = el.getAttribute ? el.getAttribute("type") : null;
+    return (attr ?? "").trim().toLowerCase() === "submit";
+  }
   const type = (el.type ?? "").toLowerCase();
-  if (tag === "BUTTON") return type === "" || type === "submit";
   if (tag === "INPUT") return type === "submit" || type === "image";
   return false;
+}
+
+/** The fields of a form for which Enter submits: more than one, and the browser submits nothing. */
+function enterFields(form: FormLike): number {
+  const all = form.elements ? Array.from(form.elements) : [];
+  return all.filter((c) => c.tagName.toUpperCase() === "INPUT" && ENTER_SUBMITS.has((c.type ?? "text").toLowerCase() || "text")).length;
 }
 
 export interface SubmitPlan {
@@ -94,8 +113,10 @@ export function submitOfEnter(ev: KeyLike, el: ControlLike | null | undefined): 
   if (!ENTER_SUBMITS.has((el.type ?? "text").toLowerCase() || "text")) return null;
   const form = el.form ?? null;
   if (!form) return null;
-  // With a submit button, the browser clicks it, and the click rule sends the submit.
+  // With a button, the browser clicks it, and the click rule sends the submit when it is an explicit one.
   if (form.querySelector?.(SUBMIT_BUTTONS)) return null;
+  // With two or more such fields and no button, the browser submits nothing (implicit submission).
+  if (form.elements && enterFields(form) > 1) return null;
   return { form, validate: !form.noValidate };
 }
 

@@ -9,17 +9,27 @@ import { type ControlLike, type FormLike, isSubmitControl, submitOfClick, submit
 const form = (over: Partial<FormLike> & { buttons?: boolean } = {}): FormLike => ({
   noValidate: over.noValidate ?? false,
   querySelector: () => (over.buttons ? {} : null),
+  elements: over.elements,
 });
-const button = (over: Partial<ControlLike> = {}): ControlLike => ({ tagName: "BUTTON", type: "submit", form: form(), ...over });
+/** A button with a type ATTRIBUTE (`attr`), or with none (null). The `type` property of a button with none reads "submit". */
+const button = (over: Partial<ControlLike> & { attr?: string | null } = {}): ControlLike => {
+  const attr = over.attr === undefined ? "submit" : over.attr;
+  return { tagName: "BUTTON", type: attr ?? "submit", form: form(), getAttribute: (n) => (n === "type" ? attr : null), ...over };
+};
 const input = (over: Partial<ControlLike> = {}): ControlLike => ({ tagName: "INPUT", type: "text", form: form(), ...over });
 const enter = { key: "Enter", defaultPrevented: false };
 
 describe("which control submits its form", () => {
-  it("a button submits by default, a button of type button or reset does not", () => {
+  it("a button with type=\"submit\" submits, a button of type button or reset does not", () => {
     expect(isSubmitControl(button())).toBe(true);
-    expect(isSubmitControl(button({ type: "" }))).toBe(true);
-    expect(isSubmitControl(button({ type: "button" }))).toBe(false);
-    expect(isSubmitControl(button({ type: "reset" }))).toBe(false);
+    expect(isSubmitControl(button({ attr: " SUBMIT " }))).toBe(true);
+    expect(isSubmitControl(button({ attr: "button" }))).toBe(false);
+    expect(isSubmitControl(button({ attr: "reset" }))).toBe(false);
+  });
+  it("a button with NO type attribute does not (review of PR 4860: kit parts draw such buttons in a form)", () => {
+    // Mutation: read the type property -> a Tabs segment or a calendar arrow in a form submits it.
+    expect(isSubmitControl(button({ attr: null }))).toBe(false);
+    expect(submitOfClick(button({ attr: null }), false)).toBeNull();
   });
   it("an input of type submit or image submits, a text input does not", () => {
     expect(isSubmitControl(input({ type: "submit" }))).toBe(true);
@@ -41,7 +51,7 @@ describe("a click", () => {
   it("leaves alone a disabled button, a button outside a form, and a plain button", () => {
     expect(submitOfClick(button({ disabled: true }), false)).toBeNull();
     expect(submitOfClick(button({ form: null }), false)).toBeNull();
-    expect(submitOfClick(button({ type: "button" }), false)).toBeNull();
+    expect(submitOfClick(button({ attr: "button" }), false)).toBeNull();
   });
   it("skips the field check for novalidate on the form or formnovalidate on the button", () => {
     expect(submitOfClick(button({ form: form({ noValidate: true }) }), false)?.validate).toBe(false);
@@ -53,6 +63,13 @@ describe("Enter", () => {
   it("in a one-line field of a form with no submit button sends the submit", () => {
     expect(submitOfEnter(enter, input())).not.toBeNull();
     expect(submitOfEnter(enter, input({ type: "email" }))).not.toBeNull();
+  });
+  it("does nothing in a form with two or more one-line fields and no button, as the browser (review of PR 4860)", () => {
+    // Mutation: drop the field count -> Enter in the name field sends the form with an empty email.
+    const two = form({ elements: [input(), input({ type: "email" }), { tagName: "TEXTAREA" }] });
+    expect(submitOfEnter(enter, input({ form: two }))).toBeNull();
+    const one = form({ elements: [input(), { tagName: "TEXTAREA" }, input({ type: "checkbox" })] });
+    expect(submitOfEnter(enter, input({ form: one }))).not.toBeNull();
   });
   it("leaves a form with a submit button to the browser, which clicks the button (mutation: drop the check -> two submits)", () => {
     expect(submitOfEnter(enter, input({ form: form({ buttons: true }) }))).toBeNull();

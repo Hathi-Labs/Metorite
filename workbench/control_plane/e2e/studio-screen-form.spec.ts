@@ -15,6 +15,8 @@
  * 4. A required field that is empty stops the submit, and a filled one lets it through.
  * 5. A submit button whose own onClick cancels the click keeps that choice: no submit.
  * 6. The frame logs no "Blocked form submission".
+ * 7. A button with no type attribute does not submit (kit parts draw such buttons), and Enter in a form with two
+ *    fields and no button submits nothing, as the browser (review of PR 4860).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -53,6 +55,14 @@ const SCREEN = {
     "    </form>",
     '    <form data-f4="" onSubmit={(e) => { e.preventDefault(); saw("own-onclick-submitted"); }}>',
     '      <button data-go4="" type="submit" onClick={(e) => { e.preventDefault(); setOut("own-onclick"); }}>Mine</button>',
+    "    </form>",
+    '    <form data-f5="" onSubmit={(e) => { e.preventDefault(); saw("untyped-submitted"); }}>',
+    '      <input data-in5="" name="x" />',
+    '      <button data-go5="" onClick={() => setOut("untyped-click")}>Plain</button>',
+    "    </form>",
+    '    <form data-f6="" onSubmit={(e) => { e.preventDefault(); saw("two-fields-submitted"); }}>',
+    '      <input data-a="" name="a" />',
+    '      <input data-b="" name="b" type="email" />',
     "    </form>",
     '    <p data-out={out} data-n={String(n)}>{out}</p>',
     "  </div>;",
@@ -184,5 +194,23 @@ test("a submit button that cancels its own click keeps that choice", async ({ pa
   await expect(out(frame)).toHaveAttribute("data-out", "own-onclick");
   await page.waitForTimeout(500);
   await expect(out(frame)).toHaveAttribute("data-out", "own-onclick");
+  await expect(out(frame)).toHaveAttribute("data-n", "0");
+});
+
+test("a button with no type attribute runs only its own click, and the form is not sent", async ({ page }) => {
+  const frame = await open(page);
+  await frame.locator("[data-go5]").click();
+  await expect(out(frame)).toHaveAttribute("data-out", "untyped-click");
+  await page.waitForTimeout(500);
+  await expect(out(frame)).toHaveAttribute("data-out", "untyped-click");
+  await expect(out(frame)).toHaveAttribute("data-n", "0");
+});
+
+test("Enter in a form with two fields and no button sends nothing, as the browser", async ({ page }) => {
+  const frame = await open(page);
+  await frame.locator("[data-a]").fill("Asha");
+  await frame.locator("[data-a]").press("Enter");
+  await page.waitForTimeout(800);
+  await expect(out(frame)).toHaveAttribute("data-out", "none");
   await expect(out(frame)).toHaveAttribute("data-n", "0");
 });
