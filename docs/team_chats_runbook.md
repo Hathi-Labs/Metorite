@@ -51,12 +51,12 @@ Tell the company first. To keep the messages, do not use this list.
 
 1. Add the org id to `AROH_TEAM_CHATS_OFF_ORGS` in `deploy/gcp/gcp.prod.conf`, with `;` between two ids, and merge it.
 2. From a checkout of that merge, run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live SHA>`. Give the full SHA that the VM runs now. This writes the metadata only. An old checkout writes the old list. With no SHA, the next boot deploys the head of `main`. With no `AROH_CONF`, the command changes the test stack.
-3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <SHA of the merge>` (`deploy/gcp/RELEASE.md` §9.2). The company closes at the switch. A release of the live SHA does nothing.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <SHA of the merge>` (`deploy/gcp/RELEASE.md` §9.2). The company closes at the switch. A release of the live SHA does nothing. The release also ships each other commit up to that SHA, with its migrations.
 4. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. The line `TEAM_CHATS_OFF_ORGS` must say `n=` and the number of ids.
 
 ⚠️ **A rollback opens the company again** when the release before it had the old list. A rollback does no render. After one, do step 4. When the count is wrong, release a new SHA that holds the list.
 
-To give Team chats back on Aroh, get the yes of the owner first. Then take the id out of the conf file, and do steps 1 to 4 with the shorter list. With no id left, the line says `off`.
+To give Team chats back on Aroh, get the yes of the owner first. Then take the id out of the conf file, merge it, and do steps 2 to 4. With no id left, the line says `off`.
 
 What the company sees when the flag is off:
 
@@ -197,9 +197,8 @@ On Aroh, there is no shell, and `infra.sh logs` does not show that line. Read `d
 
 1. Add the line `Environment=WA_GROUP_TRIAL_MAX_DEVICES=<cap>`. The value is from 1 to 200.
 2. Raise `MemoryMax` and `GOMEMLIMIT` by 20 MB for each number above 20. Now `MemoryMax` is 512 MB, for 20 numbers. Two large voice notes at one time took 430 MB in a test, so never use the free part for more numbers.
-3. Merge it. The next release of each box installs the unit file and restarts the unit. Each number then connects again.
-
-To raise it on Aroh only, put the same lines in `deploy/gcp/units/acb-wa-group-trial.service.d/60-aroh-wa-link.conf`.
+3. Change the two numbers in this section too, and the 512 MB in `tests/unit/test_unit_hardening.py`. The tests fail until all of them agree.
+4. Merge it. The next release of each box installs the unit file and restarts the unit. Each number then connects again.
 
 ## 7. Common questions from an admin
 

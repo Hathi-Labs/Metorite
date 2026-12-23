@@ -1327,6 +1327,8 @@ def test_aroh_pins_the_go_image_by_digest_and_metorite_keeps_its_tag():
     pinned = _PINNED_IMAGE.findall(wa_link)
     assert len(pinned) == 1, "wa_link.sh must name one Go image, with its sha256 digest"
     assert len(re.findall(r"golang:", wa_link)) == 1
+    # One line sets it, and one line passes it. A later line could cut the digest.
+    assert len(re.findall(r"\bWA_GO_IMAGE=", wa_link)) == 2
     shared = wa_link[wa_link.index("shared() {") :]
     assert 'WA_GO_IMAGE="$WA_GO_IMAGE"' in shared[: shared.index("\n}")]
     assert _DEFAULT_IMAGE.findall(_code(_read(SHARED))) == pinned
@@ -1362,6 +1364,9 @@ def test_the_unit_holds_the_memory_of_the_cap_and_the_runbook_names_both():
     wall = int(re.search(r"^MemoryMax=(\d+)M$", unit, re.M).group(1))
     limit = int(re.search(r"^Environment=GOMEMLIMIT=(\d+)MiB$", unit, re.M).group(1))
     assert cap * 20 <= limit < wall
+    # One place holds the cap and its memory. The Aroh drop-in sets neither.
+    dropin = _code(_read(ROOT / "deploy/gcp/units" / f"{UNIT_NAME}.service.d/60-aroh-wa-link.conf"))
+    assert not re.search(r"MAX_DEVICES|MemoryMax|GOMEMLIMIT", dropin)
     runbook = _read(ROOT / "docs" / "team_chats_runbook.md")
     section = runbook[runbook.index("## 6c. ") : runbook.index("## 7. ")]
     assert f"holds {cap} numbers at most" in section
