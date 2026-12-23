@@ -1529,6 +1529,19 @@ models work everywhere (chat, 2026-12-23).
 - Foreman has no wire, chat, job or screen path to this command. An agent with a
   shell can still run it, so for such an agent the rule is advisory (R7).
 
+Built on 2026-12-23 in `src/cliupdate.mjs`. The build adds these details:
+
+- A check fails when `claude --version` gives no `N.N.N` version. Each check has a
+  limit of 60 seconds.
+- `claude install <version before>` runs from the program file of the version
+  before, when that file is still there. So a new program that does not start
+  cannot block the return. With no such file, the launcher runs it.
+- When `claude update` fails, the version changed and both checks pass, the result
+  is "failed". Foreman installs nothing and shows both versions.
+- The lock also holds the start time of the process. So another process that gets
+  the same id does not hold it.
+- A signal to Foreman ends the updater and frees the lock.
+
 Known limits. When a person or a signal stops Foreman between `update` and the
 checks, no return runs. The two checks show that the program starts, and not that
 a model call works. Nobody has run a real return with `claude install` yet.
@@ -1562,4 +1575,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-23. FORGE-STEER (task 6524): §11.9 records the spike and PR 1, the report of how to reach a live session.
 - 2026-12-23. FORGE-CLOUD (task 6532): §19, the design of places, the one picker, the add flows and the slices CLD-1 to CLD-9. It waits for the owner.
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
-- 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663).
+- 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.
