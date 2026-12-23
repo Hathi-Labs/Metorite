@@ -65,7 +65,9 @@ export function FromRow({
   const switchTo = warning?.switchTo;
   return (
     <div className="space-y-1">
-      <div className="flex min-w-0 items-center gap-2">
+      {/* The row wraps inside its own width (M11). On a phone the dropdown takes
+          a second line and cuts a long label, so its arrow stays visible. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className={labelClassName}>From</span>
         {current ? <MailboxChip account={current} /> : null}
         <SelectButton
@@ -73,7 +75,7 @@ export function FromRow({
           value={value}
           defaultValue={defaultValue ?? value}
           options={fromOptions(accounts, value, authErrors)}
-          widthClass="max-w-[18rem]"
+          widthClass="min-w-0 max-w-[18rem]"
           onChange={onChange}
         />
       </div>
