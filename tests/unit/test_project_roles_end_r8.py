@@ -19,9 +19,11 @@ Only the hops that leave Postgres are stubbed.
 * E7. ``members.py``: the PATCH ends the roles for a suspension too.
   ``test_a_suspension_keeps_the_roles``.
 * E8. ``A`` ``_record_revokes``: no activity. ``test_each_door_...``.
-* E9. ``A`` ``end_person_roles``: no ``LOCK_PERSON_PROJECTS_SQL``.
+* E9. ``A`` ``end_person_roles`` or ``drop_group_grants``: no lock of the projects, or a
+  stronger one than KEY SHARE in the second.
   ``test_a_removal_locks_the_project_before_the_grant``.
-* E10. ``core.assert_grant_group_exists``: no ``FOR KEY SHARE``.
+* E10. ``core.assert_grant_group_exists``, or ``import_writer.GROUP_EXISTS_SQL``:
+  no ``FOR KEY SHARE``.
   ``test_a_grant_waits_for_the_delete_of_its_group``.
 """
 
@@ -199,29 +201,60 @@ async def test_a_deleted_group_leaves_no_grant(db, monkeypatch, dsn) -> None:
     assert _subjects(db, far) == {subject}
 
 
-async def test_a_removal_locks_the_project_before_the_grant(members_on) -> None:
-    """A revoke locks the project and then the grant. The other order in a
-    removal is a deadlock. ``sub`` has a grant and no lead, so only the lock
-    can wait here."""
+@pytest.mark.parametrize("act", ["person", "group"])
+async def test_a_removal_locks_the_project_before_the_grant(db, act) -> None:
+    """A revoke and a project delete hold the project and then the grant. The
+    other order in a removal is a deadlock, with the flag on or off. The grant
+    has no lead beside it, so only the lock can wait here."""
     from gateway.db import tenant_session
     from gateway.routes.projects import authority
 
-    ns, who = members_on, o._address("order")
-    t = _world(ns, who)
-    async with tenant_engine_scope(o._app_dsn(ns)):
-        with ns.admin_engine.begin() as held:
-            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)"
-                              " FOR NO KEY UPDATE"), {"p": t.sub})
+    who = o._address("order") if act == "person" else f"group:{uuid.uuid4().hex[:8]}"
+    # A project delete takes the row whole. A Share or a revoke takes less, and a
+    # group delete must not wait for it: Share waits for the group in turn.
+    lock = " FOR NO KEY UPDATE" if act == "person" else " FOR UPDATE"
+    project = _project(db, db.org_a)
+    _grant(db, db.org_a, project, who)
+    async with tenant_engine_scope(o._app_dsn(db)):
+        with db.admin_engine.begin() as held:
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)" + lock), {"p": project})
             with pytest.raises(DBAPIError, match="lock timeout"):
-                async with tenant_session(str(ns.org_a)) as db:
-                    await db.execute(text("SET LOCAL lock_timeout = '700ms'"))
-                    await authority.end_person_roles(db, ns.org_a, who, actor_email=KEEP)
-    assert who in _subjects(ns, t.sub)
+                async with tenant_session(str(db.org_a)) as s:
+                    await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
+                    if act == "person":
+                        await authority.end_person_roles(s, db.org_a, who, actor_email=KEEP)
+                    else:
+                        await authority.drop_group_grants(
+                            s, db.org_a, who.split(":")[1], actor_email=KEEP)
+    assert _subjects(db, project) == {who}
 
 
-async def test_a_grant_waits_for_the_delete_of_its_group(db) -> None:
+async def test_a_group_delete_does_not_wait_for_a_share(db) -> None:
+    """Share holds the project and then asks for the group row. A group delete
+    holds the group row, so it must pass the project lock of a Share."""
     from gateway.db import tenant_session
-    from gateway.routes.projects import core
+    from gateway.routes.projects import authority
+
+    slug = uuid.uuid4().hex[:8]
+    project = _project(db, db.org_a)
+    other = _project(db, db.org_a)
+    _grant(db, db.org_a, project, f"group:{slug}")
+    async with tenant_engine_scope(o._app_dsn(db)):
+        with db.admin_engine.begin() as held:
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)"
+                              " FOR NO KEY UPDATE"), {"p": project})
+            async with tenant_session(str(db.org_a)) as s:
+                await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
+                await authority.drop_group_grants(s, db.org_a, slug, actor_email=KEEP)
+    assert _subjects(db, project) == set() == _subjects(db, other)
+
+
+@pytest.mark.parametrize("door", ["share", "import"])
+async def test_a_grant_waits_for_the_delete_of_its_group(db, door) -> None:
+    from gateway.db import tenant_session
+    from gateway.routes.projects import core, import_writer
+
+    check = core.assert_grant_group_exists if door == "share" else import_writer._check_grant
 
     slug = f"crew-{uuid.uuid4().hex[:8]}"
     with db.admin_engine.begin() as c:
@@ -229,10 +262,10 @@ async def test_a_grant_waits_for_the_delete_of_its_group(db) -> None:
                        " VALUES (CAST(:o AS uuid), :s, :s)"), {"o": db.org_a, "s": slug})
     async with tenant_engine_scope(o._app_dsn(db)):
         async with tenant_session(str(db.org_a)) as free:
-            await core.assert_grant_group_exists(free, db.org_a, f"group:{slug}")
+            await check(free, db.org_a, f"group:{slug}")
         with db.admin_engine.begin() as held:
             held.execute(text("SELECT id FROM org_group WHERE slug = :s FOR UPDATE"), {"s": slug})
             with pytest.raises(DBAPIError, match="lock timeout"):
                 async with tenant_session(str(db.org_a)) as s:
                     await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
-                    await core.assert_grant_group_exists(s, db.org_a, f"group:{slug}")
+                    await check(s, db.org_a, f"group:{slug}")

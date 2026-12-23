@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS pm_member_switch_runs (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id  UUID NOT NULL
                      REFERENCES organization (id) ON DELETE CASCADE
-                     DEFAULT current_setting('app.tenant_id', true)::uuid,
+                     DEFAULT NULLIF(current_setting('app.tenant_id', true), '')::uuid,
     -- The person at the box who ran it, by email.
     ran_by           TEXT NOT NULL,
     changes          JSONB NOT NULL CHECK (jsonb_typeof(changes) = 'array'),
@@ -56,8 +56,8 @@ BEGIN
         ALTER TABLE pm_member_switch_runs FORCE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS pm_member_switch_runs_tenant_isolation ON pm_member_switch_runs;
         CREATE POLICY pm_member_switch_runs_tenant_isolation ON pm_member_switch_runs
-            USING (organization_id = current_setting('app.tenant_id', true)::uuid)
-            WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+            USING (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
 END
 $rls$;

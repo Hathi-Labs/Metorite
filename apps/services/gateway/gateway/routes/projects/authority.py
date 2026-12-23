@@ -672,10 +672,19 @@ async def drop_group_grants(
     the group row ``FOR UPDATE``, and ``core.assert_grant_group_exists`` waits
     for it, so no grant can slip in behind this delete.
     """
+    bind = {"subject": f"group:{slug}", "org": str(organization_id)}
+    # The project before the grant, as in LOCK_PERSON_PROJECTS_SQL. KEY SHARE is
+    # enough against a project delete. A stronger lock would deadlock with
+    # `create_grant`, which holds the project and then waits for the group.
+    await db.execute(
+        text("SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)"
+             " AND id IN (SELECT project_id FROM pm_project_grants"
+             "   WHERE lower(subject) = lower(:subject) AND organization_id = CAST(:org AS uuid))"
+             " ORDER BY id FOR KEY SHARE"), bind,
+    )
     rows = (await db.execute(
         text("DELETE FROM pm_project_grants WHERE lower(subject) = lower(:subject)"
-             " AND organization_id = CAST(:org AS uuid) RETURNING project_id, subject"),
-        {"subject": f"group:{slug}", "org": str(organization_id)},
+             " AND organization_id = CAST(:org AS uuid) RETURNING project_id, subject"), bind,
     )).fetchall()
     return await _record_revokes(db, rows, actor_email)
 
@@ -688,9 +697,9 @@ WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)
 RETURNING id
 """
 
-#: Each project that :func:`end_person_roles` writes. A grant write locks the
-#: project first (:func:`lock_grants`), so a removal does too. The other order
-#: is a deadlock.
+#: Each project that :func:`end_person_roles` writes. A revoke and a delete of
+#: the project hold the project row before the grant row, so a removal does too,
+#: with the flag on or off. The other order is a deadlock.
 LOCK_PERSON_PROJECTS_SQL = f"""
 SELECT id FROM pm_projects
 WHERE organization_id = CAST(:org AS uuid) AND id NOT IN ({PERSONAL_TREE_SQL})
@@ -720,8 +729,7 @@ async def end_person_roles(
     if not who["who"]:
         return 0
     members = project_members_allowed(who["org"])
-    if members:
-        await db.execute(text(LOCK_PERSON_PROJECTS_SQL), who)
+    await db.execute(text(LOCK_PERSON_PROJECTS_SQL), who)
     rows = (await db.execute(
         text("DELETE FROM pm_project_grants WHERE lower(subject) = :who"
              " AND organization_id = CAST(:org AS uuid)"

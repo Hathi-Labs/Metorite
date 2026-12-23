@@ -878,7 +878,8 @@ class _FakeDB:
         # WS-64 PJM-6: a removal and a purge end the project roles of the
         # member. What the statement does to real rows is proven on a real
         # Postgres in `test_project_roles_end_r8.py` (R8).
-        if s.startswith("DELETE FROM pm_project_grants WHERE lower(subject) = :who"):
+        if s.startswith(("DELETE FROM pm_project_grants WHERE lower(subject) = :who",
+                         "SELECT id FROM pm_projects WHERE organization_id")):
             return _Rows([], rowcount=0)
 
         stmt = _PERSON_STMT.match(s)
