@@ -17779,6 +17779,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-45** | **No CRM act on a Sales card** (owner, 2026-10-07, the answer to Q-IN-3). The owner revisits it when CRM goes live. |
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
 | **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
+| **D-EM-77** | **Equal facts with no number: sent again within 21 days, ordered again after that** (task 6500, MIQ-9e). Two facts with an amount, no `ref`, and one type, amount, currency and sender are ONE fact when they are in one mail or in one thread. They are also one when their mails are at most 21 days apart. Else they are two. In one mail, a fact with a `ref` takes the equal fact of another source that has none. The gap is the one to the mail of the stored row, and the window never slides. `mail_intelligence.md` §6.2 holds the rule, its cases and its wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-23). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -17910,6 +17911,9 @@ eval set before the build.
      last part is the FULL sender address. Two people at one free mail domain who each send an
      invoice of INR 5000 then stay two cards. With a `ref`, the last part stays the domain. So one
      vendor that bills from `billing@` and `ar@` with one invoice number stays one card.
+   - **Amended (D-EM-77, 2026-12-23, task 6500).** With no `ref` and an amount, that text is the
+     start of the key. The rule of "ordered again, or sent again" gives the rest
+     (`mail_intelligence.md` §6.2). Two equal orders 30 days apart are then two facts.
 7. **Confidence, set by code.**
    - 0.9: the quote is in the source, and each field of the type that the quote holds parses.
    - 0.6: the quote is in the source, and one of those fields does not parse.
