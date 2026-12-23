@@ -65,7 +65,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import studio_query
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import AccessChanged
 from acb_common.studio_fields import NAME_PATTERN, storable_text
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.db import tenant_session as _tenant_session
@@ -290,8 +290,12 @@ async def _readable(db: Any, app: _viewer.InstalledApp, user: UserContext, pid: 
     obj = await objects_store.get_object_by_name(db, object_name, package_id=pid)
     if obj is None:
         return frozenset()
-    hidden = await objects_store.query_hidden_keys(
-        db, package_id=pid, object_id=obj.id, viewer=Viewer(user.email))
+    try:
+        hidden = await objects_store.query_hidden_keys(
+            db, package_id=pid, object_id=obj.id,
+            viewer=_viewer.row_viewer(user.email, app, user.organization_id))
+    except AccessChanged:
+        return frozenset()  # SHARE-1a: no key is safe to name, and the door says why
     if hidden is None:
         return frozenset()
     return (app.field_keys(object_name) & {f.key for f in obj.fields}) - hidden

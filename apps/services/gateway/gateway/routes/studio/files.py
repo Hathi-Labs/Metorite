@@ -148,7 +148,7 @@ from urllib.parse import quote
 
 from acb_auth import UserContext, get_current_user
 from acb_common import object_store, studio_residency
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import AccessChanged
 from acb_common.studio_fields import NAME_PATTERN, storable_text
 from acb_common.studio_manifest import parse_uses
 from acb_skills.untrusted import is_invisible
@@ -158,6 +158,7 @@ from gateway import signature_image
 from gateway.app_requests import JOINERS
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import resolve as _resolve
+from gateway.package_host import viewer as _viewer
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
@@ -521,8 +522,11 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
         if live is None or live.version != package.version:
             return None
     try:
-        rec = await objects_store.get_record(db, obj.id, rid, package_id=pid,
-                                             viewer=Viewer(user.email))
+        rec = await objects_store.get_record(
+            db, obj.id, rid, package_id=pid,
+            viewer=_viewer.row_viewer(user.email, package, user.organization_id))
+    except AccessChanged:
+        return None  # SHARE-1a: the access changed after the install, so no file
     except objects_store.StoreBusy:
         raise HTTPException(
             status_code=503, detail={"code": STORE_BUSY, "message": READ_BUSY_MESSAGE},

@@ -29,9 +29,15 @@ installed version declares, and :meth:`InstalledApp.project_record` keeps
 only their values. A record that a viewer reads names no member who wrote
 it.
 
-**Records (C8 is not built).** A member who reads an app reads every record
-of its objects, through the declarations of the installed version.
-``ai_studio.md`` §19.7 records this gap. Row rules (C8) close it.
+**Records and roles (C8a, SHARE-1a).** The row rules and the hidden keys of
+C8a bind each read of a viewer, in the store. :func:`row_viewer` is the ONE
+place that gives a member the roles of an install. While
+``STUDIO_APP_ROLES_ORGS`` holds the org, its answer carries the roles that the
+role map of the install gives the member, and the installed access of each
+object. The store then compares that access with the newest publish and stops
+on a difference. With the flag off, a member who does not own the app has no
+role, as before SHARE-1a. :func:`may_write` says if those roles write an
+object at all. The action door asks it, and the store decides each record.
 
 **Tenancy (R5).** The caller opens the session with ``tenant_session()``,
 and the viewer is ``user.email``, never request input. The read folds the
@@ -58,6 +64,8 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.studio_access import EDITOR, Grant, Viewer, stored_access
+from acb_common.studio_flags import app_roles_on
 from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_rules import ConstraintError, Rule, parse_rules, stored_rules
 
@@ -83,6 +91,23 @@ class InstalledApp:
     #: version. The action door reads them for an ``org`` connection need.
     scope_kind: str | None = None
     review_status: str | None = None
+    #: SHARE-1a. The roles that the role map of this install gives the member.
+    #: Only :func:`row_viewer` turns them into rights, behind the flag.
+    roles: frozenset[str] = frozenset()
+
+    @property
+    def declared_roles(self) -> frozenset[str]:
+        """The role names that the installed version declares."""
+        found = self.manifest.get("roles")
+        return frozenset(r for r in found if isinstance(r, str)) if isinstance(
+            found, list) else frozenset()
+
+    def access_of(self) -> dict[str, tuple[Grant, ...] | None]:
+        """SHARE-1a. The parsed grants of each object of the installed version,
+        by name, and None for an open object. A list that does not read closes
+        its object (``stored_access``)."""
+        return {name: stored_access(entry.get("access"))
+                for name, entry in self._objects().items()}
 
     @property
     def name(self) -> str:
@@ -190,8 +215,39 @@ def installed(rows: list[resolve.InstallRow], app_id: str) -> InstalledApp | Non
         if row.version is None or manifest is None:
             return None
         return InstalledApp(id=row.app_id, version=row.version, manifest=manifest,
-                            scope_kind=row.scope_kind, review_status=row.review_status)
+                            scope_kind=row.scope_kind, review_status=row.review_status,
+                            roles=row.roles)
     return None
+
+
+def row_viewer(member: str, app: Any, org: str | None) -> Viewer:
+    """The viewer of *member* on *app*, for the row rules of the store (C8a).
+    SHARE-1a: the one helper that builds a viewer with roles.
+
+    *member* and *org* come from the session, never from request input (R5).
+    With *app* an :class:`InstalledApp` and *org* on ``STUDIO_APP_ROLES_ORGS``,
+    the viewer carries the roles of the install and the installed access. It
+    keeps only the roles that the installed version declares, and
+    ``editor``. So a map that is older than the version gives no unknown role.
+    Each other call gives the member with no role and no installed access: the
+    owner of a package, a package of the product, and an org off the flag."""
+    if not isinstance(app, InstalledApp) or not app_roles_on(org):
+        return Viewer(member)
+    roles = app.roles & (app.declared_roles | {EDITOR})
+    return Viewer(member, roles, installed=app.access_of())
+
+
+def may_write(viewer: Viewer, object_name: str) -> bool:
+    """SHARE-1a. True when the roles of *viewer* write some record of
+    *object_name*, by the installed access. Pure. It opens the action door
+    only. The store checks the record, the keys and the stored access again. A
+    viewer with no installed access writes nothing."""
+    if viewer.installed is None or object_name not in viewer.installed:
+        return False
+    grants = viewer.installed[object_name]
+    if grants is None:
+        return EDITOR in viewer.roles
+    return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
 
 
 def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:
