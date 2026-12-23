@@ -1819,7 +1819,7 @@ all projects or only the project that they have been added to.
 
 - `pm_project_grants` holds `(project_id, subject)`. The subject is an email, `group:<slug>` or `org`. The row holds no role (`infra/postgres/146_projects.sql`).
 - Three routes in `routes/projects/tree.py` read, add and remove a grant. No screen calls the two writes. The chat tools `grant_access` and `revoke_access` do.
-- `tree.py` `_create_node_row` gives each new space an `org` grant. So each team project on production is open to everyone.
+- `tree.create_node_in` gives each new space an `org` grant. So each team project on production is open to everyone.
 - Four routes in `routes/projects/admin.py` call `assert_can_manage_settings`: `create_status`, `patch_status`, `delete_status` and `set_status_set`. The apply of a template asks the same right in `templates.py` `_apply_statuses`.
 - `authority.py` gives the delete of a task to its creator, to a lead and to an org admin. A move to another project follows the delete.
 - `archive_node` and `unarchive_node` need only a view.
@@ -1830,7 +1830,7 @@ all projects or only the project that they have been added to.
 
 **2. The role.** `pm_project_grants.role` is `member` or `admin`, nullable, and NULL reads as `member` (R6). A `CHECK` holds the two words. An `org` grant takes no role: the route refuses `admin` on it with 422.
 
-**3. A project admin** is a person with a grant of the role `admin`, on the project or above it. The `lead` of the project, or of a project above it, is one too. An org admin (`projects:settings:write`) is one everywhere.
+**3. A project admin** is a person with a grant of the role `admin`, on the project or above it. The `lead` of the project, or of a project above it, is one too. A write of `lead` also writes that person a grant of the role `admin`, because the `lead` column alone opens nothing. An org admin (`projects:settings:write`) is one everywhere.
 
 **4. The membership read keeps the lines of `_VISIBLE_PROJECTS_SQL`.** It filters by the tenant, drops a sealed project, and drops a personal node of another person. So a stray grant on a personal tree gives no right (D-OP-15). The visibility SQL itself does not change in any slice.
 
@@ -1847,11 +1847,15 @@ all projects or only the project that they have been added to.
 | Set the lead, move the project, turn a folder into a project | no | no | yes | yes |
 | Archive or restore the project | no | no | yes | yes |
 | Delete the project | what they created | what they created | yes | yes |
-| Join an open project, leave a project | yes | leave | leave | both |
+| Rename, describe and set the run state of the project | yes, as today | yes | yes | yes |
+| Join an open project, leave a project | join | leave | leave | both |
 
 - **Archive narrows.** Today a view is enough. With the flag on, it follows the delete of the project. The creator of a sub-project keeps both acts, by the owner's words in D-OP-12.
-- **Three rules keep the lead only.** They are the approval of agent work (SW-18a), the own apps of a member (SW-45) and the claim scope. A project admin is not the person who answers for the app.
-- **The owner of the status set decides.** A person who is a member of the sub-project only, and not of the owner of its set, gets 403 with the words.
+- **Three rules keep the lead only.** They are the approval of agent work (SW-18a), the own apps of a member (SW-45) and the claim scope. A project admin may set the lead and the agent policies of the project, as a lead may today. The timeline records each such write.
+- **Everything that D-OP-11 gives to the lead goes to a project admin too.** That includes the agent guidance, the project rules, the agent policies and the authority page, because each one asks `may_write_grant`.
+- **An outside agent acts with the rights of its member**, as today (D-OP-12). So the agent of a member may delete a task that its member may delete. The switch `agent-delete` still holds it.
+- **The owner of the status set decides** (the design of the owner, 2026-12-23). A person who is a member of a sub-project, and not of the owner of its set, gets 403 for a change of a lane. That person may still give the sub-project a set of its own, or take the parent's back. Such a switch changes the sub-project only. `GET /nodes/{id}/status-set` says both: `may_edit` for the lanes and `may_switch` for the switch.
+- **A copy reads only a visible set.** `copy_from` must name a project that the caller can see.
 
 **6. The words.** No refusal and no screen shows `projects:settings:write`. A refusal says who can do the act, and `GET /nodes/{id}/grants` gives the names of the project admins. With the flag off, the server keeps its old answers.
 
@@ -1873,17 +1877,18 @@ all projects or only the project that they have been added to.
 - A person whose access comes from a project above shows under the name of that project, read-only. A hidden project above shows as "a space you cannot see" (§14.9 rule 4 of `project_management_app.md`).
 - A viewer and a member read the same dialog with no controls. One line names the project admins to ask.
 - A personal project has no Share button (D-OP-2).
+- `GET /nodes/{id}/members` (new in PJM-2) is the one read of the dialog. It gives the people and groups of the project, and of each project above it, with the role. A person's name shows also when their access comes from a hidden space. The name of that space never shows (task 3885).
 - It writes through `POST` and `DELETE /nodes/{id}/grants`. A `POST` for a subject that has a grant changes its role. A `POST` with no role keeps the stored role.
 
 **8. The last project admin.** A person who is the last project admin cannot leave, and cannot give up the role. The answer is 409: "Make another person a project admin first." An org admin may still do it.
 
-The check reads the project and each project above it. It counts the `lead`, a person with the role `admin`, and a group with that role and an active member.
+The check runs on a grant write, and it reads the project and each project above it. It counts an active person with the role `admin`, and a group with that role and an active member.
 
 **9. The sidebar.** The tree read carries `my_role` (`admin`, `member` or null) and `open_to_all` on each node, and `members_on` on the answer. The sidebar draws the nodes with a role, and the projects above them that the person can see.
 
 - **Browse projects** lists the open projects with no role, each with Join. It is an entry at the end of the sidebar tree.
-- **Join** writes my own email grant with the role `member`, through `POST /nodes/{id}/grants`. **Leave** removes it, through the `DELETE`. `authority.py` permits a write of one's own `member` grant only where an `org` grant opens the project. It permits the removal of one's own grant always, except for rule 8. A signed agent does neither.
-- **The switch.** A person with `data:org:read` gets "My projects | All projects" at the top of the sidebar. It is stored in `user_settings.projects_scope`, and it starts on My projects. It filters the drawn tree and changes no permission.
+- **Join** writes my own email grant with the role `member`, through `POST /nodes/{id}/grants`. **Leave** removes it, through the `DELETE`. `authority.py` permits a write of one's own `member` grant only where an `org` grant opens the project. It permits the removal of one's own grant always, except for rule 8. A signed agent does neither. The refusals of a personal tree and of a group come first. A Join never lowers a role that exists.
+- **The switch.** A person with `data:org:read` gets "My projects | All projects" at the top of the sidebar. It is stored in `user_settings.projects_scope` (one expand migration, R6), and it starts on My projects. It filters the drawn tree and changes no permission.
 - **The first visit.** A person with no project reads "You are not in a project yet" with a button to Browse projects.
 - A link to a task or a project that I can see opens, also when the sidebar does not draw it.
 
@@ -1891,36 +1896,45 @@ The check reads the project and each project above it. It counts the `lead`, a p
 
 The server refuses the same act with 403, so a client cannot skip the rule. A person who has a grant already gets no second one.
 
-**11. A new space** starts members-only. The creator gets a grant with the role `admin`, and no `org` grant is written. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
+- **Other people** are the people whom no grant lets into the project. In a project that is open to everyone, each person of the company can open it, so nobody is greyed and nothing is refused. This keeps the rule of today for an open project.
+- **Assign to me** always works for a person who can see the task.
+- **The doors** are the create of a task, the write of its assignees, the bulk act and the move with an assignee. An import, a recurrence and a workflow keep their rule of today.
+- **A signed agent never adds a member.** `tasks._refuse_agent_assignees` stands (MCP-G21).
+- A hand-over of the work of a person who leaves (D63) is not touched.
+
+**11. A new space** starts members-only, and no `org` grant is written. The creator of each new space, project and sub-project gets a grant with the role `admin`. A template does the same. A personal project gets its owner's grant, as today. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
 
 **12. Dark.** `PROJECT_MEMBERS_ORGS` holds the org ids, or `*`. The default is empty. While it does not hold the org, each route gives its answer of today, and a stored role changes nothing.
 
-`authority.members_on` is the one reader of the flag. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
+`flags.project_members_allowed` is the one reader of the flag, and `authority.members_on` asks it for a caller. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
 
 ### 9f.4 The switch-over (PJM-5)
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
 
-1. `--org <id> --dry-run` is the default. It writes nothing. For each project with an `org` grant, it lists:
+1. `--org <id>` with no other option is the dry run. It writes nothing. For each project with an `org` grant, it lists:
    - each person that it would add, with the role and the reason
-   - each person who would lose sight of the project
+   - each person who would lose sight of the project, with a mark for a person who changed a task there in the last 90 days
    - a warning when the project would have no project admin
-2. `--apply` does the work in one transaction for the company:
+2. `--apply` refuses while the flag does not hold the company. It does the work in one transaction:
    - It adds the active people of the company who worked in the tree of the project in the last 90 days. That means they created a task, were assigned one, or commented.
-   - It gives the role `admin` to the creator and to the lead of that project, when they are active.
-   - It never lowers a role that exists, and it never touches a personal project.
+   - It adds each person who holds an open task there, at any age.
+   - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
+   - It never lowers a role that exists. It never touches a personal project or a sealed one.
    - It removes the `org` grant.
    - It writes an undo record before it commits.
-3. `--undo <run id>` puts each `org` grant back, and removes only the grants that the run added and nobody changed after it.
-4. A second `--apply` finds no `org` grant and writes nothing.
+3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open.
+4. `--undo <run id>` puts each `org` grant back. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
 
-**Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
+**Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space in most trees. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
 
 This is a supervisor decision of 2026-12-23. The dry run shows it to the owner before each run.
 
 **The undo record** is a table, `pm_member_switch_runs`, tenant-scoped with FORCE RLS (R5). It holds the run id, the org, the time, the person who ran it and the changed rows.
 
-**The order on production.** Run the job first, and then flip the flag. The job is safe with the flag off, because visibility reads the grants alone. Run the job once more after the flip, for a space that a person made between the two. Both acts are OWNER-GATE.
+**The order on production.** The dry run and the owner's yes come first. Then flip the flag for the company, and run the job in the same few minutes. Between the two, each open project shows in "Browse projects" and nobody loses access. The job is not dark: it removes access at once. So the Share button and the sidebar must be live before it, and the flag does that.
+
+After the run, "Browse projects" is empty until a project admin opens a project to everyone. Both acts are OWNER-GATE.
 
 ### 9f.5 The slices
 
@@ -1928,13 +1942,13 @@ Rung 1 of this section is "I add a person to my project, and they can do the wor
 
 | Slice | Task | Rung | Scope | Done when | Risk and gate |
 |---|---|---|---|---|---|
-| **PJM-1** | 6511 | 1 | Server only. Rules 1 to 6, and 8. The `role` column, the flag, `authority.py`, the four status-set routes, the template statuses, the archive, and `role` on the grant routes | With the flag on, R8 proves each row of the rights table for the four people. With the flag off, each answer is the answer of today. A stray grant on a personal tree, and a grant of another org, give no right | HIGH · AGENT-SAFE, dark |
+| **PJM-1** | 6511 | 1 | Server only. Rules 1 to 6, and 8, and the grant of a new lead. The `role` column, the flag, `authority.py`, the four status-set routes, the template statuses, the archive, and `role` on the grant routes | With the flag on, R8 proves each row of the rights table for the four people. With the flag off, each answer is the answer of today. A stray grant on a personal tree, a grant on a sealed tree and a grant of another org give no right | HIGH · AGENT-SAFE, dark |
 | **PJM-2** | 6512 | 1 | Rule 7. The Share button, the dialog, and the plain words of `statusSetCopy.ts` and `templates.ts`. The chat: a role on `grant_access`, and the role in `project_access` | A project admin adds a person, changes the role and removes them, in the app and in the chat. A member reads the names of the project admins. The chat shows a class C card for each write | HIGH UI · AGENT-SAFE, dark |
 | **PJM-3** | 6513 | 2 | Rule 9. `my_role` and `open_to_all` on the tree, the sidebar filter, Browse projects, Join and Leave, the switch and its setting | A person who is not an admin sees only their projects. Join adds one, and Leave removes it. An admin moves the switch, and it holds after a reload and on a second device. The chat joins and leaves | HIGH UI · AGENT-SAFE, dark |
-| **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. The add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act | HIGH UI · AGENT-SAFE, dark |
-| **PJM-5** | 6515 | 3 | Rule 11 and §9f.4 | R8 proves the dry run writes nothing, the apply, a second apply, and an undo that keeps a later change. Another org is untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
+| **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. At each door of rule 10, the add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act, and assigns a colleague in an open project. A signed agent adds nobody | HIGH UI · AGENT-SAFE, dark |
+| **PJM-5** | 6515 | 3 | Rule 11 and §9f.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
 
-PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only, and its run waits for the owner's preview of PJM-2 and PJM-3.
+PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only. Its run waits for PJM-2, PJM-3 and the owner's preview of them.
 
 **Out of scope.** A guest from outside the company. A role that can only read. A change of `data:org:read` or of an org role. A change of who sees a task that is assigned to them.
 
@@ -1942,7 +1956,7 @@ PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q-PJM-1 | An agent that a member starts on a task reads the project tree only through an `org` grant or a `group:` grant (H-444 gap 4, owner answer 88bdf55e, `core.run_scope`). After the switch-over most grants name a person. The agent then sees its own task and no other task of the project. Must a grant to the person count for the agent? | Yes, for a team project, while the flag holds the org. The personal space stays out, as today. PJM-5 does not build it before the answer, and the production run waits for it |
+| Q-PJM-1 | An agent that a member starts on a task reads the project tree only through an `org` grant or a `group:` grant (H-444 gap 4, owner answer 88bdf55e, `core.run_scope`). After the switch-over most grants name a person. The agent then sees its own task and no other task of the project. Must a grant to the person count for the agent? | Yes, for a team project, while the flag holds the org. The personal space stays out, as today. PJM-5 does not build it before the answer. The flip and the run wait for it. Asked on task 6503 on 2026-12-23 |
 
 ### 9f.7 Fences
 
