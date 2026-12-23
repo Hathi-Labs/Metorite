@@ -425,7 +425,7 @@ from acb_common.studio_fields import (
     title_key_of,
     validate_record,
 )
-from acb_common.studio_flags import bound_field_sensitivity, num_f8_org
+from acb_common.studio_flags import field_sensitivity_on, num_f8_org
 from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
@@ -774,6 +774,9 @@ _HAS_RECORDS_SQL = (
     "SELECT EXISTS (SELECT 1 FROM studio_records "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid))"
 )
+
+#: SHARE-2a. The org of the session, for the flag of a new level.
+_BOUND_ORG_SQL = f"SELECT CAST({_BOUND_ORG} AS text)"
 
 #: SHARE-2a. Whether an object holds a record or a row of change history. A
 #: deleted record leaves its values in the history, so it counts too.
@@ -2169,7 +2172,8 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         held = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
                 for k in g.reveal}
         shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in held]
-        if (fresh or shown) and not bound_field_sensitivity():
+        if (fresh or shown) and not field_sensitivity_on(
+                (await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
             for part, keys in (("sensitivity", [f.key for f in fresh]), ("reveal", shown)):
                 for key in keys:
                     refuse(it.name, key, f"Your organization cannot use `{part}` yet. "

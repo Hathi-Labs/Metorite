@@ -155,6 +155,16 @@ def test_a_level_that_the_manifest_leaves_out_is_the_stored_one() -> None:
     assert [p.field for p in level_problems([hot])] == ["a"]
 
 
+def test_the_publish_answer_and_its_audit_name_a_level_only_when_one_changed() -> None:
+    from gateway.routes.studio import packages
+    from gateway.studio.objects_store import SyncResult
+
+    none, one = SyncResult(), SyncResult(levels_set=(("pay", "iban", "personal"),))
+    assert "levels_set" not in packages._sync_out(none) and "levels" not in packages._sync_audit(1, none)
+    assert one.changed and packages._sync_out(one)["levels_set"] == [["pay", "iban", "personal"]]
+    assert packages._sync_audit(1, one)["levels"] == ["pay.iban.personal"]
+
+
 def test_the_consent_lists_a_sensitive_field() -> None:
     fields = [{"key": k, "type": "text", "sensitivity": level}
               for k, level in (("iban", "personal"), ("note", "normal"), ("free", None))]

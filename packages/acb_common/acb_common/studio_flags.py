@@ -111,12 +111,6 @@ def field_sensitivity_on(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
-def bound_field_sensitivity() -> bool:
-    """:func:`field_sensitivity_on` of the tenant bound to this context. The
-    object store asks this, because it may import no ``db`` module."""
-    return field_sensitivity_on(current_tenant())
-
-
 def code_first_on(organization_id: str | None) -> bool:
     """True when ``STUDIO_CODE_FIRST_ORGS`` holds the org, or holds ``*``
     (STU-CF-R2, dark by STU-LAND). Default OFF. The one reader of the setting.
