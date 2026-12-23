@@ -126,7 +126,7 @@ Twelve tools read:
 
 | Tool | What it reads |
 |---|---|
-| `whoami` | The member and the organization of the connection, its scopes and its pins |
+| `whoami` | The member and the organization of the connection, its scopes and its pins. When AI Studio folders are on and the connection has no Studio access, `studio_access` gives the step that turns it on |
 | `list_projects` | The projects you see |
 | `get_project` | One project. With `compact` true, it gives only the project, its statuses and its task types |
 | `list_tasks` | The tasks you see, at most 100 in one call. It filters by project, status, tag, assignee and text. It also filters by `status_category` (a list of backlog, todo, in_progress, done and cancelled), `updated_before`, `updated_after`, `created_after` and `due_before` (ISO dates), `has_parent` (false gives top-level tasks), `is_epic`, `assigned` (false gives tasks with no assignee) and `title_prefix` (not case sensitive, such as a plan id). It filters by `type_id`, by `type_name` (not case sensitive) and by `task_number`. One number can name one task in each top-level project, so add `project_id` to get one task. With `compact` true, each row is small, it holds the type, the tags and the creation time, and one call gives up to 500 rows |

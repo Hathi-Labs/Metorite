@@ -1468,6 +1468,9 @@ class Tool:
     #: organization of ``agent_oauth.studio_folder_allowed`` (:func:`offered`),
     #: and the gateway routes read the same flag.
     studio: bool = False
+    #: STU-MCP S0. A sentence that :meth:`describe` adds for an organization of
+    #: ``agent_oauth.studio_folder_allowed`` only, so no other one reads of Studio.
+    studio_note: str = ""
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -1475,13 +1478,15 @@ class Tool:
         fix round 1: for an organization off ``mcp_image_upload_orgs``,
         :data:`IMAGES_INPUT` and the image sentences are not listed."""
         images = agent_oauth.image_upload_allowed(organization_id)
+        note = (self.studio_note if self.studio_note
+                and agent_oauth.studio_folder_allowed(organization_id) else "")
         return {
             "name": self.name,
             "title": self.title,
-            "description": session_text(image_text(self.description, organization_id) + (
+            "description": session_text(image_text(self.description, organization_id) + note + (
                 write_limit_line() if self.method != "GET" else "")),
             "inputSchema": shown_inputs(self.input_schema, images=images),
-            "outputSchema": dict(self.output_schema),
+            "outputSchema": shown_outputs(self.output_schema, organization_id),
             "annotations": {"title": self.title, **self.annotations},
         }
 
@@ -1504,6 +1509,22 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str,
     if isinstance(updates, Mapping) and isinstance(updates.get("items"), Mapping):
         kept["updates"] = {**updates, "items": shown_inputs(updates["items"], images=images)}
     return {**schema, "properties": kept}
+
+
+#: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
+STUDIO_STEP_KEY = "studio_access"
+
+
+def shown_outputs(schema: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
+    """*schema* as ``tools/list`` shows it. For an organization off
+    ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
+    so a dark feature is never named (STU-MCP S0)."""
+    properties = schema.get("properties")
+    if (not isinstance(properties, Mapping) or STUDIO_STEP_KEY not in properties
+            or agent_oauth.studio_folder_allowed(organization_id)):
+        return dict(schema)
+    return {**schema, "properties": {
+        k: v for k, v in properties.items() if k != STUDIO_STEP_KEY}}
 
 
 _UNTRUSTED_SCHEMA: dict[str, Any] = {
@@ -2710,10 +2731,15 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     #: untrusted text. Null for every other credential. Optional, so a client
     #: of the seven keys before it keeps working.
     "connection_name": _UNTRUSTED_OR_NULL,
+    #: STU-MCP S0 (task 6504). The one step that turns the Studio tools on
+    #: (:func:`studio_access`). A fixed sentence of this module. The answer
+    #: holds the key only when a step helps, so a client that cached the older
+    #: schema still reads each other answer.
+    STUDIO_STEP_KEY: {"type": "string"},
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
-#: BOX-ON-2. The keys that a client may not find. Each call still sends them.
-WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name"})
+#: BOX-ON-2, STU-MCP S0. The keys that a client may not find.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name", STUDIO_STEP_KEY})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
@@ -2748,7 +2774,70 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
         "connection_name": box_connection_name(ctx.caller),
+        **_studio_step(ctx.caller, body),
     }
+
+
+#: STU-MCP S0 (``ai_studio.md`` §6.9, task 6504). The step of the member. The
+#: name in quotes is the label of ``studio:write`` in ``consent.ts``.
+TEXT_STUDIO_STEP = branded(
+    "The Studio tools are off for this connection. Tell the member: sign in to the"
+    " Metorite MCP again, and turn on 'Build your Studio apps' on the consent page."
+    " In Claude Code, run /mcp, choose this server, clear the authentication and"
+    " authenticate again.")
+#: The step for a box token. No consent page exists for one.
+TEXT_STUDIO_STEP_BOX = branded(
+    "The Studio tools are off for this box token. Tell the member: connect this"
+    " machine to the Metorite MCP with a browser sign-in, and turn on 'Build your"
+    " Studio apps' on the consent page.")
+
+
+def studio_access(caller: Any) -> str | None:
+    """The one step that turns the Studio tools on for *caller* (a
+    ``bearer.Caller``), or ``None`` when no step helps (STU-MCP S0).
+
+    A connection with no ``studio:write`` lists no Studio tool (§6.5 rule 11,
+    an owner decision). The scope starts off on the consent page, so most
+    connections lack it, and the agent had no way to know why. ``None`` for:
+
+    * an organization off ``agent_oauth.studio_folder_allowed``, so a dark
+      feature is never named;
+    * a caller that holds the scope;
+    * the read-only door, which lists no write tool after any sign-in;
+    * a runner token, which works for no app (SW-77a).
+
+    The organization and the grant come from the token row, never from the
+    request (R5). Fence: ``tests/unit/test_mcp_edge_studio_folder.py``."""
+    lookup = caller.lookup
+    if not agent_oauth.studio_folder_allowed(lookup.organization_id):
+        return None
+    if caller.read_only_door:
+        return None
+    # The scopes of the caller, and the grant of the connection row. No tool
+    # reads the token scope (EA-17c-3).
+    held = frozenset(caller.scopes) | frozenset(lookup.scopes)
+    if agent_oauth.STUDIO_WRITE in held or agent_oauth.box_scopes_in(held):
+        return None
+    return (TEXT_STUDIO_STEP_BOX if lookup.credential == agent_oauth.BOX_CREDENTIAL
+            else TEXT_STUDIO_STEP)
+
+
+def _studio_step(caller: Any, me: Any) -> dict[str, str]:
+    """:data:`STUDIO_STEP_KEY` with the step of *caller*, or an empty dict when
+    no step helps. *me* is the answer of ``/auth/me``. A new sign-in gives no
+    Studio app to a member who has none, so that member reads no step. The ONE
+    rule of ``whoami`` and ``read_playbook``."""
+    step = studio_access(caller)
+    features = me.get("features") if isinstance(me, dict) else None
+    if step is None or (isinstance(features, list) and "studio" not in features):
+        return {}
+    return {STUDIO_STEP_KEY: step}
+
+
+#: STU-MCP S0. What the description of ``whoami`` says about the field.
+_STUDIO_NOTE = (
+    " To build or edit an AI Studio app, use the studio_ tools. When they are"
+    " not in your list, studio_access says the one step that turns them on.")
 
 
 #: BOX-ON-2. The longest run of token characters that a shown box name may
@@ -2804,6 +2893,7 @@ WHOAMI = Tool(
     not_found=TEXT_BUSY,
     run=_whoami,
     routes=(ME_ROUTE,),
+    studio_note=_STUDIO_NOTE,
 )
 
 
@@ -16709,6 +16799,8 @@ _READ_PLAYBOOK_OUTPUT: dict[str, Any] = {
         "topic": {"type": ["object", "null"], "properties": {
             **_PLAYBOOK_TOPIC_PROPS, "body": _UNTRUSTED_SCHEMA},
             "required": [*_PLAYBOOK_TOPIC_PROPS, "body"], "additionalProperties": False},
+        # STU-MCP S0. Only with the topic of the Studio kit, and only with a step.
+        STUDIO_STEP_KEY: {"type": "string"},
     },
     "required": ["topics", "topic"],
     "additionalProperties": False,
@@ -16723,11 +16815,13 @@ def _playbook_entry(topic: Any) -> dict[str, Any]:
 async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``read_playbook``: the topics of the playbook, or one topic with its body.
 
-    No gateway request. The text is the playbook of ``acb_playbook``, and it
+    No gateway request, but for the Studio topic of a connection that can read
+    a step (STU-MCP S0): one read of ``/auth/me``. The text is the playbook of ``acb_playbook``, and it
     leaves as untrusted text (§9.4). It is the same for every organization,
     except a topic behind a second flag (``playbook_gate``).
     """
     from acb_playbook import kit_version, kit_versions
+    from acb_playbook.kit_zip import STUDIO_APP_TOPIC
 
     from agent_edge import playbook_gate
 
@@ -16738,8 +16832,16 @@ async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                 "kit_version": kit_version(), "kits": kit_versions()}
     for topic in topics:
         if topic.slug == wanted:
+            step: dict[str, str] = {}
+            if wanted == STUDIO_APP_TOPIC and studio_access(ctx.caller) is not None:
+                try:
+                    step = _studio_step(ctx.caller, await _get(ctx, ME_ROUTE, TEXT_BUSY))
+                except ToolError:
+                    # The topic is the answer. A busy gateway only drops the step.
+                    step = {}
             return {"topics": [], "topic": {**_playbook_entry(topic),
-                                            "body": untrusted(topic.body)}}
+                                            "body": untrusted(topic.body)},
+                    **step}
     raise ToolError(TEXT_NO_TOPIC)
 
 
