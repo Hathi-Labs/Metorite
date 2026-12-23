@@ -531,8 +531,10 @@ async def test_a_try_that_adds_no_mailbox_logs_its_reason(
 ) -> None:
     """Task 4546: a callback bounced on production, and no line said why.
 
-    The line holds the provider and the reason, and nothing else. So it can
-    hold no token, no state, no member and no address.
+    The call passes the provider and the reason, and nothing else. So it adds
+    no token, no state and no address. ``capture_logs`` does not run
+    ``merge_contextvars``: on production each line of a request also names the
+    signed-in member (``_bind_session_member``).
     """
     if broken:
         monkeypatch.setattr(oauth, *broken)
@@ -543,6 +545,31 @@ async def test_a_try_that_adds_no_mailbox_logs_its_reason(
         "event": "email.oauth_bounced", "log_level": "warning",
         "provider": "microsoft", "reason": reason,
     }]
+
+
+@pytest.mark.parametrize(
+    "hostile", ["dana@contoso.test", "a\nforged=line", "x" * 65, "eyJhbGciOi.J9"],
+)
+async def test_free_text_of_the_caller_never_reaches_the_log(spy, lines, hostile) -> None:
+    """``error`` comes from the URL. Only a plain code token passes."""
+    await _callback(None, code=None, error=hostile)
+    (line,) = [x for x in lines if x["event"] == "email.oauth_bounced"]
+    assert line["reason"] == "provider_error"
+
+
+async def test_a_sixth_mailbox_logs_its_refusal(monkeypatch, lines) -> None:
+    """The authorize leg refuses it, so no callback ever runs."""
+    async def _full_already(*_a, **_kw):
+        return True
+
+    monkeypatch.setattr(oauth, "_mailbox_limit_reached", _full_already)
+    with pytest.raises(HTTPException) as refused:
+        await oauth.oauth_authorize(
+            "microsoft", user=_member(), redirect_after="", login_hint=None, import_months=None,
+        )
+    assert refused.value.status_code == 409
+    assert [(x["provider"], x["reason"]) for x in lines
+            if x["event"] == "email.oauth_bounced"] == [("microsoft", "mailbox_limit")]
 
 
 async def test_an_unknown_provider_never_reaches_the_log(spy, lines) -> None:
