@@ -236,11 +236,13 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
                 body="The company moved to project members. This project is no longer open"
                      " to everyone.",
             )
-            admins = await authority.project_admins(db, org, pid, granted_only=True)
             out["projects"].append({
                 "project_id": pid, "project": node.name, "archived": bool(node.archived),
-                "adds": adds, "no_admin": not admins,
+                "adds": adds,
             })
+        for entry in out["projects"]:  # After the loop: an admin above counts too.
+            entry["no_admin"] = not await authority.project_admins(
+                db, org, entry["project_id"], granted_only=True)
         people = [r.email for r in (await db.execute(_ACTIVE_PEOPLE_SQL, bind)).fetchall()]
         await _add_losses(db, org, out["projects"], [p for p in people if p not in readers])
         if not apply:

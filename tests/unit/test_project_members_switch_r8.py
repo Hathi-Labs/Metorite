@@ -221,6 +221,16 @@ class TestTheSwitch:
         got = await _switch(clean, apply=True)
         assert got["projects"][0]["no_admin"] is True and m._rows(clean, t.top) == {}
 
+    async def test_an_admin_of_the_space_above_counts(self, on, clean):
+        """``Below`` comes first by name, before the space gets its admin."""
+        t = _open(clean, maker=m.PADMIN)
+        _run(clean, "UPDATE pm_projects SET created_by = 'gone@pjm5.test', lead = NULL"
+                    " WHERE id = CAST(:p AS uuid)", p=t.sub)
+        m._grant(clean, t.sub, "org")
+        got = await _switch(clean)
+        assert [(p["project_id"], p["no_admin"]) for p in got["projects"]] == [
+            (t.sub, False), (t.top, False)]
+
     async def test_what_refuses(self, on, clean, monkeypatch):
         from gateway.routes.projects.member_switch import SwitchRefused
 
