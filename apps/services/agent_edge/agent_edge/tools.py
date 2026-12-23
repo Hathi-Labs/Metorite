@@ -10780,7 +10780,7 @@ _STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
             "link": {"type": "string"}})},
         "download": _object({
             "url": {"type": "string"}, "curl": {"type": "string"},
-            "expires_at": {"type": "string"}}),
+            "powershell": {"type": "string"}, "expires_at": {"type": "string"}}),
         "next_cursor": {"type": ["string", "null"]},
     },
     "required": ["backup_id"],
@@ -10840,8 +10840,9 @@ def _backup_files_out(ctx: Context, pid: str, bid: str, name: str, body: Any) ->
             "link": download_links.new_link(ctx.key, download_links.FileLink(
                 who.organization_id, who.connection_id, pid, bid, fid), ends)})
     url = f"{agent_oauth.issuer()}{STUDIO_FILE_DOOR_PATH}"
+    tail = f" -sS --fail-with-body -H 'Authorization: Bearer LINK' -o ID '{url}'"
     return {"backup_id": bid, "object": name, "files": files, "download": {
-        "url": url, "curl": f"curl -sSf -H 'Authorization: Bearer LINK' -o ID '{url}'",
+        "url": url, "curl": "curl" + tail, "powershell": "curl.exe" + tail,
         "expires_at": datetime.fromtimestamp(ends, UTC).isoformat(timespec="seconds")},
         "next_cursor": _id(body.get("next_cursor"))}
 
@@ -10908,7 +10909,10 @@ STUDIO_EXPORT_DATA = Tool(
         " text of the values of one record. Metorite keeps a backup for 30 days, and at"
         " most 5 unused ones of an app. For the files of a table, send"
         " files true too: each file has a link that works for 10 minutes. Run the curl"
-        " command of download with link in place of LINK and id in place of ID. Keep the"
+        " command of download, or powershell on Windows, with link in place of LINK and id"
+        " in place of ID, one file at a time. When the command fails, read the file for"
+        " the reason, and delete it. A file without its size_bytes is not whole: get it"
+        " again. Keep the"
         " records and the files on the disk of the member only, and send them nowhere"
         " else.") + _UNTRUSTED_NOTE
     ),

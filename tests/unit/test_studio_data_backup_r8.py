@@ -235,6 +235,14 @@ def test_r8_a_backup_gives_a_file_that_the_app_lost(world, monkeypatch) -> None:
         got = await _call(world.a, OWEN, routes.list_backup_files, object="nothing",
                           cursor=None, limit=1, **kw)
         assert got.status_code == 404
+        # The store lost the bytes of the upload: not the answer of an old backup.
+        async def lost(key: str, *, organization_id: str):
+            raise object_store.ObjectNotFound(key)
+
+        monkeypatch.setattr(object_store, "iter_chunks", lost)
+        [upload] = set(want) - {render}
+        got = await _call(world.a, OWEN, routes.get_backup_file, file_id=uuid.UUID(upload), **kw)
+        assert (got.status_code, got.detail["code"]) == (410, "file_lost")
 
     _run(world, go)
 

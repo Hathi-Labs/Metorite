@@ -47,10 +47,12 @@ _log = get_logger("agent_edge.studio_file_download")
 PATH = tools.STUDIO_FILE_DOOR_PATH
 
 #: The most files that the edge sends at once, the most of ONE organization
-#: and the most of ONE connection.
+#: and the most of ONE connection. The gateway streams 3 uploads of an org at
+#: once (``routes/studio/files.STREAMS_PER_ORG``), for its members too. So one
+#: stream always stays for the members.
 SENDS_AT_ONCE = 8
-SENDS_PER_ORG = 4
-SENDS_PER_CONNECTION = 2
+SENDS_PER_ORG = 2
+SENDS_PER_CONNECTION = 1
 #: The time for one file. 10 MB in 120 s is 0.7 Mbit/s.
 SEND_TIMEOUT_S = 120.0
 
@@ -64,6 +66,9 @@ TEXT_CONNECTION_OFF = (
 TEXT_GONE = (
     "The backup has no such file, or the backup has expired, so call studio_export_data to"
     " make a new backup.")
+TEXT_LOST = (
+    "Metorite no longer has the bytes of this file, and a new backup does not bring them back,"
+    " so go on without this file and tell the member.")
 
 #: The files that the edge sends now, in the form of ``file_upload._HELD``.
 _HELD: dict[tuple[str, str], int] = {}
@@ -98,6 +103,8 @@ def _refusal(status: int) -> door._Refused:
     """The refusal for an answer of the gateway that is no file."""
     if status in (401, 403):
         return door._Refused(403, TEXT_CONNECTION_OFF)
+    if status == 410:
+        return door._Refused(410, TEXT_LOST)
     if status in (404, 409):
         return door._Refused(404, TEXT_GONE)
     return door._busy()
@@ -154,4 +161,4 @@ async def download(request: Request) -> Response:
 
 __all__ = ["PATH", "SENDS_AT_ONCE", "SENDS_PER_CONNECTION", "SENDS_PER_ORG", "SEND_TIMEOUT_S",
            "TEXT_BUSY_SENDS", "TEXT_CONNECTION_OFF", "TEXT_GONE", "TEXT_LINK_BAD",
-           "TEXT_NO_QUERY", "download", "slots_free"]
+           "TEXT_LOST", "TEXT_NO_QUERY", "download", "slots_free"]

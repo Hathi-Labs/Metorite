@@ -39,6 +39,7 @@ START_WAIT_SECONDS = 5.0
 NO_BACKUP = "This app has no such backup, or the backup has expired. Make a new one."
 NO_OBJECT = "This backup has no table of that name."
 NO_FILE = "This backup has no such file."
+FILE_LOST = "The bytes of this file are gone from the store. A new backup does not help."
 NOT_READY = "This backup is not ready. Read its state first."
 
 
@@ -191,4 +192,11 @@ async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
             raise HTTPException(status_code=404, detail={"code": "no_file", "message": NO_FILE})
         await _audit(db, user, backup)
     # The session is closed. No byte of an upload is read while it is open.
-    return await file_response(found, str(user.organization_id))
+    try:
+        return await file_response(found, str(user.organization_id))
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        # The backup names the file, and the object store has no bytes for it.
+        raise HTTPException(status_code=410, detail={
+            "code": "file_lost", "message": FILE_LOST}) from None
