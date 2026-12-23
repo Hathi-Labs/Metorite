@@ -378,7 +378,9 @@ describe("no permission prompt without a tap", () => {
       .map((f) => ({ rel: rel(f), text: code(fs.readFileSync(f, "utf8")) }))
       .filter((f) => f.rel !== "lib/push.ts");
     expect(offenders.filter((f) => /requestPermission\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([]);
-    expect(offenders.filter((f) => /serviceWorker\s*\.\s*register\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([]);
+    // TC-L7: `sharedFile.ts` registers the worker of the share sheet, for its own path. That
+    // worker takes no push (`sharedFile.test.ts`).
+    expect(offenders.filter((f) => /serviceWorker\s*\.\s*register\s*\(/.test(f.text)).map((f) => f.rel)).toEqual(["lib/sharedFile.ts"]);
     expect(offenders.filter((f) => /\benablePush\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([
       "app/people/components/NotificationsSection.tsx",
       // OB-8: the chat sheet. Its Turn on tap calls it as the first thing it does.

@@ -31,6 +31,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   no_access: "You cannot open Team chats. Ask an admin in your company.",
   offline: "The connection dropped. Check your internet, and try again.",
   not_a_chat_file: "Choose the .txt or .zip file that WhatsApp made.",
+  share_lost: "The file did not arrive. Share it from WhatsApp again, or choose it here.",
   // 409
   busy: "Someone in your company is changing Team chats right now. Try again in a minute.",
   title_taken: "You already have a group with this name. Give this one another name.",
