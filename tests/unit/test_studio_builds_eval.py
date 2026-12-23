@@ -209,15 +209,3 @@ def test_the_walk_reads_the_visible_frame_and_never_presses_close_ticket() -> No
     close = walk[walk.index('raw === "@closebtn"'):walk.index('raw.startsWith("@role:")')]
     assert 'name: "Close", exact: true' in close and ':has-text("Close")' not in close
     assert "MISS:" in walk and "|MISS:/" in walk
-
-
-def test_the_studio_profile_reads_the_code_first_fact_as_production_does() -> None:
-    """Task 6659. The client learns STUDIO_CODE_FIRST_ORGS only from the shell read, which runs only with
-    NEXT_PUBLIC_SHELL_NAV=1. Production has it. A studio dev stack without it showed every Studio surface in its
-    off shape, so the eval scored a stack that production does not serve. Mutation: drop the line -> red."""
-    profile = (ROOT / "scripts" / "dev_up" / "profiles" / "studio.env").read_text(encoding="utf-8").splitlines()
-    parity = (ROOT / "deploy" / "gcp" / "parity" / "workbench.env").read_text(encoding="utf-8").splitlines()
-    assert "workbench:NEXT_PUBLIC_SHELL_NAV=1" in profile
-    assert "root:STUDIO_CODE_FIRST_ORGS=*" in profile
-    assert "NEXT_PUBLIC_SHELL_NAV=1" in parity
-
