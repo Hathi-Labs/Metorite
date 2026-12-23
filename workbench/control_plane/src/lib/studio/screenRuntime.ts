@@ -223,16 +223,26 @@ function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
   };
 }
 
-/** STU-ART. `door.asset`, only when the SDK of the frame holds it (an org on STUDIO_CODE_FIRST_ORGS). */
+/** STU-ART. `door.asset`, only when the SDK of the frame holds it (an org on STUDIO_CODE_FIRST_ORGS and STUDIO_ART_ORGS). */
 function assetMethod(): Pick<StudioDataDoor, "asset"> {
   const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
   const read = door?.asset;
   if (!read) return {};
+  // One call for each name at a time: a list with the same picture on each row asks the parent once.
+  const open = new Map<string, Promise<AssetBytes | null>>();
+  const one = async (name: string): Promise<AssetBytes | null> => {
+    const a = (await read(name)) as { mime?: unknown; bytes?: unknown } | null;
+    if (!a || !(a.bytes instanceof ArrayBuffer)) return null;
+    return { mime: typeof a.mime === "string" ? a.mime : "image/webp", bytes: a.bytes };
+  };
   return {
-    asset: async (name: string): Promise<AssetBytes | null> => {
-      const a = (await read(name)) as { mime?: unknown; bytes?: unknown } | null;
-      if (!a || !(a.bytes instanceof ArrayBuffer)) return null;
-      return { mime: typeof a.mime === "string" ? a.mime : "image/webp", bytes: a.bytes };
+    asset: (name: string): Promise<AssetBytes | null> => {
+      let p = open.get(name);
+      if (!p) {
+        p = one(name).finally(() => open.delete(name));
+        open.set(name, p);
+      }
+      return p;
     },
   };
 }

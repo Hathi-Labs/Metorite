@@ -145,7 +145,6 @@ export interface ActionResult {
  */
 export type FileAddress = (fileId: string) => string | null;
 
-/** The page's side of the seam. */
 /** STU-ART. One graphic of an app, as `door.asset` gives it. */
 export interface AssetBytes {
   mime: string;
@@ -155,6 +154,7 @@ export interface AssetBytes {
 /** STU-ART. The grammar of a graphic name, as in the manifest key `assets`. */
 export const ASSET_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 
+/** The page's side of the seam. */
 export interface StudioDataDoor {
   /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
   scope: string;

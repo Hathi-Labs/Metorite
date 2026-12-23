@@ -1392,6 +1392,10 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * passes none to `fetch`), so a read that already runs goes to its end. Its
  * answer is dropped, and no queued read starts after `dispose`.
  */
+/** STU-ART. The names of the manifest key `assets` (`studio_manifest.py` MAX_NAMES), and the calls of a second. */
+const ASSET_NAMES_MAX = 40;
+const ASSET_CALLS_PER_SECOND = 40;
+
 export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatcher {
   const lim = { ...SCREEN_CALL_LIMITS, ...(opts.limits ?? {}) };
   const now = opts.now ?? Date.now;
@@ -1414,6 +1418,10 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
   let downloading = false;
   const liveSaves: (() => void)[] = [];
+  // STU-ART. Pictures have their own bucket and their own queue, so a grid of pictures never refuses a data read.
+  // The queue holds one call for each name of the manifest key `assets` (at most 40).
+  const assetTake = tokenBucket(ASSET_CALLS_PER_SECOND, now);
+  const assetReads = readQueue(2, ASSET_NAMES_MAX);
   // STU-MAPS MAPS-1a D4. The lane of the map part: its own bucket, its own queue and its own count for the mount.
   const maps = opts.maps === true;
   const mapTake = tokenBucket(lim.map_calls_per_second, now);
@@ -1676,13 +1684,13 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         return new TransferAnswer({ name: got.name, mime: got.mime, size: got.bytes.byteLength, bytes: got.bytes }, [got.bytes]);
       }, gone);
     },
-    // STU-ART: one graphic of the app, in a slot of the read queue. A host with no asset read gives null.
+    // STU-ART: one graphic of the app, in a slot of the picture queue. A host with no asset read gives null.
     "door.asset": async (args, gone) => {
       const name = args[0];
       if (typeof name !== "string" || !ASSET_NAME.test(name)) return null;
       const read = opts.door.asset;
       if (!read) return null;
-      return reads.run(async () => {
+      return assetReads.run(async () => {
         let got: AssetBytes | null;
         try {
           got = await read.call(opts.door, name);
@@ -1745,7 +1753,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const placeLane = mapsPlace && call.method === "maps.place";
     const method = lane ? mapTile : routeLane ? mapRoute : placeLane ? mapPlace : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
-    if (!(lane ? mapTake() : routeLane ? routeTake() : placeLane ? placeTake() : take())) throw new BridgeCallError("runtime_busy");
+    if (!(lane ? mapTake() : routeLane ? routeTake() : placeLane ? placeTake() : call.method === "door.asset" ? assetTake() : take())) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
     // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
@@ -1781,6 +1789,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       live.clear();
       reads.dispose();
       mapQueue.dispose();
+      assetReads.dispose();
       for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),

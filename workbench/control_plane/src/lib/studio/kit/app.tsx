@@ -357,7 +357,8 @@ function useBlobUrl(bytes: ArrayBuffer | null | undefined, type: string): string
 }
 
 export interface AppImageProps {
-  door?: StudioDataDoor;
+  /** The door of the screen. With none, no picture can be read. */
+  door: StudioDataDoor;
   /** The name of the graphic in the manifest key `assets`. */
   name: string;
   /** The words for a screen reader. Empty marks the picture as decoration. */
@@ -380,6 +381,10 @@ const APP_IMAGE: PartSpec = {
 export function AppImage(raw: AppImageProps): ReactElement | null {
   const { door, name, alt = "", fallback = null, className } = kitProps("AppImage", raw, APP_IMAGE);
   const [got, setGot] = useState<{ name: string; bytes: ArrayBuffer; mime: string } | null>(null);
+  const noDoor = !door;
+  useEffect(() => {
+    if (noDoor) console.error("AppImage: give it the door of the screen, as <AppImage door={door} name=\"...\" />.");
+  }, [noDoor]);
   useEffect(() => {
     let live = true;
     setGot(null);
@@ -392,7 +397,9 @@ export function AppImage(raw: AppImageProps): ReactElement | null {
   }, [door, name]);
   const url = useBlobUrl(got?.bytes ?? null, got?.mime ?? "image/webp");
   if (!url || got?.name !== name) return <>{fallback}</>;
-  return <img src={url} alt={alt} className={cx("max-w-full", className)} />;
+  // The size from the header, so the room of the picture is right before the decode (UI gate G8).
+  const dims = imageSize(new Uint8Array(got.bytes, 0, Math.min(got.bytes.byteLength, HEAD_BYTES)));
+  return <img src={url} alt={alt} width={dims?.width} height={dims?.height} className={cx("h-auto max-w-full", className)} />;
 }
 
 export interface FileFieldProps {

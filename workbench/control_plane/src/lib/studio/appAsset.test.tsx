@@ -59,6 +59,11 @@ describe("the door of the frame (STU-ART)", () => {
       door.asset = async (name: string) => (name === "hero" ? { mime: "image/webp", bytes } : null);
       expect(await frameDoor().asset?.("hero")).toEqual({ mime: "image/webp", bytes });
       expect(await frameDoor().asset?.("other")).toBeNull();
+      let calls = 0;
+      door.asset = async () => { calls += 1; return { mime: "image/webp", bytes }; };
+      const kit = frameDoor();
+      await Promise.all([kit.asset?.("hero"), kit.asset?.("hero"), kit.asset?.("hero")]);
+      expect(calls).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -74,6 +79,16 @@ describe("door.asset in the parent", () => {
     const answer = await dispatch({ ...base(), asset: async () => ({ mime: "image/webp", bytes }) })({ method: "door.asset", args: ["hero"] });
     expect(answer).toBeInstanceOf(TransferAnswer);
     expect((answer as TransferAnswer).value).toEqual({ mime: "image/webp", bytes });
+  });
+
+  it("keeps pictures out of the queue of the data reads", async () => {
+    let open = 0;
+    const door: StudioDataDoor = { ...base(), asset: async () => { open += 1; return null; } };
+    const d = dispatch({ ...door, read: async () => [] });
+    const pictures = Array.from({ length: 30 }, (_v, i) => d({ method: "door.asset", args: [`p${i}`] }));
+    await expect(d({ method: "door.read", args: [{ action: "object:visit.list" }] })).resolves.toEqual([]);
+    await expect(Promise.all(pictures)).resolves.toHaveLength(30);
+    expect(open).toBe(30);
   });
 
   it("gives null for a bad name, a door with no read and a name the app does not have", async () => {
@@ -118,6 +133,6 @@ describe("AppImage", () => {
   it("draws the fallback that the screen gives before the bytes are there, or nothing", () => {
     const door = { ...makeSampleDoor(), asset: async () => null };
     expect(draw({ door, name: "hero", fallback: "No picture." })).toBe("No picture.");
-    expect(draw({ name: "hero" })).toBe("");
+    expect(draw({ door, name: "hero" })).toBe("");
   });
 });

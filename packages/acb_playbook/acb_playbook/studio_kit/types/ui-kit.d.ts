@@ -21,7 +21,7 @@ export declare function AlertTitle(props: KitDivProps): ReactElement;
 export declare function AppImage(raw: AppImageProps): ReactElement | null;
 
 export interface AppImageProps {
-    door?: StudioDataDoor;
+    door: StudioDataDoor;
     name: string;
     alt?: string;
     fallback?: ReactNode;
