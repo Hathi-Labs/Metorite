@@ -9,7 +9,10 @@
 //   name=@row          click the first table row
 //   name=@esc          press Escape
 //   name=@scroll       scroll the frame down 900 px
-//   name=@closebtn     click the Close button of the open dialog
+//   name=@closebtn     click the button of the open dialog named exactly "Close" (never "Close ticket")
+//   name=@dlg:Text     click the button of the open dialog named exactly Text
+//   name=@page:Text    click the element of the IDE chrome (outside the frame) with exactly this text,
+//                      such as "Live v1" or "Draft". The walk then takes the visible frame again.
 //   name=@role:tab:Text  click the element with this role and name
 //   name=@auto         click every nav item and tab of the frame in turn (no write words), Escape after each
 //   name=@key:Tab      press a key (Tab, Shift+Tab, Enter, ArrowDown...). The log names the element
@@ -68,7 +71,10 @@ const WRITE_WORDS = /\b(approve|reject|decline|save|delete|remove|submit|send|pa
   const body = () => fr.evaluate(() => document.body.innerText.replace(/\s+\n/g, "\n").slice(0, 3000)).catch(() => "");
   const dialogs = () => fr.evaluate(() => document.querySelectorAll('[role="dialog"]').length).catch(() => -1);
   const hit = async (loc, name) => {
-    try { await loc.click({ timeout: 8000 }); } catch (e) { log.push(`(${name}: plain click timed out, used a DOM click)`); await loc.evaluate((el) => el.click()); }
+    // A click that times out is a MISS: the control is covered, hidden or in another frame. The DOM
+    // click still runs, so the walk goes on, but the summary counts it (round 5 counted 0 misses
+    // while every click of the IDE walk landed in the hidden check frame).
+    try { await loc.click({ timeout: 8000 }); } catch (e) { log.push(`(${name}: MISS: the plain click timed out, used a DOM click)`); await loc.evaluate((el) => el.click()); }
   };
   await p.screenshot({ path: out("00-load") });
   log.push(`=== load\n${await body()}`);
@@ -145,10 +151,28 @@ const WRITE_WORDS = /\b(approve|reject|decline|save|delete|remove|submit|send|pa
         await record(name, raw);
         continue;
       }
+      if (raw.startsWith("@dlg:")) {
+        await hit(fr.locator('[role="dialog"]').last().getByRole("button", { name: raw.slice(5), exact: true }).last(), name);
+        await record(name, raw);
+        continue;
+      }
+      if (raw.startsWith("@page:")) {
+        await p.getByText(raw.slice(6), { exact: true }).first().click({ timeout: 15000 });
+        await p.waitForTimeout(6000);
+        const again = await paintedFrame(p, 90000);
+        if (again.frame) fr = again.frame;
+        await record(name, raw);
+        continue;
+      }
       if (raw === "@row") await hit(fr.locator("tbody tr").first(), name);
       else if (raw === "@scroll") await fr.evaluate(() => window.scrollBy(0, 900));
       else if (raw === "@esc") await p.keyboard.press("Escape");
-      else if (raw === "@closebtn") await fr.locator('[role="dialog"] button[aria-label="Close"], [role="dialog"] button:has-text("Close")').last().click({ timeout: 6000 });
+      else if (raw === "@closebtn") {
+        // Exact name only: "Close ticket" is a write (round 5 review, walk.cjs:151).
+        const dlg = fr.locator('[role="dialog"]').last();
+        const byLabel = dlg.locator('button[aria-label="Close"]');
+        await ((await byLabel.count()) ? byLabel.last() : dlg.getByRole("button", { name: "Close", exact: true }).last()).click({ timeout: 6000 });
+      }
       else if (raw.startsWith("@role:")) { const [, role, nm] = raw.split(":"); await hit(fr.getByRole(role, { name: nm, exact: true }).first(), name); }
       else if (raw.startsWith("~")) await hit(fr.getByText(raw.slice(1), { exact: false }).first(), name);
       else await hit(fr.getByText(raw, { exact: true }).first(), name);
@@ -158,6 +182,6 @@ const WRITE_WORDS = /\b(approve|reject|decline|save|delete|remove|submit|send|pa
     }
   }
   fs.writeFileSync(path.join(dir, `${prefix}-walk.txt`), log.join("\n"), "utf-8");
-  console.log(path.basename(dir), "walk done;", log.filter((l) => /console\.error|pageerror|step failed/.test(l)).length, "errors or misses");
+  console.log(path.basename(dir), "walk done;", log.filter((l) => /console\.error|pageerror|step failed|MISS:/.test(l)).length, "errors or misses");
   await browser.close();
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });

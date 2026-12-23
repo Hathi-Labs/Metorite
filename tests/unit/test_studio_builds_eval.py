@@ -196,3 +196,16 @@ def test_every_page_of_a_capture_gets_the_look_and_no_first_visit_dialog() -> No
     assert 'localStorage.setItem("theme", m)' in lib and "/^skip for now$/i" in lib
     for name in ("build.cjs", "capture.cjs", "walk.cjs", "samples.cjs"):
         assert "await settle(p)" in (HERE / name).read_text(encoding="utf-8"), name
+
+
+def test_the_walk_reads_the_visible_frame_and_never_presses_close_ticket() -> None:
+    """Round 5 review: the IDE holds a hidden frame for its own check, and the first walk read it.
+    @closebtn matched "Close ticket", a write. Mutation: take the first frame with text, or match
+    "Close" as a part of a name -> the walk captures the wrong frame, or writes in Live view."""
+    lib = (HERE / "lib.cjs").read_text(encoding="utf-8")
+    painted = lib[lib.index("async function paintedFrame"):lib.index("// Collect console errors")]
+    assert "opacity" in painted and "getBoundingClientRect" in painted and "bestArea" in painted
+    walk = (HERE / "walk.cjs").read_text(encoding="utf-8")
+    close = walk[walk.index('raw === "@closebtn"'):walk.index('raw.startsWith("@role:")')]
+    assert 'name: "Close", exact: true' in close and ':has-text("Close")' not in close
+    assert "MISS:" in walk and "|MISS:/" in walk

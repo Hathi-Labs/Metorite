@@ -57,16 +57,36 @@ async function settle(page) {
   }
 }
 
-// The first frame of the page whose body holds text: the app frame of the IDE or of the app page.
+// The app frame of the IDE or of the app page: the LARGEST VISIBLE child frame whose body holds
+// text. The IDE also holds a hidden frame for its own screen check (opacity 0, pointer events
+// off). Round 5's first walk took that one, so every click timed out and every capture showed the
+// first view (the reviewer's rev-walk.cjs found it). A frame counts as visible when no ancestor is
+// hidden and the product of the opacities is above 0.05.
 async function paintedFrame(page, maxMs = 100000) {
   const t0 = Date.now();
   while (Date.now() - t0 < maxMs) {
     await page.waitForTimeout(3000);
+    let best = null, bestArea = 0;
     for (const fr of page.frames()) {
       if (fr === page.mainFrame()) continue;
+      const el = await fr.frameElement().catch(() => null);
+      if (!el) continue;
+      const area = await el.evaluate((e) => {
+        let n = e, op = 1;
+        while (n && n.nodeType === 1) {
+          const s = getComputedStyle(n);
+          op *= Number(s.opacity);
+          if (s.visibility === "hidden" || s.display === "none") return 0;
+          n = n.parentElement;
+        }
+        const r = e.getBoundingClientRect();
+        return op > 0.05 ? r.width * r.height : 0;
+      }).catch(() => 0);
+      if (area <= bestArea) continue;
       const t = await fr.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "");
-      if (t.trim().length > 40) return { frame: fr, seconds: Math.round((Date.now() - t0) / 1000) };
+      if (t.trim().length > 40) { best = fr; bestArea = area; }
     }
+    if (best) return { frame: best, seconds: Math.round((Date.now() - t0) / 1000) };
   }
   return { frame: null, seconds: Math.round((Date.now() - t0) / 1000) };
 }

@@ -124,7 +124,9 @@ while IFS=$'\t' read -r slug _; do
   timeout 900 node "$HERE/capture.cjs" "$OUT/$slug" "$ROUND" || true
   timeout 600 node "$HERE/samples.cjs" "$OUT/$slug" "$ROUND" > /dev/null || true
   timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND" "@auto" 1600x1300 ide || true
-  timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND-phone" "@auto" 390x844 page || true
+  # The phone walk uses the IDE Draft view too: the app page of a published app reads the live
+  # store, which is empty until a member adds rows.
+  timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND-phone" "@auto" 390x844 ide || true
   touch "$OUT/$slug/captured"
 done < <(slugs)
 

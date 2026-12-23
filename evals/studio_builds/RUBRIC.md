@@ -95,10 +95,14 @@ loop rebuilds the app, so a fix that only Mira's code holds is lost.
    - `<round>-ide-phone.png`, the IDE with its Phone toggle on.
    - `<round>-phone.png`, the IDE at 390 x 844.
    - `<round>-page-desktop.png` and `<round>-page-phone.png`, the app page.
+     A published app reads the live store there, which is empty until a
+     member adds rows. Judge the content on the IDE Draft view.
    - `<round>-dark-desktop.png` and `<round>-dark-phone.png`, the IDE in the
      dark look.
    - `<round>-walk-*.png` and `<round>-phone-walk-*.png`, one capture for each
-     nav item and tab, at 1600 and at 390.
+     nav item and tab of the IDE Draft view, at 1600 and at 390. A line with
+     "MISS:" in the walk log is a click that did not land: do not trust its
+     capture.
    - `<round>-notes.txt`, `<round>-walk.txt` and `<round>-samples.txt`: the
      frame text, the console errors and the preview rows.
 2. **Walk more where the captures stop** (owner, 2026-12-23: "review them
