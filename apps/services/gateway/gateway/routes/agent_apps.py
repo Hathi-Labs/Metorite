@@ -221,15 +221,18 @@ def _size(value: Any) -> int:
 
 
 @functools.lru_cache(maxsize=256)
-def _args_schema(app_id: str, op: str) -> dict[str, Any]:
+def _args_schema(app_id: str, op: str, studio: bool = False) -> dict[str, Any]:
     """The JSON Schema of the args of one op, from ``route.dependant`` (AD-9).
 
     Never a hand list. A route that the router does not serve gives an object
     with no fields, and the coverage fence fails on it first.
     """
-    app = app_manifests.door_app(app_id)
-    door = app_manifests.door_ops(app).get(op) if app is not None else None
-    route = _route_of(app, door) if door is not None else None
+    if studio:
+        door = app_manifests.studio_read_op(app_id, op)
+    else:
+        app = app_manifests.door_app(app_id)
+        door = app_manifests.door_ops(app).get(op) if app is not None else None
+    route = _route_of(door.app, door) if door is not None else None
     if route is None:
         return {"type": "object", "properties": {}, "additionalProperties": False}
     model = create_model(
@@ -240,9 +243,11 @@ def _args_schema(app_id: str, op: str) -> dict[str, Any]:
     return _cut(schema) if _size(schema) > MAX_SCHEMA_BYTES else schema
 
 
-def args_schema(app_id: str, op: str) -> dict[str, Any]:
-    """A copy of the cached schema, so no caller can change the cache."""
-    return copy.deepcopy(_args_schema(app_id, op))
+def args_schema(app_id: str, op: str, *, studio: bool = False) -> dict[str, Any]:
+    """A copy of the cached schema, so no caller can change the cache.
+    *studio* reads the core reads of a Studio app (BRAIN-8a). No route of the
+    MCP door sets it."""
+    return copy.deepcopy(_args_schema(app_id, op, studio))
 
 
 @router.get("/apps/{app}")

@@ -329,6 +329,19 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
+def reads_core(manifest: object) -> bool:
+    """True when an action of *manifest* reads a CRM record or a project task
+    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves no record for
+    a member who is not its owner (owner answer of 2026-12-23, task 6541). Each
+    route that saves a record for a viewer asks this first."""
+    from acb_common.app_manifests import studio_read_op
+
+    actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
+    refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
+    return any(r is not None and r.source == "manifest"
+               and studio_read_op(r.app, r.op) is not None for r in refs)
+
+
 def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
     """The class letter of one ``uses`` value, or None when it has no class.
 

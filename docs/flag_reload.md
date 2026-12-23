@@ -1509,6 +1509,24 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
+sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
+For each listed org, such a label teaches the label learner nothing. That holds
+when the sync started before the label push of the act ended. `*` lists every
+org, and the default is empty. Empty keeps the learner as before.
+
+With the flag off, no act reads or writes the two columns of the rule. An act
+from before a flip on has no protection. A flip off and on again is safe: each
+status write between the two ends the older act.
+
+⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+a label again that the mail server refused.
+
+Its one reader is
+`gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
 (`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
 for each mailbox and night writes `email_thread_counterparts`. `*` lists every
@@ -1649,8 +1667,10 @@ as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
-(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
-as before. `*` lists every org. Its one reader is
+(`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
+Claude cloud place (CLD-3a). That record holds no credential and opens no run.
+Off, the default, the read and the picker are as before, and
+`/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
@@ -2486,6 +2506,15 @@ stays the same as before REL-R4a.
 Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
+(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
+and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
+lists every org, and the default is empty. Empty means the catalog lists none,
+and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
+change. The owner approves the flip.
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
