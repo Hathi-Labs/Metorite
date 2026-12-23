@@ -893,6 +893,44 @@
     }
   },
   {
+    "id": "d52: a dash, a plus sign, then a small number",
+    "text": "Hi.\n\nRavi Kumar replied - +2 more",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar replied - +2 more\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d53: a bracket, a plus sign, then a small number",
+    "text": "Hi.\n\nRavi Kumar replied (+2 more)",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar replied (+2 more)\n\n-- Ravi, Home"
+    }
+  },
+  {
     "id": "e: a quote mark above new text",
     "text": "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nAcme",

@@ -25678,7 +25678,9 @@ none, and the HTML had the signature block inside the sentence.
   inner dot.
 - **A phone label is no sentence.** The match also counts when "+", ":" or a phone number comes
   directly after that one word. A phone number has six digits or more, with only spaces, "-", ".",
-  "(" and ")" between them. "(" and "-" can stand before the "+" or the first digit (task 6661).
+  "(" and ")" between them. "(" and "-" can stand before the number, with or without its "+"
+  (task 6661). After them, a "+" alone is not enough, so "Ravi Kumar replied - +2 more" stays a
+  sentence.
   So "Ravi Kumar m (+91) 98450 12345", "Ravi Kumar m - 98450 12345" and "Ravi Kumar mobile : +91…"
   stay signed. "Ravi Kumar has 3 questions" and "Ravi Kumar arrived - 3 of us waited" stay sentences.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
@@ -25720,9 +25722,8 @@ none, and the HTML had the signature block inside the sentence.
   date reads as a phone number. Such a mail gets no signature.
 - **Known limit, "mob no.".** The rule reads one word before the number. So "Ravi Kumar mob no.
   98450 12345" counts as a sentence, and the mail gets a second signature.
-- **Known limit, a dash in a sentence (task 6661).** A sentence can have "(" or "-" before a "+"
-  or a phone number. It now counts as signed, for example "Ravi Kumar replied - +2 more". Such a
-  mail gets no signature.
+- **Known limit, a dash before a number (task 6661).** "Ravi Kumar replied - 23.12.2026 works"
+  now counts as signed, because the number after "-" reads as a phone number.
 - **The learning compares two ways (task 6661).** `_learn_from_sent` also compares both texts with
   `_fold_own`. So a line end at the signature name teaches nothing. The model still gets each text
   with its own line ends.
