@@ -25462,12 +25462,16 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - The pop-out of a stored reply reads the forms again. A failed read keeps the forms that the
   session knows. A read that ends after a change of From, or after the window opened again, signs
   nothing.
-- A change of From swaps the signature for the `new` form of the new mailbox (decision 8). It takes
-  the last match above the trailing quote. The match stands on whole lines, or after a greeting
-  ("Thanks, <form>"), or before a note in brackets. A form of two or more lines counts beside any
-  words. A name inside a sentence stays, and so does a form in the quote. A text with none gets that
-  form in two cases (`moveSignature`). The reply form of the old mailbox is empty, or the first read
-  did not end yet. The label "Draft" or "Improve" ignores whichever form the text holds.
+- A change of From swaps the signature for the `new` form of the new mailbox (decision 8). A mailbox
+  with one form swaps the first match, with the rule of main for every text. The new form goes in as
+  plain text, so `$$` in a signature stays.
+- A layout swaps one match, the last one of the first step that finds one. Step 1 is a form on whole
+  lines above the trailing quote. Step 2 is a form there after a greeting ("Thanks, <form>") or
+  before a note in brackets. A form of two or more lines counts beside any words. Step 3 is a form
+  on whole lines anywhere, as under a pasted mail with no `>` marks. A form in a `>` line stays.
+- A text with none gets the new form in two cases (`moveSignature`). The reply form of the old
+  mailbox is empty, or the first read did not end yet. The label "Draft" or "Improve" ignores
+  whichever form the text holds.
 - **The people of a rule draft.** Outlook puts the Reply-To of the mail on the draft of a rule.
   In `none` mode the local row now holds the people that the provider made. Else a send from a
   chat card answers 409 for a draft that nobody changed. A mailbox with no signature keeps that
@@ -25481,8 +25485,13 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   end on the other mailbox.
 - **Known limit.** The composer sees a layout by its two forms. When the full and the compact
   text are equal, it reads the mailbox as one pasted form.
-- **Known limit.** After a From change, a text can keep the old name, as in a sentence. The save
-  then adds the signature of the new mailbox, and the window does not show it.
+- **Known limit, as on main.** A change of From swaps one match. A text that holds the form two
+  times keeps the other one, as in an earlier mail with no `>` marks.
+- **Known limit, as on main.** With one form, a From change also swaps a name inside a sentence, or
+  a form in the quote (task 6608).
+- **Known limit.** With a layout, three forms stay: a name inside a sentence, a form in a `>` quote,
+  and a form beside other words under a pasted mail. The save then adds the signature of the new
+  mailbox, and the window does not show it.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
 - **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft

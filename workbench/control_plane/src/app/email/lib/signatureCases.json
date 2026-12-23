@@ -152,6 +152,7 @@
     "short": "Ravi Kumar",
     "opens": {},
     "moves": {
+      "pasted": "-- Ravi, Home will call you at five.",
       "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home"
     }
   },
@@ -163,7 +164,7 @@
     "short": "Ravi Kumar",
     "opens": {},
     "moves": {
-      "pasted": "Ravi Kumar will call you.\n\n-- Ravi, Home",
+      "pasted": "-- Ravi, Home will call you.\n\nRavi Kumar",
       "full": "Ravi Kumar will call you.\n\n-- Ravi, Home",
       "short": "Ravi Kumar will call you.\n\n-- Ravi, Home",
       "none": "Ravi Kumar will call you.\n\n-- Ravi, Home"
@@ -197,6 +198,7 @@
       "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n> Hi.\n> Ravi Kumar · Acme"
     },
     "moves": {
+      "pasted": "Yes.\n\n> Hi.\n> -- Ravi, Home",
       "none": "Yes.\n\n-- Ravi, Home\n\n> Hi.\n> Ravi Kumar · Acme"
     }
   },
@@ -214,7 +216,10 @@
       "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme"
     },
     "moves": {
-      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme"
+      "pasted": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "full": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "short": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "none": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home"
     }
   },
   {
@@ -245,7 +250,10 @@
       "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme"
     },
     "moves": {
-      "none": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme"
+      "pasted": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "full": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "short": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "none": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home"
     }
   },
   {
@@ -288,6 +296,106 @@
       "full": "_____\nHi.\n\n-- Ravi, Home",
       "short": "_____\nHi.\n\n-- Ravi, Home",
       "none": "_____\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i1: an earlier mail above the signature, From and Sent",
+    "text": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i2: an earlier mail above it, a forwarded line",
+    "text": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i3: an earlier mail above it, underscores",
+    "text": "Yes.\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i4: an earlier mail above it, a wrote line",
+    "text": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i5: as i1, signed with the compact form",
+    "text": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home"
     }
   }
 ]

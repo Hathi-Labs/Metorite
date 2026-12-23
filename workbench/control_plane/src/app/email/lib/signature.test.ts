@@ -118,9 +118,12 @@ describe("a compact form that is only a name", () => {
     for (const box of [f, one(NAME)]) {
       expect(heldSignature(TEXT, box)).toBe(NAME);
       expect(openingBody(TEXT, box, true)).toBe(TEXT);
-      expect(stripSignature(TEXT, box)).toBe(TEXT);
-      expect(moveSignature(TEXT, box, home)).toBe(TEXT);
     }
+    expect(stripSignature(TEXT, f)).toBe(TEXT);
+    expect(moveSignature(TEXT, f, home)).toBe(TEXT);
+    // One form: the first match goes, as before the kinds (task 6608).
+    expect(moveSignature(TEXT, one(NAME), home)).toBe(TEXT.replace(NAME, home.new));
+    expect(stripSignature(TEXT, one(NAME))).toBe(TEXT.replace(NAME, "").trim());
   });
 
   it("counts the last match on whole lines, so the words of the member stay", () => {
@@ -136,6 +139,13 @@ describe("a compact form that is only a name", () => {
     expect(openingBody(`Hi.\n\n${QUOTE}`, f, true)).toBe(`Hi.\n\n${NAME}\n\n${QUOTE}`);
   });
 
+  it("takes the last one on whole lines under a pasted mail, and none beside words there", () => {
+    const pasted = "Yes.\n\nFrom: Lee\nSent: Monday\n\n";
+    expect(moveSignature(`${pasted}${CARD}\n\nBye.\n\n${CARD}`, f, home))
+      .toBe(`${pasted}${CARD}\n\nBye.\n\n${home.new}`);
+    expect(moveSignature(`${pasted}Thanks, ${CARD}`, f, home)).toBe(`${pasted}Thanks, ${CARD}`);
+  });
+
   it("finds a signature that starts with the line of a quote", () => {
     const ruled = one("_____\nRavi Kumar");
     expect(moveSignature(`Hi.\n\n${ruled.new}`, ruled, home)).toBe(`Hi.\n\n${home.new}`);
@@ -143,7 +153,8 @@ describe("a compact form that is only a name", () => {
 });
 
 /** Each row holds a text, what the composer opens with (`opens`), and what a
- *  change of From gives (`moves`). A missing key is the text unchanged.
+ *  change of From gives (`moves`). A missing key is the text unchanged. The
+ *  `pasted` moves are literals from `swapSignature` of main (89e977b598).
  *  `test_email_signature_resolver.py` proves `opens` with `_signed_draft`. */
 describe.each(cases)("the table of the server: $id", (row) => {
   const layout = (reply: string): SignatureForms =>
@@ -176,6 +187,39 @@ describe("a change of From makes a reply new mail", () => {
     const quote = "On Mon, Ravi wrote:\n> Ok?";
     expect(moveSignature(`Hi Ravi.\n\n${quote}`, forms(""), home))
       .toBe(`Hi Ravi.\n\n${home.new}\n\n${quote}`);
+  });
+
+  it("leaves no old signature on its own lines outside a `>` quote", () => {
+    const own = (text: string, form: string) => `\n${text}\n`.replace(/\r/g, "").includes(`\n${form}\n`);
+    let seen = 0;
+    for (const row of cases) {
+      const held = [row.full, row.short];
+      // A text with two copies keeps one, as before (d2 and f3).
+      if (held.reduce((n, form) => n + row.text.split(form).length - 1, 0) !== 1) continue;
+      const boxes = [one(row.pasted), { new: row.full, reply: row.short, forward: row.short, held }];
+      for (const box of boxes) {
+        if (!box.held.some((form) => own(row.text, form))) continue;
+        seen += 1;
+        const moved = moveSignature(row.text, box, home);
+        expect(box.held.some((form) => own(moved, form)), row.id).toBe(false);
+      }
+    }
+    expect(seen).toBeGreaterThan(15);
+  });
+
+  it("adds no second signature of the new mailbox", () => {
+    // The text holds it, so the server counts the mail as signed.
+    for (const from of [forms(""), { ...one(FULL), reply: "", forward: "" }]) {
+      expect(moveSignature(`Hi Ravi.\n\n${home.new}`, from, home)).toBe(`Hi Ravi.\n\n${home.new}`);
+      expect(moveSignature("Hi Ravi.", from, home)).toBe(`Hi Ravi.\n\n${home.new}`);
+    }
+  });
+
+  it("puts a signature with a dollar sign in as it is", () => {
+    const price = one("Asha, $$ and $& and $1");
+    for (const f of [one(FULL), forms(FULL)]) {
+      expect(moveSignature(signed(FULL), f, price)).toBe(`Hi Ravi.\n\n${price.new}`);
+    }
   });
 
   it("changes nothing in an unsigned text of a mailbox with one form, as before", () => {

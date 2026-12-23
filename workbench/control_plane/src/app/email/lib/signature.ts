@@ -82,13 +82,12 @@ export async function getSignatureText(
   return (await getSignatureForms(accountId)).new;
 }
 
-// Two questions, and two rules (WS-17 SG-5b part 2, round 3).
+// Two questions, and two rules (WS-17 SG-5b part 2).
 //
-// 1. "Is this text signed?" `heldSignature` answers as the server does, with a
-//    plain search. Another answer shows a second signature, or hides one.
-// 2. "Which words go?" `placeOf` answers for the change of From. It is
-//    stricter, because a compact form can be a name only, and the member can
-//    write that name in a sentence.
+// 1. "Is this text signed?" `heldSignature` answers as the server does.
+//    Another answer shows a second signature, or hides one.
+// 2. "Which words go?" `placeOf` answers for a change of From and for the
+//    label. A mailbox with one form has the rule of main: the first match.
 
 /** True when only white space stands above the quote, and the match at `at`
  *  is the last text of `body`. The server signs such a body at its end. */
@@ -109,32 +108,44 @@ export function heldSignature(body: string, forms: SignatureForms): string {
   return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
 }
 
-/** The signature that a change of From replaces, and its place, or null: the
- *  longest form, and its last match above the trailing quote.
+/** The signature that a change of From replaces, and its place, or null.
  *
- *  A match on whole lines comes first. Then a match with a greeting before it
- *  or a note after it: "Thanks, <form>", "-- <form>", "<form> (mobile)". A
- *  form of two or more lines is never part of a sentence, so it counts there
- *  too. A name inside a sentence stays. */
+ *  A mailbox with one form: the first match, as before the kinds. So a name
+ *  inside a sentence goes too (task 6608).
+ *
+ *  A layout: the longest form and its last match, by three steps.
+ *  - On whole lines, above the trailing quote.
+ *  - Beside a greeting or a note there: "Thanks, <form>", "<form> (mobile)".
+ *    A form of two or more lines is never part of a sentence, so any words
+ *    can stand beside it. A name inside a sentence stays.
+ *  - On whole lines anywhere. An earlier mail with no `>` marks, pasted above
+ *    the signature, makes the signature read as quoted. A form in a `>` line
+ *    is not on whole lines, so it stays. */
 function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
-  const start = trailingQuoteStart(body);
-  for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
-    const places: number[] = [];
-    for (let at = body.indexOf(form); at >= 0; at = body.indexOf(form, at + 1)) {
-      if (at <= start || signsAQuote(body, start, at, form)) places.unshift(at);
-    }
-    const around = (at: number) => [
-      body.slice(0, at).split("\n").at(-1) ?? "", body.slice(at + form.length).split("\n", 1)[0],
-    ];
-    const whole = places.find((at) => around(at).every((part) => !part.trim()));
-    const at = whole ?? places.find((place) => {
-      const [before, after] = around(place);
-      return form.includes("\n") ||
-        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after));
-    });
-    if (at !== undefined) return { form, at };
+  if (forms.held.length <= 1) {
+    const form = forms.held[0] ?? "";
+    const at = form ? body.indexOf(form) : -1;
+    return at < 0 ? null : { form, at };
   }
-  return null;
+  const start = trailingQuoteStart(body);
+  let anywhere: { form: string; at: number } | null = null;
+  for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
+    let beside: { form: string; at: number } | null = null;
+    for (let at = body.lastIndexOf(form); at >= 0; at = at ? body.lastIndexOf(form, at - 1) : -1) {
+      const before = body.slice(0, at).split("\n").at(-1) ?? "";
+      const after = body.slice(at + form.length).split("\n", 1)[0];
+      const whole = !before.trim() && !after.trim();
+      if (whole && at <= start) return { form, at };
+      if (whole) anywhere ??= { form, at };
+      if (at <= start && (form.includes("\n") ||
+        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after)))) {
+        beside ??= { form, at };
+      }
+    }
+    // One form at a time: the compact text can be the start of the full one.
+    if (beside) return beside;
+  }
+  return anywhere;
 }
 
 /** The text that the full composer opens with: what the server will send. A
@@ -172,7 +183,10 @@ function signAboveQuote(body: string, sig: string): string {
  *  decision 8). The signature in it (`placeOf`) becomes the `new` form of the
  *  next mailbox. A reply with none gets that form only when the reply form of
  *  the old mailbox is empty: the server adds it to new mail, so the member
- *  sees it first. In each other mailbox the text stays. */
+ *  sees it first. In each other mailbox the text stays.
+ *
+ *  The new form goes in as plain text. `String.replace` reads `$$` and `$&`
+ *  in it as patterns, and it changed such a signature. */
 export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
   const old = placeOf(body, from);
   if (old) {
