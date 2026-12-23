@@ -42,6 +42,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from acb_common import studio_fields
+from acb_common.money_digits import MINOR_DIGITS
 from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, RecordError
 
 from gateway import table_file
@@ -198,52 +199,6 @@ def _check_mapping(
 # --- one cell -----------------------------------------------------------------
 
 
-#: The minor digits of the currencies that do not have 2. It is the table of
-#: ``minorDigits()`` in ``fieldCheck.ts`` (Intl, CLDR): the grid and the form read
-#: that one, so an import must store the same minor units. ISO 4217 differs for
-#: HUF, IDR, COP, IQD and a few more, so do NOT use ISO here. Fence:
-#: ``test_the_minor_digits_table_equals_intl`` (runs where node is installed).
-MINOR_DIGITS: dict[str, int] = {
-    **dict.fromkeys(
-        (
-            "AFN",
-            "ALL",
-            "BIF",
-            "CLP",
-            "COP",
-            "DJF",
-            "GNF",
-            "HUF",
-            "IDR",
-            "IQD",
-            "IRR",
-            "ISK",
-            "JPY",
-            "KMF",
-            "KPW",
-            "KRW",
-            "LAK",
-            "LBP",
-            "MGA",
-            "MMK",
-            "PKR",
-            "PYG",
-            "RWF",
-            "SLL",
-            "SOS",
-            "SYP",
-            "UGX",
-            "VND",
-            "VUV",
-            "XAF",
-            "XOF",
-            "XPF",
-            "YER",
-        ),
-        0,
-    ),
-    **dict.fromkeys(("BHD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
-}
 _THOUSANDS_RE = re.compile(r"-?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?", re.ASCII)
 #: A float keeps 15 significant digits exactly. A number field refuses more.
 _MAX_DIGITS = 15

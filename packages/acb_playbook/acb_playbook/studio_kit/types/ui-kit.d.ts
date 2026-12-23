@@ -18,6 +18,16 @@ export declare function AlertDescription(props: KitDivProps): ReactElement;
 
 export declare function AlertTitle(props: KitDivProps): ReactElement;
 
+export declare function AppImage(raw: AppImageProps): ReactElement | null;
+
+export interface AppImageProps {
+    door: StudioDataDoor;
+    name: string;
+    alt?: string;
+    fallback?: ReactNode;
+    className?: string;
+}
+
 export interface AppNavItem {
     id: string;
     label: string;
@@ -52,6 +62,11 @@ export interface AskAwaiting {
     state: "awaiting";
     requestId: string;
     expiresAt: string | null;
+}
+
+export interface AssetBytes {
+    mime: string;
+    bytes: ArrayBuffer;
 }
 
 export declare function Avatar(props: KitDivProps): ReactElement;
@@ -433,6 +448,7 @@ export interface FieldSpec {
     pad?: number;
     reset?: string;
     system?: string;
+    sensitivity?: string;
 }
 
 export type FieldType = "text" | "longText" | "number" | "money" | "date" | "datetime" | "checkbox" | "select" | "multiSelect" | "person" | "relation" | "file" | "url" | "email" | "phone" | "geo" | "richText" | "rating" | "duration" | "quantity" | "percent" | "barcode" | "autonumber" | "coded";
@@ -948,6 +964,7 @@ export interface StudioDataDoor {
     fileUrl?(ref: FileRef): string;
     pickFile?(req: PickRequest): Promise<PickedFile | null>;
     download?(ref: FileRef): Promise<boolean>;
+    asset?(name: string): Promise<AssetBytes | null>;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;

@@ -11,6 +11,9 @@
  * The start is the one route of EA-12d (`agentRunsApi.start`). The machine
  * comes from the places of §11.4. `Change` is absent with one place, and
  * with none the line says "Connect a machine".
+ *
+ * CLD-3b: Start on a Claude cloud place starts NOTHING here. It copies the
+ * prompt, opens claude.ai and shows the hand-off card (`lib/cloudHandoff.ts`).
  */
 
 import Link from "next/link";
@@ -20,21 +23,41 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
 
-import { type BlockPlace, askLineBody, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "../lib/agentBlock";
+import {
+  type PickPlace,
+  askLineBody,
+  chooseStart,
+  instructionOf,
+  isCloudPlace,
+  pickKey,
+  readLastPlace,
+  startKey,
+  writeLastPlace,
+} from "../lib/agentBlock";
 import { BLOCK_COPY, STARTERS } from "../lib/agentBlockCopy";
 import { type AgentStartResult, newIdempotencyKey } from "../lib/agentRuns";
 import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, startFailure } from "../lib/askAgent";
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
 import { AgentBlockFrame } from "./AgentBlockFrame";
+import { AgentBlockHead } from "./AgentBlockHead";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { CloudHandoff } from "./CloudHandoff";
 
 interface Props {
   taskId: string;
   projectId: string;
   /** The member, for the key of the last machine. */
   email: string;
-  places: readonly BlockPlace[];
+  places: readonly PickPlace[];
   onStarted: (result: AgentStartResult) => void;
+  /** CLD-3b: the number and the organization, for the prompt of a hand-off. */
+  taskNumber?: number | null;
+  org?: string | null;
+  /** The list ends with "Add a place". */
+  addPlace?: boolean;
+  /** The hand-off card opened (true) or closed. The panel then looks for the new session. */
+  onHandoff?: (waiting: boolean) => void;
   /** The first box text, for "Try again" after a start that did not go. */
   initialText?: string;
   /** Open the box at once, for "Ask for a change" and "Try again". */
@@ -43,13 +66,27 @@ interface Props {
   startPicking?: boolean;
 }
 
-export function AgentAskLine({ taskId, projectId, email, places, onStarted, initialText = "", startOpen = false, startPicking = false }: Props) {
+export function AgentAskLine({
+  taskId,
+  projectId,
+  email,
+  places,
+  onStarted,
+  taskNumber,
+  org,
+  addPlace = false,
+  onHandoff,
+  initialText = "",
+  startOpen = false,
+  startPicking = false,
+}: Props) {
   const [open, setOpen] = useState(startOpen);
   const [text, setText] = useState(initialText);
   const [picking, setPicking] = useState(startPicking);
   const [chosen, setChosen] = useState<string | null>(() => readLastPlace(email, projectId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<Handoff | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const line = useRef<HTMLDivElement | null>(null);
   /** The key of the last start that did not finish, for a retry of the same words. */
@@ -69,12 +106,19 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
     );
   }
 
-  const place = chooseStart(places, chosen) as BlockPlace;
+  const place = chooseStart(places, chosen) as PickPlace;
 
   async function start() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    if (isCloudPlace(place)) {
+      const task = { id: taskId, number: taskNumber, org };
+      setHandoff(await handOff(cloudPrompt(task, text, window.location.origin)));
+      setBusy(false);
+      onHandoff?.(true);
+      return;
+    }
     try {
       const body = instructionOf(text).slice(0, MAX_INSTRUCTION);
       attempt.current = startKey(attempt.current, place.id, body, newIdempotencyKey);
@@ -95,6 +139,30 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
   function openBox() {
     setOpen(true);
     requestAnimationFrame(() => box.current?.focus());
+  }
+
+  if (handoff) {
+    return (
+      <AgentBlockFrame state="handoff" label={BLOCK_COPY.askLabel}>
+        <AgentBlockHead
+          icon="Cloud"
+          title={BLOCK_COPY.handoffTitle}
+          end={
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setHandoff(null);
+                onHandoff?.(false);
+              }}
+            >
+              {BLOCK_COPY.goBack}
+            </Button>
+          }
+        />
+        <CloudHandoff handoff={handoff} />
+      </AgentBlockFrame>
+    );
   }
 
   return (
@@ -182,9 +250,10 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
       {picking ? (
         <PlaceList
           places={places}
-          placeId={place.id}
-          onPick={(id) => {
-            setChosen(id);
+          placeId={pickKey(place)}
+          addPlace={addPlace}
+          onPick={(key) => {
+            setChosen(key);
             setPicking(false);
           }}
         />

@@ -529,3 +529,41 @@ async def test_draft_reply_says_when_the_members_draft_stays(monkeypatch) -> Non
     out = await call()
     assert out["kept_draft"] is True and len(box.created) == 1
     assert order == ["store", "store"]
+
+
+# ── WS-17 task 6608: a wrap straight after a name in a sentence ─────────────
+
+_WRAP_NAME = "Ravi Kumar"
+_WRAP_TEXT = f"Hi,\n\nso {_WRAP_NAME} will call you at five.\n\n{_WRAP_NAME}"
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["pasted", "layout"])
+async def test_a_live_text_that_wraps_after_the_name_is_still_the_chats(
+        monkeypatch, layout) -> None:
+    """The next chat draft updates the draft, and Discard trashes it. The HTML
+    that Outlook holds has a source line end straight after the name. A draft
+    whose words the member changed stays."""
+    forms = (drafting.SignatureForms("", f"{_WRAP_NAME}\nravi@example.com", _WRAP_NAME,
+                                     "short", rendered=True) if layout
+             else drafting.SignatureForms(_WRAP_NAME, _WRAP_NAME))
+
+    async def named(_db: Any, _aid: str) -> Any:
+        return forms
+
+    monkeypatch.setattr(drafting, "_account_forms", named)
+    live = _WRAP_TEXT.replace("Kumar will", "Kumar\nwill")
+
+    db, box = _Db(), _Outlook()
+    db.record[THREAD] = _WRAP_TEXT
+    db.add("pm-1", body=_WRAP_TEXT)
+    box.live["pm-1"] = live
+    out = await _write(db, box)
+    assert (out.kept_draft, box.created, [u[0] for u in box.updated]) == (False, [], ["pm-1"])
+
+    for text_, goes in ((live, True), (live.replace("so Ravi Kumar\n", "so "), False)):
+        db, box = _Db(), _Outlook()
+        db.record[THREAD] = _WRAP_TEXT
+        rid = db.add("pm-1", body=_WRAP_TEXT)
+        box.live["pm-1"] = text_
+        assert await drafting.trash_chat_draft(db, box, ACC, THREAD, rid) is goes
+        assert bool(db.drafts()) is not goes
