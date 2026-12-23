@@ -58,7 +58,7 @@ class SumGateway(Gateway):
                 return self._r(200, self.answer)
             assert set(body) == {"id"}
             return self._r(200, {"record": {"id": body["id"], "created_by": "x@y.test", "data": {
-                "title": "Press", "customer": RID}}, "names": {RID: "Acme", "other": "No"}})
+                "title": "Press", "customer": {"id": RID}}}, "names": {RID: "Acme", "other": "No"}})
         if method == "POST":
             self.bodies.append((action, body))
         return super().request(method, url, headers, body)
@@ -152,7 +152,7 @@ async def test_the_action_past_the_cut_of_60_is_found(gw) -> None:
 async def test_one_record_opens_by_its_id_with_the_names_of_its_links(gw) -> None:
     out = await st.studio_record_list(PID, "visit", open_record=RID)
     assert gw.bodies == [("peek", {"id": RID})]
-    assert _framed(out["record"]) == {"id": RID, "data": {"title": "Press", "customer": RID}}
+    assert _framed(out["record"]) == {"id": RID, "data": {"title": "Press", "customer": {"id": RID}}}
     assert _framed(out["names"]) == {RID: "Acme"}
     assert "minor units" in out["note"]
     out = await st.studio_record_list(PID, "visit", open_record="not an id")

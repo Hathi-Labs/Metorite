@@ -90,7 +90,7 @@ async def _seed(w: Any, *verbs: str) -> SimpleNamespace:
                 ("Exact", "open", 1000000, bolt, vr.ANA_LOW),
                 ("Paid", "paid", 9000000, bolt, vr.ANA_LOW)):
             ids.append(await add(claim, {
-                "title": title, "status": status, "customer": customer, "employee": employee,
+                "title": title, "status": status, "customer": {"id": customer}, "employee": employee,
                 "amount": {"minor": minor, "currency": "INR"}, "margin": 1}))
         await host_store.install(
             db, app_id=pid, version=1, scope_subject="org", scope_kind="org",

@@ -6803,8 +6803,10 @@ def _named_cells(frame: Any, rows: list[dict[str, Any]], names: Any) -> tuple[di
     read. With the flag off, or with no name, the answer keeps its keys."""
     if not _record_sums():
         return {}, _RECORDS_NOTE
-    cells = {str(v) for r in rows for value in r["data"].values()
-             for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)}
+    # A relation cell is {"id": <record id>}, and a relation of many is a list of them.
+    cells = {v["id"] for r in rows for value in r["data"].values()
+             for v in (value if isinstance(value, list) else [value])
+             if isinstance(v, dict) and isinstance(v.get("id"), str)}
     known = {k: _clip(v, MAX_CELL_NAME_CHARS) for k, v in (
         names.items() if isinstance(names, dict) else ()) if k in cells and isinstance(v, str)}
     if not known:
