@@ -201,7 +201,7 @@ def test_no_deploy_file_sets_the_email_cap():
     """EMAIL_LLM_DAILY_CALLS binds every org of the box, and a value under 1
     is no cap. The deploy path never names it, so the code default holds."""
     assert int(_code_default("email_llm_daily_calls")) >= 1
-    for p in sorted(GCP.rglob("*")):
+    for p in sorted(p for p in GCP.rglob("*") if "__pycache__" not in p.parts):
         if p.is_file() and p.suffix != ".md":
             code = "\n".join(ln for ln in _read(p).splitlines() if not ln.lstrip().startswith("#"))
             assert "EMAIL_LLM_DAILY_CALLS" not in code, p.name
