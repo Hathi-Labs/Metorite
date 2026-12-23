@@ -44,13 +44,15 @@ JSON, a call past :data:`TIMEOUT_S` and an error of the send give
 :attr:`Answer.unavailable`, which the door answers 503. ``Retry-After`` of
 the app passes.
 
-⚠️ **This is the dark server half, and nothing calls it yet.** No chat tool
-of ``acb_skills/studio_tools.py`` sends a door op, and the page door of the
-workbench (``realDoor.ts``) reads object sources only. The door adds NO
-untrusted wrap. So the first consumer that gives this answer to a model must
-apply the wrap of AD-10 and drop each key that names a secret, as
-``door_value`` of ``agent_edge/tools.py`` does. Slice B2b-2c of
-``ai_studio.md`` §14 owns that consumer.
+**Who calls it.** The chat tool ``studio_app_read`` of
+``acb_skills/studio_tools.py`` sends a read, and it wraps the answer as
+untrusted text (AD-10). A screen of an app reads through ``realDoor.ts`` of the
+workbench: the core reads of BRAIN-8a go to the network from a code screen
+(BRAIN-8b).
+
+⚠️ The door adds NO untrusted wrap. So a new consumer that gives this answer to
+a model must apply the wrap of AD-10 and drop each key that names a secret, as
+``acb_common.door_values.door_value`` does.
 """
 
 from __future__ import annotations

@@ -2,17 +2,92 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE
+Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
-Task: 6612
+Task: 6612. Depends on BRAIN-8a and BRAIN-8b
 
 ## What
 
-**A Studio app changes a CRM record or a project task.** Each write is a declared action with its class, and the member sees the approval card each time. The door sends the write through the route of the app, as the member. Audit this row again before the build, because it needs the card of B2c for another source.
+**A Studio app asks to change a CRM deal or to add a project task. The member approves a card each time, and the write runs as the member.**
+
+Two actions, and no other:
+
+| Action | Route | Class |
+|---|---|---|
+| `crm.update_deal` | `PATCH /crm/deals/{record_id}`, with `If-Match` | B |
+| `projects.create_task` | `POST /projects/tasks` | B |
+
+- **Who.** Each member who can use the app may ask, whatever the role of the member in the app is. The owner decided this on 2026-12-23 (task 6612). The answer is option A: "Yes, with an approval card each time". The card and the access of the member in the CRM or in Projects decide.
+- **Card only.** No call writes directly, no click writes, and one card holds one change.
+- **The ask reads first.** The door reads the deal or the project as the member, with no session open. A refusal of the CRM or of Projects goes to the caller, and no card opens.
+- **The card** has a title that the server writes. Under the mark "Text from the app. Check it." it shows the name of the deal or of the project. It shows each old value and each new value. A stage and a lost reason show by name. A new value is never cut. A long old value is cut with words that say so.
+- **The spend goes first.** The door spends the approval and commits. Then it sends the write, with no session open. Then it records the result. So one approval sends at most one write.
+- **A refusal is not a success.** When the CRM or Projects refuses the write, the state of the request is `refused`. A deal that moved after the card gives 412.
+- **An unknown result is said as unknown.** A timeout or a fault of the app gives the code `result_unknown` and the state `unknown`. Nothing sends the write again.
+- **The answer** holds the id of the record and `updated_at`, and no other value. The PATCH of a deal answers the whole deal, so the door drops the rest.
+- **The keys.** A deal takes `name`, `status_id`, `amount`, `currency`, `probability`, `expected_close_date`, `lost_reason_id`, `lost_note`, `next_step` and `description`. A task takes `project_id`, `title`, `description`, `importance`, `estimate_mins`, `start_date` and `due_at`. Each other key is refused at the ask. A null value is refused too, because the call builder drops it.
+- **Dark.** `STUDIO_CORE_WRITES_ORGS` is empty by default. It also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and `APP_REQUESTS_ORGS`.
+
+**The rule of the store of the app does not change.** An app that reads the core saves no record in its own store for a member who is not its owner (BRAIN-8a, BRAIN-8b).
+
+## Accepted risk
+
+An app can put the text of a deal into a new task. The owner of the app can perhaps read the project of that task, and not the deal. With option A, the owner accepted this risk on 2026-12-23. So the card of a new task shows the project by name, and the whole title and description. A text that the card cannot show whole is refused, and it is never cut.
+
+## Not in scope
+
+- A delete, a lead, a contact, an organization, or a change of a task that exists.
+- Assignees, a Check (`check_text`), a Goal, an epic contract, tags and custom fields.
+- A null value that clears a field.
+- A chat tool, a skill, a workflow, and the MCP door (task 866 keeps that one).
+- More than one change on one card.
+
+## Paths
+
+- `packages/acb_common/acb_common/app_manifests/base.py`, `__init__.py`, `crm.py`, `projects.py`: the mark `studio_write` and the view `STUDIO_WRITE_APPS`. The view is never in `APPS` or `STUDIO_APPS`.
+- `apps/services/gateway/gateway/routes/studio/core_write.py`: the keys, the card, the send and the answer.
+- `apps/services/gateway/gateway/routes/studio/invoke.py`, `door_op.py`, `actions.py`, `flags.py`, `skills.py`: the checks, the order, the one loopback and the catalog.
+- `apps/services/gateway/gateway/app_requests.py`, `packages/acb_auth/acb_auth/app_requests.py`: the card data, and the states `refused` and `unknown` after a spend.
+- `workbench/control_plane/src/lib/studio/`, `src/lib/appRequest.ts`, `src/components/AppRequestCard.tsx`, `src/components/studio/`: the ask of a screen, the card and the words.
+- No migration. The request is JSON in `content_metadata`.
 
 ## Done when
 
-1. An app moves a deal or adds a task only after the member approves the card.
-2. The card names the record and each new value.
-3. A member who may not change the record gets the refusal of that app.
-4. An outside agent and a preview write nothing.
+| # | Point | Fence |
+|---|---|---|
+| 1 | Exactly two write pairs exist | `test_studio_core_writes.py` |
+| 2 | `APPS`, the MCP scopes and the ten reads do not change | `test_studio_core_writes.py`, `test_studio_core_reads.py` |
+| 3 | An ask writes nothing in the CRM or in Projects | `test_studio_core_writes_r8.py` |
+| 4 | An approved request writes one time, as the member | `test_studio_core_writes_r8.py` |
+| 5 | The card shows the name of the deal, old and new values, and the stage or the project by name | `AppRequestCard.test.ts`, `test_studio_core_writes_r8.py` |
+| 6 | A name from a record is a marked value, and never the title | `AppRequestCard.test.ts`, `test_studio_core_writes_r8.py` |
+| 7 | A deal that moved after the card gives 412, and the state is `refused` | `test_studio_core_writes_r8.py` |
+| 8 | A member with no CRM right gets the 403 of the CRM, and no card opens | `test_studio_core_writes_r8.py` |
+| 9 | Only the named keys pass | `test_studio_core_writes.py` |
+| 10 | A preview, an outside agent, a workflow and a run with no person write nothing | `test_studio_core_writes_r8.py` |
+| 11 | A click never writes to the CRM | `ccBridge.test.ts`, `test_studio_core_writes_r8.py` |
+| 12 | The answer holds the id and the stamp only | `test_studio_core_writes_r8.py` |
+| 13 | With the flag off, the catalog and the door answer as before | `test_flag_registry.py`, `test_flag_reload.py`, `test_studio_core_writes_r8.py` |
+| 14 | The audit row holds the op and the request id, and no value | `test_studio_core_writes_r8.py` |
+| 15 | A viewer with the CRM right moves a deal after the card. A viewer with no right gets the refusal and no card. A member with no install gets the 404 | `test_studio_core_writes_r8.py` |
+| 16 | A timeout or a 5xx says that the result is not known, and nothing sends the write again | `test_studio_core_writes_r8.py`, `screenAskModel.test.ts` |
+
+## Verify with
+
+```
+uv run pytest tests/unit/test_studio_core_writes.py tests/unit/test_studio_core_writes_r8.py
+uv run pytest tests/unit/test_studio_core_reads.py tests/unit/test_studio_core_reads_r8.py tests/unit/test_studio_door_op_r8.py tests/unit/test_studio_workflow_write_r8.py tests/unit/test_app_requests_r8.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio src/components src/app/build/apps/lib
+```
+
+The R8 suites need a database (`scripts/dev_db.sh`). Without one they skip, and a skip is not a pass.
+
+## Flip note
+
+The flip is the act of the owner. Do these steps for one organization first.
+
+1. Tell the owner the accepted risk above, in the words of that section.
+2. Check that `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and `APP_REQUESTS_ORGS` hold the organization.
+3. Set `STUDIO_CORE_WRITES_ORGS` to that organization. A reload applies it with no restart.
+4. Move one test deal and add one test task through the card. Read the two audit rows.
+5. To stop, take the organization out of the flag. A request that is open then runs nothing.
