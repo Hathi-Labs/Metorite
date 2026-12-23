@@ -33,6 +33,9 @@ _MODULES = {
     "kf_pkg/inner.py": "from kf_a import f\n",
     "kf_copies/__init__.py": "from . import inner\nglobals().update(f=vars(inner)['f'])\n",
     "kf_copies/inner.py": "from kf_a import f\n",
+    "kf_bom.py": "\ufefffrom kf_a import f\n",
+    "kf_own/__init__.py": "from . import inner\ndef f():\n    return 'own'\n",
+    "kf_own/inner.py": "from kf_a import f\n",
     "kf_only_a_fake.py": "def f():\n    return 'real'\n",
     "kf_takes_it.py": "from kf_only_a_fake import f\n",
 }
@@ -66,7 +69,7 @@ def _late_import(name: str, fake) -> None:
 @pytest.mark.parametrize(
     ("name", "attribute"),
     [("kf_b", "f"), ("kf_renamed", "g"), ("kf_assigned", "_g"), ("kf_chain", "f"),
-     ("kf_pkg", "f"), ("kf_pkg.inner", "f"), ("kf_copies", "f")],
+     ("kf_pkg", "f"), ("kf_pkg.inner", "f"), ("kf_copies", "f"), ("kf_bom", "f")],
 )
 def test_the_real_object_comes_back(product, name, attribute, fake):
     import kf_a
@@ -116,6 +119,17 @@ def test_a_patch_with_no_undo_is_taken_back(product):
     assert kf_b.f is kf_a.f
 
 
+def test_a_submodule_does_not_replace_what_the_package_defines(product):
+    """The two objects share a name only. A wrong real object is worse than an error."""
+    check = _kept_fakes.KeptFakes()
+    import kf_own
+
+    kf_own.f = lambda: "fake"
+    check.after_test("tests/unit/test_x.py::test_y")
+    (line,) = check.end_of_file()
+    assert line.startswith("kf_own.f is a fake of ")
+
+
 def test_a_private_copy_of_a_product_file_is_left_alone(product, tmp_path):
     """A test may load a product file under its own name, with a stub inside."""
     import kf_a
@@ -149,7 +163,9 @@ def _run(tmp_path: Path, files: dict[str, str], *options: str) -> subprocess.Com
     for name, body in files.items():
         (tmp_path / name).write_text(textwrap.dedent(body), encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": str(root), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
-    env.pop("PYTEST_XDIST_WORKER", None)
+    # No database: a nested worker would make its own pair, and nothing drops it.
+    for name in ("PYTEST_XDIST_WORKER", "TENANT_LADDER_DATABASE_URL", "CUSTOMER_CONSOLE_DATABASE_URL"):
+        env.pop(name, None)
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *options],
         cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=180,

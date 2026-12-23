@@ -19,6 +19,7 @@ import ast
 import functools
 import importlib
 import importlib.util
+import symtable
 import sys
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def _sources(path: str) -> dict[str, tuple[int, str, str]]:
     """
     found: dict[str, tuple[int, str, str]] = {}
     modules: dict[str, str] = {}
-    todo = list(reversed(ast.parse(Path(path).read_text(encoding="utf-8")).body))
+    todo = list(reversed(ast.parse(Path(path).read_bytes()).body))
     while todo:
         node = todo.pop()
         if isinstance(node, ast.ImportFrom):
@@ -103,25 +104,32 @@ def _load(name: str):
 
 def _from_the_import_line(module, attribute: str):
     """The object that the import line of ``attribute`` names now, or None."""
-    level, source, path = _sources(module.__file__).get(attribute, (0, "", ""))
-    if not path:
-        return None
-    if level:
-        source = importlib.util.resolve_name("." * level + source, module.__package__)
     try:
+        level, source, path = _sources(module.__file__)[attribute]
+        if level:
+            source = importlib.util.resolve_name("." * level + source, module.__package__)
         owner = _load(source)
         try:
             return functools.reduce(getattr, path.split("."), owner)
         except AttributeError:
             return _load(f"{source}.{path}")
-    except Exception:  # the import may fail for any reason: then the fake stays
+    except Exception:  # no import line, or an import that fails: the fake stays
         return None
 
 
 def _from_a_submodule(module, attribute: str):
-    """The object in the submodules of a package that copies their names, or None."""
-    if not hasattr(module, "__path__"):
+    """The object in the submodules of a package that copies their names, or None.
+
+    A name that the package file binds itself is no copy. A submodule may use
+    the same name for another object, and that one must not take its place.
+    """
+    if not hasattr(module, "__path__") or f"{module.__name__}.{attribute}" in sys.modules:
         return None
+    table = symtable.symtable(Path(module.__file__).read_bytes(), module.__file__, "exec")
+    if attribute in table.get_identifiers():
+        symbol = table.lookup(attribute)
+        if symbol.is_assigned() or symbol.is_imported():
+            return None
     values = {
         id(value): value
         for name, child in list(sys.modules.items())
