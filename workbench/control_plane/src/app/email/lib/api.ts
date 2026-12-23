@@ -1920,6 +1920,8 @@ export async function submitRuleFeedback(params: {
     /** Why, when the gateway knows it: the provider refused the sign-in, or
      *  other work held the messages of the thread. */
     label_problem?: "sign_in" | "busy";
+    /** Only sent as `true`, with `busy`: the gateway sets the label later. */
+    label_later?: boolean;
   } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
