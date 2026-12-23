@@ -9171,12 +9171,13 @@ HIGH: a migration, a member write and a privacy line. Fences:
 - **The three places.** One reader, `rules.rules_for_fields`, serves each one.
   1. The field list. `GET /crm/fields/{entity}?rules=1` adds `rules` to a field
      that has one. Only the tool asks for it.
-  2. The total. `GET /crm/aggregate` adds `field_rules` for each field that the
-     call names: the measure, a split, a group and a filter. The route adds
-     it, never `compute`. So the weekly digest, a verified question and a
-     sandbox script carry no rule.
-  3. A field's refusal, defined below. The detail of the 422 gets the key
-     `field_rules`, outside `message`.
+  2. The total. `GET /crm/aggregate?rules=1` adds `field_rules` for each field
+     that the call names: the measure, a split, a group and a filter. Only the
+     tool `crm_aggregate` asks for it. The run of a verified question in the
+     chat reads the same route and never asks. The weekly digest calls
+     `compute`, which adds no rule. A sandbox script gets none.
+  3. A field's refusal, defined below. With `rules=1`, the detail of the 422
+     gets the key `field_rules`, outside `message`.
 - **A field's refusal.** It is a 422 on a field that resolved to a real key.
   Three refusals are of this kind: `unfit_field`, the refusal of a text field
   that holds no numbers, and `ambiguous_value`. `unknown_field` names no real

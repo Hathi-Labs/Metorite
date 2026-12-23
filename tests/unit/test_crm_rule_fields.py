@@ -136,6 +136,20 @@ async def test_an_answer_with_no_rule_prints_the_same_text_on_and_off(
     assert "usiness rule" not in "".join(off)
 
 
+async def test_the_ask_for_the_rules_is_no_filter(lists, monkeypatch, solo) -> None:
+    """A total with no filter that holds no record must not say that a filter
+    matched nothing."""
+    empty = (200, {**_answer()[1], "total": None, "records": 0})
+    gw = _Gateway(monkeypatch, {"/crm/aggregate": empty})
+    said = []
+    for value in ("", "*"):
+        lists(value)
+        said.append(await _T.crm_aggregate(MODULE, measure="sum", field="Rent"))
+    assert said[0] == said[1] and _T.NO_MATCH_LINE not in said[1]
+    asked = [c["params"].get("rules") for c in gw.calls if c["path"] == "/crm/aggregate"]
+    assert asked == [None, "1"]
+
+
 async def test_with_the_flag_on_the_tool_asks_for_the_rules_and_sends_the_field(
     lists, monkeypatch, web_run,  # noqa: F811
 ) -> None:
@@ -312,8 +326,9 @@ def test_only_a_refusal_of_a_real_field_is_marked() -> None:
 
 
 def test_the_callers_of_compute_carry_no_rule() -> None:
-    """The weekly digest and a verified question call ``compute``. Only the
-    route attaches the rules."""
+    """The weekly digest and the save of a verified question call ``compute``.
+    Only the route attaches the rules. The run of a verified question in the
+    chat is ``test_a_verified_question_in_the_chat_carries_no_rule`` (R8)."""
     from gateway.crm_sync import digest
     from gateway.routes.crm import verified_queries
 
@@ -322,3 +337,45 @@ def test_the_callers_of_compute_carry_no_rule() -> None:
         for reader in ("_with_field_rules", "field_rules_beside", "rules_for_fields"):
             assert reader not in source
     assert "_with_field_rules" in inspect.getsource(aggregate.aggregate)
+
+
+# ── A rule that changes in the run ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("flag", "kept"), [("*", False), ("", True)])
+@pytest.mark.parametrize("write", ["change", "remove", "undo", "failed"])
+async def test_a_rule_write_of_the_run_drops_the_kept_field_lists(
+    lists, monkeypatch, web_run, flag, kept, write,  # noqa: F811
+) -> None:
+    """The edit, the removal and the Undo of ``agent-crm`` go through its one
+    request. The kept list then holds the old rule, so the run reads again. A
+    write that failed may have landed, so it drops the lists too. Off the
+    flag a list holds no rule, and it stays."""
+    from tests.unit._crm_agent_fakes import approve, fake_gateway, load_agent_module
+    from tests.unit._crm_rules_views_fakes import RULES, rules_views_answer, said
+
+    agent = load_agent_module("crm_assistant_rule_fields")
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "test-internal-token")
+    lists(flag)
+    fields = web_run.reads.fields
+    fields["deals", 1] = "the list with the old rule"
+    record = RULES["rules"][0]["id"]
+    if write in ("change", "remove"):
+        fake_gateway(agent, monkeypatch, rules_views_answer)
+        approve(monkeypatch)
+        mine = next(r for r in RULES["rules"] if r["editable"])
+        run = (lambda: agent.crm_edit_rule("change", "All numbers net of GST", mine["slug"])) \
+            if write == "change" else (lambda: agent.crm_delete_rule(mine["slug"]))
+        out = await said("All numbers net of GST", run)
+        assert out.startswith("Changed" if write == "change" else "Removed"), out
+    elif write == "undo":
+        fake_gateway(agent, monkeypatch, lambda _call: {})
+        await agent._post(f"/crm/change-history/sets/{record}/undo")
+    else:
+        def broken(_call: dict) -> Any:
+            raise RuntimeError("the line went down")
+
+        fake_gateway(agent, monkeypatch, broken)
+        with pytest.raises(RuntimeError):
+            await agent._patch(f"/crm/rules/{record}", {"body": "x"})
+    assert bool(fields) is kept

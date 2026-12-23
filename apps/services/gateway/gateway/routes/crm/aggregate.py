@@ -723,8 +723,11 @@ class AggregateResponse(BaseModel):
     #: where the lead came from, on ``CRM_VALUE_GROUPS_ORGS``. Absent otherwise.
     source_field: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: CRM-Q34-8: the business rules about the fields that the call names, on
-    #: ``CRM_RULE_FIELDS_ORGS``. Only the route :func:`aggregate` sets it, so a
-    #: digest, a verified question and a sandbox script hold none. A rule
+    #: ``CRM_RULE_FIELDS_ORGS``. Only the route :func:`aggregate` sets it, and
+    #: only for a caller that asks (``rules=1``). ``crm_aggregate`` is the one
+    #: caller that asks. The run of a verified question in the chat reads this
+    #: route too (``org_facts_tools._verified_total``), and never asks. The
+    #: digest calls :func:`compute`, and a sandbox script gets none. A rule
     #: changes no number of the answer. Absent with none.
     field_rules: list[FieldRule] = Field(
         default_factory=list, exclude_if=lambda value: not value)
@@ -910,9 +913,11 @@ def _core_pairs_refusal() -> HTTPException:
     )
 
 
-def _check_filters(module: str | None, request: Request) -> list[tuple[str, str]]:
+def _check_filters(module: str | None, request: Request,
+                   more: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
     """The ``field.<key>`` filters. A core entity takes none, and a module
-    takes nothing else. The names are checked against the fields later."""
+    takes nothing else but the parameters *more*. The names are checked
+    against the fields later."""
     pairs = field_pairs(request.query_params)
     if module is None:
         if pairs:
@@ -922,7 +927,7 @@ def _check_filters(module: str | None, request: Request) -> list[tuple[str, str]
     # fields of the module, so its 422 names the fields that work instead.
     other = sorted({
         k for k in request.query_params
-        if k not in MODULE_PARAMS and k != "q" and not k.startswith(FIELD_PREFIX)
+        if k not in MODULE_PARAMS and k not in more and k != "q" and not k.startswith(FIELD_PREFIX)
     })
     if other:
         raise _refuse(
@@ -2148,6 +2153,7 @@ async def aggregate(
     group_page: int | None = None,
     group_page_size: int | None = None,
     query: str | None = None,
+    rules: bool = False,
     params: ListParams = Depends(),
     user: UserContext = Depends(get_current_user),
 ) -> AggregateResponse:
@@ -2161,6 +2167,9 @@ async def aggregate(
     part 2). ``long_read=true`` asks for the long read of an org on
     ``CRM_LONG_READ_ORGS`` (part 5). Off the list it changes nothing.
     ``query`` is the one query grammar of a module (SEM-1b-1).
+    ``rules=1`` asks for the business rules about the fields of the answer or
+    of its refusal (CRM-Q34-8). Off ``CRM_RULE_FIELDS_ORGS`` and for a script,
+    it is the unknown parameter of before.
 
     The NUL guard of CRM-Q25c runs in ``ListParams``, which this route takes,
     before this body runs. A second call here would be a copy."""
@@ -2177,6 +2186,7 @@ async def aggregate(
     # org, and it takes no long read: that slot is for a person who waits.
     script = getattr(user, "sandbox", None) is not None
     door = _AT_THE_DOOR.set(script)
+    ruled = rules and rules_reader(user) is not None
     try:
         found, module = _check(entity, measure, group_by, group_field, field, bucket,
                                fields)
@@ -2185,7 +2195,8 @@ async def aggregate(
         # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
         # overlay they filter the module. With none, compute refuses them.
         pairs = (field_pairs(request.query_params) if module is None
-                 else _check_filters(module, request))
+                 else _check_filters(module, request,
+                                     frozenset({"rules"}) if ruled else frozenset()))
         answer = await compute(
             entity, measure=measure, group_by=group_by, field=field,
             group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
@@ -2193,6 +2204,8 @@ async def aggregate(
             group_field2=group_field2, group_page=group_page,
             group_page_size=group_page_size, query=query, link=True,
         )
+        if not ruled:
+            return answer
         # CRM-Q34-8: here and never in `compute`, which the digest calls too.
         return await _with_field_rules(user, answer, [
             field, group_field, group_field2, *(fields or "").split(","),
@@ -2201,7 +2214,7 @@ async def aggregate(
             *_query_names(query)])
     except HTTPException as exc:
         await _count_refusal(_SEEN_ENTITY.get(), exc)
-        told = await _refusal_with_rules(user, exc)
+        told = await _refusal_with_rules(user, exc) if ruled else exc
         if told is exc:
             raise
         raise told from None
@@ -2244,9 +2257,7 @@ def asked_fields(answer: AggregateResponse, names: list[str | None]) -> tuple[st
 async def _with_field_rules(user: UserContext, answer: AggregateResponse,
                             names: list[str | None]) -> AggregateResponse:
     """*answer* with the business rules about its fields (CRM-Q34-8). The same
-    object off ``CRM_RULE_FIELDS_ORGS`` and for a sandbox script."""
-    if rules_reader(user) is None:
-        return answer
+    object when no rule is about them."""
     rules = await field_rules_beside(user, *asked_fields(answer, names))
     return answer.model_copy(update={"field_rules": rules}) if rules else answer
 

@@ -591,6 +591,16 @@ def rule_fields_org_on(org: Any) -> bool:
     return "*" in orgs or str(org).strip().lower() in orgs
 
 
+def forget_field_lists() -> None:
+    """Drop the field lists that this run kept, because a business rule was
+    saved, changed, removed or undone: a kept list holds the old rules. The
+    rule tools of ``agent-crm`` call it too. Off ``CRM_RULE_FIELDS_ORGS`` a
+    list holds no rule, so it stays."""
+    reads = _run_reads()
+    if reads is not None and rule_fields_org_on(_run_org()):
+        reads.fields.clear()
+
+
 def _readable_rules(rules: Any) -> list[dict[str, Any]]:
     """The rules of *rules* that this chat may show. The member's own rule
     shows in a solo run only (``executor.run_is_solo``): other people can read
@@ -2898,6 +2908,8 @@ _SHAPE_KEYS = frozenset({
     "entity", "group_by", "measure", "field", "group_field", "bucket", "fields", "long_read",
     # CRM-Q34-10: a second group and a page shape the answer, and filter nothing.
     "group_field2", "group_page", "group_page_size",
+    # CRM-Q34-8: the ask for the rules of the fields filters nothing.
+    "rules",
 })
 
 
@@ -3212,6 +3224,10 @@ async def crm_aggregate(
         # CRM-Q25e part 2: one statement reads each field. The route checks
         # each key and the count (2 to 5).
         params["fields"] = ",".join(str(f).strip() for f in fields if str(f).strip())
+    if rule_fields_org_on(_run_org()):
+        # CRM-Q34-8: only this tool asks for the rules about the fields. A
+        # verified question reads the same route, and never asks (done-when 7).
+        params["rules"] = "1"
     if term and str(term).strip():
         return await _term_total(slug, params, page, str(term).strip())
     return await _aggregate_text(slug, params, page)
@@ -5203,10 +5219,7 @@ async def crm_answer_question(question_id: str, choice: str) -> str:
         done = await _post(f"/crm/rules/pending/{question}", {"choice": key}) or {}
         line = str(done.get("line") or "")
         if done.get("result") == "saved":
-            reads = _run_reads()
-            if reads is not None and rule_fields_org_on(_run_org()):
-                # CRM-Q34-8: the kept field lists do not hold the new rule.
-                reads.fields.clear()
+            forget_field_lists()
             return f"{line}\nThe AI follows it from now on. Answer the member's question again."
         return line or "Nothing is saved."
     body = await _post(f"/crm/questions/{question}/reply", {"choice": key}) or {}

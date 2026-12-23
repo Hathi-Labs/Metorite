@@ -201,6 +201,12 @@ def _refuse(status: int, code: str, message: str) -> HTTPException:
 _HIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁠-⁤]")
 
 
+#: Each quote that a label on the confirm card drops: the straight ones, the
+#: curly and low ones, the angle ones and the backtick.
+_NO_QUOTES = dict.fromkeys(map(ord, "\"'`\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d"
+                                   "\u201e\u201f\u2039\u203a\uff02\uff07"))
+
+
 def clean_body(raw: Any) -> str | None:
     """The words of a rule, or None when they are no rule: a string of 1 to
     :data:`BODY_MAX` characters after the spaces fold, with no control
@@ -212,6 +218,17 @@ def clean_body(raw: Any) -> str | None:
         return None
     folded = " ".join(text_.split())
     return folded if 0 < len(folded) <= BODY_MAX else None
+
+
+def _label(raw: Any) -> str:
+    """A field or module label for the confirm card (CRM-Q34-8), as plain
+    text: no control character, no mark that hides or turns text, and no
+    quote. So a label of the source cannot make the card read as another
+    rule. The class ``Cf`` holds each mark of :data:`_HIDDEN` and the
+    direction isolates too."""
+    kept = "".join(" " if c.isspace() else c for c in str(raw)
+                   if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf"))
+    return " ".join(kept.translate(_NO_QUOTES).split())
 
 
 def slug_of(body: str, taken: set[str] | frozenset[str] = frozenset()) -> str:
@@ -746,7 +763,8 @@ async def _about_field(db: Any, module: str, field: str) -> dict[str, str]:
         raise _refuse(422, "rule_one_field", "A rule names one field, and this is a sum of "
                       f"{len(ref.parts)} fields. Give the key of one field.")
     return {"about_entity": entity, "about_field": ref.key,
-            "about": f"{_quoted(ref.label)} of {_quoted(owner)}"}
+            "about": (f"{_quoted(_label(ref.label) or ref.key)} of "
+                      f"{_quoted(_label(owner) or entity)}")}
 
 
 async def propose(org: str, user: Any, raw_body: Any, scope: str, *,
