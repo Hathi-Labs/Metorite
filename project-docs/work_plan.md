@@ -7782,6 +7782,16 @@ and one thing that cannot be written until a second person exists.
 > act under `specs/metorite_forge.md` §20.5, fenced by
 > `tests/unit/test_forge_cli_versions.py`.
 >
+> **Forge — `FORGE_CLI_UPDATE_ORGS`, "Update now" for a coding CLI.**
+> *(Registered 2026-12-23 with CLI-3b, task 6654. Gate id `enforcement-flip`.)*
+> With the flag on, an org admin can ask a machine to update one coding CLI,
+> and the machine then runs a program. The person of the machine must agree on
+> that machine first. The act also needs `FORGE_CLI_ORGS` and
+> `AGENT_BOX_HEALTH_ORGS`. Off, the default, the route answers 404 and no order
+> goes to a machine. Before the flip, the owner confirms row 19 of
+> `specs/metorite_forge.md` §13. §20.6 there is the authority. The R8 fence is
+> `tests/unit/test_forge_cli_update_r8.py`.
+>
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
 > With the flag on, the "Where to run" picker shows the places in groups. A

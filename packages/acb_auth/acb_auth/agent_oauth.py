@@ -1088,6 +1088,13 @@ FOREMAN_JOBS_MAX = 64
 #: The most orders of one answer, and the seconds until the next call.
 FOREMAN_ORDERS_MAX = 16
 FOREMAN_WAIT_S = 60
+
+#: CLI-3b (``metorite_forge.md`` §20.6). The coding CLIs that an update order
+#: may name. The Foreman holds its own copy, and CLI-3c pins the two.
+UPDATE_CLI_KEYS: tuple[str, ...] = ("claude",)
+#: The keys of one update order, and no other. The gateway makes the order,
+#: and the edge door checks it.
+UPDATE_ORDER_KEYS: tuple[str, ...] = ("order_id", "agent")
 #: The ``detail`` of the 403 of a box pair from a caller that is not a box
 #: with :data:`BOX_RUNNER`. Never a 401, so a client keeps its token.
 BOX_ONLY_CODE = "box_only"
@@ -2975,13 +2982,15 @@ __all__ = [
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
-    "STUDIO_READ_PAIRS",
     "STUDIO_PUBLISH_PAIRS",
+    "STUDIO_READ_PAIRS",
     "STUDIO_RELEASE",
     "STUDIO_ROUTES",
     "STUDIO_WRITE",
     "STUDIO_WRITE_PAIRS",
     "SUPPORTED_SCOPES",
+    "UPDATE_CLI_KEYS",
+    "UPDATE_ORDER_KEYS",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",
     "WRITE_CAP",

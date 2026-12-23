@@ -144,6 +144,18 @@ Foreman (``routes/foreman_sync.py``) both use it. Only the second passes a
 a record with a ``foreman_seen_at``. ``reported_at`` does not prove a Foreman,
 because the health runner writes it too.
 
+**"Update now" (CLI-3b, ``metorite_forge.md`` §20.6).** The record has one
+slot for one order: "update this coding CLI". :func:`post_cli_update` writes
+it for an org admin, :func:`take_cli_update` gives it to its own machine one
+time, and :func:`store_report` stores the result. The person of the machine
+agrees on the machine first: ``cli_updates`` holds the CLIs, and each call of
+the Foreman replaces it. The stored state never holds ``expired`` or ``lost``.
+:data:`_CLI_STATE_SQL` makes them, in each read and in each write.
+``forge_checks.cli_updates_open`` gates the press, the take and the two keys
+of the read. It does not gate the result. Fences:
+``tests/unit/test_forge_cli_update_r8.py`` (R8) and
+``tests/unit/test_forge_cli_update.py``.
+
 Fence: ``tests/unit/test_agent_box_health_r8.py`` (R8, two orgs), and
 ``tests/unit/test_agent_limit_alerts_r8.py`` (R8) for the limits.
 ``tests/unit/test_agent_box_health_no_secret.py`` holds F2 to F4.
@@ -154,11 +166,19 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
+from acb_auth import (
+    UserContext,
+    agent_oauth,
+    get_current_user,
+    require_feature_router,
+    require_permission,
+)
+from acb_auth.roles import UserRole
 from acb_common import get_logger
 from acb_common.brand import product_name
 from acb_common.capacity_advice import machine_of, machine_room
@@ -168,7 +188,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.projects import limit_pause
-from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN, forge_cli_allowed
+from gateway.routes.projects.forge_checks import (
+    CLI_KEY_PATTERN,
+    cli_updates_open,
+    forge_cli_allowed,
+)
 from gateway.routes.projects.notifications import deliverable, excerpt_of, notify
 from pydantic import (
     BaseModel,
@@ -243,6 +267,12 @@ machines_router = APIRouter(
 
 #: The permission that widens the read to every box of the organization.
 _ORG_READ = "data:org:read"
+
+#: CLI-3b (§20.6). The permission of "Update now". §5.2 names the same one for
+#: the approval of a company machine.
+_MANAGE = "admin:settings:manage"
+#: CLI-3b. The system role of a service caller. No person holds it.
+AGENT_SERVICE_ROLE = "agent_service"
 
 
 class IdleCount(BaseModel):
@@ -864,6 +894,13 @@ class ForemanSeen:
     version: str
     agents: list[dict[str, Any]]
     folders: list[dict[str, Any]]
+    #: CLI-3b (§20.6). The CLIs that the machine lets Metorite update, or
+    #: ``None`` when it did not agree.
+    cli_updates: list[str] | None = None
+    #: CLI-3b. ``order_id``, ``state`` and ``result`` of an update order.
+    cli_update: dict[str, Any] | None = None
+    #: CLI-3b. The box stamp of the caller, for the audit row of a result.
+    stamp: str = ""
 
 
 #: FORGE-4a. The Foreman columns, in the transaction of the upsert. The
@@ -871,9 +908,139 @@ class ForemanSeen:
 _SET_FOREMAN_SQL = """
 UPDATE agent_box_health
    SET foreman_version = :version, agents = CAST(:agents AS jsonb),
-       folders = CAST(:folders AS jsonb), foreman_seen_at = now()
+       folders = CAST(:folders AS jsonb), foreman_seen_at = now(),
+       cli_updates = CAST(:cli_updates AS jsonb)
  WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
 """
+
+
+# ── "Update now" for a coding CLI (CLI-3b, §20.6) ───────────────────────────
+
+#: The result words of each state that a machine may report. ``running`` has
+#: none. The CHECK ``agent_box_health_cli_order`` holds the same words.
+CLI_UPDATE_WORDS: dict[str, tuple[str, ...]] = {
+    "running": (),
+    "ended": ("updated", "unchanged", "failed", "returned", "broken", "lost"),
+    "refused": ("not_allowed", "not_installed", "not_native", "no_version", "busy",
+                "admin", "bad_order"),
+}
+#: The states that hold the slot. A press then gives the same order.
+CLI_OPEN_STATES: tuple[str, ...] = ("waiting", "taken", "running")
+
+#: The derived state of the order of the row ``h``. An order that no machine
+#: took in 1 hour reads ``expired``. A taken order with no result in 45
+#: minutes reads ``lost``, because the limits of §20.4 sum to about 24
+#: minutes. ``:now`` is ``NULL`` in production, as in :data:`_MACHINES_SQL`.
+_CLI_STATE_SQL = """CASE
+         WHEN h.cli_order_state = 'waiting'
+              AND h.cli_order_at <= COALESCE(CAST(:now AS timestamptz), now())
+                                    - interval '1 hour' THEN 'expired'
+         WHEN h.cli_order_state IN ('taken', 'running')
+              AND h.cli_order_taken_at <= COALESCE(CAST(:now AS timestamptz), now())
+                                          - interval '45 minutes' THEN 'lost'
+         ELSE h.cli_order_state END"""
+
+#: The lock of the press, and what decides its answer. A second press waits
+#: here, and then reads the order of the first one. The organization is the
+#: bound tenant, so a machine of another organization gives no row.
+_CLI_SLOT_SQL = f"""
+SELECT h.cli_updates, h.cli_order_agent, h.cli_order_result, h.cli_order_at,
+       {_CLI_STATE_SQL} AS cli_state,
+       COALESCE(h.foreman_seen_at < COALESCE(CAST(:now AS timestamptz), now())
+                - CAST(:offline_s AS integer) * interval '1 second', true) AS foreman_silent
+  FROM agent_box_health h
+ WHERE h.organization_id = CAST(:org AS uuid) AND h.connection_id = CAST(:connection_id AS uuid)
+   FOR UPDATE
+"""
+
+#: The new order. The server makes the id. The states of the WHERE clause are
+#: :data:`CLI_OPEN_STATES`, so an open order is never written over.
+_CLI_ORDER_SQL = f"""
+UPDATE agent_box_health AS h
+   SET cli_order_id = CAST(:order_id AS uuid), cli_order_agent = :agent,
+       cli_order_state = 'waiting', cli_order_result = NULL, cli_order_at = now(),
+       cli_order_taken_at = NULL, cli_order_ended_at = NULL
+ WHERE h.organization_id = CAST(:org AS uuid) AND h.connection_id = CAST(:connection_id AS uuid)
+   AND COALESCE({_CLI_STATE_SQL}, '') NOT IN ('waiting', 'taken', 'running')
+RETURNING h.cli_order_agent, h.cli_order_result, h.cli_order_at, h.cli_order_state AS cli_state
+"""
+
+#: The one delivery. It names the signed connection and its member, the
+#: derived state and the CLIs of THIS report. So the order goes one time, to
+#: its own machine, and only while that machine agrees.
+_CLI_TAKE_SQL = f"""
+UPDATE agent_box_health AS h
+   SET cli_order_state = 'taken', cli_order_taken_at = now()
+ WHERE h.organization_id = CAST(:org AS uuid) AND h.connection_id = CAST(:connection_id AS uuid)
+   AND h.member_email = :member
+   AND {_CLI_STATE_SQL} = 'waiting'
+   AND h.cli_order_agent = ANY(CAST(:keys AS text[]))
+RETURNING CAST(h.cli_order_id AS text) AS order_id, h.cli_order_agent AS agent
+"""
+
+#: The report of the machine about its order. The id must still be in the slot
+#: of the SAME connection. The stored state decides, so a late result of an
+#: order that reads ``lost`` still counts. ``running`` moves only from
+#: ``taken``, so it never opens an order that is over.
+_CLI_RESULT_SQL = """
+UPDATE agent_box_health
+   SET cli_order_state = :state, cli_order_result = :result,
+       cli_order_ended_at = CASE WHEN CAST(:over AS boolean) THEN now() END
+ WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
+   AND cli_order_id = CAST(:order_id AS uuid)
+   AND (cli_order_state = 'taken' OR (CAST(:over AS boolean) AND cli_order_state = 'running'))
+RETURNING cli_order_id
+"""
+
+CLI_UPDATE_ACTION = "agent_machine.cli_update"
+CLI_UPDATE_RESULT_ACTION = "agent_machine.cli_update_result"
+
+
+def _audit_cli_update(
+    action: str, *, actor: str, org: str, connection_id: str, payload: dict[str, Any],
+) -> None:
+    """One audit row, after the write committed. The payload holds ids and
+    closed words only, never a text of the machine. As ``audit_revoke``, a
+    fault logs a warning and never blocks."""
+    try:
+        from acb_audit import AuditEvent, record
+
+        record(AuditEvent(actor=actor, action=action,
+                          target=f"agent_connection:{connection_id}",
+                          payload=payload, organization_id=org))
+    except Exception as exc:  # an audit backend that is down must not block this
+        _log.warning("box_health.cli_update_audit_failed", error=type(exc).__name__)
+
+
+async def _store_cli_result(
+    db: Any, *, org: str, connection_id: str, sent: dict[str, Any],
+) -> bool:
+    """CLI-3b. Store the state that the machine reports for its order. True
+    when the order is over because of this call, so the caller audits it once.
+    A repeat, and a state that comes too late, change nothing."""
+    over = sent["state"] != "running"
+    row = (await db.execute(text(_CLI_RESULT_SQL), {
+        "org": org, "connection_id": connection_id, "order_id": sent["order_id"],
+        "state": sent["state"], "result": sent["result"], "over": over})).fetchone()
+    return over and row is not None
+
+
+async def take_cli_update(
+    *, connection_id: str, member: str, keys: list[str],
+) -> dict[str, str] | None:
+    """CLI-3b. The waiting update order of the calling machine, one time, or
+    ``None``. *connection_id* and *member* are of the signed caller, and
+    *keys* is ``cli_updates`` of this report. The caller checks the flag.
+
+    ⚠️ FORGE-17 must stop this take too while ``copied_at`` is set (§6.2)."""
+    allowed = [key for key in agent_oauth.UPDATE_CLI_KEYS if key in keys]
+    if not allowed:
+        return None
+    async with _tenant_session() as db:
+        row = (await db.execute(text(_CLI_TAKE_SQL), {
+            "org": str(current_tenant()), "connection_id": connection_id,
+            "member": member, "now": _fixed_now, "keys": allowed})).fetchone()
+    return None if row is None else {"order_id": row.order_id, "agent": row.agent}
 
 
 async def store_report(
@@ -885,8 +1052,8 @@ async def store_report(
     :func:`_box_caller`, and the organization is the bound tenant (R5).
 
     FORGE-4a: only the call of the Foreman passes *foreman*. A health report
-    leaves the four Foreman columns as they are, and it replaces each health
-    value. The call of the Foreman keeps the ones that it omits
+    leaves the Foreman columns and the CLI-3b columns as they are, and it
+    replaces each health value. The call of the Foreman keeps the ones that it omits
     (:func:`_keep_omitted`)."""
     accounts = _accounts_of(payload)
     idle = {key: payload.idle_counts[key].model_dump()
@@ -901,6 +1068,7 @@ async def store_report(
     need = limits is not None and bells_due(
         await _stored_notified(org, connection_id), limits)
     admins = await _limit_admins(org) if need else []
+    order_over = False
     async with _tenant_session() as db:
         upsert = _UPSERT_SQL if foreman is None else _keep_omitted(payload)
         row = (await db.execute(text(upsert), {
@@ -944,7 +1112,18 @@ async def store_report(
             await db.execute(text(_SET_FOREMAN_SQL), {
                 "org": org, "connection_id": connection_id,
                 "version": foreman.version, "agents": json.dumps(foreman.agents),
-                "folders": json.dumps(foreman.folders)})
+                "folders": json.dumps(foreman.folders),
+                "cli_updates": (None if foreman.cli_updates is None else json.dumps(
+                    list(dict.fromkeys(foreman.cli_updates))))})
+            if foreman.cli_update is not None:
+                order_over = await _store_cli_result(
+                    db, org=org, connection_id=connection_id, sent=foreman.cli_update)
+    if order_over and foreman is not None and foreman.cli_update is not None:
+        _audit_cli_update(
+            CLI_UPDATE_RESULT_ACTION, actor=foreman.stamp, org=org,
+            connection_id=connection_id,
+            payload={"order_id": foreman.cli_update["order_id"],
+                     "result": foreman.cli_update["result"]})
     _log.info("box_health.reported", connection_id=connection_id)
     return row.reported_at
 
@@ -971,7 +1150,7 @@ async def report_box_health(
 #: the machine after trim and lower case. The read finds a record by
 #: ``switch_box IS NOT NULL`` and never names the job kind. A record of
 #: another member never shows on this machine.
-_MACHINES_SQL = """
+_MACHINES_SQL = f"""
 WITH last_switch AS (
   SELECT DISTINCT ON (s.member_email, lower(btrim(s.switch_box)))
          s.member_email, lower(btrim(s.switch_box)) AS box_key,
@@ -991,7 +1170,10 @@ SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reporte
        h.account_state, h.quota_state, h.ci_lane_busy, h.leases, h.idle_counts,
        h.mem_total_mb, h.mem_free_min_15m_mb, h.cpu_count, h.cpu_pct,
        h.cpu_pct_peak_15m, h.disk_total_mb, h.disk_busy_pct, h.os, h.host_label,
-       h.reporter_version, h.agents,
+       h.reporter_version, h.agents, h.cli_updates, h.cli_order_agent,
+       h.cli_order_result, h.cli_order_at, {_CLI_STATE_SQL} AS cli_state,
+       COALESCE(h.foreman_seen_at < COALESCE(CAST(:now AS timestamptz), now())
+                - CAST(:offline_s AS integer) * interval '1 second', true) AS foreman_silent,
        CASE WHEN CAST(:limits_on AS boolean)
                  AND h.limits_at >= COALESCE(CAST(:now AS timestamptz), now())
                                     - CAST(:fresh_s AS integer) * interval '1 second'
@@ -1123,6 +1305,44 @@ def _clis_out(value: Any) -> list[dict[str, Any]] | None:
     return list(out.values())[:agent_oauth.FOREMAN_AGENTS_MAX]
 
 
+def _cli_update_out(row: Any) -> dict[str, Any] | None:
+    """CLI-3b. The last update order of a machine: the CLI key, the derived
+    state, the result word and the time of the press. ``None`` for no order.
+    It holds no id and no name."""
+    state = getattr(row, "cli_state", None)
+    if state is None:
+        return None
+    return {"agent": row.cli_order_agent, "state": state,
+            "result": row.cli_order_result, "at": _iso_or_none(row.cli_order_at)}
+
+
+def _agreed(value: Any, key: str) -> bool:
+    """True when the stored ``cli_updates`` *value* holds the CLI *key*."""
+    return isinstance(value, list) and key in value
+
+
+def _cli_can_update(row: Any) -> list[str]:
+    """CLI-3b. The CLIs that a press can update on this machine now: the
+    machine agreed, its Foreman is not silent and no order is open."""
+    if row.foreman_silent or row.cli_state in CLI_OPEN_STATES:
+        return []
+    return [key for key in agent_oauth.UPDATE_CLI_KEYS if _agreed(row.cli_updates, key)]
+
+
+def is_person(user: UserContext) -> bool:
+    """CLI-3b. True for a member who acts as a person. ``user.agent is None``
+    is not enough. The internal caller with no member holds ``*``, the legacy
+    fallback gives ``agent_service`` the permission
+    (``access.legacy_access``), and a dispatched run or a sandbox call holds
+    the access of its member. Each of them is refused."""
+    return (bool(user.email)
+            and getattr(user, "agent", None) is None
+            and getattr(user, "sandbox", None) is None
+            and getattr(user, "run_agent", None) is None
+            and getattr(user, "role", None) is not UserRole.AGENT
+            and AGENT_SERVICE_ROLE not in user.roles)
+
+
 def _last_switch(row: Any) -> dict[str, Any] | None:
     """FLEET-9. The newest switch record of the machine of *row*, or
     ``None``: the time it ended, the masked names, the test and the state.
@@ -1176,7 +1396,8 @@ def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
     return out
 
 
-def _machine(row: Any, limits_on: bool = False, clis_on: bool = False) -> dict[str, Any]:
+def _machine(row: Any, limits_on: bool = False, clis_on: bool = False,
+             updates_on: bool = False, may_update: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
     capacity fields, and each is ``None`` when the box sent none. FLEET-9
@@ -1189,7 +1410,10 @@ def _machine(row: Any, limits_on: bool = False, clis_on: bool = False) -> dict[s
     FLEET-8 adds ``accounts`` (the fresh list, or ``None``) and
     ``accounts_at``, with no flag of their own. CLI-3a adds ``clis``
     (:func:`_clis_out`) only while ``FORGE_CLI_ORGS`` holds the org
-    (*clis_on*). Off, the key is absent."""
+    (*clis_on*). Off, the key is absent. CLI-3b adds ``cli_update``
+    (:func:`_cli_update_out`) and ``cli_can_update`` (:func:`_cli_can_update`)
+    only while the act is open for the org (*updates_on*). ``cli_can_update``
+    is empty for a caller who may not press (*may_update*)."""
     out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
@@ -1230,6 +1454,9 @@ def _machine(row: Any, limits_on: bool = False, clis_on: bool = False) -> dict[s
         out["limits"] = _limits_out(getattr(row, "limits", None))
     if clis_on:
         out["clis"] = _clis_out(getattr(row, "agents", None))
+    if updates_on:
+        out["cli_update"] = _cli_update_out(row)
+        out["cli_can_update"] = _cli_can_update(row) if may_update else []
     return out
 
 
@@ -1256,6 +1483,8 @@ async def list_agent_machines(
     limits_on = agent_oauth.limit_alerts_allowed(org)
     person_only = agent_oauth.account_privacy_allowed(org)
     clis_on = forge_cli_allowed(org)
+    updates_on = cli_updates_open(org)
+    may_update = updates_on and is_person(user) and bool(user.has_permission(_MANAGE))
     async with _tenant_session() as db:
         rows = (await db.execute(text(_MACHINES_SQL), {
             "org": org,
@@ -1267,7 +1496,7 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
-    machines = [_no_initial(_machine(r, limits_on, clis_on), member)
+    machines = [_no_initial(_machine(r, limits_on, clis_on, updates_on, may_update), member)
                 for r in rows[:cap]]
     if person_only:
         machines = [_person_only(m, member) for m in machines]
@@ -1276,6 +1505,82 @@ async def list_agent_machines(
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
     }
+
+
+class CliUpdateIn(BaseModel):
+    """CLI-3b. The body of the press. ⚠️ ``extra="forbid"``: it names one CLI
+    of the fixed list, and never a version, a path or a command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: StrictStr
+
+    @field_validator("agent")
+    @classmethod
+    def _known(cls, value: str) -> str:
+        return _closed(value, agent_oauth.UPDATE_CLI_KEYS, "agent")
+
+
+#: The codes and the sentences of the refusals. No text of a machine is in
+#: one, and none says "Foreman" (UX-5, §11.1).
+CLI_UPDATE_REFUSED: dict[str, tuple[int, str]] = {
+    "member_only": (403, "Only a person can ask a machine to update."),
+    "updates_not_allowed": (409, "This machine does not allow updates from here."),
+    "machine_offline": (409, "This machine is offline."),
+}
+
+
+def _cli_refusal(code: str) -> HTTPException:
+    status, message = CLI_UPDATE_REFUSED[code]
+    return HTTPException(status_code=status, detail={"error": code, "message": message})
+
+
+async def _cli_update_gate(user: UserContext = Depends(get_current_user)) -> None:
+    """CLI-3b. 404 while the act is not open for the org, then 403
+    ``member_only`` for a caller who is not a person. A route dependency, so
+    each answer comes before FastAPI reads the body."""
+    if not cli_updates_open(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not is_person(user):
+        raise _cli_refusal("member_only")
+
+
+@machines_router.post("/{connection_id}/cli-update", status_code=201,
+                      dependencies=[Depends(_cli_update_gate), require_permission(_MANAGE)])
+async def post_cli_update(
+    connection_id: str, payload: CliUpdateIn, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """An org admin asks one machine to update one coding CLI (§20.6).
+
+    201 with the new order. 200 with the open order, for a second press. 404
+    with the flag off, and for a machine that is not in the organization. 409
+    ``updates_not_allowed`` when the machine did not agree, and
+    ``machine_offline`` when its Foreman is silent. The organization is the
+    bound tenant, and the admin is the session (R5)."""
+    try:
+        seat = str(uuid.UUID(connection_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Not Found") from None
+    org = str(current_tenant())
+    keys = {"org": org, "connection_id": seat, "now": _fixed_now}
+    async with _tenant_session() as db:
+        slot = (await db.execute(text(_CLI_SLOT_SQL), {
+            **keys, "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S})).fetchone()
+        if slot is None:
+            raise HTTPException(status_code=404, detail="Not Found")
+        if not _agreed(slot.cli_updates, payload.agent):
+            raise _cli_refusal("updates_not_allowed")
+        if slot.foreman_silent:
+            raise _cli_refusal("machine_offline")
+        made = (await db.execute(text(_CLI_ORDER_SQL), {
+            **keys, "order_id": str(uuid.uuid4()), "agent": payload.agent})).fetchone()
+    if made is None:
+        response.status_code = 200
+        return {"connection_id": seat, "created": False, "cli_update": _cli_update_out(slot)}
+    _audit_cli_update(CLI_UPDATE_ACTION, actor=f"user:{user.email}", org=org,
+                      connection_id=seat, payload={"agent": payload.agent})
+    return {"connection_id": seat, "created": True, "cli_update": _cli_update_out(made)}
 
 
 def idle_would(machines: list[dict[str, Any]]) -> tuple[int, int]:
@@ -1302,17 +1607,21 @@ def idle_would(machines: list[dict[str, Any]]) -> tuple[int, int]:
 
 
 __all__ = [
+    "CLI_UPDATE_WORDS",
     "LIMIT_ACTOR",
     "BoxAccountIn",
     "BoxHealthIn",
     "BoxLimitIn",
+    "CliUpdateIn",
     "ForemanSeen",
     "IdleCount",
     "idle_would",
     "list_agent_machines",
     "machines_router",
+    "post_cli_update",
     "report_box_health",
     "require_box_health",
     "router",
     "store_report",
+    "take_cli_update",
 ]

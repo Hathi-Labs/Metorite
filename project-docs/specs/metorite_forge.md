@@ -33,7 +33,7 @@ one), not only Claude Code.
 - **Metorite Forge** is the whole system. **Metorite Foreman** is a small program on a machine.
 - **One host, one sign-in and one MCP, those of Metorite.** The Forge adds no second one of these.
 - **The Foreman calls Metorite.** Metorite never calls a machine. It holds no SSH key and no login of a provider (D252).
-- **No shell command ever travels.** An order says only "start agent X in allowed folder Y on task Z".
+- **No shell command ever travels.** An order says only "start agent X in allowed folder Y on task Z". One other order exists, dark: "update this coding CLI" (§20.6, and §13 row 19). It holds no command either.
 - **A job is an agent run.** The Forge adds no second job store (§4.1).
 - **Each job passes four checks:** the person, the project, the account and the room (§5).
 - **The load follows the number of machines**, not the number of agents (§8).
@@ -160,6 +160,7 @@ The Foreman calls it once a minute, and when a job changes, at most once in 2 se
 |---|---|
 | `start` | `start_id`, `run_id`, `task_id`, `project_id`, `agent`, `folder`, `kind` |
 | `stop` | `start_id` |
+| `update` (CLI-3b, dark, §20.6) | `order_id`, `agent`. At most one, and the key is absent with no order |
 
 **The rule.** Each value of an order is an id, a number or a closed word. No order holds a command, an argument, a path, a prompt, an address or any free text. The Foreman holds its own fixed prompt, and it puts only the ids in it. The agent then reads the task through the MCP, where the text of other people arrives as `untrusted_text`.
 
@@ -314,7 +315,7 @@ Fence: `tests/unit/test_forge_checks_r8.py` (new), and the structural test `test
 
 ### 5.2 A personal machine and a company machine
 
-- **A seat is personal by default.** Only its person can run work on it. An admin sees its name, its owner and "on" or "off", and can stop it. An admin sees no more, and cannot start work there.
+- **A seat is personal by default.** Only its person can run work on it. An admin sees its name, its owner and "on" or "off", and can stop it. An admin sees no more, and cannot start work there. "Update now" (§20.6) is the one exception. It needs a setting that the person turned on at that machine (§13 row 19).
 - **A company machine needs two people.** The person ticks "This is a company machine" for the seat. Then an admin approves that seat. Neither one can do it alone.
 - **The machine number never proves it.** A person could copy the hashed number of a company machine to a private PC. So the number only proposes "Is this the same machine?". The approval of the seat decides.
 - **Everybody works as themselves.** Each person has an own user, own files and own logins on a company machine. A job of a person never runs at the seat of another person.
@@ -372,7 +373,7 @@ One expand-only migration (R6) adds nullable columns to `agent_box_health`. The 
 
 **A copied machine.** A Foreman that restarts sends a new `instance`, and the old one never calls again. If the old one does call again, two copies use one token. FORGE-17 defines the answer in four parts:
 1. The server answers 409 `seat_copied` to the call of the old `instance`, and writes `copied_at` with the time of that call.
-2. **The pause is derived and has no column of its own.** While `copied_at` is set, the sync of the seat gives no order, and `sync_orders` takes none (§14.2 FORGE-4). The jobs that already run are not stopped by this rule.
+2. **The pause is derived and has no column of its own.** While `copied_at` is set, the sync of the seat gives no order, and `sync_orders` takes none (§14.2 FORGE-4). The pause stops the `update` order of §20.6 too: `box_health.take_cli_update` takes none. The jobs that already run are not stopped by this rule.
 3. **The ask is in the read.** The machine read carries `copied_at` for the seat. FORGE-20 turns it into one line in "Needs you" for the person of the seat. It uses the same path as "A machine dies" (§10). FORGE-17 builds no line.
 4. **The pause ends** when the person signs in again on the machine. The new connection is a new row with `copied_at` null. A call of the current `instance` never clears it.
 
@@ -890,6 +891,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | 16 | **D-DX-4** of `external_agent_dispatch.md`: no Claude Code or Codex on a server of ours | Stays. The Forge is its kind C: the machine of the member or of the company | Proposed, never decided | None |
 | 17 | **§2.2 of `agent_coordination.md`**: no pane, no skipped approval, no agent that hires agents | Stays. A session orders jobs as its member, inside the caps of §8.4 | Owner | None |
 | 18 | **§4.2 and Q18**: a Foreman can never read a task | `GET /foreman/map` gives a `box:runner` token the Agents map of the member (task id, number and title of each run) and the member's own machines. The answer holds no full address: the member is `you`, and the edge masks every other address. The read is dark behind `FOREMAN_MAP_ORGS` | The owner asked for the view (2026-12-12, in chat, task 6204). The widening of Q18 waits for the owner's answer on task 6204, and so does the flip of the flag | FORGE-W12a |
+| 19 | **D268.3 and §5.2**: an order says only "start agent X in allowed folder Y on task Z", and an admin cannot start work on a personal machine | A second kind of order says "update this coding CLI" (§20.6). It holds an id and one word of a fixed list. It never holds a command, a version or a path. An admin can press it only for a machine whose person turned it on there. It is dark behind `FORGE_CLI_UPDATE_ORGS` | **The owner confirms this row before the flip.** The build ships dark | CLI-3b |
 
 ---
 
@@ -944,8 +946,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
 | CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
 | CLI-2b (6663) | The daily check in the Foreman, off by default (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
-| CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, not merged (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
-| CLI-3 (6654) | "Update now" on the machine row, and the chat act. SPEC, not built. Three slices: CLI-3b the server (first), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). The demo waits for the wiring of FORGE-7 (task 5960) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
+| CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, on `main` (`ae7ae35309`) (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
+| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, not merged), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). The demo waits for the wiring of FORGE-7 (task 5960) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
 | CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
@@ -1218,7 +1220,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 | Slice | Done when | Verify | Fence |
 |---|---|---|---|
-| FORGE-17 | R8: two seats with one `machine_key` give one machine, and `room_for` counts the memory once. A job whose task the reader cannot open gives a count only. An admin's read of a personal seat of another member returns only the allowlist keys of §5.2 while the switch is off. It returns the whole row while the switch is on. A member reads the whole row of the own seats. With `FORGE_FLEET_ORGS` off, the read is as today. A job comes from `pm_agent_run_starts` (§6.3). A call of the old `instance` gets 409 `seat_copied` and sets `copied_at`. The sync of that seat then gives no order until a new sign-in (§6.2). Organization B gets no row. A read of 901 machines gives every one across the pages, and the seats of one machine never split (§6.3). | `uv run pytest tests/unit/test_forge_machines_r8.py tests/unit/test_forge_machine_privacy_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_capacity_advice.py tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_registry_machines_tool.py -q` | `test_forge_machines_r8.py` and `test_forge_machine_privacy_r8.py` (new). Red first: drop the allowlist filter, and the test of the privacy fence must fail. The structural case fails when a key outside the allowlist reaches the admin row of a personal seat. `test_agent_box_health_r8.py` also proves that the upsert of a report never writes `copied_at` or the switch |
+| FORGE-17 | R8: two seats with one `machine_key` give one machine, and `room_for` counts the memory once. A job whose task the reader cannot open gives a count only. An admin's read of a personal seat of another member returns only the allowlist keys of §5.2 while the switch is off. It returns the whole row while the switch is on. A member reads the whole row of the own seats. With `FORGE_FLEET_ORGS` off, the read is as today. A job comes from `pm_agent_run_starts` (§6.3). A call of the old `instance` gets 409 `seat_copied` and sets `copied_at`. The sync of that seat then gives no order until a new sign-in (§6.2). "No order" includes `update` (§20.6). Organization B gets no row. A read of 901 machines gives every one across the pages, and the seats of one machine never split (§6.3). | `uv run pytest tests/unit/test_forge_machines_r8.py tests/unit/test_forge_machine_privacy_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_capacity_advice.py tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_registry_machines_tool.py -q` | `test_forge_machines_r8.py` and `test_forge_machine_privacy_r8.py` (new). Red first: drop the allowlist filter, and the test of the privacy fence must fail. The structural case fails when a key outside the allowlist reaches the admin row of a personal seat. `test_agent_box_health_r8.py` also proves that the upsert of a report never writes `copied_at` or the switch |
 | FORGE-18 | Two people on one server show as one row with two people. The count of machines is right. Two names of one machine make one group. A session with no Foreman still matches by name | `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects` | `agentTree.test.ts`, `MachinesPanel.test.ts`, extended |
 | FORGE-19 | R8: an admin cannot approve a seat that its person did not offer. A person cannot approve an own seat without the permission. A copied machine number opens nothing. A revoke of the approval stops new jobs at once | `uv run pytest tests/unit/test_forge_checks_r8.py tests/unit/test_forge_machines_r8.py -q` | `test_forge_checks_r8.py` |
 | FORGE-20 | R8: a move ends the old run and opens one new run. The old agent's next write gets 409. Nothing moves with no press. A silent laptop gives one line in "Needs you", and not one for each job. When a member answers a run whose order is `running` or `stopping` and whose Foreman is silent, the "Needs you" line says that Metorite saved the answer but no agent reads it, and it offers Release. Release stays a person's press. Only FORGE-20 writes `lost` | `uv run pytest tests/unit/test_forge_move_r8.py tests/unit/test_agent_run_sweep_r8.py tests/unit/test_waiting_seam_r8.py -q` | `test_forge_move_r8.py` (new) |
@@ -1254,6 +1256,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | Nothing that a machine sends widens a right (D140.2) | `tests/unit/test_agent_label_fence.py`, extended | New case, FORGE-4 |
 | "Own machines only" holds | `tests/unit/test_forge_project_machines_r8.py` | New, FORGE-24 |
 | No token and no login of a provider in the machine record | `tests/unit/test_agent_box_health_no_secret.py` | Binds now |
+| An update order holds an id and one word of a fixed list, and goes down one time | `tests/unit/test_foreman_wire.py` and `tests/unit/test_forge_cli_update_r8.py` | Binds now (CLI-3b) |
 | One writer of the machine record | `test_one_channel_writes_the_machine_record` in `test_agent_box_health_r8.py` | Binds now |
 | A person starts a fix, and its agent reaches one project | `tests/unit/test_forge_fix_r8.py` | New, FORGE-12 |
 | No part of the Forge merges | `tests/unit/test_forge_nomerge_fence.py`, a structural case | New, FORGE-12 |
@@ -1622,7 +1625,8 @@ then §16 items 3 and 4.
 
 ### 20.6 Update now (CLI-3, task 6654)
 
-**Status: SPEC, 2026-12-23. Not built. Anchors verified against `fc1e2999a9`.**
+**Status: CLI-3b is BUILT, dark, not merged (2026-12-23). CLI-3c and CLI-3d are
+not built. Anchors verified against `ae7ae35309`.**
 
 An org admin opens the Machines panel and presses "Update now" on a coding CLI.
 The machine runs the command of §20.4, and the row shows the result. The chat
@@ -1644,9 +1648,14 @@ return on request, and a stop of an update that runs.
 
 - The caller holds `admin:settings:manage`, through `require_permission`. It is the
   permission that §5.2 names for the approval of a company machine.
-- The caller is a person. A signed agent gets 403 `member_only`, as
-  `post_start_order` does. The route is absent from `agent_oauth.MCP_WRITE_ROUTES`,
-  so branch 0 refuses an agent first.
+- The caller is a person. The route is absent from `agent_oauth.MCP_WRITE_ROUTES`,
+  so branch 0 refuses a signed agent first. Each other caller that is not a person
+  gets 403 `member_only`.
+- **A test of `user.agent` is not enough.** The internal caller with no member holds
+  each permission. The legacy fallback gives the role `agent_service` this permission
+  (`access.legacy_access`). A dispatched run and a sandbox call hold the access of
+  their member. `box_health.is_person` refuses each one.
+- `cli_can_update` is empty for each caller that is refused here.
 - The organization is the bound tenant and the caller is the session (R5). The
   path names a connection. A machine of another organization gives 404.
 - The person of a machine who is not an admin uses `foreman agents update claude`.
@@ -1670,17 +1679,25 @@ return on request, and a stop of an update that runs.
 
 | Way | Key | Holds |
 |---|---|---|
-| Up | `cli_updates` | A list of CLI keys that this machine lets Metorite update. Today only `claude`. Foreman sends it only while the setting is on and the install is native |
-| Up | `cli_update` | One object: `order_id`, `state` and `result`. Foreman sends it until Metorite has the result |
+| Up | `cli_updates` | A list of at most 8 CLI keys that this machine lets Metorite update. Today only `claude`. Foreman sends it only while the setting is on and the install is native. An absent key means no |
+| Up | `cli_update` | One object: `order_id`, `state` and `result`. Foreman sends it until a sync that holds it gets a 200 |
 | Down | `update` | A list with at most one order. Its keys are `order_id` and `agent`, and no other |
 
-- `agent` comes from the fixed list `UPDATE_CLI_KEYS`, which holds `claude` only.
-  The server holds the list, and the Foreman holds its own copy. A test pins the two.
+- `agent` comes from the fixed list `agent_oauth.UPDATE_CLI_KEYS`, which holds
+  `claude` only. The Foreman holds its own copy. A test of CLI-3c pins the two.
+- `cli_updates` takes each key with the shape of a CLI key. So a newer Foreman gets no
+  422. The server acts only on a key of the fixed list.
+- `state` of `cli_update` is `running`, `ended` or `refused`. `running` has no result.
+  The other two need a word of their own list ("The result", below).
 - An order never holds a version, a path, an argument, a command or a text.
 - The answer has the key `update` only when an order goes down. Else the answer is the
   same as today.
-- **The edge drops an unknown key today.** `foreman_door._orders` returns only `start`,
-  `stop` and `wait_s`. CLI-3b must pass a valid `update` and refuse another shape.
+- **The edge checks the order.** `foreman_door` passes a valid `update`. It drops the
+  key for another shape, logs that with no value, and passes `start` and `stop`. It
+  never answers 503 for it, because the start orders already left the gateway.
+- **The order of the steps.** The report commits first, with the result in it. The start
+  orders commit next, and the server takes the `update` last. A fault in the last step
+  is logged, and the answer goes with no `update`.
 - **An old Foreman** sends no `cli_updates`. So the row has no button, the route
   refuses, and no order goes down to it.
 - **An old server** answers 422 to a key that it does not know (`extra="forbid"`).
@@ -1693,7 +1710,7 @@ queue. `pm_agent_run_starts` cannot hold it, because its `run_id` and `task_id` 
 NOT NULL, and an update has no run and no task.
 
 One migration adds eight nullable columns with no default (R6). Its number comes at
-build time (R1).
+build time (R1). The file name ends in `agent_box_health_cli_order.sql`.
 
 | Column | Holds |
 |---|---|
@@ -1719,7 +1736,7 @@ build time (R1).
 |---|---|---|
 | `waiting` | The admin asked | `taken`, or `expired` on the read after 1 hour |
 | `taken` | A sync gave the order to the machine | `running`, `ended`, `refused`, or `lost` on the read after 45 minutes |
-| `running` | The Foreman said that the update runs | `ended`, or `lost` on the read after 45 minutes from the take |
+| `running` | The Foreman said that the update runs. Only `taken` moves to it | `ended`, `refused`, or `lost` on the read after 45 minutes from the take |
 | `ended`, `refused` | The Foreman sent the result | A new press |
 
 - **One order for each machine.** One conditional UPDATE writes a new order, and only
@@ -1729,6 +1746,8 @@ build time (R1).
   calling connection and its member, the 1 hour limit, and a CLI key of this report.
   Metorite never sends an order again. When the answer is lost, the order reads `lost`,
   and the admin presses again.
+- **A copied machine** (§6.2) gets no `update` while its seat is paused. FORGE-17 adds
+  that test to `box_health.take_cli_update`.
 - **No replay on the machine.** Foreman makes one file for each order id with `wx`,
   before it starts the update. An id that has a file starts nothing. The file goes 7
   days after Metorite had the result.
@@ -1738,7 +1757,7 @@ build time (R1).
 - **A restart of Foreman** during an update reports `ended`, `lost`. It never runs the
   order again.
 - **A late result** counts when its order id is still in the slot and the stored state
-  is `taken` or `running`. Any other result changes nothing. A result never writes a
+  is `taken` or `running`. A repeat of a stored result changes nothing. A result never writes a
   record of another connection.
 - 45 minutes is more than the sum of the limits of §20.4, which is about 24 minutes.
 - No sweeper writes `expired` or `lost`. The read makes them, as §4.3 does for `cancelled`.
@@ -1752,16 +1771,21 @@ and no other key.
 |---|---|
 | The flag is off, or no such machine in the organization | 404 |
 | The caller lacks the permission, or is an agent | 403 |
-| An unknown CLI key or an extra key | 422 |
+| An unknown CLI key or an extra key in the body | 422 |
 | The machine did not agree, or its Foreman is too old | 409 `updates_not_allowed` |
 | The Foreman is silent | 409 `machine_offline` |
 | An order is open | 200 with that order |
 | A new order | 201 with the order |
 
+The server makes the tests in the order of this table. The answer holds
+`connection_id`, `created` and `cli_update`. It holds no id of the order.
+
 `GET /agent-machines` gets two keys while the flag is on. `cli_update` holds the
 CLI key, the derived state, the result and the time of the last order.
-`cli_can_update` lists the keys that this caller can update now. The server works it
-out, and the page makes no rule of its own.
+`cli_can_update` lists the keys that this caller can update now. It is empty while an
+order is open, while the Foreman is silent, and when the machine did not agree. The
+server works it out, and the page makes no rule of its own. The derived states
+`expired` and `lost` show in `cli_update.state`.
 
 #### On the machine
 
@@ -1835,12 +1859,14 @@ stay on the machine. The new version comes with `agents`, and §20.5 cleans it.
 `FORGE_CLI_UPDATE_ORGS`, a list of organization ids, empty by default. It is separate
 from `FORGE_CLI_ORGS`, because that flag opens a read and this one starts a program.
 
-- The act needs both flags. The gateway reads them, and the edge reads neither.
+- The act needs three flags. The third is `AGENT_BOX_HEALTH_ORGS`: without it, the
+  sync and the machines routes answer 404.
+- The gateway reads the first two, and the edge reads neither. Both read the third.
 - Off: the route is 404, the two row keys are absent, the tool is hidden and no order
   goes down. A `waiting` order then expires. The report is still accepted and stored.
 - It does not need `FORGE_ORGS`.
-- CLI-3b puts it in `flag_registry.py`, `env_guard.py`, `docs/flag_reload.md` and
-  `work_plan.md` §6. The flip is OWNER-GATE.
+- It is in `flag_registry.py`, `env_guard.py`, `.env.example`, `docs/flag_reload.md`
+  and `work_plan.md` §6. The flip is OWNER-GATE, and the owner confirms §13 row 19 first.
 
 #### The slices
 
@@ -1861,6 +1887,8 @@ Each file is new unless the row says "extended".
 | Rule | Slice | Fence |
 |---|---|---|
 | Only a person with `admin:settings:manage` asks. An agent gets 403 | 3b | `tests/unit/test_forge_cli_update_r8.py` |
+| A service caller, a dispatched run and a sandbox call are refused | 3b | `tests/unit/test_forge_cli_update.py` |
+| A fault of the `update` step loses no start order, and a fault of the start orders spends no `update` | 3b | Both files |
 | Two organizations never meet, as the app role with FORCE RLS | 3b | The same file |
 | Two presses at the same time make one order | 3b | The same file, with two sessions |
 | One order goes down one time, and only to its own connection | 3b | The same file |
@@ -1871,8 +1899,8 @@ Each file is new unless the row says "extended".
 | The press and the result each write one audit row, with no text of the machine | 3b | The same file |
 | The keys of an order are `order_id` and `agent`, and the words match the migration | 3b | `tests/unit/test_foreman_wire.py`, extended |
 | The flag off gives the answer and the row of today | 3b | `tests/unit/test_forge_cli_update.py` |
-| The edge passes a valid `update` and refuses another shape | 3b | `tests/unit/test_foreman_door.py`, extended |
-| One writer of the machine record | 3b | `test_one_channel_writes_the_machine_record`, as it is |
+| The edge passes a valid `update`, and drops a bad one with a log line and no 503 | 3b | `tests/unit/test_foreman_door.py`, extended |
+| One writer of the machine record | 3b | `test_one_channel_writes_the_machine_record`, extended with the new migration |
 | The setting is off by default, and an agent environment cannot turn it on | 3c | `apps/connectors/foreman/test/cli-order.test.mjs` |
 | An unknown key, a CLI not on the list, or the setting off runs no program | 3c | The same file, with a fake `claude` |
 | The same order again, also after a restart, runs no program | 3c | The same file |
@@ -1888,7 +1916,7 @@ Each R8 test runs on a real Postgres, and each fence goes red first (R8).
 
 Verify, after §16 item 1:
 
-- CLI-3b: `uv run pytest tests/unit/test_forge_cli_update.py tests/unit/test_forge_cli_update_r8.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_door.py tests/unit/test_agent_box_health_r8.py tests/unit/test_tenant_coverage.py -q`
+- CLI-3b: `uv run pytest tests/unit/test_forge_cli_update.py tests/unit/test_forge_cli_update_r8.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_door.py tests/unit/test_foreman_door_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py -q`
 - CLI-3c: `node --test apps/connectors/foreman/test/*.test.mjs`
 - CLI-3d: `uv run pytest tests/unit/test_agent_registry_update_cli_tool.py tests/unit/test_chat_parity.py -q`, then §16 item 4.
 
@@ -1924,3 +1952,4 @@ Verify, after §16 item 1:
 - 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.
 - 2026-12-23. CLI-3a (task 6676): §20.5, the versions on the machine row, dark behind `FORGE_CLI_ORGS`. "Update now" stays in task 6654.
 - 2026-12-23. CLI-3 (task 6654): §20.6, the design of "Update now", with the slices CLI-3b, CLI-3c and CLI-3d. A new flag `FORGE_CLI_UPDATE_ORGS` gates the act. No code.
+- 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.

@@ -1654,6 +1654,14 @@ are as before. `*` lists every org. Its one reader is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`FORGE_CLI_UPDATE_ORGS` lets an org admin ask a machine to update one coding
+CLI (`metorite_forge.md` §20.6, CLI-3b). Off, the default, the route answers
+404, a machine row gets no new key and no order goes to a machine. `*` lists
+every org. The act also needs `FORGE_CLI_ORGS` and `AGENT_BOX_HEALTH_ORGS`. Its
+one reader is `gateway.routes.projects.forge_checks.forge_cli_update_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
 §9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
 with an open start order of the kind `fix` must come from a box connection.

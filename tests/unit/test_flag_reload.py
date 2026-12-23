@@ -362,6 +362,9 @@ _READERS = {
         "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
     ),
     "FORGE_CLI_ORGS": ("gateway.routes.projects.forge_checks", "forge_cli_allowed"),
+    "FORGE_CLI_UPDATE_ORGS": (
+        "gateway.routes.projects.forge_checks", "forge_cli_update_allowed",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),
