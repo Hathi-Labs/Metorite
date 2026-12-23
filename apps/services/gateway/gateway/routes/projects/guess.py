@@ -31,8 +31,9 @@ numbers, and §9f.5 item 4 states them.
 the fields are checked and before a session opens. The log line holds the
 strength, the kind and the time, and no text (§9f.5 item 7).
 
-Fences: ``tests/unit/test_projects_guess_r8.py`` (R8) and
-``tests/unit/test_projects_guess.py``.
+Fences: ``tests/unit/test_projects_guess_r8.py`` (R8),
+``tests/unit/test_projects_guess.py`` and
+``tests/unit/test_projects_guess_body.py`` (each refused body).
 """
 
 from __future__ import annotations

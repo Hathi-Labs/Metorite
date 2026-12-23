@@ -1712,7 +1712,7 @@ def test_the_lookup_of_a_box_carries_its_credential() -> None:
 #   ``test_the_route_refuses_each_bad_account`` and the R8 422 case.
 # * M9. ``B`` ``report_box_health``: run ``_SET_ACCOUNTS_SQL`` when the report
 #   holds no ``accounts`` too. ``test_a_report_without_accounts_keeps_the_list``.
-# * M10. ``B`` ``_ERROR_KEYS``: add ``"input"``, so the 422 echoes the body.
+# * M10. ``gateway/no_echo.py`` ``ERROR_KEYS``: add ``"input"``, so the 422 echoes the body.
 #   ``test_the_route_answers_422_for_each_bad_account_and_echoes_nothing``.
 
 ACC_A = "0123456789ab"
