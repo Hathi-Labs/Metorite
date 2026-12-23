@@ -24425,9 +24425,14 @@ changes the egress pin in `acb_skills/egress.py`, and each change adds a fence.
 2026-11-09 07:00 UTC. SG-2 MERGED as `623948e7f` (task 2178, migration 393), dark behind
 `EMAIL_SIGNATURE_TEMPLATES_ORGS`. A spec-auditor split SG-3 into SG-3a to SG-3d on 2026-11-09
 (23.3.10, tasks 2495 to 2498). SG-3a, the writer, is BUILT (task 2495, fix round 1 on
-2026-11-22), dark behind the same flag, with no migration. SG-5a, the quote rule and one form
-for the three seals, is BUILT (task 2512), dark behind the same flag, with no migration.
-SG-3b to SG-3d, SG-4, SG-5b, SG-5c and SG-6 to SG-9 are not built.**
+2026-11-22), behind the same flag, with no migration. SG-5a, the quote rule and one form
+for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the same flag, with
+no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
+SG-3b to SG-3d, SG-4, SG-5b part 2, SG-5c and SG-6 to SG-9 are not built.**
+
+**The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
+(`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
+snapshot. Nobody read the live value for SG-5b. See 23.5.
 
 Task 1959. Owner request in chat, 2026-11-07: "design and create good signatures for our
 email." The orchestrator checked the anchors at `origin/main`
@@ -24740,9 +24745,11 @@ the kind of each draft. SG-5c makes the composers ask by kind.
    `lock_timeout`, as 390 does. It adds the CHECK as NOT VALID, then validates it. The column
    stays out of `_SYNCED_COLUMNS`, so the sync never writes it. The upsert keeps a stored value
    with `COALESCE(EXCLUDED.draft_kind, email_messages.draft_kind)`.
-6. **A kind that the request must name.** `PUT /email/drafts` and `POST /email/send` take an
-   optional `kind`. With no `kind`, a request with `reply_to_message_id` is a reply. Any other
-   request is `new`.
+6. **The kind of a request.** `PUT /email/drafts` and `POST /email/send` take an optional
+   `kind`. An explicit `kind` wins. With no `kind`, a request with `reply_to_message_id` is a
+   reply. A PUT with `draft_id` and neither field keeps the stored kind, because `edit_draft`
+   and the held card save that way. Any other request is `new`. SG-5b part 1 built the PUT.
+   `POST /email/send` has no `kind` yet.
 7. **A draft with NULL.** A draft from Gmail web, from Outlook or from `followups.py` has NULL,
    so it reads as `new`. After SG-5a it still carries one signature, because the send keeps the
    form that the text holds. In `none` mode, such a reply gets the full form. This is a known
@@ -24803,7 +24810,8 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
   - The shapes: a Forwarded line, an Outlook From and Sent block, a line of underscores over a
     From and Sent block, and a bare "On ... wrote:". A `>` quote keeps one form.
   - The flag off, no row and a `custom` row are not affected. They keep the bytes of main.
-  - A task must fix this limit before `EMAIL_SIGNATURE_TEMPLATES_ORGS` holds any org.
+  - A task must fix this limit. The plan was to fix it before `EMAIL_SIGNATURE_TEMPLATES_ORGS`
+    holds any org. The snapshot of 2026-12-15 has the flag at `*` (23.5), so the fix is late.
   - Fence:
     `test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms` asserts the two
     forms of today. Flip it when the fix lands.
@@ -24829,6 +24837,21 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
   `test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once` and
   `test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_text` in
   `test_email_signature_resolver.py`.
+
+**SG-5b has two parts (spec-auditor, 2026-12-23).** Part 1 records the kind and changes no
+mail. It holds item c and item e below. Part 2 makes the writers and the send use the kind. It
+holds items a, b and d.
+
+**Part 2 needs these answers first.** They are open. No line here decides them.
+
+- (a) The backstop of `PUT /email/drafts` signs the body before it reads the row. It must read
+  the stored kind before it signs. Else a save of a reply gets the `new` form.
+- (b) A `custom` row with `reply_mode` `none` has two answers today. Item d keeps the bytes of
+  main. `test_reply_mode_none_on_a_custom_row_drops_the_reply_signature` drops the signature.
+- (c) A follow-up writes no local row, so no `draft_kind` holds its kind. The `none` mode does
+  not reach its send.
+- (d) A reply card with an agreed text holds no signature form until the send.
+- (e) "Draft with AI" moves from item a to SG-5c, because the composer must name the kind.
 
 **SG-5b done when.**
 
@@ -24998,6 +25021,13 @@ the import and the chat tools. With the flag off, the resolver gives the `custom
 is today's behaviour, and the preview route answers 404. The public image route is never
 gated. A mail that went out must keep its logo after a flag change.
 
+**The state of the flag (2026-12-23).** The code default is empty. The parity snapshot of
+Metorite production of 2026-12-15 (`deploy/gcp/parity/metorite_flags.env`) reads
+`EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. So the texts below that say "keep the flag off" describe a
+plan, and not the state. Nobody read the live value for SG-5b. Treat each signature slice as
+live for a mailbox with a `template` row. The known limits of SG-5a (23.3.6) can then reach a
+real mail.
+
 SG-2 adds the flag to `settings.py`, `env_guard.py` and `.env.example`. Its one reader is
 `signature.templates_on`, which fails closed. The name ends in `_ORGS`, so a SIGHUP applies a
 change with no restart.
@@ -25021,9 +25051,10 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498 |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
 | **SG-5** | Replies and forwards. The parent of SG-5a to SG-5c (23.3.6) | — | — | SG-2 | 2181 |
-| **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, built |
-| **SG-5b** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the rule actions, the two GET fields | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-5a | 2513 |
-| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b | 2514 |
+| **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, merged (`e1b77461e1`) |
+| **SG-5b part 1** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the `kind` of the PUT, the two fields of the settings answers. No signature changes | HIGH (migration) | AGENT-SAFE | SG-5a | 2513, built |
+| **SG-5b part 2** | The server writers and the send use the stored kind. It needs the five answers of 23.3.6 first | HIGH (the send path) | Not dispatchable until the answers exist | SG-5b part 1 | 2513, not built |
+| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514 |
 | **SG-6** | The chat: `get_signature`, `set_signature`, the preview card, the fence set | STANDARD | AGENT-SAFE, dark | SG-2 | 2182 |
 | **SG-7** | Import: Gmail `sendAs`, the Outlook paste | STANDARD | AGENT-SAFE, dark | SG-1 | 2183 |
 | **SG-8** | The live check: the owner sends a signature with a logo to own addresses, and reads it in Gmail web, Outlook web, Outlook desktop and a phone app | OWNER | OWNER-GATE (outbound mail) | SG-3 | 2184 |
@@ -25062,8 +25093,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   The stored-form rule makes it wider. After a change from `custom` to `template`, a reply
   whose quote holds the old custom signature gets no signature at the send. SG-5 must
   search only the text above the quote.
-- Keep the flag off until SG-5 merges. Until then `short` and `none` change only the reply card
-  and a forward with no signature in its body.
+- The plan was to keep the flag off until SG-5 merges. 23.5 gives the state.
+  Until SG-5 merges, `short` and `none` change only the reply card and a forward with no
+  signature in its body.
 - A layout image must have the address shape of a hosted image of SG-1
   (`/email/signature-image/<org>/<token>.<ext>`). The renderer is pure, so it checks the shape
   and not the host. The SG-3 writer must store only an address that starts with
@@ -25174,6 +25206,27 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   the line-0 inputs of review round 3. Rule 7 runs over a
   corpus of more than 4000 cases there.
 
+**SG-5b part 1 as built (2026-12-23).** These points narrow 23.3.6:
+
+- Migration 801 adds `email_messages.draft_kind`, nullable, with the CHECK
+  `email_messages_draft_kind_check`. It has no default and no backfill. NULL means "not
+  recorded".
+- `drafting._upsert_local_draft` takes a required `kind`. It raises on any other value, and None
+  keeps the stored kind. The reply writers (`/draft-reply`, `/drafts/save`, the reply card) and
+  the rule DRAFT_REPLY store `reply`. The rule FORWARD stores `forward`. A chat card of new mail
+  stores `new`. `_put_draft_kind` holds the rule of decision 6 for the PUT.
+- The sync never names the column. `persist._EMPTY_OTHER_MAIL` clears it when a new mail takes
+  an IMAP row over.
+- `GET` and `PUT /email/assistant/settings` answer `signature_text_reply` and
+  `signature_text_forward` (decision 11). No client reads them until SG-5c.
+- No code reads `draft_kind`. The writers sign with the `new` form, as before.
+- **Known limit until SG-5c.** The Email app names no `kind`. So a forward from the composer
+  stores `new`, or `reply` when the request holds `reply_to_message_id`.
+- **Known limit.** `_EMPTY_OTHER_MAIL` acts only on a row that holds a Message-ID. A local IMAP
+  draft that no sync read yet has none. A new mail with its UID then keeps the kind, as it keeps
+  the old body today (task 6029).
+- Fence: `tests/unit/test_email_draft_kind_r8.py` (R8, and two source scans).
+
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
 
@@ -25187,7 +25240,7 @@ person who flips it names the flag and the box in the same message.
 | The draft write and the send resolve with the same `kind`, and a reply carries one signature | `tests/unit/test_email_signature_resolver.py` (SG-2, SG-5) |
 | A form in the quote never counts as held. A held form above the quote is kept once. A `custom` form keeps the search of main | `tests/unit/test_email_signature_resolver.py` (SG-5a) |
 | The three seals use one form, so a chat-card send of a compact reply answers 200 | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_held_text_seal.py` (SG-5a) |
-| Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_upsert_guard.py`, `tests/unit/test_email_draft_kind_r8.py` (SG-5b, R8) |
+| Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_draft_kind_r8.py` (SG-5b part 1, R8) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
