@@ -1,11 +1,13 @@
 // FORGE-W9 (task 6153): the Foreman screen. Loopback only, a guard on each call, one seam for add-ons, one install command.
+import { fileURLToPath } from 'node:url';
+import net from 'node:net';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { startScreen } from '../src/screen/server.mjs';
@@ -181,7 +183,8 @@ test('the package: it holds the screen and no add-on, no login file, no switch',
 });
 
 test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, async () => {
-  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(48100 + (process.pid % 500)) } });
+  // Below the ports that a system gives to outgoing calls, so no other call holds it.
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(28100 + (process.pid % 500)) } });
   try {
     const a = sb.run(['open', '--json']);
     assert.equal(a.code, 0, a.out + a.err);
@@ -192,4 +195,22 @@ test('foreman open starts the screen once, and foreman screen --stop ends only t
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
     assert.match(sb.run(['screen', '--stop']).out, /No screen runs/);
   } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
+});
+
+test('a screen that ends at once is reported without the long wait', { timeout: 60000 }, async () => {
+  // Another program holds the port and closes each call, so the new screen cannot listen.
+  const blocker = net.createServer((s) => s.destroy());
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(blocker.address().port) } });
+  try {
+    const from = performance.now();
+    // Not sb.run: it blocks this process, and then the blocker cannot close a call.
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../foreman.mjs', import.meta.url)), 'open'], { env: sb.env });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((r) => child.on('close', r));
+    assert.notEqual(code, 0);
+    assert.match(err, /The screen did not start/);
+    assert.ok(performance.now() - from < 20000, 'the wait ends when the new process ends');
+  } finally { blocker.close(); sb.cleanup(); }
 });
