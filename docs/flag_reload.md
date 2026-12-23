@@ -2512,6 +2512,16 @@ and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_ART_ORGS` opens the graphics of a Studio app (`ai_studio.md` §14,
+Group ART, task 6523). For each listed org, the owner makes, uploads and deletes
+icons, illustrations, banners and covers. Each new picture costs one picture,
+and counts against the daily cap of the logo. `*` lists every org, and the
+default is empty. Empty means that each asset route answers 404.
+
+Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
+`STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_LOGO_ORGS` opens the logo of a Studio app (`ai_studio.md` §14,
 STU-LOGO, task 5588). For each listed org, the owner makes a logo or uploads
 one. Each new logo costs one picture. `*` lists every org, and the default is

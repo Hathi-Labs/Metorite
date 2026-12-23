@@ -193,13 +193,14 @@ NO_REACH: dict[str, str] = {
 FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
-        "purpose": "none", "team": "app", "connections": "connections", "logo": "app",
+        "purpose": "none", "team": "app", "connections": "connections", "logo": "app", "assets": "none",
         "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
         "shell": "reads", "contributes": "hooks", "extends": "hooks",
         "slots": "hooks", "needs": "hooks", "overrides": "hooks", "runtime": "runtime",
     },
+    "AssetRef": {"stamp": "none", "kind": "none"},
     "ConnectionNeed": {"name": "connections", "as_": "connections", "scopes": "connections"},
     "ObjectDef": {
         "name": "viewers", "label": "none", "fields": "fields links sensitive_fields",

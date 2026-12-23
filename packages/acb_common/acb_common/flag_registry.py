@@ -3283,6 +3283,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.
     studio_logo_orgs: str = ""
 
+    # STU-ART (task 6523): STUDIO_ART_ORGS lists the org ids where the graphics
+    # of a Studio app are made, uploaded and deleted. Each make buys one
+    # picture. `*` opens every org. Empty opens none: the asset routes answer
+    # 404, and a save may not add the `assets` key. Reader:
+    # `gateway.routes.studio.flags.art_allowed`, which also needs STUDIO_ORGS.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section 14,
+    # Group ART.
+    studio_art_orgs: str = ""
+
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
     # row for each module of an approved version that reaches the member.

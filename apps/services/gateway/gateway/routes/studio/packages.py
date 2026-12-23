@@ -1012,11 +1012,13 @@ def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
     The org is the session's, never input (R5). ``store.dark_key_errors`` holds the rule.
     ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``.
     ``logo`` follows ``STUDIO_LOGO_ORGS``.
+    ``assets`` follows ``STUDIO_ART_ORGS`` (STU-ART).
     """
     org = user.organization_id
     keys: dict[str, bool] = {}
     keys["samples"] = code_first_on(org)
     keys["logo"] = flags.logo_allowed(org)
+    keys["assets"] = flags.art_allowed(org)
     return {"open_keys": keys}
 
 

@@ -95,39 +95,43 @@ DAILY_TEXT = "You made {cap} logos in the last 24 hours. Try again tomorrow, or 
 GENERATE_OP = logo_store.GENERATE_OP
 MAX_HINT_BODY = 2_000
 
-_last: dict[tuple[str, str], float] = {}
-#: The packages with a generate in flight in this process.
+_last: dict[tuple[str, str, str], float] = {}
+#: The packages with a generate in flight in this process. STU-ART shares it, so a logo and a
+#: graphic of one package never generate at the same time.
 _busy: set[tuple[str, str]] = set()
 
 
-def _cooldown(org: str, pid: str) -> tuple[str, str]:
+def _cooldown(org: str, pid: str, slot: str = "logo",
+              message: str = COOLDOWN_TEXT) -> tuple[str, str, str]:
     """Take the slot of one generate of the package, or raise 429. The caller
-    lets the slot go with :func:`_release`."""
+    lets the slot go with :func:`_release`. One generate of a package runs at a
+    time, and the cooldown is for each *slot* (the logo, or one graphic name)."""
     now = time.monotonic()
     if len(_last) > 2_000:
         for key in [k for k, t in _last.items() if now - t > COOLDOWN_SECONDS]:
             _last.pop(key, None)
-    key = (org, pid)
-    if key in _busy or now - _last.get(key, -1e9) < COOLDOWN_SECONDS:
+    key = (org, pid, slot)
+    if key[:2] in _busy or now - _last.get(key, -1e9) < COOLDOWN_SECONDS:
         raise HTTPException(status_code=429, detail={
-            "code": "logo_busy", "message": COOLDOWN_TEXT}, headers={"Retry-After": "15"})
+            "code": "logo_busy", "message": message}, headers={"Retry-After": "15"})
     _last[key] = now
-    _busy.add(key)
+    _busy.add(key[:2])
     return key
 
 
-def _release(key: tuple[str, str], *, billed: bool) -> None:
+def _release(key: tuple[str, str, str], *, billed: bool) -> None:
     """Let the slot go. *billed* is False only when the Console refused, so no
     picture was bought: then a retry may run at once. Else the cooldown starts
     again now, because an outage or a timeout can follow a billed picture."""
-    _busy.discard(key)
+    _busy.discard(key[:2])
     if billed:
         _last[key] = time.monotonic()
     else:
         _last.pop(key, None)
 
 
-async def _count_and_record(user: UserContext, pid: str) -> None:
+async def _count_and_record(user: UserContext, pid: str, *, extra: dict[str, str] | None = None,
+                            refusal: str = DAILY_TEXT) -> None:
     """The daily cap of the member, and the ``app_audit`` row of this generate,
     in one short session before the picture call. Over the cap is 429, and it
     writes no row. The lock of the member comes first, in the same transaction
@@ -138,9 +142,9 @@ async def _count_and_record(user: UserContext, pid: str) -> None:
         made = await logo_store.generates_today(db, user.email)
         if made >= DAILY_GENERATE_CAP:
             raise HTTPException(status_code=429, detail={
-                "code": "logo_daily_cap", "message": DAILY_TEXT.format(cap=DAILY_GENERATE_CAP)})
+                "code": "logo_daily_cap", "message": refusal.format(cap=DAILY_GENERATE_CAP)})
         await record_app_audit_in(db, app_id=pid, user_email=user.email, kind="action",
-                                  detail={"op": GENERATE_OP})
+                                  detail={**(extra or {}), "op": GENERATE_OP})
 
 
 def _gate(user: UserContext) -> str:
