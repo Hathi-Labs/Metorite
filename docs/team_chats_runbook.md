@@ -47,15 +47,16 @@ The flag reloads with no restart (`docs/flag_reload.md`).
 
 Tell the company first. To keep the messages, do not use this list.
 
-**Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at each boot and each release, from the metadata of the VM. So a flip on the box alone is lost there. Do these steps:
+**Aroh.** The two steps above are for Metorite. `aroh-prod-1` has no shell, and `deploy/gcp/render_env.sh` writes `.env` again at each boot and each release, from the metadata of the VM. So the list lives in the conf file. The company stays open until the end of step 3, and no faster way exists:
 
-1. Do step 1 above on the box. The company closes now.
-2. Add the org id to `AROH_TEAM_CHATS_OFF_ORGS` in `deploy/gcp/gcp.prod.conf`, with `;` between two ids, and merge it. The merge alone changes nothing on the VM.
-3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live SHA>`. Give the full SHA that the VM runs now. With no SHA, the next boot deploys the head of `main`. With no `AROH_CONF`, the command changes the test stack.
+1. Add the org id to `AROH_TEAM_CHATS_OFF_ORGS` in `deploy/gcp/gcp.prod.conf`, with `;` between two ids, and merge it.
+2. From a checkout of that merge, run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live SHA>`. Give the full SHA that the VM runs now. This writes the metadata only. An old checkout writes the old list. With no SHA, the next boot deploys the head of `main`. With no `AROH_CONF`, the command changes the test stack.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <SHA of the merge>` (`deploy/gcp/RELEASE.md` §9.2). The company closes at the switch. A release of the live SHA does nothing.
+4. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. The line `TEAM_CHATS_OFF_ORGS` must say `n=` and the number of ids.
 
-From then on, each render writes the id. Before step 3, a boot or a release opens the company again.
+⚠️ **A rollback opens the company again** when the release before it had the old list. A rollback does no render. After one, do step 4. When the count is wrong, release a new SHA that holds the list.
 
-To give Team chats back on Aroh, get the yes of the owner first. Take the id out of the conf file, merge it, and do step 3. Then do step 2 of the first list.
+To give Team chats back on Aroh, get the yes of the owner first. Then take the id out of the conf file, and do steps 1 to 4 with the shorter list. With no id left, the line says `off`.
 
 What the company sees when the flag is off:
 
@@ -186,20 +187,19 @@ The link service of one box holds 20 numbers at most, and one for each company. 
 
 Past the cap, the service pairs no more numbers. The admin reads "We cannot connect more numbers now. Try again later." Nothing changes for the companies that are connected. On a box with self-sign-up, any new company can take a place.
 
-**See it.** Each log line `team_chats.wa_control` with `path=/v2/pair` and `status=429` is one refusal. To count the numbers, run this on the box:
+**See it.** On Metorite, each log line `team_chats.wa_control` with `path=/v2/pair` and `status=429` is one refusal. This command on the box counts the numbers, and it leaves out each number that WhatsApp ended:
 
     sudo sh -c 'grep -L "\"ended\":" /var/lib/acb-wa-group-trial/devices/*/state.json | wc -l'
 
-It leaves out each number that WhatsApp ended. `devices=` of the `AROH-WA` line of an Aroh release counts those numbers too.
+On Aroh, there is no shell, and `infra.sh logs` does not show that line. Read `devices=` of the `AROH-WA` line of the last release. It counts the ended numbers too, so the true count can be lower.
 
-**Raise it.** This is a box act, so an operator does it:
+**Raise it.** Do it in one pull request, for the two boxes, in `deploy/hostinger/acb-wa-group-trial.service`:
 
-1. Raise `MemoryMax` and `GOMEMLIMIT` of the unit in a pull request, by 20 MB for each number above 20. Now `MemoryMax` is 512 MB, for 20 numbers. Two large voice notes at one time took 430 MB in a test, so never use the free part for more numbers.
-2. After that release, set `WA_GROUP_TRIAL_MAX_DEVICES` in `/etc/acb-wa-group-trial/env`. The value is from 1 to 200.
-3. Restart the unit. On Aroh, the next release restarts it, because that file changed.
-4. Read the memory after one day with `systemctl status acb-wa-group-trial`.
+1. Add the line `Environment=WA_GROUP_TRIAL_MAX_DEVICES=<cap>`. The value is from 1 to 200.
+2. Raise `MemoryMax` and `GOMEMLIMIT` by 20 MB for each number above 20. Now `MemoryMax` is 512 MB, for 20 numbers. Two large voice notes at one time took 430 MB in a test, so never use the free part for more numbers.
+3. Merge it. The next release of each box installs the unit file and restarts the unit. Each number then connects again.
 
-A new disk loses this value, and the cap is 20 again.
+To raise it on Aroh only, put the same lines in `deploy/gcp/units/acb-wa-group-trial.service.d/60-aroh-wa-link.conf`.
 
 ## 7. Common questions from an admin
 

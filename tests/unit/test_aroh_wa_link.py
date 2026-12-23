@@ -1356,6 +1356,9 @@ def test_the_unit_holds_the_memory_of_the_cap_and_the_runbook_names_both():
     config = _read(ROOT / "apps/services/wa_group_trial/config.go")
     cap = int(re.search(r"defaultMaxDevices = (\d+)", config).group(1))
     unit = _code(_read(HOSTINGER / f"{UNIT_NAME}.service"))
+    # The unit can raise the cap (runbook §6c). Its own memory must follow.
+    raised = re.search(r"^Environment=WA_GROUP_TRIAL_MAX_DEVICES=(\d+)$", unit, re.M)
+    cap = int(raised.group(1)) if raised else cap
     wall = int(re.search(r"^MemoryMax=(\d+)M$", unit, re.M).group(1))
     limit = int(re.search(r"^Environment=GOMEMLIMIT=(\d+)MiB$", unit, re.M).group(1))
     assert cap * 20 <= limit < wall

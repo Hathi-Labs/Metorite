@@ -2969,7 +2969,8 @@ the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
 parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
 `TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
-or the company opens again (`docs/team_chats_runbook.md` §4).
+or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
+brings back the old flags, because it does no render.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.
