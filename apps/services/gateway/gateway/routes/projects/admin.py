@@ -1035,8 +1035,8 @@ async def describe_status_set(
         # The write's own rule (`authority.may_edit_statuses`). A lane is
         # the owner's, and a switch of the set is this node's.
         may_edit = await may_edit_statuses(db, user, owner)
-        may_switch = may_edit if owner == str(project_id) else (
-            await may_edit_statuses(db, user, project_id)
+        may_switch = may_edit if owner == str(node.id) else (
+            await may_edit_statuses(db, user, str(node.id))
         )
         # ⚠️ Asked of the OWNER, not of this node. The question the reader
         # has is "I am about to edit these lanes — who sees the change?",
@@ -1143,7 +1143,7 @@ async def set_status_set(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
-        await assert_may_edit_statuses(db, user, project_id)
+        await assert_may_edit_statuses(db, user, str(node.id))
         mode = (payload.mode or "").strip().lower()
         source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         if not lanes:
