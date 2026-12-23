@@ -105,7 +105,7 @@ import {
   newIdempotencyKey,
 } from "../lib/agentRuns";
 import { goneAddressee } from "../lib/agentQuestions";
-import { newestSteer, reachOf, steerPayload } from "../lib/agentReach";
+import { newestSteer, reachOf, STEER_MAX, steerPayload } from "../lib/agentReach";
 import { AgentOpenSession } from "./AgentOpenSession";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
@@ -964,6 +964,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
               label={steering ? BLOCK_COPY.message : `Reply to ${client}`}
               placeholder={steering ? `${BLOCK_COPY.message}\u2026` : BLOCK_COPY.tell}
               sendLabel={BLOCK_COPY.send}
+              maxLength={steering ? STEER_MAX : undefined}
             />
           ) : null
         }

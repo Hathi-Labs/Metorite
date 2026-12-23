@@ -88,3 +88,6 @@ export interface AgentSteerBody {
 export function steerPayload(body: string, idempotencyKey: string): AgentSteerBody {
   return { kind: "steer", body: body.trim(), idempotency_key: idempotencyKey };
 }
+
+/** `NOTICE_BODY_MAX` of the server: a longer steer is refused whole. */
+export const STEER_MAX = 1000;

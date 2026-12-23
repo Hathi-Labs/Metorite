@@ -112,7 +112,7 @@ export function AgentOpenSession({
 }) {
   return (
     <span data-agent-open="">
-      <SheetButton label={BLOCK_COPY.openSession} icon="SquareTerminal" phone={phone} iconOnly>
+      <SheetButton label={BLOCK_COPY.openSession} icon="SquareTerminal" phone={phone} iconOnly containFocus>
         {(close) => (
           <OpenSessionBody
             reach={reach}

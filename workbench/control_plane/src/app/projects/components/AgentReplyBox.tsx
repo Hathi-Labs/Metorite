@@ -22,6 +22,7 @@ export function AgentReplyBox({
   autoFocus = false,
   rows = 1,
   inputRef,
+  maxLength,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -35,6 +36,8 @@ export function AgentReplyBox({
   rows?: number;
   /** The host moves the cursor here (FORGE-STEER). */
   inputRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
+  /** The most that the server takes. The box stops there. */
+  maxLength?: number;
 }) {
   const box = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
@@ -61,6 +64,7 @@ export function AgentReplyBox({
         aria-label={label}
         placeholder={placeholder}
         rows={rows}
+        maxLength={maxLength}
         inputSize="sm"
         disabled={busy}
       />
