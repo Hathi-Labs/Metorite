@@ -255,7 +255,8 @@ async def _writes(wld: Any, who: str, child: str, status: str) -> dict[str, tupl
                {"until": "2027-06-01T00:00:00+00:00"})
     await call("intake duplicate", late, "POST", f"/projects/intake/{late}/duplicate",
                {"duplicate_of_task_id": tid})
-    await call("organize", asked, "POST", f"/projects/my/tasks/{asked}/organize",
+    mine = (await _make(wld, who, child, assignees=[who]))["id"]
+    await call("organize", mine, "POST", f"/projects/my/tasks/{mine}/organize",
                {"kind": "someday"})
     return out
 
