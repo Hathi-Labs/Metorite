@@ -141,7 +141,10 @@ CALL_CONTRACTS: dict[str, dict[str, object]] = {
     # held for the member's confirm. It loads with the `crm` family only, with
     # org_facts, so the core floor and its total do not move. No member or
     # org argument: the gateway binds them (R5).
-    'crm_propose_rule': {'params': {'scope': 'string', 'text': 'string'},
+    # WS-53 CRM-Q34-8 (task 3702, 2026-12-22): `module` and `field` name the
+    # one field of the rule. Two new optional arguments, so no call breaks.
+    'crm_propose_rule': {'params': {'field': 'string', 'module': 'string',
+                                    'scope': 'string', 'text': 'string'},
                          'required': ['text']},
     # WS-31 CP-13d (D75). One question per call. The schema has NO member
     # field on purpose: the member never comes from a tool argument.

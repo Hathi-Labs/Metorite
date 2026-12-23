@@ -105,6 +105,7 @@ from acb_skills.crm_tools import (
     _member_words,
     _module_name,
     _rule_tokens,
+    forget_field_lists,
     member_said,
     rule_script_unchecked,
     source_words,
@@ -505,6 +506,11 @@ def _raise_if_error(resp: httpx.Response, method: str, path: str) -> None:
     )
 
 
+#: The writes that can change a business rule: the rule itself, and the Undo of
+#: a change. A field list that the run kept is then old (CRM-Q34-8).
+_RULE_WRITES = ("/crm/rules", "/crm/change-history/")
+
+
 async def _request(
     method: str, path: str, *, timeout: float = 30.0, if_match: str = "",
     **kwargs: Any,
@@ -534,9 +540,14 @@ async def _request(
     if if_match:
         headers["If-Match"] = if_match
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.request(
-            verb, f"{_gateway_url()}{path}", headers=headers, **kwargs
-        )
+        try:
+            resp = await client.request(
+                verb, f"{_gateway_url()}{path}", headers=headers, **kwargs
+            )
+        finally:
+            if verb != "GET" and path.startswith(_RULE_WRITES):
+                # CRM-Q34-8: also after a fault, because the write may have landed.
+                forget_field_lists()
         _raise_if_error(resp, verb, path)
         return resp
 

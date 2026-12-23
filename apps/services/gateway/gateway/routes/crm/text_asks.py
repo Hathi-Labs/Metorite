@@ -158,10 +158,11 @@ def question_text(q: Mapping[str, Any], options: Sequence[tuple[str, str]]) -> s
     return "\n".join(lines)
 
 
-def rule_text(body: str, scope: str) -> str:
-    """The text of the confirm of a held rule."""
+def rule_text(body: str, scope: str, about: str | None = None) -> str:
+    """The text of the confirm of a held rule. *about* names its field by
+    label (CRM-Q34-8)."""
     who = "everyone in your organization" if scope == "org" else "your own answers only"
-    return (f'Save this business rule? "{body}"\n'
+    return (f'Save this business rule{f" about the field {about}" if about else ""}? "{body}"\n'
             f"It applies to {who}. Reply YES to save it, or NO.")
 
 
@@ -280,7 +281,7 @@ async def offer(org: str, member: str, channel: str, ask: Mapping[str, Any]) -> 
             held = await pending_rule(org, member, ident)
             if held is None:
                 return None
-            text_, stored = rule_text(held["body"], held["scope"]), []
+            text_, stored = rule_text(held["body"], held["scope"], held.get("about")), []
         else:
             return None
         with organization_scope(org):
