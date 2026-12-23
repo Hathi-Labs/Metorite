@@ -54,7 +54,8 @@ NAME = f"brain7-{base.TAG}"
 
 
 def _manifest(mid: str, *, customer: bool = True, read: bool = True,
-              search_list: list[str] | None = None) -> dict[str, Any]:
+              search_list: list[str] | None = None,
+              connection: bool = False) -> dict[str, Any]:
     fields: list[dict[str, Any]] = [{"key": "title", "type": "text"}]
     if customer:
         fields += [{"key": "customer", "type": "relation", "to": "crm.company"},
@@ -69,8 +70,9 @@ def _manifest(mid: str, *, customer: bool = True, read: bool = True,
         "actions": [{"id": "claims", "uses": "object:claim.list"}] if read else
                    [{"id": "tasks", "uses": "object:task.list"}],
     }
-    if search_list is not None:
-        doc["shell"] = {"search": search_list}
+    doc["shell"] = {"search": ["claim"] if search_list is None else search_list}
+    if connection:
+        doc["connections"] = [f"mcp:tally-{base.TAG}"]
     return doc
 
 
@@ -286,10 +288,12 @@ def test_r8_a_change_after_the_sweep_hides_the_old_edge_at_once(world, crm) -> N
     assert _run(world, go) == []
 
 
-def test_r8_no_read_action_and_an_empty_search_list_show_no_edge(world, crm) -> None:  # noqa: F811
+def test_r8_only_an_object_that_the_app_opens_to_search_shows(world, crm) -> None:  # noqa: F811
+    """C5a: ``shell.search`` is the author's yes. A list that names another
+    object, an empty list and no read action each show nothing."""
     async def go() -> Any:
         out = []
-        for kw in ({"read": False}, {"search_list": []}, {"search_list": ["task"]}):
+        for kw in ({"read": False}, {"search_list": []}, {"search_list": ["task"]}, {}):
             pid = await _app(world.a, OWEN, **kw)
             await base._write(world.a, OWEN, pid, "claim",
                               {"title": str(kw), "customer": {"id": crm["one"]}})
@@ -297,8 +301,51 @@ def test_r8_no_read_action_and_an_empty_search_list_show_no_edge(world, crm) -> 
             out.append(len(await _seen(world.a, OWEN, crm["one"])))
         return out
 
-    assert _run(world, go) == [0, 0, 1]
+    assert _run(world, go) == [0, 0, 0, 1]
 
+
+def test_r8_a_connection_that_the_member_lacks_hides_the_edge(
+        world, crm, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN, connection=True)
+        await base._write(world.a, OWEN, pid, "claim",
+                          {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
+        open_ = await _seen(world.a, OWEN, crm["one"])
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*")
+        return open_, await _seen(world.a, OWEN, crm["one"])
+
+    open_, gated = _run(world, go)
+    assert len(open_) == 1 and gated == []
+
+
+def test_r8_a_slow_studio_form_loses_its_own_edges_only(
+        world, crm, monkeypatch) -> None:  # noqa: F811
+    """The timeout stops the form, the other forms keep their rows, and the
+    transaction gets its old timeout back."""
+    import dataclasses
+
+    slow = dataclasses.replace(
+        graph.STUDIO_FORMS[0],
+        select="SELECT pg_sleep(20)::text || r.id::text AS s, r.id::text AS t, 1 AS n "
+               "FROM studio_records r WHERE r.organization_id = CAST(:org AS uuid)")
+    monkeypatch.setattr(graph, "STUDIO_FORMS", (slow, *graph.STUDIO_FORMS[1:]))
+    monkeypatch.setattr(graph, "STUDIO_SWEEP_MAX_S", 9.0)
+
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        rid = await base._write(world.a, OWEN, pid, "claim", {
+            "title": "Broken pump", "customer": {"id": crm["one"]}})
+        async with tenant_session(world.a) as db:
+            before = (await db.execute(text("SHOW statement_timeout"))).scalar_one()
+            result = await graph.sweep_org(db, world.a)
+            after = (await db.execute(text("SHOW statement_timeout"))).scalar_one()
+        return rid, before, after, result
+
+    rid, before, after, result = _run(world, go)
+    assert before == after and result.failed == {"studio_relation"}
+    assert _edges(world, world.a) == {(rid, "company", crm["one"])}
 
 def test_r8_the_flag_off_writes_no_edge_and_opens_no_record(
         world, crm, monkeypatch) -> None:  # noqa: F811

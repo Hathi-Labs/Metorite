@@ -12,8 +12,10 @@ these hold:
   ``PACKAGE_HOST_ORGS`` holds the org (J2a);
 * that version declares a read of the object: ``object:<name>.list`` or
   ``.get``;
-* its ``shell.search`` is not an explicit empty list, which says no to each
-  find;
+* its ``shell.search`` names the object. That is the author's yes to a find
+  (C5a), and an object that it does not name shows in no answer;
+* the member meets each connection that the version needs (I1a), as at the
+  door;
 * the row rules of the object read the record for the member (C8a).
 
 **What a record names.** :attr:`OpenRecord.names` holds the core records that
@@ -44,7 +46,7 @@ from acb_common.studio_fields import core_refs, record_title
 from gateway.db import tenant_session as _tenant_session
 from gateway.studio import objects_store
 from gateway.studio.reach import live_package, reach_package
-from gateway.studio.search import _reads_declared, _stop_if_cancelled
+from gateway.studio.search import _reads_declared, _stop_if_cancelled, search_objects
 
 _log = get_logger("gateway.studio.graph_records")
 
@@ -66,12 +68,6 @@ class OpenRecord:
     names: frozenset[str]
 
 
-def _closed(manifest: Any) -> bool:
-    """True when ``shell.search`` is an explicit empty list."""
-    shell = manifest.get("shell") if isinstance(manifest, dict) else None
-    return isinstance(shell, dict) and shell.get("search") == []
-
-
 def _object_names(manifest: Any) -> frozenset[str]:
     objects = manifest.get("objects") if isinstance(manifest, dict) else None
     return frozenset(o["name"] for o in objects or ()
@@ -85,7 +81,13 @@ async def _app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bo
     if reach is None or reach.paused:
         return None
     found: Any = reach.app if reach.owned is None else await live_package(db, reach.owned)
-    if found is None or _closed(found.manifest):
+    if found is None or not search_objects(found.manifest):
+        return None
+    # The one gate of the door. Lazy: the route module imports the store.
+    from gateway.routes.studio.invoke import _needs_connection
+
+    if await _needs_connection(db, member, found.manifest, "", org=org,
+                               install=reach.app) is not None:
         return None
     return found, reach.owned is None
 
@@ -93,7 +95,9 @@ async def _app(db: Any, member: str, org: str | None, pid: str) -> tuple[Any, bo
 async def _read_object(db: Any, package: Any, is_viewer: bool, name: str, ids: list[str],
                        who: Viewer, left: float) -> list[OpenRecord]:
     """The records *ids* of the object *name* of one app, as *who* reads them."""
-    if name not in _object_names(package.manifest) or not _reads_declared(package.manifest, name):
+    declared = _object_names(package.manifest)
+    if (name not in declared or name not in search_objects(package.manifest)
+            or not _reads_declared(package.manifest, name)):
         return []
     obj = await objects_store.get_object_by_name(db, name, package_id=package.id)
     if obj is None:
@@ -104,7 +108,6 @@ async def _read_object(db: Any, package: Any, is_viewer: bool, name: str, ids: l
         obj = package.project(obj)
         records = [package.project_record(name, r) for r in records]
     label = str(obj.label or obj.name)
-    declared = _object_names(package.manifest)
     return [OpenRecord(
         record_id=str(r.id), package_id=str(package.id), package_name=str(package.name or ""),
         object_label=label, title=record_title(obj.fields, r.data) or label,

@@ -132,13 +132,16 @@ def test_every_relation_names_its_evidence_end() -> None:
 
 def test_each_sweep_form_is_a_listed_relation_and_passes_the_check() -> None:
     seen = set()
-    for form in (*graph.SWEEP_FORMS, *graph.CONNECTION_FORMS):
+    for form in (*graph.SWEEP_FORMS, *graph.CONNECTION_FORMS, *graph.STUDIO_FORMS):
         assert graph.check_form(form).name == form.relation
         seen.add(form.relation)
     # KG-20: `books_customer` comes from an outside read, not from the sweep.
     assert seen == set(PINNED) - {"links_to"}
     assert {f.relation for f in graph.CONNECTION_FORMS} == {"books_customer"}
     assert "books_customer" not in {f.relation for f in graph.SWEEP_FORMS}
+    # BRAIN-7: the Studio forms join the sweep behind their own flag only.
+    assert {f.relation for f in graph.STUDIO_FORMS} == {"studio_relation"}
+    assert "studio_relation" not in {f.relation for f in graph.SWEEP_FORMS}
     assert graph.SWEEP_FORMS == graph.STRUCTURAL_FORMS + graph.RESOLVE_FORMS
 
 

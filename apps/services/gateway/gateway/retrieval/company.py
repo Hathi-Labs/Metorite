@@ -1464,7 +1464,7 @@ async def _related_step(
         *records, *await _ask_sources(user, mails, until, opening=True, notes=notes)]}
     picked = find.pick_related(
         chosen, {ref: find.lanes(ref, links, keys, mail) for ref in chosen}, opened,
-        {find.ref_of(h) for h in shown}, per_hit or RELATED_PER_HIT,
+        {ref for h in shown for ref in find.same_refs(h)}, per_hit or RELATED_PER_HIT,
         lambda hit: since is None or _kept(hit, since),
     )
     related = _within_budget(chosen, picked, words_of, per_hit=per_hit, most=per_hit)

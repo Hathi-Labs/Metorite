@@ -783,6 +783,24 @@ def studio_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+#: The most seconds that the Studio forms of one sweep take together.
+STUDIO_SWEEP_MAX_S = 60.0
+#: The seconds of the worker's limit that they leave to the rest of the job.
+STUDIO_MARGIN_S = 30.0
+#: With less time than this left, a Studio form does not run.
+STUDIO_MIN_S = 3.0
+#: The statements of one identifier form: the update, the delete, the insert.
+_FORM_STATEMENTS = 3
+
+
+def studio_budget(elapsed: float, spent: float) -> float:
+    """The seconds that the next Studio form may take, after *elapsed* seconds
+    of the sweep and *spent* seconds of its Studio forms. The worker cancels a
+    job at ``worker.HANDLER_TIMEOUT``, and that rolls back every edge of the
+    night, so the forms stop :data:`STUDIO_MARGIN_S` before it."""
+    return min(STUDIO_SWEEP_MAX_S - spent, worker.HANDLER_TIMEOUT - elapsed - STUDIO_MARGIN_S)
+
+
 def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     """The forms of the sweep of one org. With the org off
     ``GRAPH_KEYS_ORGS`` and ``GRAPH_STUDIO_ORGS`` it is :data:`SWEEP_FORMS`,
@@ -1292,17 +1310,38 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
     session bound to *org*. :func:`sweep_forms` picks the forms (KG-21).
     Each form runs in a savepoint, so a form whose
     source table is absent or fails loses its own rows only.
+
+    BRAIN-7: a Studio form reads whole objects, so it runs only in the time of
+    :func:`studio_budget`, with a ``statement_timeout``. A big app then loses
+    its own edges of one night, and never the sweep.
     """
     result = SweepResult()
+    started, studio_from = time.monotonic(), 0.0
     for form in sweep_forms(org):
         check_form(form)  # a bad form is a code defect: it raises, never logs
+        studio, left = form.relation == "studio_relation", 0.0
+        if studio:
+            now = time.monotonic()
+            studio_from = studio_from or now
+            left = studio_budget(now - started, now - studio_from)
+            if left < STUDIO_MIN_S:
+                _log.warning("graph.sweep.studio_skipped", target_kind=form.target_kind)
+                result.failed.add(form.relation)
+                continue
         try:
+            old = (str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
+                   if studio else "")
             async with db.begin_nested():
+                if studio:
+                    ms = max(1, int(left * 1000 / _FORM_STATEMENTS))
+                    await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
                 updated = deleted = 0
                 extra = await _calling_params(db, org) if form.calling else None
                 if form.identifier:
                     updated, deleted = await _reconcile(db, org, form, extra)
                 made = await _write_edges(db, org, form, extra)
+                if studio:  # a LOCAL setting outlives a released savepoint
+                    await db.execute(text(_TIMEOUT_SQL), {"ms": old})
         except Exception as exc:  # one form must not stop the others
             _log.warning("graph.sweep.form_failed", relation=form.relation,
                          source_kind=form.source_kind, target_kind=form.target_kind,

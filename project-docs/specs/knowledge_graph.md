@@ -19,6 +19,9 @@ CI-R1a (§9.1) is built: one edge vocabulary
 in `acb_common/edge_vocabulary.py`. §9 holds the state of each slice. KG-20
 to KG-28 are the rows of rungs 2 and 5 of the company intelligence plan (D235, `building_blocks.md` §10).
 
+BRAIN-7 part 1 (WS-STU, task 6540) is built, dark behind `GRAPH_STUDIO_ORGS`.
+It writes and opens the links of the Studio records (§4.1).
+
 KG-31 is built, with no flag. It applies the visibility rule of §13.5 to the
 entity routes, the resolver and company search.
 
@@ -159,9 +162,9 @@ CHECKs of `kb_links` (`source_kind` and `target_kind`).
 
 **Built (CI-R1c, task 4172, dark by construction).** Migration 521 widens
 both CHECKs, and `NODE_KINDS` in `acb_common/edge_vocabulary.py` holds the
-five kinds, each with one stored edge code. No source of `REGISTRY` opens a
-new kind yet, so CI-R1b never asks for one, and a neighbour of a new kind
-never shows. Fences: `test_kg_node_kinds.py`, `test_kg_node_kinds_r8.py` and
+five kinds, each with one stored edge code. A neighbour of a kind shows only
+when a source of `REGISTRY` opens the kind. KG-20 opens `connection_record`,
+and BRAIN-7 opens `studio_record`. No source opens the other three. Fences: `test_kg_node_kinds.py`, `test_kg_node_kinds_r8.py` and
 `test_kg_links_writer.py`.
 
 | New kind | The id | The record |
@@ -635,6 +638,11 @@ Each slice adds its own line from §9.
 # KG-4
 uv run pytest tests/unit/test_kg_links_writer.py tests/unit/test_kg_links_r8.py \
   tests/unit/test_kb_backlinks_r8.py tests/unit/test_tenant_coverage.py -p no:xdist -rs -q
+
+# BRAIN-7 part 1
+uv run pytest tests/unit/test_kg_studio_records.py tests/unit/test_kg_studio_records_r8.py \
+  tests/unit/test_kg_links_writer.py tests/unit/test_kg_node_kinds.py \
+  tests/unit/test_flag_reload.py -p no:xdist -rs -q
 
 # KG-5
 uv run pytest tests/unit/test_kg_resolve_r8.py tests/unit/test_kg_links_r8.py \

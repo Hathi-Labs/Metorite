@@ -135,3 +135,19 @@ def test_a_review_route_never_shows_a_studio_edge(monkeypatch: Any) -> None:
     assert refused.value.status_code == 404
     relation[0] = "books_customer"
     assert asyncio.run(review._opened_set(SimpleNamespace(), A)).edge.relation == "books_customer"
+
+
+def test_the_studio_forms_stop_before_the_worker_does() -> None:
+    limit = graph.worker.HANDLER_TIMEOUT
+    assert graph.studio_budget(0, 0) == graph.STUDIO_SWEEP_MAX_S
+    assert graph.studio_budget(10, graph.STUDIO_SWEEP_MAX_S) == 0
+    assert graph.studio_budget(limit - graph.STUDIO_MARGIN_S - 1, 0) == 1
+    assert graph.studio_budget(limit, 0) < graph.STUDIO_MIN_S
+
+
+def test_a_studio_hit_of_the_words_is_the_same_record_as_the_graph_node() -> None:
+    from gateway.retrieval import find
+
+    words = SimpleNamespace(kind="studio", id=f"{B}/claim/{A}")
+    assert f"studio_record:{A}" in find.same_refs(words)
+    assert find.same_refs(SimpleNamespace(kind="deal", id=A)) == (f"deal:{A}",)
