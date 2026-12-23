@@ -90,7 +90,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
-from acb_common.app_manifests import door_op
+from acb_common.app_manifests import door_op, studio_read_op
 from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.card_body import (
     CARD_CLIP,
@@ -3978,6 +3978,8 @@ _KIND_WORDS = {
     "option_changed": "The manifest turns off append_only on a table.",
     # D22b-1: a filled field added to a stored table.
     "fill_added": "The manifest adds a field with fill to a published table.",
+    # SHARE-2a: the level of a field, or a reveal of a grant.
+    "sensitivity_refused": "The store refused the sensitivity of this field.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -3992,6 +3994,7 @@ _FIX_LINES = {
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
+    "sensitivity_refused": "Remove the new sensitivity or reveal, and never lower a stored level.",
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
 #: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
@@ -6289,6 +6292,8 @@ MAX_RECORD_CHARS = 12_000
 MAX_PACKAGE_OBJECTS = 30
 MAX_PACKAGE_FIELDS = 60
 MAX_PACKAGE_ACTIONS = 60
+#: The most options of a select that a package read shows (BRAIN-2).
+MAX_FIELD_OPTIONS = 30
 
 #: An object name, a field key and an action id: the grammar of the manifest.
 _IDENT = r"^[a-z][a-z0-9_]{0,47}$"
@@ -6377,10 +6382,30 @@ def _package_objects(found: Any) -> list[dict[str, Any]]:
                     row["units"] = [_name(u, True) for u in f["units"] if isinstance(u, str)]
                 if f.get("format") in studio_fields.BARCODE_FORMATS:
                     row["format"] = f["format"]
+                row |= _query_parts(f)
                 fields.append(row)
         rules = obj.get("rules")
         out.append({"name": name, "label": _name(obj.get("label") or name, True),
                     "fields": fields, "rules": len(rules) if isinstance(rules, list) else 0})
+    return out
+
+
+def _query_parts(f: dict[str, Any]) -> dict[str, Any]:
+    """BRAIN-2. What a filter, a group and a sum need to know of the field *f*: the options of a
+    select, the target of a relation, and ``hot`` for a field that a group or a sum takes. Member
+    text shows inside « ». Nothing with the flag off."""
+    if not _record_sums():
+        return {}
+    out: dict[str, Any] = {}
+    if isinstance(f.get("options"), list):
+        out["options"] = [_name(o, True) for o in f["options"][:MAX_FIELD_OPTIONS]
+                          if isinstance(o, str)]
+        if len(f["options"]) > MAX_FIELD_OPTIONS:
+            out["more_options"] = len(f["options"]) - MAX_FIELD_OPTIONS
+    if isinstance(f.get("to"), str) and re.match(_USES, f["to"]):
+        out["to"] = f["to"]
+    if f.get("hot") is True:
+        out["hot"] = True
     return out
 
 
@@ -6623,7 +6648,7 @@ _VIEWER_EMPTY = ("This app has no object that you can read yet. Only its owner c
 _BAD_ARG: Any = object()
 
 
-def _json_arg(raw: Any, kind: type) -> Any:
+def _json_arg(raw: Any, kind: type | tuple[type, ...]) -> Any:
     """The value of a filter or a sort, from a JSON text or a value already
     parsed. None when it is empty, and ``_BAD_ARG`` when it has a bad shape."""
     if raw is None or raw == "" or raw == [] or raw == {}:
@@ -6652,7 +6677,8 @@ def _record_rows(found: Any) -> list[dict[str, Any]]:
 async def studio_record_list(
     package_id: str, object: str, filter: str = "", sort: str = "",
     offset: int = 0, limit: int = 0, history_of: str = "", next: int = 0,
-    runs_of: str = "", after_run: str = "",
+    runs_of: str = "", after_run: str = "", measures: str = "", group_by: str = "",
+    open_record: str = "",
 ) -> dict[str, Any]:
     """Read one page of the records of an object of your Studio package.
 
@@ -6669,7 +6695,13 @@ async def studio_record_list(
     changes. To read the workflow runs that one record started, oldest first,
     send its id as runs_of. Each run names the workflow, its status, its
     trigger and its times. When that answer has a next value, send it as
-    after_run.
+    after_run. To count, sum or average, send measures, a JSON list of
+    {"op": "count"} and {"op": "sum" or "average", "field": key}, with the
+    filter. For a total per value, add group_by: {"field": key}, and for a
+    date also "bucket": "day" or "month", in UTC. Use this for each question of how
+    many or how much, and never add up a page. A money amount in a filter or a
+    record is in minor units: 1000000 is INR 10,000.00. To open one record,
+    send its id as open_record.
     """
     pid = _skill_path(package_id) if str(package_id or "").strip() else None
     if pid is None:
@@ -6677,13 +6709,11 @@ async def studio_record_list(
     name = _ident(str(object or "").strip())
     if name is None:
         return _refusal(_NO_OBJECT_NAME)
-    if str(history_of or "").strip():
-        # STU-C4b: the history mode. It is a mode, not a tool of its own, as E4b did for the
-        # workflow read, because a Studio turn holds the cap of tools (MAX_REQUEST_TOOLS).
-        return await _record_history(pid, name, history_of, next, limit)
-    if str(runs_of or "").strip():
-        # STU-D22c-2: the runs mode, the chat twin of the run lines of the Activity tab.
-        return await _record_runs(pid, name, runs_of, after_run, limit)
+    mode = await _record_mode(pid, name, filter=filter, history_of=history_of, after=next,
+                              limit=limit, runs_of=runs_of, after_run=after_run,
+                              measures=measures, group_by=group_by, open_record=open_record)
+    if mode is not None:
+        return mode
     where = _json_arg(filter, list)
     order = _json_arg(sort, dict)
     if where is _BAD_ARG:
@@ -6721,11 +6751,271 @@ async def studio_record_list(
     shown = rows
     while shown and len(text_of(shown)) > MAX_RECORD_CHARS:
         shown = shown[:-1]
+    more, note = _named_cells(frame, shown, data.get("names"))
     return _result(
         True, [], [], package_id=pid, object=name, count=len(shown),
         total=data.get("total"), total_at_least=data.get("total_at_least"),
         page=_line_of(data.get("line") or "", 200), truncated=len(shown) < len(rows),
-        records=frame.wrap("STUDIO RECORDS", text_of(shown)), note=frame.note(_RECORDS_NOTE))
+        records=frame.wrap("STUDIO RECORDS", text_of(shown)), note=frame.note(note), **more)
+
+
+# ── The totals of the records, and one record (BRAIN-2, task 6534) ──────────
+#
+# TWO more read modes of ``studio_record_list``. The totals mode posts the filter, the
+# groups and the measures to the declared ``object:<name>.aggregate``. The one-record
+# mode posts the id to the declared ``object:<name>.get``. The door runs each one as the
+# member, so the row rules and the hidden keys bind there. This tool adds up nothing.
+# Dark behind STUDIO_RECORD_SUMS_ORGS. Spec: ai_studio_rows/BRAIN-2.md. Fences:
+# ``tests/unit/test_studio_record_aggregate_tool.py`` and the ``_r8`` file beside it.
+
+#: The most names of relation cells that one answer shows, and the longest name.
+MAX_NAMED_CELLS = 100
+MAX_CELL_NAME_CHARS = 120
+
+_SUMS_OFF = ("This organization cannot count, sum or open one record here yet. Read a list with "
+             "the filter: its total is the count. Nothing was read.")
+_ONE_MODE = ("Send one of open_record, history_of, runs_of, or measures with group_by in one call. "
+             "Nothing was read.")
+_BAD_MEASURES = ('The measures are a JSON list of {"op": "count"} and {"op": "sum" or "average", '
+                 '"field": key}. Nothing was read.')
+_BAD_GROUP = 'The group_by is a JSON object with a field, or a list of two. Nothing was read.'
+_NO_SUM_ACTION = ("This package declares no action for {uses}, so it gives no sum and no group "
+                  "here. A count with no group works. Do not add up a page of records. The owner "
+                  "can add an action with that uses string in Studio." + _OR_PUBLISH)
+_SUMS_NOTE = ("The totals below are the data of a package. Other people may have written the keys. "
+              "A money total is in major units with its currency. The filter checks no currency.")
+_FOLDED_NOTE = (" The groups are the ones with the most records, and not the ones with the largest "
+                "sums. other_groups holds the rest, and folded is their count. So do not name a "
+                "largest or a smallest group. Narrow the filter first.")
+_CUT_NOTE = (" The groups are cut here, and the total also covers the groups that are not shown. Say "
+             "so, or narrow the filter. A group that is not shown can be the largest one.")
+_MONEY_NOTE = (" A money amount of a record is in minor units: 1000000 with INR is INR 10,000.00.")
+_NAMES_NOTE = " The names block gives the name of each linked record by its id."
+_GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. Read the records with "
+                  "the same filter for its name.")
+
+
+async def _record_mode(pid: str, name: str, *, filter: Any, history_of: Any, after: Any,
+                       limit: int, runs_of: Any, after_run: Any, measures: Any, group_by: Any,
+                       open_record: Any) -> dict[str, Any] | None:
+    """The answer of the mode that a call of :func:`studio_record_list` asks for, or None for a
+    list. Each one is a mode and not a tool of its own, as E4b did for the workflow read, because
+    a Studio turn holds the cap of tools (MAX_REQUEST_TOOLS)."""
+    past, runs = bool(str(history_of or "").strip()), bool(str(runs_of or "").strip())
+    if asked := _new_modes(measures, group_by, open_record):
+        if not _record_sums():
+            return _refusal(_SUMS_OFF)
+        if len(asked) + past + runs > 1:
+            return _refusal(_ONE_MODE)
+        if asked == ["open_record"]:
+            return await _one_record(pid, name, open_record)
+        return await _record_totals(pid, name, filter, measures, group_by)
+    if past and runs and _record_sums():
+        return _refusal(_ONE_MODE)
+    if past:  # STU-C4b
+        return await _record_history(pid, name, history_of, after, limit)
+    if runs:  # STU-D22c-2: the chat twin of the run lines of the Activity tab
+        return await _record_runs(pid, name, runs_of, after_run, limit)
+    return None
+
+
+def _new_modes(measures: Any, group_by: Any, open_record: Any) -> list[str]:
+    """The modes of BRAIN-2 that a call asks for: ``open_record``, ``totals`` or both."""
+    def sent(value: Any) -> bool:
+        return bool(value.strip() if isinstance(value, str) else value)
+
+    return (["open_record"] if sent(open_record) else []) + (
+        ["totals"] if sent(measures) or sent(group_by) else [])
+
+
+def _record_sums() -> bool:
+    """True when the org of the run is on ``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2). The org is
+    :func:`_run_org`, never an argument (R5). It fails closed."""
+    try:
+        from acb_common.studio_flags import record_sums_on
+
+        return record_sums_on(_run_org() or None)
+    except Exception:  # fail closed
+        return False
+
+
+def _plain_action(package: _Reply, uses: str) -> str | None:
+    """The id of the first action of *package* with this ``uses`` and no ``set``. It reads the
+    WHOLE list, as :func:`_named_action` does, because an app of many objects passes the cut of
+    :data:`MAX_PACKAGE_ACTIONS`."""
+    found = package.data.get("package") if isinstance(package.data, dict) else None
+    manifest = found.get("manifest") if isinstance(found, dict) else None
+    listed = manifest.get("actions") if isinstance(manifest, dict) else None
+    for a in listed if isinstance(listed, list) else []:
+        if isinstance(a, dict) and a.get("uses") == uses and not a.get("set") \
+                and _ident(a.get("id")):
+            return str(a["id"])
+    return None
+
+
+def _named_cells(frame: Any, rows: list[dict[str, Any]], names: Any) -> tuple[dict[str, Any], str]:
+    """BRAIN-2. The names of the linked records that the door gave for *rows* (REL-R1), as a
+    framed block, and the note of the answer. The door names only a record that the member may
+    read. With the flag off, or with no name, the answer keeps its keys."""
+    if not _record_sums():
+        return {}, _RECORDS_NOTE
+    # A relation cell is {"id": <record id>}, and a relation of many is a list of them.
+    cells = {v["id"] for r in rows for value in r["data"].values()
+             for v in (value if isinstance(value, list) else [value])
+             if isinstance(v, dict) and isinstance(v.get("id"), str)}
+    known = {k: _clip(v, MAX_CELL_NAME_CHARS) for k, v in (
+        names.items() if isinstance(names, dict) else ()) if k in cells and isinstance(v, str)}
+    if not known:
+        return {}, _RECORDS_NOTE + _MONEY_NOTE
+    text = json.dumps(dict(list(known.items())[:MAX_NAMED_CELLS]), ensure_ascii=False,
+                      separators=(",", ":"))
+    more = {"more_names": len(known) - MAX_NAMED_CELLS} if len(known) > MAX_NAMED_CELLS else {}
+    return {"names": frame.wrap("STUDIO RECORDS", text), **more}, _RECORDS_NOTE + _MONEY_NOTE + _NAMES_NOTE
+
+
+async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
+    """One record by its id: the one-record mode (BRAIN-2). *pid* and *name* are checked by the
+    caller. The door runs a get, so a record that the member may not read answers 404."""
+    rid = _skill_path(record_id)
+    if rid is None:
+        return _refusal(_NO_RECORD_ID)
+    uses = f"object:{name}.get"
+    try:
+        package = await _get(_run_path(pid))
+        if not package.ok:
+            return _record_read_fail(package)
+        declared = _plain_action(package, uses)
+        if declared is None:
+            return _refusal(_NO_LIST_ACTION.format(uses=uses))
+        reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", {"id": rid})
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_NO_SUCH_RECORD, status=404)
+    if not reply.ok:
+        return _record_read_fail(reply)
+    from acb_skills.untrusted import UntrustedFrame
+
+    data = reply.data if isinstance(reply.data, dict) else {}
+    rows = _record_rows([data.get("record")])
+    if not rows:
+        return _refusal(_NO_SUCH_RECORD, status=404)
+    frame = UntrustedFrame.new()
+    more, note = _named_cells(frame, rows, data.get("names"))
+    whole = json.dumps(rows[0], ensure_ascii=False, separators=(",", ":"), default=repr)
+    return _result(
+        True, [], [], package_id=pid, object=name, record_id=rid,
+        truncated=len(whole) > MAX_RECORD_CHARS,
+        record=frame.wrap("STUDIO RECORDS", whole[:MAX_RECORD_CHARS]),
+        note=frame.note(note), **more)
+
+
+_NO_SUCH_RECORD = "No record of this object that you can read has this id."
+
+
+def _total_values(measures: Any, currencies: Any, row: Any) -> dict[str, Any]:
+    """One group of an aggregate answer as ``{count, sum_<key>, average_<key>}``. A money value
+    becomes text in major units with its currency, so no one reads paise as rupees."""
+    from acb_common.money_digits import money_text
+
+    found = row if isinstance(row, dict) else {}
+    out: dict[str, Any] = {"count": found.get("count")}
+    values = found.get("values") if isinstance(found.get("values"), list) else []
+    codes = currencies if isinstance(currencies, list) else []
+    for i, m in enumerate(measures if isinstance(measures, list) else []):
+        key = _ident(m.get("field")) if isinstance(m, dict) else None
+        if key is None or m.get("op") not in ("sum", "average") or i >= len(values):
+            continue
+        code = codes[i] if i < len(codes) else None
+        value = values[i]
+        if isinstance(code, str) and type(value) is int:
+            value = money_text(value, code)
+        out[f"{m['op']}_{key}"] = value
+    return out
+
+
+def _total_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The groups of an aggregate answer. With two group keys, one row for each pair."""
+    measures, codes = data.get("measures"), data.get("currencies")
+    cells = data.get("cells")
+    rows: list[dict[str, Any]] = []
+    for g in (cells if isinstance(cells, list) and cells else data.get("groups")) or []:
+        if isinstance(g, dict):
+            pair = {"key2": g["key2"]} if "key2" in g else {}
+            rows.append({"key": g.get("key"), **pair, **_total_values(measures, codes, g)})
+    return rows
+
+
+async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
+                         group_by: Any) -> dict[str, Any]:
+    """The count, the sums and the groups of the records: the totals mode (BRAIN-2). *pid* and
+    *name* are checked by the caller. An app with no aggregate action still counts, through the
+    total of its list action."""
+    where, wanted = _json_arg(filter, list), _json_arg(measures, list)
+    group = _json_arg(group_by, (dict, list))
+    for value, text in ((where, _BAD_FILTER), (wanted, _BAD_MEASURES), (group, _BAD_GROUP)):
+        if value is _BAD_ARG:
+            return _refusal(text)
+    uses = f"object:{name}.aggregate"
+    body: dict[str, Any] = {} if where is None else {"filter": where}
+    try:
+        package = await _get(_run_path(pid))
+        if not package.ok:
+            return _record_read_fail(package)
+        declared = _plain_action(package, uses)
+        if declared is None:
+            if group is not None or wanted not in (None, [{"op": "count"}]):
+                return _refusal(_NO_SUM_ACTION.format(uses=uses))
+            return await _count_by_list(pid, name, package, body)
+        body |= {k: v for k, v in (("measures", wanted), ("group_by", group)) if v is not None}
+        reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", body)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if not reply.ok:
+        return _record_read_fail(reply)
+    from acb_skills.untrusted import UntrustedFrame
+
+    data = reply.data if isinstance(reply.data, dict) else {}
+    rows, frame = _total_rows(data), UntrustedFrame.new()
+    total = _total_values(data.get("measures"), data.get("currencies"), data.get("total"))
+    rest = (_total_values(data.get("measures"), data.get("currencies"), data["other"])
+            if isinstance(data.get("other"), dict) else None)
+
+    def text_of(chosen: list[dict[str, Any]]) -> str:
+        return json.dumps(chosen, ensure_ascii=False, separators=(",", ":"), default=repr)
+
+    shown = rows
+    while shown and len(text_of(shown)) > MAX_RECORD_CHARS:
+        shown = shown[:-1]
+    linked = any(_skill_path(r.get(k)) for r in shown for k in ("key", "key2"))
+    grouped: dict[str, Any] = {} if group is None else {
+        "groups": frame.wrap("STUDIO RECORDS", text_of(shown)), "other_groups": rest,
+        "folded": data.get("folded"), "truncated": len(shown) < len(rows)}
+    return _result(
+        True, [], [], package_id=pid, object=name, total=total, **grouped,
+        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if linked else "")
+                        + (_FOLDED_NOTE if group is not None and rest else "")
+                        + (_CUT_NOTE if group is not None and len(shown) < len(rows) else "")))
+
+
+async def _count_by_list(pid: str, name: str, package: _Reply,
+                         body: dict[str, Any]) -> dict[str, Any]:
+    """The count of the records that the filter keeps, from the total of the list action, for an
+    app with no aggregate action. The caller handles :class:`_Refused`."""
+    uses = f"object:{name}.list"
+    declared = _plain_action(package, uses)
+    if declared is None:
+        return _refusal(_NO_LIST_ACTION.format(uses=uses))
+    reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}",
+                        {**body, "limit": 1, "offset": 0})
+    if not reply.ok:
+        return _record_read_fail(reply)
+    data = reply.data if isinstance(reply.data, dict) else {}
+    exact, least = data.get("total"), data.get("total_at_least")
+    if type(exact) is int:
+        return _result(True, [], [], package_id=pid, object=name, total={"count": exact})
+    return _result(True, [], [], package_id=pid, object=name, total={"count_at_least": least},
+                   note="The object is large. The count is at least this number. Say so.")
 
 
 # ── The history of a record (STU-C4b) ───────────────────────────────────────
@@ -7617,7 +7907,9 @@ async def studio_app_read(
         if uses is None:
             return _refusal(_NO_DOOR_ACTION.format(action=name))
         ref = parse_uses(uses)
-        door = door_op(ref.app, ref.op) if ref is not None and ref.source == "manifest" else None
+        # BRAIN-8a: a core read counts here too. The route checks its flag.
+        door = ((door_op(ref.app, ref.op) or studio_read_op(ref.app, ref.op))
+                if ref is not None and ref.source == "manifest" else None)
         if door is None or door.route.cls != "A" or door.route.method != "GET":
             return _refusal(_NOT_A_DOOR_OP.format(action=name))
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{name}", dict(args or {}),
@@ -7632,8 +7924,10 @@ async def studio_app_read(
     wrapped = door_value(data.get("result"), frozenset(door.route.plain))
     if len(compact_json(wrapped)) > MAX_APP_READ_CHARS:
         return _refusal(_APP_READ_BIG.format(limit=MAX_APP_READ_CHARS))
+    fits = data.get("page_size_fits")
+    more = {"page_size_fits": fits} if type(fits) is int else {}
     return _result(True, [], [], package_id=pid, action=name, result=wrapped,
-                   truncated=data.get("truncated") is True, note=_APP_READ_NOTE)
+                   truncated=data.get("truncated") is True, note=_APP_READ_NOTE, **more)
 
 
 # ── The approval for the org (STU-J2b-3a) ───────────────────────────────────
@@ -8562,6 +8856,23 @@ def _pconn(name: str) -> str:
     return known if known else _pcap(_pname(name))
 
 
+#: BRAIN-8a: what a core read of another app reads, in words. The twin is
+#: ``CORE_READ_WORDS`` in ``installWords.ts``.
+_CORE_READ_WORDS = {
+    "crm.list_leads": "CRM leads", "crm.get_lead": "CRM leads",
+    "crm.list_deals": "CRM deals", "crm.get_deal": "CRM deals",
+    "crm.list_contacts": "CRM contacts", "crm.get_contact": "CRM contacts",
+    "crm.list_organizations": "CRM companies", "crm.get_organization": "CRM companies",
+    "projects.list_tasks": "project tasks", "projects.get_task": "project tasks",
+}
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
+    """The words of the core reads of *ops*, each once, and the other ops."""
+    reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
+    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+
+
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     """The six plain rows of the install card: key, label, lines. It is the twin of
     ``plainSummaryOf`` in ``installWords.ts`` (with no purpose and no object labels, which
@@ -8599,6 +8910,9 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         read_lines.append(f"{_pand([plural(o) for o in reads])}.")
     if _pnames(consent.get("links")):
         read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
+    core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
+    if core:
+        read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
     if _pnames(consent.get("knowledge")):
         read_lines.append(f"Knowledge: {_pnames(consent.get('knowledge'))}.")
 
@@ -8634,6 +8948,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
             out.append(f"{text}: {_pnames(sends.get(key))}.")
     if _plist(sends.get("app_workflows")):
         out.append("Runs workflows of its own.")
+    sends = {**sends, "door_ops": other_ops}
     for key, text in (("logic", "Runs logic"), ("door_ops", "Uses actions of other apps"),
                       ("unknown", "Uses actions that this screen cannot describe")):
         if _pnames(sends.get(key)):

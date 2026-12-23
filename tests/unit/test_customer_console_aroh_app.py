@@ -824,6 +824,107 @@ class TestServingThroughTheArohBox:
         assert r.status_code == 403 and "PROVEN" in r.text
 
 
+class TestADeletedOrgOnTheArohBox:
+    """🔴 Task 6641, live on Aroh on 2026-12-23. The operator deleted one of
+    the two organizations of a customer. Its membership and its `org_app` row
+    stay, so each chat of the owner answered 409."""
+
+    @pytest.fixture
+    def pair(self, client, db, aroh_key):
+        """One seated person in two organizations that both have Aroh.
+
+        The teardown restores the status, because the database is shared.
+        """
+        # In slug order, the order of the read, so "take row 0" fails a test.
+        orgs = sorted((_org(client) for _ in range(2)), key=lambda o: o["slug"])
+        email = f"ida-{uuid.uuid4().hex[:8]}@two.example"
+        for org in orgs:
+            r = client.post("/registry/members", headers=OP,
+                            json={"org_slug": org["slug"], "member_email": email})
+            assert r.status_code == 200, r.text
+            _set_app(client, org, seats=2)
+            r = _take(client, aroh_key, email, actor=org["owner"])
+            assert r.status_code == 200, r.text
+        yield email, orgs
+        for org in orgs:
+            _set_org_status(db, org, "active")
+
+    @staticmethod
+    def _calls(db, org: dict) -> int:
+        with db.begin() as c:
+            return int(c.execute(text(
+                "SELECT count(*) FROM usage_event WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one())
+
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
+    @pytest.mark.parametrize("dead", [0, 1])
+    def test_deleted_plus_live_serves_and_bills_the_live_one(
+            self, request, client, db, platform_credential, priced_card, pair,
+            dead, box_key):
+        """Both arms: the app box reads `org_app`, the other `org_placement`."""
+        key = request.getfixturevalue(box_key)
+        email, orgs = pair
+        gone, live = orgs[dead], orgs[1 - dead]
+        for org in orgs:
+            assert client.post("/credits/grant", headers=OP, json={
+                "org_slug": org["slug"], "credits": "100"}).status_code == 200
+        _set_org_status(db, gone, "deleted")
+        _set_org_status(db, live, "trial")
+        gone_before, live_before = _balance(db, gone), _balance(db, live)
+
+        r = _chat(client, key, email)
+        assert r.status_code == 200, r.text
+        assert live_before - _balance(db, live) == Decimal("1.29")
+        assert _balance(db, gone) == gone_before
+        assert (self._calls(db, live), self._calls(db, gone)) == (1, 0)
+
+    def test_a_seat_in_the_deleted_org_does_not_count_for_the_live_one(
+            self, client, db, aroh_key, platform_credential, pair):
+        email, (gone, live) = pair
+        assert _free(client, aroh_key, email, actor=live["owner"]).status_code == 200
+        _set_org_status(db, gone, "deleted")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403 and "holds no aroh seat" in r.text
+
+    def test_a_member_removed_from_the_live_org_never_bills_it(
+            self, client, db, aroh_key, platform_credential, pair):
+        email, (gone, live) = pair
+        _set_org_status(db, gone, "deleted")
+        _set_status(db, live, email, "removed")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403, r.text
+        # The app read hides the removed row, so only the deleted org is left.
+        assert r.json()["detail"] == "organization is deleted"
+        assert self._calls(db, live) == 0
+
+    def test_two_live_orgs_are_still_409(self, client, db, aroh_key, pair):
+        email, orgs = pair
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 409 and "more than one organization" in r.text
+        assert [self._calls(db, o) for o in orgs] == [0, 0]
+
+    def test_deleted_only_is_403(self, client, db, aroh_key, pair):
+        email, orgs = pair
+        for org in orgs:
+            _set_org_status(db, org, "deleted")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "organization is deleted"
+
+    @pytest.mark.parametrize("status", ["suspended", "cancelled", "deleted"])
+    def test_a_member_of_one_closed_org_is_403(self, client, db, aroh_key, status):
+        org = _org(client)
+        _set_app(client, org, seats=1)
+        _take(client, aroh_key, org["owner"])
+        try:
+            _set_org_status(db, org, status)
+            r = _chat(client, aroh_key, org["owner"])
+        finally:
+            _set_org_status(db, org, "active")
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == f"organization is {status}"
+
+
 # ── The mint CLI ─────────────────────────────────────────────────────────────
 
 class TestTheMintCli:

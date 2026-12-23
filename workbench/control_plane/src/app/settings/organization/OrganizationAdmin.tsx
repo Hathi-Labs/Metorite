@@ -158,6 +158,8 @@ const PURGE_LABELS: Record<string, string> = {
   focus_sessions: "focus session",
   // SW-77a: the last health report of a box that the member connected.
   box_health: "machine health report",
+  // CLD-3a: a cloud place that the member added, such as Claude cloud.
+  cloud_places: "cloud place",
   member_actions: "act record",
   // Each label is a singular noun that takes a plain "s". The fence
   // `test_every_purge_count_has_a_label` holds the gateway's keys to this map.

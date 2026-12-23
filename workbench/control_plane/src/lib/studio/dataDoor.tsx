@@ -150,6 +150,15 @@ export interface ActionResult {
  */
 export type FileAddress = (fileId: string) => string | null;
 
+/** STU-ART. One graphic of an app, as `door.asset` gives it. */
+export interface AssetBytes {
+  mime: string;
+  bytes: ArrayBuffer;
+}
+
+/** STU-ART. The grammar of a graphic name, as in the manifest key `assets`. */
+export const ASSET_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
 /** The page's side of the seam. */
 export interface StudioDataDoor {
   /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
@@ -189,6 +198,11 @@ export interface StudioDataDoor {
   pickFile?(req: PickRequest): Promise<PickedFile | null>;
   /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
   download?(ref: FileRef): Promise<boolean>;
+  /**
+   * STU-ART (task 6545). The bytes of a graphic of the app, by its name (`ai_studio.md` §14 Group ART), or null
+   * when the app has none of that name. A live door reads the live map, and the preview door reads the draft.
+   */
+  asset?(name: string): Promise<AssetBytes | null>;
   /**
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did

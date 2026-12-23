@@ -148,7 +148,7 @@ async def test_another_organization_never_reads_the_layout(db) -> None:
                  "studio_logo": False, "studio_file_upload": False,
                  "studio_screen_click_writes": False,
                               "chat_files_stay": False, "studio_maps": False,
-                              "studio_maps_route": False, "studio_maps_place": False}
+                              "studio_maps_route": False, "studio_maps_place": False, "studio_art": False}
 
 
 async def test_the_tour_mark_merges_with_the_server_s_time_and_each_save_keeps_it(db) -> None:
