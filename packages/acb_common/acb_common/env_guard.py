@@ -926,8 +926,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
     # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
-    # tool may point it elsewhere.
+    # tool may point it elsewhere. Task 6522: DEV_MODEL_SPEND_LOG names the spend
+    # log of the router, and DEV_MODEL_MAX_BUDGET_USD caps its spend.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    "DEV_MODEL_SPEND_LOG", "DEV_MODEL_MAX_BUDGET_USD",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",
