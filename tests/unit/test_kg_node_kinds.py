@@ -13,6 +13,8 @@ through ``tests/unit/test_kg_links_writer.py``.
    The slice that gives one an ``open`` reader removes it from
    :data:`NOT_OPENED` here, on purpose. KG-20 gives ``connection_record`` the
    ``open`` of the ``connections`` source, with the grant of the connection.
+   BRAIN-7 gives ``studio_record`` the ``open`` of the ``studio`` source. Its
+   visibility test is ``test_kg_studio_records_r8.py``.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ _SPEC = _ROOT / "project-docs/specs/knowledge_graph.md"
 
 NEW_KINDS = ("project", "calendar_event", "document", "studio_record", "connection_record")
 #: The new kinds that no source opens yet (point 3 above).
-NOT_OPENED = frozenset(NEW_KINDS) - {"connection_record"}
+NOT_OPENED = frozenset(NEW_KINDS) - {"connection_record", "studio_record"}
 
 
 def test_node_kinds_hold_the_five_kinds_of_3_1a() -> None:
