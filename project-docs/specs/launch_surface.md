@@ -639,7 +639,8 @@ its BFF route. 🟡 ORG-USAGE-2d is BUILT on branch `usage-2d-picker` (task
 6260): the two date inputs and Download CSV on the tab.**
 
 **🔵 ORG-USAGE-4a is on `main` (PR 4783, task 6262): the weekly card in My Day,
-dark until a box lists `org_usage`. ORG-USAGE-4b is SPEC ONLY.**
+dark until a box lists `org_usage`. 🟡 4b BUILT on branch
+`usage-4b-url-range` (task 6262): the tab reads the week of the link.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1308,7 +1309,7 @@ What it builds:
 - `tests/unit/test_tenant_coverage.py`. It stays green, because the slice adds
   no table.
 
-#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 🟡 BUILT on branch usage-4a-card (4a), 📐 4b SPEC ONLY
+#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 🔵 4a MERGED (on `main`), 🟡 4b BUILT on branch usage-4b-url-range
 
 **The interaction.** On Monday an admin opens My Day and sees one card with the
 totals of last week. A tap opens the Usage tab on that week.
@@ -1371,9 +1372,29 @@ The card ships dark. `org_usage` joins `MY_DAY_PROVIDERS` only by a flip
 (`enforcement-flip`), after the measure of `my_day_feed.md` §5.9 item 7.
 
 **The link carries the week, and the tab reads it later.** The card writes
-`start` and `end` into the link today. The tab reads them from the URL in
-slice ORG-USAGE-4b, after PR 4770 merges. Until then, the tap opens the
-Usage tab on its default 7 days.
+`start` and `end` into the link. Slice ORG-USAGE-4b reads them, so the tap
+opens the Usage tab on that week.
+
+**As built: ORG-USAGE-4b (2026-12-23, branch `usage-4b-url-range`, task 6262).**
+
+- `usageRangeFromSearch` (`lib/usageTable.ts`) gives a range only for two real
+  days, with `start` on or before `end`. Each other query gives the default 7
+  days, with no error text.
+- The first report read takes that range. No read of the default goes first.
+- A new range in the query reads again while the page is open. It also drops
+  the dates that the admin typed.
+- A query with no good range does not change a report that was read.
+- "Last 7 days" reads the default, and the URL stays as it is.
+- The server can refuse the range of a link with a 422. With no report on
+  screen, the tab then reads the default 7 days and shows the reason. Try
+  again after a failed first read does the same (task 6574).
+- A linked range can end after today. The date inputs still take no day after
+  today in India (task 6574).
+- A query that drops its range keeps the sort and the filter (task 6574).
+- Each read of a link drops the typed dates, also of the same link (task 6574).
+- A clock behind the server takes the end day of the last default report as
+  today (task 6574).
+- Fence: `lib/usageRangeFromSearch.test.ts`.
 
 **Done when:**
 

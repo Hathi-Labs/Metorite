@@ -229,7 +229,7 @@ describe("the read", () => {
     expect(hook).toMatch(/if \(!enabled\) return;[\s\S]{0,120}await check\(\);/);
     expect(hook).toContain("if (!enabled || !open || checked !== true || asked.current) return;");
     const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
-    expect(page).toContain('useUsageReport(canReadUsage, tab === "usage")');
+    expect(page).toContain('useUsageReport(canReadUsage, tab === "usage", search)');
   });
 });
 
@@ -260,7 +260,7 @@ describe("who sees the tab (h)", () => {
     expect(hook).not.toMatch(/!hasReport\.current\)\s*\{[\s\S]{0,80}setClosed/);
     // Try again is `refresh`, which reads again with no `asked` guard.
     // ORG-USAGE-2d fix round 1: Refresh reads the wanted range.
-    expect(hook).toContain("refresh: () => load(wanted.current)");
+    expect(hook).toContain("hasReport.current || wanted.current === null ? load(wanted.current) : follow(wanted.current)");
     expect(hook).toContain("refresh: () => void reader.refresh(),");
   });
 
@@ -320,8 +320,9 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
   it("the default sends no params", () => {
     expect(usageReportUrl(null)).toBe("/api/admin/usage/members");
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
-    // The first read, when the tab opens, is the default.
-    expect(hook).toMatch(/asked\.current\) return;[\s\S]{0,80}await load\(null\);/);
+    // The first read, when the tab opens, is the range of the link, else the
+    // default (ORG-USAGE-4b).
+    expect(hook).toMatch(/asked\.current\) return;[\s\S]{0,80}await reader\.open\(\);/);
   });
 
   it("both dates send both", () => {
@@ -371,16 +372,14 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
     expect(indiaToday(new Date("2026-12-22T10:00:00Z"))).toBe("2026-12-22");
   });
 
-  // Fix round 1: today of the range is the later of the clock and the report.
-  it("today of the range follows the clock past midnight, and never falls behind the report", () => {
-    const shown = report({ window: { start: "2026-12-16", end: "2026-12-22", days: 7, tz: "Asia/Kolkata" } });
+  // Fix round 1: today of the range is the later of the clock and the server.
+  it("today of the range follows the clock past midnight, and never falls behind the server", () => {
     // 18:31 UTC on 22 Dec is 00:01 on 23 Dec in India.
-    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), shown)).toBe("2026-12-23");
-    // A clock that runs behind the server takes the end day of the report.
-    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), shown)).toBe("2026-12-22");
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), null)).toBe("2026-12-22");
-    const bad = report({ window: { start: "x", end: "not a day", days: 7, tz: "Asia/Kolkata" } });
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), bad)).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), "2026-12-22")).toBe("2026-12-23");
+    // A clock that runs behind the server takes the server's today.
+    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), "2026-12-22")).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), "")).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), "not a day")).toBe("2026-12-22");
   });
 
   it("a 422 shows the server's reason", () => {

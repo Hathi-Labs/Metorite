@@ -30,6 +30,8 @@ interface AISettingsViewProps {
   onCleanOlder?: () => void;
   /** EM-S11: open on the History tab, for "See what changed". */
   openHistory?: boolean;
+  /** EM-S11b: with `openHistory`, the start of the run to show. */
+  historySince?: string | null;
   /** Called once it opened there, so the page clears the request. */
   onHistoryOpened?: () => void;
   /** EM-S11: a run of Process past emails started here. */
@@ -181,12 +183,16 @@ export function AISettingsView({
   mailHistory,
   onExtendHistory,
   openHistory = false,
+  historySince,
   onHistoryOpened,
   onPastRunStarted,
   signInStep,
 }: AISettingsViewProps) {
   // EM-S11: "See what changed" of the sync banner opens on History.
   const [tab, setTab] = useState<Tab>(openHistory ? "history" : "rules");
+  // EM-S11b: the start of the run that the link came from. "Show all" and
+  // each other way to History clear it.
+  const [since, setSince] = useState(openHistory ? (historySince ?? null) : null);
   useEffect(() => {
     if (openHistory) onHistoryOpened?.();
   }, [openHistory, onHistoryOpened]);
@@ -202,6 +208,7 @@ export function AISettingsView({
   const [historyRuleFilter, setHistoryRuleFilter] = useState("all");
   const seeHistory = (ruleName: string) => {
     setHistoryRuleFilter(ruleName);
+    setSince(null);
     setTab("history");
   };
   // "View matching rule" from a History popover opens that rule's editor as a
@@ -237,7 +244,10 @@ export function AISettingsView({
         <PastJobBanner
           job={pastJob}
           signInStep={signInStep}
-          onViewHistory={() => setTab("history")}
+          onViewHistory={() => {
+            setSince(null);
+            setTab("history");
+          }}
           onDismiss={() => setDismissedJobAt(pastJob.finished_at ?? "")}
         />
       )}
@@ -285,6 +295,8 @@ export function AISettingsView({
               initialRuleFilter={historyRuleFilter}
               live={pastRunning}
               onViewRule={viewRule}
+              since={since}
+              onShowAll={() => setSince(null)}
             />
           )}
           {tab === "settings" && (

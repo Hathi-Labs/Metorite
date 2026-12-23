@@ -18,6 +18,7 @@ import {
   cleanOlderMailSince,
   cleanOlderMailTitle,
 } from "../../lib/cleanOlderMail";
+import { type SortEnd, sortEndLine, sortEndOf, sortEndTone } from "../../lib/sortRun";
 import { keptSendersTitle } from "../../lib/keptSenders";
 import { FixDialog } from "./ai-settings/fixDialog";
 import { useViewMode } from "@/components/ViewModeProvider";
@@ -28,6 +29,10 @@ interface BulkUnsubscribeViewProps {
   accountId: string | null;
   /** Called after a bulk archive/cleanup so the parent can refresh the inbox. */
   onArchived?: () => void;
+  /** EM-S11b: a sweep started, so the inbox reads the mailboxes now. */
+  onSweepStarted?: (accountId: string) => void;
+  /** EM-S11b: the step after a refused sign-in, as the inbox names it. */
+  signInStep?: string;
 }
 
 // How far back "Clean older mail" fetches before sweeping lives in
@@ -133,6 +138,8 @@ function openUnsubscribe(link: string) {
 export function BulkUnsubscribeView({
   accountId,
   onArchived,
+  onSweepStarted,
+  signInStep,
 }: BulkUnsubscribeViewProps) {
   const { isMobile } = useViewMode();
   const toast = useToast();
@@ -145,6 +152,8 @@ export function BulkUnsubscribeView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // EM-S11b: a sweep that failed on part of the mail.
+  const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   // Category filter (derived from per-message rule labels). "all" = every sender.
@@ -594,40 +603,42 @@ export function BulkUnsubscribeView({
   // label history, then their domain's. It runs no classifier of its own, so
   // anything it can't justify is left alone and reported as needing a rules run.
   // Runs in the background (a provider label write per message), so we poll.
+  /** EM-S11b: the end of a sweep, with the words and the tone of the inbox. */
+  const showSweepEnd = (end: SortEnd, lead = "") => {
+    const line = sortEndLine(end, { signInStep });
+    const tone = sortEndTone(end);
+    if (tone === "success") setNotice(`${lead}${line}`);
+    else if (tone === "warning") {
+      setNotice(null);
+      setWarning(`${lead}${line}`);
+    } else setError(line);
+  };
+
   const autoCategorize = async () => {
     if (!accountId || !preview?.categorized) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     try {
       // limit 0 = the whole mailbox. The sweep pages until it runs dry, so on a
       // large mailbox this is minutes, not seconds — hence the live progress
       // below and the much longer ceiling.
-      await runAutoCategorize(accountId, 0);
+      if ((await runAutoCategorize(accountId, 0)).scheduled) onSweepStarted?.(accountId);
       // Poll to completion, with a hard ceiling so a stalled job can't leave the
       // spinner running forever.
+      let last = { phase: "processing" as const, processed: 0, total: 0 };
+      // Shown after `load`, which clears the error banner (EM-S11b).
+      let showEnd: (() => void) | null = null;
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
-        if (st.status === "done") {
-          const n = st.categorized ?? st.applied ?? 0;
-          const failed = st.failed ?? 0;
-          setNotice(
-            `Categorized ${n} email${n === 1 ? "" : "s"} from patterns you've ` +
-              `already taught the assistant.` +
-              (failed
-                ? ` ${failed} couldn't be written to the mailbox and were left as-is.`
-                : "")
-          );
+        // EM-S11b: the same words as the line of the inbox.
+        const end = sortEndOf(st, last, "sweep");
+        if (end && end !== "running") {
+          showEnd = () => showSweepEnd(end);
           break;
         }
-        if (st.status === "error") {
-          setError(
-            st.error
-              ? `Auto-categorize failed: ${st.error}`
-              : "Auto-categorize failed — see the assistant history."
-          );
-          break;
-        }
+        last = { ...last, processed: st.applied ?? last.processed };
         // Show real progress rather than an opaque spinner: a whole-mailbox
         // sweep runs long enough that silence reads as "stuck".
         if (st.scanned) {
@@ -641,6 +652,7 @@ export function BulkUnsubscribeView({
       }
       setPreview(null);
       load();
+      showEnd?.();
       onArchived?.();
     } catch (e) {
       setError((e as Error).message || "Auto-categorize failed");
@@ -660,6 +672,7 @@ export function BulkUnsubscribeView({
     if (!accountId || categorizing) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     setBackfillOpen(false);
     try {
       const res = await backfillAndClean(accountId, cleanOlderMailSince(days));
@@ -671,26 +684,24 @@ export function BulkUnsubscribeView({
         );
         return;
       }
+      onSweepStarted?.(accountId);
       setNotice("Fetching older mail from your mailbox…");
       // Downloading months of mail is minutes, not seconds, so the phase has to
       // be visible — silence on a long job reads as "stuck", and the user
       // presses the button again.
+      let last = { phase: "processing" as const, processed: 0, total: 0 };
+      // Shown after `load`, which clears the error banner (EM-S11b).
+      let showEnd: (() => void) | null = null;
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
-        if (st.status === "error") {
-          setError(`Cleanup failed: ${st.error ?? "unknown error"}`);
-          break;
-        }
-        if (st.status === "done") {
+        const end = sortEndOf(st, last, "sweep");
+        if (end && end !== "running") {
           const fetched = st.synced ?? 0;
-          const n = st.categorized ?? st.applied ?? 0;
-          setNotice(
-            `Fetched ${fetched} older email${fetched === 1 ? "" : "s"} and ` +
-              `categorized ${n} of them — no AI calls used.`
-          );
+          showEnd = () => showSweepEnd(end, `Fetched ${fetched} older email${fetched === 1 ? "" : "s"} with no AI call. `);
           break;
         }
+        last = { ...last, processed: st.applied ?? last.processed };
         if (st.phase === "downloading") {
           setNotice("Fetching older mail from your mailbox…");
         } else if (st.phase === "cleaning") {
@@ -705,6 +716,7 @@ export function BulkUnsubscribeView({
       }
       setPreview(null);
       load();
+      showEnd?.();
       onArchived?.();
     } catch (e) {
       setError((e as Error).message || "Couldn't clean older mail");
@@ -721,6 +733,7 @@ export function BulkUnsubscribeView({
     if (!accountId) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     try {
       const r = await restoreProviderLabels(accountId);
       if (r.error === "unsupported") {
@@ -1041,6 +1054,12 @@ export function BulkUnsubscribeView({
       {error && (
         <div className="px-3 sm:px-5 py-2 text-xs text-destructive bg-destructive/10 border-b border-border">
           {error}
+        </div>
+      )}
+      {warning && (
+        <div role="status" className="px-3 sm:px-5 py-2 text-xs text-warning bg-warning/10 border-b border-border flex items-center gap-1.5">
+          <Icon name="AlertTriangle" size={12} className="flex-shrink-0" />
+          {warning}
         </div>
       )}
       {notice && (

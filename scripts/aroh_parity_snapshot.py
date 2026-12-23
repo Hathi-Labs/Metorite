@@ -196,6 +196,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_STUDIO_ONE_IDE": ("unknown", "signed-in chunk; ai_studio.md says dark"),
     "NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT": ("unknown", "signed-in chunk; no flip record"),
     "NEXT_PUBLIC_STUDIO_STORE": ("on", "JS: appStoreOn returns !0"),
+    "NEXT_PUBLIC_TEAM_CHATS_SHARE": ("off", "task 6170: new and dark, no build sets it"),
     "NEXT_PUBLIC_TODAY_BAND": ("unknown", "signed-in chunk; no flip record"),
     "NEXT_PUBLIC_UPDATE_NOTICE": ("off", "JS: the name stays in process.env (unset, so the notice shows)"),
 }

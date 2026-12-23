@@ -1220,6 +1220,16 @@ marker with a named owner. The red rate over the next 50 runs is under 20%.
 **Verify:** the sorted table, in the task.
 AGENT-SAFE. STANDARD tier.
 
+**A PR also runs its database tests with no database (task 5744).** The shards
+of pr-check have a database, and main's unit batch has none. So a database test
+with no gate passed on the PR and turned main red. That was 8 of the 10 red
+batches in the week to 2026-12-23. The `Lint` job now runs
+`scripts/no_db_tests.py` on the database tests that the PR adds or changes. A
+missing `_DB_GATE` blocks the PR there.
+
+Limits: a changed helper or fixture file does not select the tests that import
+it. A file with no gate, no R8 name and no `_r8` import is not selected. Fence: `tests/unit/test_no_db_tests.py`.
+
 ### CIV-9 · A faster full suite
 
 **Done when:**
@@ -1552,7 +1562,17 @@ no tested launcher. The first run is manual:
 **Known limits.** A selection miss is matched through `commits/<sha>/pulls`,
 because a squash merge gives main a new sha. A red batch with no PR run in the
 window is not counted. Run time is `updated_at` minus `run_started_at`, so a
-rerun adds to it.
+rerun counts with its last try only. A red run that a rerun turned green
+counts as green.
+
+**The whole week (task 5755).** The script reads the run lists day by day, with
+no cap below 5,000 runs. It reads the jobs of an even sample of 300 pr-check
+runs, and of up to 300 red ones. Every failed read gets one more try with a
+longer limit, and the script ends by itself after 9 minutes. The CI metrics say
+which span they cover.
+
+Until 2026-12-23 it read only the newest 200 runs, so a busy week looked like
+its last 14 hours. Numbers from before that date do not compare with later ones.
 
 ## 6. Order
 

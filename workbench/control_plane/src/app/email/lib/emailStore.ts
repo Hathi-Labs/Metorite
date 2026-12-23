@@ -2511,7 +2511,9 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // middle of a run does not read as its end.
     set({
       accounts: before.map((a) =>
-        a.id === account.id ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob } : a,
+        a.id === account.id
+          ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob, sweepJob: account.sweepJob ?? a.sweepJob }
+          : a,
       ),
     });
     // A copy from the server can carry another flag of the pool, so the one
