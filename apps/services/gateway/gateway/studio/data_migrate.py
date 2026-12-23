@@ -35,6 +35,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     RecordError,
     autonumber_fields,
+    drop_blank_texts,
     filled_fields,
     record_json,
     validate_record,
@@ -224,7 +225,8 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     could then read the value from the answers (SHARE-2). So the check never
     reads one, and the guard keeps the definition of each sensitive field."""
     secret = guard.secret.get(name, frozenset())
-    values = dict(data)
+    # A record that is new in the table reads a blank text as a create does (task 6674).
+    values = dict(data if stays else drop_blank_texts(draft.fields, data))
     for key in sorted(k for k in values if isinstance(k, str) and k in secret):
         call.refuse(i, rid, key, SENSITIVE.format(key=key))
         return None
