@@ -236,6 +236,31 @@ describe("the detail in words (owner decision 2026-12-23)", () => {
     }
   });
 
+  it("shows a hidden character of a JSON text as a visible escape (the twin of `test_a_hidden_character_inside_a_json_text_counts`)", () => {
+    // The parse makes `\u200b` and `\u202e` real. The dialog must not draw a text that turns or hides,
+    // so each shows as the escape of the approve screens (`showInvisible`).
+    const [row] = sectionsOf({ shapes: {
+      app: { id: '"a\\u200bb"' },
+      rules: { ticket: { range: ['{"kind":"range","message":"\\u202eevil"}'] } },
+    } });
+    const text = row.lines.map((l) => l.text).join("\n");
+    expect(text).toContain("The id of the app is a\\u200bb.");
+    expect(text).toContain("message \\u202eevil");
+    expect(text).not.toMatch(/[\u200b\u202e]/u);
+    expect(plainSummaryOf(SUPPORT_DESK, "Answers\u202email")[0].lines).toEqual(["Answers\\u202email"]);
+  });
+
+  it("names the keys that the author wrote by their own names, never by the words of the consent", () => {
+    // The action `close_it` with `set: {"open": false, "kind": "done"}` (canonical JSON, sorted keys).
+    expect(wordsOf("shapes", { action_sets: { close_it: '{"kind":"done","open":false}' } }))
+      .toEqual(["The action close it sets kind to done and open to no."]);
+    const kind = wordsOf("shapes", { action_sets: { a: '{"kind":"done"}' } });
+    expect(kind).toEqual(["The action a sets kind to done."]);
+    expect(kind).not.toEqual(wordsOf("shapes", { action_sets: { a: '{"type":"done"}' } }));
+    // A key of the consent answer itself keeps its words: the app kind reads as its type.
+    expect(wordsOf("shapes", { app: { kind: "null" } })).toEqual(["The app has no type."]);
+  });
+
   it("holds no brace, quote, key or count (the STU-UX-2 lint rule of the install detail)", () => {
     // STU-UX-2 (task 5593): no `{ } [ ] " _`, no `a.b` key with a letter on each side, and no count
     // line. A number such as 1.26 shows as it is.

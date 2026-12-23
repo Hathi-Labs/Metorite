@@ -18,6 +18,7 @@
  */
 import { providerLabel } from "@/app/integrations/lib/providerLabel";
 
+import { showInvisible } from "./approvalsModel";
 import { type ConsentAnswer, type ConsentSection, actionOf, humanKey } from "./installConsent";
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -93,7 +94,6 @@ const KEY_WORDS: Record<string, string> = {
   door_ops: "Actions of other apps",
   app_workflows: "Its own workflows",
   scopes: "Permissions",
-  args: "Values",
 };
 
 /** What each rule kind does (`studio_consent.RULE_REACH`, the words of `widens`). */
@@ -197,28 +197,40 @@ export function nameWords(text: string): string {
   return humps.replace(/[._]+/g, " ").trim() || text;
 }
 
-/** An inner key in words, for the middle of a sentence. */
-const keyWords = (key: string): string => {
+/**
+ * An inner key in words, for the middle of a sentence. Only a key of the consent answer itself
+ * (`table`) takes the words of `KEY_WORDS`. A key that the author of the app wrote, in a JSON text
+ * of the answer, shows by its own name: a field `kind` of an action set must not read as a type,
+ * and `open` must not read as a right to see (`_wkey` of the Python twin).
+ */
+const keyWords = (key: string, table = false): string => {
+  if (!table) return nameWords(key);
   const word = has(KEY_WORDS, key) ? KEY_WORDS[key] : nameWords(key);
   return word.charAt(0).toLowerCase() + word.slice(1);
 };
 
 const filled = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : isObject(v) && Object.keys(v).length > 0);
 
-/** One value in words, whole (`_wval` of the Python twin). */
-export function phraseOf(v: unknown): string {
+/**
+ * One value in words, whole (`_wval` of the Python twin). `table`: the value is a part of the
+ * consent answer itself, so its keys take the words of `KEY_WORDS`.
+ */
+export function phraseOf(v: unknown, table = false): string {
   if (v === null || v === undefined) return "none";
   if (typeof v === "boolean") return v ? "yes" : "no";
   if (v instanceof Num) return v.text;
   if (typeof v === "string") return nameWords(v);
-  if (Array.isArray(v)) return v.length > 0 ? joinAnd(v.map((x) => (filled(x) ? `(${phraseOf(x)})` : phraseOf(x)))) : "none";
+  if (Array.isArray(v)) return v.length > 0 ? joinAnd(v.map((x) => (filled(x) ? `(${phraseOf(x, table)})` : phraseOf(x, table)))) : "none";
   if (isObject(v)) {
     const entries = Object.entries(v);
-    return entries.length > 0
-      ? entries.map(([k, x]) => `${keyWords(k)} ${isObject(x) && filled(x) ? `(${phraseOf(x)})` : phraseOf(x)}`).join(", ")
-      : "nothing";
+    return entries.length > 0 ? entries.map(([k, x]) => pair(k, x, table)).join(", ") : "nothing";
   }
   return String(v);
+}
+
+/** One key of a map and its value: a map inside goes in brackets (`_wpair` of the Python twin). */
+function pair(k: string, x: unknown, table: boolean): string {
+  return `${keyWords(k, table)} ${isObject(x) && filled(x) ? `(${phraseOf(x, table)})` : phraseOf(x, table)}`;
 }
 
 /** The text as a sentence: a capital first and a full stop last. */
@@ -245,21 +257,19 @@ function manyRecords(names: unknown[]): string {
   return joinAnd(names.map(recordsOf));
 }
 
-const pair = (k: string, x: unknown): string => `${keyWords(k)} ${isObject(x) && filled(x) ? `(${phraseOf(x)})` : phraseOf(x)}`;
-
 /** The lines of a value that no table of words knows: one sentence for each item or key. */
 function genericLines(v: unknown): string[] {
   if (v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0)) return [];
   if (isObject(v) && Object.keys(v).length === 0) return [];
-  if (Array.isArray(v)) return v.map((x) => sentence(phraseOf(x)));
-  if (isObject(v)) return Object.entries(v).map(([k, x]) => sentence(pair(k, x)));
-  return [sentence(phraseOf(v))];
+  if (Array.isArray(v)) return v.map((x) => sentence(phraseOf(x, true)));
+  if (isObject(v)) return Object.entries(v).map(([k, x]) => sentence(pair(k, x, true)));
+  return [sentence(phraseOf(v, true))];
 }
 
-/** The keys of a row that no sentence names, in words after a comma, or nothing. */
-function rest(row: Record<string, unknown>, ...known: string[]): string {
+/** The keys of a row that no sentence names, in words after a comma, or nothing. `table`: the row is a part of the consent answer itself. */
+function rest(row: Record<string, unknown>, known: string[], table = false): string {
   const left = Object.fromEntries(Object.entries(row).filter(([k]) => !known.includes(k)));
-  return Object.keys(left).length > 0 ? `, with ${phraseOf(left)}` : "";
+  return Object.keys(left).length > 0 ? `, with ${phraseOf(left, table)}` : "";
 }
 
 const field = (row: Record<string, unknown>, k: string): unknown => (has(row, k) ? row[k] : null);
@@ -283,9 +293,9 @@ function opsLines(rows: unknown): string[] {
     if (name !== undefined) groups.get(key)?.push(name);
   };
   for (const row of rows) {
-    if (!isObject(row) || !has(row, "object")) add(sentence(phraseOf(row)));
+    if (!isObject(row) || !has(row, "object")) add(sentence(phraseOf(row, true)));
     else if (Object.keys(row).length === 2 && has(row, "ops") && typeof row.object === "string") add(doesOf(row.ops), nameWords(row.object));
-    else add(sentence(`${doesOf(field(row, "ops"))} ${recordsOf(row.object)}${rest(row, "object", "ops")}`));
+    else add(sentence(`${doesOf(field(row, "ops"))} ${recordsOf(row.object)}${rest(row, ["object", "ops"], true)}`));
   }
   return [...groups].map(([does, names]) => (names.length > 0 ? sentence(`${does} ${joinAnd(names)} records`) : does));
 }
@@ -338,7 +348,7 @@ function needLine(need: unknown): string {
   if (!isObject(need)) return sentence(`needs ${phraseOf(need)}`);
   const name = field(need, "name");
   const shown = typeof name === "string" ? connectionName(name) : phraseOf(name);
-  return sentence(`uses ${accountOf(field(need, "as"))} for ${shown}, ${scopesOf(field(need, "scopes"))}${rest(need, "name", "as", "scopes")}`);
+  return sentence(`uses ${accountOf(field(need, "as"))} for ${shown}, ${scopesOf(field(need, "scopes"))}${rest(need, ["name", "as", "scopes"], true)}`);
 }
 
 function connectionLines(v: unknown): string[] {
@@ -370,7 +380,7 @@ function grantLine(obj: string, grant: unknown): string {
   else if (has(grant, "write")) parts.push(`changes ${phraseOf(write)}`);
   if (has(grant, "hide")) parts.push(`does not see ${phraseOf(grant.hide)}`);
   const does = joinAnd(parts) || "has no right";
-  return sentence(`on ${recordsOf(obj)}, the role ${phraseOf(grant.role)} ${does}${rest(grant, "role", "read", "write", "hide")}`);
+  return sentence(`on ${recordsOf(obj)}, the role ${phraseOf(grant.role)} ${does}${rest(grant, ["role", "read", "write", "hide"])}`);
 }
 
 function viewerLines(v: unknown): string[] {
@@ -429,8 +439,8 @@ function runtimeLines(v: unknown): string[] {
 }
 
 const privateLines = (v: unknown): string[] => eachOf(v, (row) => (isObject(row) && has(row, "object") && has(row, "field")
-  ? sentence(`${phraseOf(row.field)} in ${recordsOf(row.object)} is private${rest(row, "object", "field")}`)
-  : sentence(`private: ${phraseOf(row)}`)));
+  ? sentence(`${phraseOf(row.field)} in ${recordsOf(row.object)} is private${rest(row, ["object", "field"], true)}`)
+  : sentence(`private: ${phraseOf(row, true)}`)));
 
 const unclassifiedLines = (v: unknown): string[] => (isObject(v)
   ? Object.entries(v).map(([k, x]) => sentence(`this screen cannot describe the part ${nameWords(k)}: ${phraseOf(parsed(x))}`))
@@ -534,7 +544,8 @@ function sourcePhrase(found: Record<string, unknown>): string {
   const parts: string[] = [];
   if (has(found, "object")) parts.push(`reads ${recordsOf(found.object)}`);
   if (has(found, "action")) parts.push(`runs the action ${phraseOf(found.action)}`);
-  return (joinAnd(parts) || "reads") + rest(found, "object", "action");
+  const values = has(found, "args") ? `, with the values ${phraseOf(found.args)}` : "";
+  return (joinAnd(parts) || "reads") + values + rest(found, ["object", "action", "args"]);
 }
 
 /** `view_sources`: what each view reads. */
@@ -555,12 +566,12 @@ const shellNeedLine = (raw: unknown): string => {
   const found = parsed(raw);
   if (!isObject(found) || !has(found, "object")) return sentence(`adds to the needs list of the shell: ${phraseOf(found)}`);
   const where = has(found, "where") ? `, where ${phraseOf(found.where)}` : "";
-  return sentence(`shows ${recordsOf(found.object)} in the needs list of the shell${where}${rest(found, "object", "where")}`);
+  return sentence(`shows ${recordsOf(found.object)} in the needs list of the shell${where}${rest(found, ["object", "where"])}`);
 };
 
 const appLines = (v: unknown): string[] => (isObject(v) ? Object.entries(v).map(([k, raw]) => {
   const found = parsed(raw);
-  return found === null ? sentence(`the app has no ${keyWords(k)}`) : sentence(`the ${keyWords(k)} of the app is ${phraseOf(found)}`);
+  return found === null ? sentence(`the app has no ${keyWords(k, true)}`) : sentence(`the ${keyWords(k, true)} of the app is ${phraseOf(found)}`);
 }) : genericLines(v));
 
 /** `shapes`: the app keys, the rules, the action sets, the fields, the record pages, the view sources and the shell needs. */
@@ -583,13 +594,18 @@ const WORD_PARTS: Record<string, (v: unknown) => string[]> = {
   shapes: shapeLines, run_as: runAsLines,
 };
 
-/** The sentences of one key of the answer. */
-export const wordsOf = (key: string, value: unknown): string[] => (has(WORD_PARTS, key) ? WORD_PARTS[key] : genericLines)(value);
+/**
+ * The sentences of one key of the answer. A JSON text of the answer can hold an escaped character
+ * that no person sees, and the parse makes it real. Each such character shows as a visible
+ * `\uXXXX` escape, by the one rule of the approve screens (`showInvisible` of `approvalsModel.ts`).
+ */
+export const wordsOf = (key: string, value: unknown): string[] =>
+  (has(WORD_PARTS, key) ? WORD_PARTS[key] : genericLines)(value).map(showInvisible);
 
 /** The sections of the detail: one for each key of the answer, in the order of the answer, each line a sentence. */
 export function sectionsOf(consent: Record<string, unknown>): ConsentSection[] {
   return Object.entries(consent).map(([key, value]) => ({
-    key, label: labelOf(key), lines: wordsOf(key, value).map((text) => ({ lead: null, text })),
+    key, label: showInvisible(labelOf(key)), lines: wordsOf(key, value).map((text) => ({ lead: null, text })),
   }));
 }
 
@@ -748,8 +764,9 @@ export function plainSummaryOf(
   if (shared.length > 0) runLines.push(sharedRunLine(shared));
   if (kind !== "none") runLines.push(`Part of it runs as ${humanName(kind)} code on a server.`);
 
+  // A name or the purpose of the manifest can hold a character that no person sees: it shows as an escape.
   const row = (key: PlainKey, lines: string[], empty = NOTHING_LINE): PlainRow =>
-    ({ key, label: PLAIN_LABELS[key], lines: lines.length > 0 ? lines : [empty] });
+    ({ key, label: PLAIN_LABELS[key], lines: lines.length > 0 ? lines.map(showInvisible) : [empty] });
   return [
     row("does", does), row("reads", readLines), row("changes", changeLines, "Nothing. It does not change records."),
     row("sees", seesLines), row("sends", sendLines, "Nothing leaves this app."), row("runs", runLines),

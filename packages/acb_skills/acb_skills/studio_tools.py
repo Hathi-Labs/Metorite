@@ -8661,10 +8661,10 @@ _WORD_KEYS: dict[str, str] = {
     "door_ops": "Actions of other apps",
     "app_workflows": "Its own workflows",
     "scopes": "Permissions",
-    "args": "Values",
 }
-#: A name of the answer: an identifier, or a path of them (``crm.deal``).
-_W_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+#: A name of the answer: an identifier, or a path of them (``crm.deal``). A text, not a compiled
+#: pattern: ``re`` keeps its own cache (``test_studio_builder_tools.py`` bans a call of ``compile``).
+_W_IDENT = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 
 
 class _WNum(str):
@@ -8685,20 +8685,26 @@ def _wjson(value: Any) -> Any:
 def _wname(text: str) -> str:
     """A name in words: ``ticket_reply`` gives ``ticket reply``, ``crm.deal`` gives
     ``crm deal`` and ``multiSelect`` gives ``multi select``. Any other text shows as it is."""
-    if not _W_IDENT.fullmatch(text):
+    if not re.fullmatch(_W_IDENT, text):
         return text
     humps = re.sub(r"([a-z0-9])([A-Z])", lambda m: f"{m.group(1)} {m.group(2).lower()}", text)
     return re.sub(r"[._]+", " ", humps).strip() or text
 
 
-def _wkey(key: Any) -> str:
-    """An inner key in words, for the middle of a sentence."""
+def _wkey(key: Any, table: bool = False) -> str:
+    """An inner key in words, for the middle of a sentence. Only a key of the consent answer
+    itself (*table*) takes the words of :data:`_WORD_KEYS`. A key that the author of the app
+    wrote, in a JSON text of the answer, shows by its own name: a field ``kind`` of an action
+    set must not read as a type, and ``open`` must not read as a right to see."""
+    if not table:
+        return _wname(str(key))
     word = _WORD_KEYS.get(key) or _wname(str(key))
-    return word[:1].lower() + word[1:]
+    return (word[0].lower() + word[1:]) if word else word
 
 
-def _wval(value: Any) -> str:
-    """One value in words, whole (``installWords.ts`` ``phraseOf``)."""
+def _wval(value: Any, table: bool = False) -> str:
+    """One value in words, whole (``installWords.ts`` ``phraseOf``). *table*: the value is a
+    part of the consent answer itself, so its keys take the words of :data:`_WORD_KEYS`."""
     if value is None:
         return "none"
     if isinstance(value, bool):
@@ -8706,12 +8712,17 @@ def _wval(value: Any) -> str:
     if isinstance(value, str):
         return value if isinstance(value, _WNum) else _wname(value)
     if isinstance(value, list):
-        return _pand([f"({_wval(x)})" if isinstance(x, (dict, list)) and x else _wval(x)
-                      for x in value]) if value else "none"
+        return _pand([f"({_wval(x, table)})" if isinstance(x, (dict, list)) and x
+                      else _wval(x, table) for x in value]) if value else "none"
     if isinstance(value, dict):
-        return ", ".join(f"{_wkey(k)} {f'({_wval(x)})' if isinstance(x, dict) and x else _wval(x)}"
-                         for k, x in value.items()) if value else "nothing"
+        return ", ".join(_wpair(k, x, table) for k, x in value.items()) if value else "nothing"
     return str(value)
+
+
+def _wpair(key: Any, value: Any, table: bool) -> str:
+    """One key of a map and its value: a map inside goes in brackets."""
+    shown = f"({_wval(value, table)})" if isinstance(value, dict) and value else _wval(value, table)
+    return f"{_wkey(key, table)} {shown}"
 
 
 def _wsent(text: str) -> str:
@@ -8724,7 +8735,7 @@ def _wrecords(name: Any) -> str:
     """``ticket`` gives ``ticket records``, and ``crm.deal`` gives ``deal records of the crm app``."""
     if not isinstance(name, str):
         return f"records of {_wval(name)}"
-    if _W_IDENT.fullmatch(name) and "." in name:
+    if re.fullmatch(_W_IDENT, name) and "." in name:
         app, rest = name.split(".", 1)
         return f"{_wname(rest)} records of the {_wname(app)} app"
     return f"{_wname(name)} records"
@@ -8742,17 +8753,17 @@ def _wgeneric(value: Any) -> list[str]:
     if value is None or value == "" or value == [] or value == {}:
         return []
     if isinstance(value, list):
-        return [_wsent(_wval(x)) for x in value]
+        return [_wsent(_wval(x, True)) for x in value]
     if isinstance(value, dict):
-        return [_wsent(f"{_wkey(k)} {f'({_wval(x)})' if isinstance(x, dict) and x else _wval(x)}")
-                for k, x in value.items()]
-    return [_wsent(_wval(value))]
+        return [_wsent(_wpair(k, x, True)) for k, x in value.items()]
+    return [_wsent(_wval(value, True))]
 
 
-def _wrest(row: dict[str, Any], *known: str) -> str:
-    """The keys of *row* that no sentence names, in words after a comma, or nothing."""
+def _wrest(row: dict[str, Any], *known: str, table: bool = False) -> str:
+    """The keys of *row* that no sentence names, in words after a comma, or nothing. *table*:
+    *row* is a part of the consent answer itself."""
     rest = {k: v for k, v in row.items() if k not in known}
-    return f", with {_wval(rest)}" if rest else ""
+    return f", with {_wval(rest, table)}" if rest else ""
 
 
 def _wdoes(ops: Any) -> str:
@@ -8773,12 +8784,12 @@ def _wops(rows: Any) -> list[str]:
     groups: dict[str, list[str]] = {}
     for row in rows:
         if not isinstance(row, dict) or "object" not in row:
-            groups.setdefault(_wsent(_wval(row)), [])
+            groups.setdefault(_wsent(_wval(row, True)), [])
         elif set(row) == {"object", "ops"} and isinstance(row["object"], str):
             groups.setdefault(_wdoes(row["ops"]), []).append(_wname(row["object"]))
         else:
             groups.setdefault(_wsent(f"{_wdoes(row.get('ops'))} {_wrecords(row['object'])}"
-                                     f"{_wrest(row, 'object', 'ops')}"), [])
+                                     f"{_wrest(row, 'object', 'ops', table=True)}"), [])
     return [_wsent(f"{does} {_pand(names)} records") if names else does
             for does, names in groups.items()]
 
@@ -8880,7 +8891,7 @@ def _wneed(need: Any) -> str:
     name = need.get("name")
     shown = _pconn(name) if isinstance(name, str) else _wval(name)
     return _wsent(f"uses {_waccount(need.get('as'))} for {shown}, {_wscopes(need.get('scopes'))}"
-                  f"{_wrest(need, 'name', 'as', 'scopes')}")
+                  f"{_wrest(need, 'name', 'as', 'scopes', table=True)}")
 
 
 def _wgrant(obj: str, grant: Any) -> str:
@@ -8989,8 +9000,8 @@ def _wprivate(value: Any) -> list[str]:
     def each(row: Any) -> str:
         if isinstance(row, dict) and "object" in row and "field" in row:
             return _wsent(f"{_wval(row['field'])} in {_wrecords(row['object'])} is private"
-                          f"{_wrest(row, 'object', 'field')}")
-        return _wsent(f"private: {_wval(row)}")
+                          f"{_wrest(row, 'object', 'field', table=True)}")
+        return _wsent(f"private: {_wval(row, True)}")
 
     return _wlist(value, each)
 
@@ -9073,7 +9084,7 @@ _W_FILL = {"author": "filled with its author", "created": "filled with the time 
 def _wfield(key: str, raw: Any) -> str:
     """One field: its key in words, then its type and what it links to, in brackets."""
     found = _wjson(raw)
-    name = _wval(_wjson(key)) if not _W_IDENT.fullmatch(key) else _wname(key)
+    name = _wval(_wjson(key)) if not re.fullmatch(_W_IDENT, key) else _wname(key)
     if not isinstance(found, dict):
         return f"{name} ({_wval(found)})"
     parts: list[str] = []
@@ -9130,7 +9141,8 @@ def _wsource(found: dict[str, Any]) -> str:
         parts.append(f"reads {_wrecords(found['object'])}")
     if "action" in found:
         parts.append(f"runs the action {_wval(found['action'])}")
-    return (_pand(parts) or "reads") + _wrest(found, "object", "action")
+    values = f", with the values {_wval(found['args'])}" if "args" in found else ""
+    return (_pand(parts) or "reads") + values + _wrest(found, "object", "action", "args")
 
 
 def _wviews(value: Any) -> list[str]:
@@ -9168,8 +9180,8 @@ def _wapp(value: Any) -> list[str]:
     out: list[str] = []
     for k, raw in value.items():
         found = _wjson(raw)
-        out.append(_wsent(f"the app has no {_wkey(k)}") if found is None
-                   else _wsent(f"the {_wkey(k)} of the app is {_wval(found)}"))
+        out.append(_wsent(f"the app has no {_wkey(k, True)}") if found is None
+                   else _wsent(f"the {_wkey(k, True)} of the app is {_wval(found)}"))
     return out
 
 

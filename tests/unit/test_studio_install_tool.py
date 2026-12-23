@@ -353,6 +353,27 @@ def test_a_hidden_character_inside_a_json_text_counts() -> None:
     assert dropped == 1
 
 
+def _set_words(action_set: dict[str, Any]) -> list[str]:
+    manifest = {"studio": 1, "id": "desk", "name": "Desk",
+                "objects": [{"name": "ticket", "fields": [{"key": "open", "type": "checkbox"},
+                                                          {"key": "kind", "type": "text"}]}],
+                "actions": [{"id": "close_it", "uses": "object:ticket.update", "set": action_set}]}
+    shapes = {k: lines for k, _l, lines in st._words_sections(consent(manifest))}["shapes"]
+    return [line for line in shapes if line.startswith("The action close it ")]
+
+
+def test_the_keys_that_the_author_wrote_keep_their_own_names() -> None:
+    """Review P2 of PR 4818. A key of an action set is a field that the author named. The words of
+    the consent keys (``kind`` reads type, ``open`` reads open to everyone) would make a member
+    read a change of who sees the app. Mutation: give ``_wkey`` the table for every key -> red."""
+    assert _set_words({"open": False, "kind": "done"}) == [
+        "The action close it sets kind to done and open to no."]
+    assert _set_words({"kind": "done"}) != _set_words({"type": "done"})
+    # A key of the consent answer itself keeps its words: the app kind reads as its type.
+    app = {k: lines for k, _l, lines in st._words_sections({"shapes": {"app": {"kind": "null"}}})}
+    assert app["shapes"] == ["The app has no type."]
+
+
 def test_a_connection_as_org_is_not_run_with_their_own_access() -> None:
     org = {**SUPPORT_DESK, "connections": {
         "providers": ["xero"], "mcp_servers": [],
