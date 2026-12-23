@@ -240,7 +240,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
-1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it.
+1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it. A second list serves Studio only (BRAIN-8a): each CRM and Projects read that sets `studio_op`, behind `STUDIO_CORE_READS_ORGS`. Outside agents get none of these.
 2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
@@ -2054,7 +2054,7 @@ The owner (2026-12-23): "We should also have the ability to create app icons, gr
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
 | **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
-| **ART-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
+| **ART-2** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
 | **ART-3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
 | **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
 | **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
@@ -2096,6 +2096,35 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The fields wait too.** The fields of the editor and of the decision are off while a write waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
 - **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
 
+**STU-CF-EX-5 (task 6422).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-desk`, cut from `stu-ref-expense`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `helpdesk`, "Support desk", replaces the block template `support-desk`.
+
+- **The app.** A ticket has a number (`TKT-2026-0001`), a subject, a customer, a contact email, a channel, a priority, an owner, a due time and a status. The owner is a `person` field, so it holds the lower-case email of a member. The ticket also holds what the customer asked, and its replies and notes (`ticket_reply`, the lines field `replies`). An entry is a reply to the customer, a note for the team, or a later message of the customer. The pages are Queue, Mine and Overdue. Each page has a search, a status filter, a priority filter and a sort. The Queue has four stat tiles and a filter for the tickets that nobody owns. Each page has a real empty state. Marked samples show while the app holds no ticket.
+- **The ticket page.** It shows the replies and notes, oldest first. The owner, the priority and the status each change in one step, as one write. "Assign to me" takes the viewer. A reply to a new ticket opens it. A message of the customer opens a ticket that waits or that was solved. A note changes no status.
+- **No mail.** The app sends no mail and no message. The reply box says so, and it tells the member to send the reply from the mail or the WhatsApp of the team first. The chat skill must never say that a reply was sent.
+- **The writes.** A save of the editor is one write. Each one-step change is one write. A new entry is one write, with the count of entries, the time of the last one, its files, and the status only when it changes. The editor never writes the owner or the status of a saved ticket. The app counts the 5 changes of a page, as the other reference apps do.
+- **The stale check.** Just before each write, the screen reads the ticket and its entries again. When another member changed any field, an entry or a file, the screen writes nothing. It shows the ticket as it is now and says "Ticket TKT-2026-0001 changed. Check it, then try again.", with the number of the ticket. It says that the typed edits, or the typed reply and its files, are not kept. When the screen cannot read the ticket again, it says that nothing was written. Back, a page change and Edit ask first while the reply box holds text or a file. They ask also while a file uploads. A new entry waits for that file, and Skip this file ends the wait. The fields are off while a write waits for its card. Each update names `files`, so the platform refuses a write with 409 `record_changed` when the ticket moved before Approve (STU-FILE Q3).
+- **It fails closed.** "Mine" compares the owner with the email of `useMe()`, and an empty email on either side never matches. A viewer with no email sees no ticket on Mine, and the app writes nothing in that name.
+- **The samples.** "Copy to a new ticket" takes the subject, the channel and the priority of a sample. It takes no customer, contact, person, reply or words of a customer, so the member types the real customer before the save. A change of a sample changes the page only.
+- **The skill.** The chat skill finds tickets (`find_tickets`). It logs no ticket, because a ticket from the chat could take no number.
+- **The limits.** The kit gives a screen no list of members. So the owner box offers the viewer and each member who owns a real ticket, and takes the email of another member as typed text. It never offers the made-up person of a sample. The app cannot check that the email is a member. The files belong to the ticket, not to one entry. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who log a ticket at once can get one ticket number. One read takes at most 2,000 tickets, and the page says so when the store holds more.
+
+**STU-CF-EX-6 (task 6445).** 🔨 **BUILT** (2026-12-22, branch `stu-ref-hiring`, cut from `stu-ref-desk`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `recruiting`, "Hiring", replaces the block template `hiring`.
+
+- **The app.** An opening has a title, a team, a location, a status, its seats, a day to fill it by and the job description as files. A candidate has a name, an email, a phone number, an opening, a source, an owner (`person`), a stage and the resume as files. The pages are Pipeline, Mine and Openings. The Pipeline is a board by stage on a wide page, and a list by stage on a phone. It has four stat tiles, a search, an opening filter, a sort and a filter for the candidates who wait too long. The rejected candidates show when the member asks for them. Each page has a real empty state. Marked samples show while the app holds no opening and no candidate.
+- **The stages.** A candidate goes to the next stage in one step, on the page or by a move of the card. A move on the board also works with the keyboard. An offer needs an amount and a joining date of today or later. A rejection needs a reason. A hire needs an offer first. A candidate who stays too long in a stage stands out, with the number of days. The limits are 5 days in Applied and in Screening, 10 in Interview and 7 in Offer.
+- **The seats.** Each hired candidate takes one seat of the opening. The page says when the opening is full. The app does not close it, and it does not refuse one more hire.
+- **The interview notes.** A note holds the day, the interviewer, a score from 1 to 5, a recommendation and the text. The day is never after today. A member adds a note as one write, with no save of the candidate. The page shows the average of the scores.
+- **Personal data.** The scores, the offer amounts and the rejection reasons are on `candidate_note` only, the lines field `notes`. No row of `candidate` holds one. So a list, a search and a chat answer that read candidates show none. The app reads the notes when a member opens the candidate. The app has no field for age, gender, caste, religion, marital status or a photo. It joins no company search.
+- **Who reads it.** The notes, the offers and the reasons are not private inside the app. Each member who can open the app can read them, also through the chat. The page says so at the notes, at the offer note and at the reason.
+- **No mail.** The app sends no mail and no message. The offer form and the reject form say so, and so does the notice after each of them. The chat skill finds candidates and openings only, and it must never say that a message was sent.
+- **The writes.** Each save and each step is one write. The editor never writes the stage or the owner of a saved candidate. The app counts the 5 changes of a page, as the other reference apps do. The fields and the New, Edit and Copy buttons are off while a write runs, and a list page says why.
+- **The words while the page works.** The page asks for an approval only while a card waits. New candidate is off until a read of the list succeeds.
+- **The typed text.** A write keeps each other typed text on the page. When the page must drop typed text, the notice names each one. An owner email in the open box is saved when it is whole. It stops the save when it is not. A card that does not move says so.
+- **The stale check.** Just before each write, the screen reads the one record by its id and its notes again. So a record outside the first 2,000 rows of a list also passes the check.
+- **A changed record.** When another member changed it, the screen writes nothing, names the record and shows it as it is now. Each update names its file field, so the platform refuses a write with 409 `record_changed` when the record moved before Approve (STU-FILE Q3). A write that ends late never replaces another open record. When a write landed and the read after it failed, the page closes the record and says so.
+- **It fails closed.** A viewer with no email sees no candidate on Mine, and the app writes nothing in that name.
+- **The limits.** The store does not enforce the reason, the offer or the seats, so another app or the API can write past them. Each member who opens the app can read each note, because no role hides one. The chat instruction names the rule for the notes, and no code of the chat enforces it. The kit gives no list of members, so the owner box takes the email of another member as typed text. The offer amount is for a year, in rupees only. The board and the list show the first 50 candidates of a stage. One read takes at most 2,000 records. When the store holds more, each list and each record page says so. The seats count only the candidates of that read. Two members who hire at once can go over the seats. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
@@ -2113,6 +2142,9 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-6** | open | HIGH | AGENT-SAFE. After C9 | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
+| **BRAIN-8a** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8a.md) |
+| **BRAIN-8b** | open | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
+| **BRAIN-8c** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
 | **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
 | **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 
@@ -2428,7 +2460,7 @@ Owner ask, 2026-11-02, in chat. The design is agent-proposed, and it changes no 
 | Types in chat: "apply for leave on Friday" | Each published action is a chat tool (F10) | Not built |
 | Enters data in chat | The Form block draws as a chat card and asks for each missing field (F5). A file goes to `attachments`, then a draft record | Not built. `genui_refusal` refuses a bound action in chat today |
 | Sees one look | One renderer. The A2 validator refuses a colour, a pixel size and an unknown block | Built |
-| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS` |
+| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS`. Ten CRM and Projects reads are built dark too (BRAIN-8a) |
 | Gets a task or a reminder | A human step is a task in `pm_tasks` (E4). A need goes to the bell | Not built |
 | Starts other work when a record changes | `studio.record.*` events (C3) start a workflow | Not built |
 
@@ -2535,7 +2567,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 | Data | The route | State |
 |---|---|---|
-| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. CRM and Email wait on MCP-P2a and P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
+| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. Studio reads CRM records and project tasks (BRAIN-8a, dark). The CRM door of outside agents waits on MCP-P2a, and Email on P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |

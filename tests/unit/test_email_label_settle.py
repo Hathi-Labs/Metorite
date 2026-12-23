@@ -1641,9 +1641,10 @@ class TestTheLabelsOnPostgres:
         # A message that refuses keeps the local label, as in each settle job.
         assert ("Done" in self._all(w)) is (fault == "push_raises")
         logged = {c["event"] for c in caps}
-        assert (fault == "push_raises") or logged & {
-            "email.closed_task_labels_skipped",
-            "email.closed_task_labels_failed"}, logged
+        assert logged & {
+            "push_raises": {"email.label_push_refused"}}.get(fault, {
+                "email.closed_task_labels_skipped",
+                "email.closed_task_labels_failed"}), logged
 
     async def test_a_tick_that_rolls_back_starts_no_label_step(
             self, world, monkeypatch):
