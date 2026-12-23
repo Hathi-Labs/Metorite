@@ -93,7 +93,8 @@ async def report_session_reach(
     """Set how to reach the live session of one open run.
 
     200 with ``{"saved": true}``. The newest report of a key wins, and a key
-    that the body leaves out keeps its value. 404 with the flag off, for a run
+    that the body leaves out keeps its value while the session and the link
+    stay the same. Another one replaces the whole value. 404 with the flag off, for a run
     that the caller cannot see and for no such run. 403 for a person, and for
     a run of another member or another connection. 409 for an ended run.
     """

@@ -721,8 +721,6 @@ class TestTheOtherDoors:
             _age(f, run)
             if not flag:
                 monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
-            if route == "reach":
-                monkeypatch.setattr(get_settings(), "forge_steer_orgs", "*")
             if door == "claim":
                 got = await _claim(call, _caller(f, f.work), task)
             else:
@@ -774,7 +772,8 @@ class TestEachRunRoute:
 
     @pytest.fixture(autouse=True)
     def _map_flags(self, monkeypatch) -> None:
-        # The sub-agent, job and dispatch routes are dark behind these two.
+        # The sub-agent, job, dispatch and reach routes are dark behind these.
+        monkeypatch.setattr(get_settings(), "forge_steer_orgs", "*")
         monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
         monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", "*")
 

@@ -31,7 +31,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
-from gateway.routes.projects import agent_reach
+from gateway.routes.projects import agent_reach, agent_runs
 from pydantic import ValidationError
 from sqlalchemy import text
 
@@ -173,6 +173,16 @@ class TestReach:
             _, one = await _reads(call, s.member, s.task, run)
         assert one["reach"]["session"] == "0b599d39"
         assert not {"url", "account", "name"} & set(one["reach"])
+
+    async def test_the_clear_of_the_next_session_takes_reach_too(self, s) -> None:
+        async with _session(s.p) as call:
+            run = await _open(s, call)
+            assert (await _report(call, s.agent, run)).status_code == 200
+        # The statement of a Resume and of a reopen (`_clear_run_label`).
+        with s.p.admin_engine.begin() as c:
+            c.execute(text(agent_runs._CLEAR_LABEL_SQL), {"rid": run})
+            assert c.execute(text("SELECT reach FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                             {"r": run}).scalar() is None
 
     async def test_only_the_runs_member_reads_reach_and_steers(self, s) -> None:
         async with _session(s.p) as call:
