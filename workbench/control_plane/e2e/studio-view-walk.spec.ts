@@ -160,6 +160,11 @@ test("a healthy app passes: equal headings of two records, a field named Find, a
   expect(puts[0], JSON.stringify(puts)).toMatchObject({ ok: true, errors: [] });
 });
 
+test("a healthy screen with one kit PageHeader passes: its title counts once", async ({ page }) => {
+  const puts = await check(page, shell(2, '<><PageHeader title={"Visits " + active} description="Open visits" /><p>rows</p></>'));
+  expect(puts[0], JSON.stringify(puts)).toMatchObject({ ok: true, errors: [] });
+});
+
 test("a big healthy app passes, though the walk stops at its time cap", async ({ page }) => {
   const puts = await check(page, shell(30, "<p>{active}</p>"));
   expect(puts[0], JSON.stringify(puts)).toMatchObject({ ok: true, errors: [] });

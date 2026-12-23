@@ -802,6 +802,7 @@ def token_hits(rel: str, mod) -> list[str]:
     'f("#fff", "GATEWAY_INTER" "NAL_TOKEN")',
     'log("#", "GATEWAY_INTERNAL"  # the name\n    "_TOKEN")',
     "x = ('GATEWAY_INTE'\"R\" R'NAL_'\n\"TOKEN\")",
+    'x = "GATEWAY_INTERN\\x41L_TOKEN"',
     "x = internal_service_token()",
     "x = s.gateway_internal_token",
     "x = s.gateway_i\uff4eternal_token",
