@@ -3,7 +3,7 @@
 /**
  * Projects · the Members dialog (WS-64 PJM-2, D-OP-18).
  *
- * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rule 7. It answers two
+ * Spec: `project-docs/specs/one_projects_app.md` §9g.3 rule 7. It answers two
  * questions in one place: who can see this project, and who runs it.
  *
  * `MembersView` draws one state from props and calls nothing, so a test draws

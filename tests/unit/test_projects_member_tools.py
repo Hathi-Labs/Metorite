@@ -1,6 +1,6 @@
 """WS-64 PJM-2: the roles of a project member in the chat, with no database.
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3 rule 7, D-OP-9, D-OP-18.
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3 rule 7, D-OP-9, D-OP-18.
 Each write is one class C card. The route decides.
 
 **The mutations (R7).** Each names the test that it turns red.

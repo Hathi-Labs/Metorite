@@ -1,6 +1,6 @@
 """WS-64 PJM-2: the one read of the Members dialog (D-OP-18 rule 7).
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3. The world is the one of
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3. The world is the one of
 ``test_project_members_r8.py``: the real gateway app, a role that does not
 bypass RLS, and a space ``top`` with a project ``sub`` below it.
 

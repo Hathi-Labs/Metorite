@@ -1,6 +1,6 @@
 /**
  * WS-64 PJM-2 (D-OP-18) — the words and the rules of the Members dialog.
- * Spec: project-docs/specs/one_projects_app.md §9f.3 rules 6 and 7.
+ * Spec: project-docs/specs/one_projects_app.md §9g.3 rules 6 and 7.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -128,7 +128,7 @@ describe("the words", () => {
   });
 });
 
-describe("the product words (§9f.7)", () => {
+describe("the product words (§9g.7)", () => {
   // A comment may name the permission. A sentence for a person may not.
   const code = (text: string) =>
     text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");

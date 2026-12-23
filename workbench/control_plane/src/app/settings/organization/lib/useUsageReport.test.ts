@@ -43,6 +43,8 @@ function recorder() {
     setShownRange: (v) => (state.range = v),
     setRangeError: (v) => (state.rangeError = v),
     setError: (v) => (state.error = v),
+    setLinkRead: () => {},
+    setServerToday: () => {},
     setClosed: (v) => (state.closed = v),
   };
   return { state, sink };

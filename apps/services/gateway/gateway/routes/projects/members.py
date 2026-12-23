@@ -1,6 +1,6 @@
 """Projects · the members of one project (WS-64 PJM-2, Metorite task 6512).
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3 rule 7, D-OP-18.
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3 rule 7, D-OP-18.
 
     GET /projects/nodes/{id}/members   who can see the project, and who runs it
 

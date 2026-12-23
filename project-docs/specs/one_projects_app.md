@@ -1,6 +1,6 @@
 # One Projects app — My Tasks becomes a view, and the phone shows the work
 
-**Status: ACTIVE, 2026-10-23. §9f (project members and roles, task 6503, D-OP-18) is written 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 804), dark. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
+**Status: ACTIVE, 2026-10-23. §9g (project members and roles, task 6503, D-OP-18) is written 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 804), dark. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
 Verified against code on 2026-10-23, at `origin/main` `f206f5251`. Board row
 **WS-64**. OP-1 is merged (#1255), dark behind `NEXT_PUBLIC_PROJECTS_COMPACT_CHROME`. OP-7 is merged (#1258), and done-when 4 is met (visual review passed 2026-10-23 at 390 and 1280 px, light, compact, changed accent). OP-6a is merged (#1260). OP-8 is merged (#1261), with fix round 1 (D-OP-14 and the lead write of D-OP-11). OP-6c is merged (#1262): `nudge_task`, `export_tasks` and `attach_to_task`, with eval cases PO-15 to PO-17 and an R8 test (`test_projects_nudge_attach_r8.py`). OP-6b is BUILT 2026-10-24, with fix round 1, in review: `grant_access` and `revoke_access`, with eval cases PO-18 to PO-20 and an R8 test (`test_projects_grant_tools_r8.py`). The OP-3 precondition of task #304 is BUILT 2026-10-24: each node of a private tree carries `personal_owner` (migration 297). OP-6d is BUILT 2026-10-24: `report_recipients`, `add_report_recipient`, `remove_report_recipient` and `set_report_schedule`, with eval cases PO-21 to PO-25 and an R8 test (`test_projects_report_delivery_r8.py`). OP-6 now owes no route, and `PENDING_OP6` is empty. OP-6e is BUILT 2026-10-24 (task #301): `waiting_agent_requests` lists the agent requests that wait for the member, with a card link for each, and answers none. The archive approval is class X (reason: D-OP-13, EA3-40), with eval cases PO-26 and PO-27 and an R8 test (`test_projects_agent_requests_r8.py`). OP-2 is BUILT 2026-10-24, dark, with fix round 2. OP-3 is BUILT 2026-10-24 (task #297), dark behind the OP-2 flag: the server half and the sidebar half. OP-10 is BUILT 2026-10-24, with fix rounds 1 and 2 (D-OP-16): a folder becomes a project through `POST /projects/nodes/{id}/convert`, with the tree menu entry, the chat tool `convert_folder_to_project`, eval case PO-28 and an R8 test (`test_projects_folder_convert.py`). OP-2b is BUILT 2026-10-24 and meets §4.3. OP-5 is not built. OP-4 is BUILT 2026-10-24 (task #298), dark behind the OP-2 flag, with fix round 2: the /tasks redirect keeps the NS-4b `fill.*` keys and opens capture through the `capture` ShellJob, and `chatLink` no longer rewrites /tasks. Post-merge fixes are BUILT 2026-10-25, with no migration. #128 has a stopgap: the board and My work read again on a chat write, and on focus or on a return to the tab (at most once in 15 s). #8 is fixed: the page closes the phone drawer only when it opened it. #11 is fixed: a move refreshes My work and the open panel. The feed names the app My work, and "Show all" opens `/projects?app=my-today`. "New task" falls back to `/tasks?do=capture` for a member with `feature:tasks` and no `feature:projects`. The visible "My Tasks" labels of Email, Notes and the chat cards now say My work. The labels of the two lists are renamed (WS-64, 2026-10-27, labels only): Inbox is now "My task inbox", and "My Next Actions" is now "My tasks". The internal ids `my-inbox`, `my-next`, `INBOX` and `NEXT` stay. The same change keeps archived projects out of the summaries, My work and every picker (§9, OP-11 slice 1). OP-11 "My tasks" is IN PROGRESS. Its server half is BUILT 2026-10-27, with no migration: one "mine" (`core.mine_clause`), `scope=mine` on the list and the calendar, `GET /projects/my/summary`, `subject=me` on Analytics, and the MCP edge fixes of audit P1-3 and P1-4 (§9 OP-11, "The server half"). Its UI half is BUILT 2026-10-27 on branch `ws64-op11-my-tasks-ui`, with fix round 1, behind the My work flag: the My tasks roll-up space with the project tabs, the chips, a board by stage, a project chip on each row, and the old list ids as aliases (§9 OP-11, "The UI half"). The Timeline tab is not built.
 
@@ -413,7 +413,7 @@ list of pending OP-6 routes is empty since OP-6d. A second list names a route wh
 | **D-OP-16** | A folder can become a project, and only in that direction. `POST /projects/nodes/{id}/convert` changes the kind in one transaction. The projects inside become subprojects, because the code derives a level from the kind and the place. The grammar decides through `assert_node_grammar`: a child project with subprojects of its own is too deep, and the 422 names it. The grant authority of D-OP-11 applies, and the owner of a personal tree may convert their own folder. The grants, the lead, the name, the place and `personal_owner` do not change | Owner, 2026-10-24, in chat ("please allow the conversion of a folder into a project"). The shape: supervisor decision, OP-10, 2026-10-24 |
 | **D-OP-8** | The phone tab bar of Projects is Menu, My work, Capture, Search, Ask | Accept |
 | **D-OP-17** | On desktop and tablet, the six canvases and the saved views are one tab row under the title bar. The View popover becomes Display, and it holds only the settings of the canvas on screen. It amends D-OP-7 for the View sheet. The phone keeps the sheet of §5.2, with a vertical list in place of the sideways strip (OP-12 to OP-14) | Proposed by the agent from the owner's report of 2026-10-27. **Proposed, built in OP-12 (2026-11-08), owner preview pending.** The owner's preview decides it, and the owner may overrule it |
-| **D-OP-18** | **A project has members and project admins.** A member is named by an email or a `group:` grant, on the project or above it. A member does all the work in it: any task, with delete and move, and its status columns and templates. A project admin also adds people, sets roles, chooses who can see the project, and archives or deletes it. The creator is the first project admin. The sidebar shows my projects, and an open project shows in "Browse projects" with Join. **It amends D-OP-11** (project admins write grants), **D-OP-12** (any member deletes a task) and **D-OP-14** (the move follows the new delete). It also ends the admin-only status set and the `org` grant of a new space. Dark behind `PROJECT_MEMBERS_ORGS` (§9f) | Owner, 2026-12-23, in chat, on task 6503. Verbatim: "if somebody is added to a particular project, then they should have full permission to be able to make changes to the statuses and tasks of that project". The four answers: "Browse and Join", "All work, incl. delete", "Project admins", "Auto-add, switch at once" |
+| **D-OP-18** | **A project has members and project admins.** A member is named by an email or a `group:` grant, on the project or above it. A member does all the work in it: any task, with delete and move, and its status columns and templates. A project admin also adds people, sets roles, chooses who can see the project, and archives or deletes it. The creator is the first project admin. The sidebar shows my projects, and an open project shows in "Browse projects" with Join. **It amends D-OP-11** (project admins write grants), **D-OP-12** (any member deletes a task) and **D-OP-14** (the move follows the new delete). It also ends the admin-only status set and the `org` grant of a new space. Dark behind `PROJECT_MEMBERS_ORGS` (§9g) | Owner, 2026-12-23, in chat, on task 6503. Verbatim: "if somebody is added to a particular project, then they should have full permission to be able to make changes to the statuses and tasks of that project". The four answers: "Browse and Join", "All work, incl. delete", "Project admins", "Auto-add, switch at once" |
 
 ---
 
@@ -1791,13 +1791,164 @@ HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
 
 Each fence is advisory until its slice builds (R7).
 
-## 9f. Project members and roles (PJ-MEMBERS, 2026-12-23)
+## 9f. The plain flow: plain words, the guess before Enter, and the sort card (2026-12-23)
+
+**Status:** SPEC, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
+
+**Intent page.** `project-docs/research/projects_plain_flow_2026-12/README.md` holds the owner's words, the mock and the counts. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
+
+### 9f.1 The rule
+
+The fewest steps from capture to done. The app shows a guess, and the member confirms it. The GTD method stays below the screen, and its words leave the screen.
+
+### 9f.2 Scope and non-goals
+
+**In scope.** The words (§9f.4), the guess (§9f.5), the capture line (§9f.6) and the sort card (§9f.7).
+
+**Not in scope.** Each of these needs its own word from the owner:
+
+- **Filing with no Enter.** The member always sees the guess and presses Enter.
+- **Fewer dispositions.** The store keeps every disposition of `task_manager_app.md` §13.4.
+- **The inbox as a strip with no list of its own.** To sort keeps its place in the sidebar.
+- **The warning that somebody else is on the same work.** The owner asked for it on 2026-12-23. It belongs to `agent_coordination.md` and `project_alignment.md`.
+- **The Friday tidy-up card in My Day.**
+
+### 9f.3 What the code does on 2026-12-23
+
+- **The capture box already takes a project.** `CaptureProjectChip.tsx` opens on a click or on `#`, and `captureLine` and `captureTo` (`app/tasks/lib/taskStore.ts`) file the line. The chip reads "My task inbox" until the member picks, so nothing tells a new member about it. My Day passes no targets, so `#` does nothing there.
+- **A capture that names a project still waits in the inbox.** `inboxRows` (`app/tasks/lib/inbox.ts`) reads the disposition, and D170 item 1 keeps the capture there until the member plans it.
+- **The AI proposal cannot run before Enter.** `POST /tasks/items/{id}/clarify` (`routes/tasks/ai.py`) needs a saved task, and it waits for a model.
+- **The AI proposal sees personal projects only.** `projects_for` (`item_lens.py`) reads the personal tree. CL-2 (task 1610) owns that gap and is not built.
+- **The similar-task search does not fit this job.** `similar.find_similar_tasks` runs under the member's grants. But it returns only bugs, tickets and untyped intake tasks. Its vector of a typed text is a metered call with a limit of 2 seconds.
+- **A grant has no level.** A member who can see a project can add a task to it. `core.assert_holds_tasks` refuses a space and a folder.
+- **A capture saves first.** `captureTo` creates the task in the personal root at once. Only the move to a company project waits for Undo, and the disposition stays INBOX after it.
+- **The panel asks in two steps.** `ClarifyPanel.tsx` asks Sort (five picks) and Shape (size, owner, when, where). A company board also asks for its lane and required fields. "Accept & next" already accepts a proposal in one press.
+- **Undo exists.** `deferCommit` (`app/tasks/lib/promote.ts`) waits 5 seconds before it sends, so Undo stops a move before anybody gets a notification.
+- **Letter keys are gone.** The owner removed them on 2026-10-13. Fence: `app/tasks/lib/noLetterKeys.test.ts`.
+
+### 9f.4 The words (PF-1)
+
+`app/tasks/lib/viewTitles.ts` becomes the one source of these words. A screen reads the word from there and never types it.
+
+| Today | The new word |
+|---|---|
+| My task inbox, and "Inbox" alone where it means this list | To sort |
+| Capture now, clarify later | Write it down now. Sort it later. |
+| Clarify, Clarify next | Sort, Sort now |
+| N to process | N to sort |
+| Mind sweep | Add many at once |
+| Tickler | Comes back on a date |
+| Sort it — what kind of thing is this? | Is this something to do? |
+| Do now · 2 min | Do it now |
+| Actionable | A task |
+| Reference | Keep as a note |
+| Someday, Someday / Maybe | Maybe later |
+| Trash | Delete |
+| Shape it — these combine freely | Details |
+| The next physical, visible step… | What do you do first? |
+| Waiting For | Waiting on someone |
+| Accept & next | Looks right |
+| Re-clarify | Change |
+
+1. **"Do it now" and "Done already" are two acts.** The first is the two-minute pick of the panel, and its behaviour does not change. The second closes the task (MW-1, §9d.3 item 1).
+2. **Only the words change.** The ids `my-inbox`, `INBOX`, `SOMEDAY` and `REFERENCE`, the routes, the tool names and the log keys stay.
+3. **The chat uses the new words too.** The text of `skill_my_tasks`, `skill_projects` and the Projects manifest changes where a member reads it. The old words stay as words that Mira understands, so "clarify my inbox" still works.
+4. **"Personal space" and "Org spaces" are MW-3** (task 3755). PF-1 does not touch them.
+5. **The rule that keeps it so is U16.** The UX lint reports a GTD word that a member can read: Clarify, Re-clarify, Tickler, Mind sweep, Actionable, Someday, Waiting For and "next physical". It reads the surfaces of Projects, My Day and the task cards. It skips text that a member wrote, such as a task title. The rule lives in `e2e/visual/uxRules.ts`, with its row in `UX_RUBRIC.md`, one ledger row and one fixture.
+6. **The email inbox keeps its name.** The word "Inbox" changes only for the task list.
+
+### 9f.5 The guess (PF-2)
+
+`POST /projects/my/guess` takes `{text}`, at most 500 characters. It writes nothing. The answer is:
+
+```text
+{ strength: "strong" | "weak" | "none",
+  project: {id, name} | null,
+  why: {kind: "name" | "similar", words: [..]} | null,
+  others: [{id, name}] }          at most 2
+```
+
+1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt.
+2. **It answers only projects where the member may add a task.** The rule has three parts: `vis.project_clause`, no archived project or parent, and no space or folder (`core.assert_holds_tasks`). The guess answers no personal project and no Area. The rule binds the similar tasks too, because an assignee can see a task in a project that is closed to them. The organization comes from the session (R5). The `why` words come from the member's own text, so they show nothing about a hidden task.
+3. **It makes no embed call.** It uses the text search only, so it costs nothing and does not wait. The target is 300 ms at p95.
+4. **A strong guess has a bar and a gap.** The first project must pass a score, and it must lead the second one by a margin. PF-2 sets both numbers from the eval, and states them in this section.
+5. **The eval comes before the screen.** It takes tasks that people filed on company boards, hides the project, and asks for it again. The new read takes a list of task ids to leave out, so a task never counts as its own similar task. It reports the share of strong guesses and the share of them that are right. The bar is 80% right. The script is `scripts/eval_project_guess.py` (new). It runs on the reduced production copy, and its report holds counts only.
+6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`.
+7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. PF-3 adds one line for each filing: kept, changed or none.
+
+### 9f.6 The capture line (PF-3)
+
+One shared component draws the line under each capture box: To sort, My tasks, My Day (`MyDayCapture.tsx`) and Quick Capture. The interaction in one sentence: the member types, the line says where the task goes, and Enter files it there.
+
+1. **A strong guess.** "Goes to Website redesign · You · Tomorrow", then "Enter to add · Tab to change". Each part is a button that opens its own picker. The project picker is `WherePicker`.
+2. **A weak guess.** "Goes to To sort", with up to two projects to press. A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
+3. **What the words set.** `#` picks a project, as today. `@` picks a person. A date word sets the due date. "Ask", "tell" or "remind" before the name of one member sets that person. The app shows the person before Enter, and offers only people who can open the project. When two members match the name, the person stays "You".
+4. **Enter never waits.** The request starts 250 ms after the last key. When no answer has arrived, the line goes where a weak guess goes. The app does not move the task when the answer comes later.
+5. **The member's pick wins.** A guess that arrives after a pick changes nothing. An answer for an older text is dropped.
+6. **A filed task is planned (D274).** Enter on a visible project sets the disposition: Next for the member, Waiting for another person. So the task shows on the board and in My tasks, and not in To sort. The write is one call to `POST /projects/my/tasks/{id}/organize` with the kind, `project_id`, `assignee` and `due_at`. It is one transaction, so no half-filed task exists. `next_action` is the title, because the route refuses a filing without it. `assignee` goes only for another person, as `{name, email}`, because the route reads any assignee as a hand-over.
+7. **Undo.** The capture saves at once, so no text is lost. The filing waits 5 seconds in `schedulePromote`, and To sort hides the row in that time. Undo stops the filing, and the task shows in To sort. Nobody gets a notification before the 5 seconds end. When the tab closes in that time, the task stays in To sort. A reminder that the line made stays with the task. For a capture that goes to To sort, the Undo of My Day keeps its act of today and removes the capture. `PromoteToast` and `PromoteHost` mount only in `/tasks` and `MyWorkHost.tsx` today. PF-3 mounts each one once for the whole app and removes the other mounts.
+8. **A required field.** When the project needs a field, Enter opens the existing `PromoteFields` for that field only.
+9. **Many lines.** A paste of several lines makes one row for each, at most 20. Each row shows its own guess, and one Enter files them all with one Undo. `schedulePromote` holds one task today, so this item adds a batch to it. Shift+Enter keeps its act of today, "AI split".
+10. **On a board,** the box of that project keeps its project. The guess does not run there.
+11. **A named time today** keeps its reminder (D-MD-7).
+12. **The phone.** At 390 px the parts wrap below the box, and the key hints do not show. Each target is 44 px high.
+
+### 9f.7 The sort card (PF-4)
+
+To sort opens on one card. A switch shows the list, and the app remembers the choice. The interaction in one sentence: read one sentence, press one button, and the next card comes.
+
+1. **The card.** It shows the source, the title and one sentence: "Put it in Website redesign for you, no date". Each part is a button. A line below says why, for example "It mentions 'pricing page'".
+2. **Looks right** is the one main button. It files the task as §9f.6 items 6 to 8 say.
+3. **A weak guess** says "I'm not sure where this goes". It shows up to two projects, "Another project" and the main button "Keep in My tasks". That button makes a Next task with no project (MW-2).
+4. **Change** opens the project picker. "All details" in it opens the full panel, so no field is lost.
+5. **Done already** closes the task through the DONE path of MW-1. **Maybe later** sets Someday. **Not a task** offers "Keep as a note", which is the Reference of today, and "Delete".
+6. **The project comes from PF-2.** The steps and the rename still come from the clarify proposal. The card shows at once and does not wait for the proposal.
+7. **The keys** are Enter for the main button, the left and right arrows for back and skip, Escape, and Ctrl+Z for Undo of the last card, through `isUndoShortcut` (`src/lib/keyboard.ts`). The card lives in `app/tasks`, and it adds no letter key.
+8. **The end** says "All sorted", with one button to My tasks.
+9. **The phone.** The card fills the width. The main button is full width at the bottom, in reach of the thumb. The other acts wrap above it.
+
+### 9f.8 The slices
+
+| Slice | Task | Rung | Done when | Tier and gate |
+|---|---|---|---|---|
+| PF-1 The words | 6576 | 1 | Each word of §9f.4 shows and no old word shows. U16 reports its fixture. "Clarify my inbox" still works in chat | STANDARD UI. AGENT-SAFE |
+| PF-2 The guess | 6577 | 2 | The R8 suite proves that no hidden, archived or foreign project shows, and no space or folder. The eval passes the 80% bar. p95 is 300 ms or less | HIGH. AGENT-SAFE. Dark |
+| PF-3 The capture line | 6578 | 2 | One Enter files a strong guess, and it is not in To sort. A slow guess never blocks Enter. Undo stops the filing, and nobody is notified | STANDARD UI. AGENT-SAFE. Dark |
+| The flip of `PLAIN_FLOW_ORGS` | 6580 | 2 | HathiLabs first. Every organization after seven days with 80% of strong guesses kept | OWNER-GATE (`enforcement-flip`) |
+| PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Undo works on the last card | STANDARD UI. AGENT-SAFE. Dark |
+
+**The demos** are tasks 6581, 6582 and 6583, one for each rung. MW-1 (task 3753) is part of rung 1.
+
+**The order.** PF-1, PF-2 and MW-1 can run at once. PF-3 waits for PF-1 and PF-2. PF-4 waits for PF-3. No slice needs a migration. Each UI slice shows its captures to the owner before the merge (D145), phone included.
+
+### 9f.9 Fences
+
+- PF-1: `viewTitles.test.ts` pins the words. `uxLint.test.ts` holds U16, its rubric row and the ledger row. These files pin old words, so the slice changes them: `captureTo.test.ts`, `myWork.test.ts`, `myWorkPanel.test.ts`, and the e2e specs `my-day-capture`, `projects-capture` and `projects-my-work`.
+- PF-2: `tests/unit/test_projects_guess_r8.py` (new), against a real database. It also proves the 404 with the flag off, and that the log holds no text.
+- PF-3: `captureLine.test.ts` (new) for items 3 to 8 of §9f.6: the late answer, the pick that wins and the cancelled send. `tests/unit/test_projects_plain_capture_r8.py` (new) proves the disposition of D274 against a real database. A new fetch adds its row to `tests/unit/test_chat_parity.py`.
+- PF-4: `sortCard.test.ts` (new) for the acts. `noLetterKeys.test.ts` stays as it is.
+
+Each fence is advisory until its slice builds.
+
+### 9f.10 Verification
+
+```bash
+uv run pytest tests/unit/test_projects_guess_r8.py tests/unit/test_projects_plain_capture_r8.py tests/unit/test_chat_parity.py
+cd workbench/control_plane && npx tsc --noEmit
+npx vitest run src/app/tasks src/app/projects src/lib/shell src/lib/theme/uxLint.test.ts
+```
+
+The eval is `uv run python scripts/eval_project_guess.py` (new, PF-2). It prints the share of strong guesses, the share that is right, and p95. Run it on the reduced production copy.
+
+Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then run `visual-review` at four widths, in light mode, at compact density and under a changed accent.
+
+## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
 **Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 804), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 to PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 
-### 9f.1 The owner's ask and the four answers
+### 9g.1 The owner's ask and the four answers
 
 ```text
 Can you make it such that if somebody is added to a particular project, then
@@ -1815,7 +1966,7 @@ all projects or only the project that they have been added to.
 | Who adds people | "Project admins". The creator is the first one, and can make others. Org admins can do it everywhere |
 | The change of existing projects | "Auto-add, switch at once". The people of the last 90 days become members, and each project becomes members-only in one step for each company |
 
-### 9f.2 What the code does on 2026-12-23
+### 9g.2 What the code does on 2026-12-23
 
 - `pm_project_grants` holds `(project_id, subject)`. The subject is an email, `group:<slug>` or `org`. The row holds no role (`infra/postgres/146_projects.sql`).
 - Three routes in `routes/projects/tree.py` read, add and remove a grant. No screen calls the two writes. The chat tools `grant_access` and `revoke_access` do.
@@ -1824,7 +1975,7 @@ all projects or only the project that they have been added to.
 - `authority.py` gives the delete of a task to its creator, to a lead and to an org admin. A move to another project follows the delete.
 - `archive_node` and `unarchive_node` need only a view.
 
-### 9f.3 The design
+### 9g.3 The design
 
 **1. One seam.** A member of a project is named by an email grant or a `group:` grant. The grant is on the project or on a project above it. No membership table exists. An `org` grant opens a project, and it makes nobody a member.
 
@@ -1914,7 +2065,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 `flags.project_members_allowed` is the one reader of the flag, and `authority.members_on` asks it for a caller. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
 
-### 9f.4 The switch-over (PJM-5)
+### 9g.4 The switch-over (PJM-5)
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
 
@@ -1942,7 +2093,7 @@ This is a supervisor decision of 2026-12-23. The dry run shows it to the owner b
 
 After the run, "Browse projects" is empty until a project admin opens a project to everyone. Both acts are OWNER-GATE.
 
-### 9f.5 The slices
+### 9g.5 The slices
 
 Rung 1 of this section is "I add a person to my project, and they can do the work there". Rung 2 is "I see only my projects". Rung 3 is "the company moves over".
 
@@ -1952,19 +2103,19 @@ Rung 1 of this section is "I add a person to my project, and they can do the wor
 | **PJM-2** | 6512 | 1 | Rule 7. The Share button, the dialog, and the plain words of `statusSetCopy.ts`, `templates.ts` and `guidance.ts`. The app and the chat read `may_switch` for a switch of a status set, and not `may_edit`. The chat: a role on `grant_access`, and the role in `project_access` | A project admin adds a person, changes the role and removes them, in the app and in the chat. A member reads the names of the project admins. The chat shows a class C card for each write | HIGH UI · AGENT-SAFE, dark |
 | **PJM-3** | 6513 | 2 | Rule 9. `my_role` and `open_to_all` on the tree, the sidebar filter, Browse projects, Join and Leave, the switch and its setting | A person who is not an admin sees only their projects. Join adds one, and Leave removes it. An admin moves the switch, and it holds after a reload and on a second device. The chat joins and leaves | HIGH UI · AGENT-SAFE, dark |
 | **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. At each door of rule 10, the add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act, and assigns a colleague in an open project. A signed agent adds nobody | HIGH UI · AGENT-SAFE, dark |
-| **PJM-5** | 6515 | 3 | Rule 11 and §9f.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
+| **PJM-5** | 6515 | 3 | Rule 11 and §9g.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
 
 PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only. Its run waits for PJM-2, PJM-3 and the owner's preview of them.
 
 **Out of scope.** A guest from outside the company. A role that can only read. A change of `data:org:read` or of an org role. A change of who sees a task that is assigned to them.
 
-### 9f.6 One open question for the owner
+### 9g.6 One open question for the owner
 
 | # | Question | Recommendation |
 |---|---|---|
 | Q-PJM-1 | An agent that a member starts on a task reads the project tree only through an `org` grant or a `group:` grant (H-444 gap 4, owner answer 88bdf55e, `core.run_scope`). After the switch-over most grants name a person. The agent then sees its own task and no other task of the project. Must a grant to the person count for the agent? | Yes, for a team project, while the flag holds the org. The personal space stays out, as today. PJM-5 does not build it before the answer. The flip and the run wait for it. Asked on task 6503 on 2026-12-23 |
 
-### 9f.7 Fences
+### 9g.7 Fences
 
 - PJM-1: `tests/unit/test_project_members_r8.py` (new), and `tests/unit/test_projects_write_authority.py`, `test_personal_privacy_r8.py` and `test_projects_tenancy.py` stay green. `test_flag_reload.py` holds the flag.
 - PJM-2: a vitest of the dialog rules, `tests/unit/test_chat_parity.py`, and a vitest that no product string holds `projects:settings:write`.
@@ -1973,6 +2124,7 @@ PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 
 - PJM-5: `tests/unit/test_project_members_switch_r8.py` (new).
 
 Each fence is advisory until its slice builds (R7).
+
 
 ## 10. Verification
 
@@ -1988,7 +2140,7 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)" && uv run py
 
 For OP-1 and OP-2, also run the visual-review skill at 390, 768 and 1280 px.
 
-For §9f (PJM-1 to PJM-5), with a scratch database:
+For §9g (PJM-1 to PJM-5), with a scratch database:
 
 ```
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
