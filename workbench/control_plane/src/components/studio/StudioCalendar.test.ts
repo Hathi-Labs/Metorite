@@ -70,6 +70,15 @@ describe("StudioCalendar: the frame", () => {
   });
 });
 
+describe("StudioCalendar: a sensitive title (SHARE-2c-2)", () => {
+  it("names each event by the object and the end of the id, and never by the value", () => {
+    seed(ROWS);
+    const html = draw({ ...MODEL, titleWithheld: { key: "title", type: "text", record: "Visit" } });
+    expect(html).toContain("Visit v1");
+    expect(html).not.toContain("Pump check");
+  });
+});
+
 describe("StudioCalendar: the states", () => {
   it("says Loading while nothing is known, and draws no grid", () => {
     const html = draw();
