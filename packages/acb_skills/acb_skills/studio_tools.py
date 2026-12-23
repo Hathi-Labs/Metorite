@@ -14749,6 +14749,36 @@ def _rev_comes(word: str, item: Any) -> tuple[int, str]:
     return REV_OPENS, f"comes back{secret}, {', '.join(words)}"
 
 
+def _rev_write_lines(label: str, a: dict[str, Any], b: dict[str, Any]) -> tuple[
+        set[str], list[tuple[int, str]]]:
+    """The keys of a record type that hold back a write, with no word of who: ``writer``,
+    ``append_only`` (OPM-1a) and ``rules`` (C6). Each one that goes away opens a write.
+    The first answer holds the keys that the lines tell in full."""
+    told: set[str] = set()
+    out: list[tuple[int, str]] = []
+    if a.get("writer") != b.get("writer"):
+        # Only this logic module writes the records, and with none each path does.
+        told.add("writer")
+        was, will = (_shown(_clip(x.get("writer"), 60)) for x in (a, b))
+        out.append((REV_GUARDS, f"{label}: only the module {will} can change records")
+                   if a.get("writer") is None else
+                   (REV_OPENS, f"{label}: records can change without the module {was}")
+                   if b.get("writer") is None else
+                   (REV_OPENS, f"{label}: the module {will} can change records, not {was}"))
+    if bool(a.get("append_only")) != bool(b.get("append_only")):
+        told.add("append_only")
+        out.append((REV_GUARDS, f"{label}: no person can change or delete a saved record")
+                   if b.get("append_only") else
+                   (REV_OPENS, f"{label}: saved records can be changed and deleted"))
+    old, new = _rev_named(a.get("rules")), _rev_named(b.get("rules"))
+    if gone := sorted((old or {}).keys() - (new or {}).keys()):
+        if new == {k: v for k, v in (old or {}).items() if k not in gone}:
+            told.add("rules")
+        names = ", ".join(_shown(_clip(n, 60)) for n in gone)
+        out.append((REV_OPENS, f"{label}: a change no longer follows the rule{'s' if len(gone) > 1 else ''} {names}"))
+    return told, out
+
+
 def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
     """The lines of one item that is in both versions and differs. The level of a
     field and the ``access`` of a record type each get a line of their own."""
@@ -14765,15 +14795,10 @@ def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
     if word == "Record type" and (lines := _rev_access_lines(label, a, b)):
         told.add("access")
         out += lines
-    if word == "Record type" and a.get("writer") != b.get("writer"):
-        # OPM-1a: only this logic module writes the records, and with none each path does.
-        told.add("writer")
-        was, will = (_shown(_clip(x.get("writer"), 60)) for x in (a, b))
-        out.append((REV_GUARDS, f"{label}: only the module {will} can change records")
-                   if a.get("writer") is None else
-                   (REV_OPENS, f"{label}: records can change without the module {was}")
-                   if b.get("writer") is None else
-                   (REV_OPENS, f"{label}: the module {will} can change records, not {was}"))
+    if word == "Record type":
+        held, lines = _rev_write_lines(label, a, b)
+        told |= held
+        out += lines
     if word == "Connection":
         for key, what in (("scopes", "the permissions that it asks for change back"),
                           ("as", "the account that it uses changes back")):

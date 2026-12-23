@@ -643,20 +643,42 @@ def test_a_lower_level_tells_who_now_reads_the_value_in_the_chat() -> None:
         _visit("personal", access=grants), _visit("restricted", access=grants))] == [st.REV_GUARDS]
 
 
+TOTAL = {"name": "total", "kind": "range", "field": "site", "min": 0}
+STEPS = {"name": "steps", "kind": "state_machine"}
+
+
 @pytest.mark.parametrize(("now", "after", "place", "words"), [
-    ("post", None, st.REV_OPENS, "records can change without the module «post»"),
-    ("post", "load", st.REV_OPENS, "the module «load» can change records, not «post»"),
-    (None, "post", st.REV_GUARDS, "only the module «post» can change records"),
+    ({"writer": "post"}, {}, st.REV_OPENS, "records can change without the module «post»"),
+    ({"writer": "post"}, {"writer": "load"}, st.REV_OPENS,
+     "the module «load» can change records, not «post»"),
+    ({}, {"writer": "post"}, st.REV_GUARDS, "only the module «post» can change records"),
+    ({"append_only": True}, {}, st.REV_OPENS, "saved records can be changed and deleted"),
+    ({}, {"append_only": True}, st.REV_GUARDS, "no person can change or delete a saved record"),
+    ({"rules": [TOTAL, STEPS]}, {"rules": [TOTAL]}, st.REV_OPENS,
+     "a change no longer follows the rule «steps»"),
+    ({"rules": [TOTAL, STEPS]}, {}, st.REV_OPENS,
+     "a change no longer follows the rules «steps», «total»"),
+    ({}, {"rules": [TOTAL]}, st.REV_PLAIN, "changes back"),
 ])
-def test_a_changed_writer_says_who_can_change_records(now, after, place, words) -> None:
-    """The store refuses each other path (``objects_store._check_writer``). Mutation: drop
-    the ``writer`` branch of ``_rev_change`` -> red."""
-    def app(writer: str | None) -> dict[str, Any]:
+def test_a_key_that_holds_back_a_write_says_what_opens(now, after, place, words) -> None:
+    """The store refuses these writes (``objects_store.option_refusal`` and the rules).
+    Mutation: drop a branch of ``_rev_write_lines`` -> red."""
+    def app(keys: dict[str, Any]) -> dict[str, Any]:
         made = _visit()
-        made["objects"][0].update({"writer": writer} if writer else {})
+        made["objects"][0].update(keys)
         return made
 
     assert st._rev_app_lines(app(now), app(after)) == [(place, f"Record type «visit»: {words}")]
+
+
+def test_a_dropped_rule_does_not_hide_a_changed_one() -> None:
+    """Mutation: ``told.add("rules")`` for each dropped rule -> red."""
+    now, back = _visit(), _visit()
+    now["objects"][0]["rules"] = [TOTAL, STEPS]
+    back["objects"][0]["rules"] = [{**TOTAL, "min": 5}]
+    assert [line for _, line in st._rev_app_lines(now, back)] == [
+        "Record type «visit»: a change no longer follows the rule «steps»",
+        "Record type «visit»: changes back"]
 
 
 def test_a_sensitive_field_that_comes_back_with_its_right_names_the_role() -> None:
