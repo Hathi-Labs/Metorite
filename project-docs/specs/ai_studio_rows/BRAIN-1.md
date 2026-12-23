@@ -43,7 +43,7 @@ The search of records (BRAIN-6), a new tool, a new pack, and a change of the F10
 
 ## Done when
 
-1. A turn that names no app holds the line of an app that the member owns, and of an app installed for them.
+1. A turn that names no app holds the line of an owned app and the line of an installed app.
 2. On a real database, a second org and a member with no install get no line.
 3. A draft, a paused app and an archived app give no line. A change of the draft changes no line.
 4. A purpose that holds an order, a marker or a hidden character stays data or is left out.

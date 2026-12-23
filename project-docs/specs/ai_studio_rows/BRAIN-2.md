@@ -30,11 +30,11 @@ Rung: 1 of the group. After BRAIN-1.
 
 ## Not in scope
 
-A new default action in each manifest (it would change the consent of an update), a new tool, and a sum over a page of records.
+A new tool, and a sum over a page of records. A new default action in each manifest is out too, because it would change the consent of an update.
 
 ## Done when
 
-1. On a real database, as the member, the count of open claims over ₹10,000 is right, and so is the sum by customer. The test app has a hot `amount` and a hot `customer`.
+1. On a real database, the member gets the right count of open claims over ₹10,000, and the right sum by customer. The test app has a hot `amount` and a hot `customer`.
 2. A member under a row rule gets the count of their own rows. A hidden field in a filter, a group or a measure is refused.
 3. A viewer of an install gets the groups of the installed version.
 4. A count works on an app with no aggregate action. A sum there says what is missing.
