@@ -13,7 +13,8 @@ Task: 6536. Act 1 is task 6662.
 | Act | Slice | State |
 |---|---|---|
 | 1. The saved versions of a draft: list and restore | BRAIN-4a, task 6662 | 🔨 BUILT, dark (2026-12-23) |
-| 2. The run-as consent | BRAIN-4b | open, next |
+| The repairs of act 1 before its flip | BRAIN-4b, task 6706 | 🔨 BUILT, dark (2026-12-23) |
+| 2. The run-as consent | BRAIN-4c | open, next |
 
 ### Act 1, the saved versions
 
