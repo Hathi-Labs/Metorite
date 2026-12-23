@@ -12,6 +12,8 @@ import { GST_RATES, MAX_LINES, STATUSES, lineAmounts, type QuoteStatus } from ".
 export const rupees = (paise: number) => formatMoney({ minor: paise, currency: "INR" }, { compact: false });
 
 interface EditorProps {
+  /** True while a write runs: a text that is typed then is lost when the write ends. */
+  busy: boolean;
   form: QuoteForm;
   /** True for a sample: the editor says that nothing is saved. */
   sample: boolean;
@@ -39,7 +41,7 @@ const errorProps = (id: string, error?: string) =>
   error ? { "aria-invalid": true as const, "aria-describedby": `${id}-error` } : {};
 
 /** The editor of one quote: the customer, the lines, the terms, and beside them the totals and the details. */
-export function QuoteEditor({ form, sample, problems, onChange }: EditorProps) {
+export function QuoteEditor({ form, sample, busy, problems, onChange }: EditorProps) {
   const set = <K extends keyof QuoteForm>(key: K, value: QuoteForm[K]) => onChange({ ...form, [key]: value });
   const setLine = (key: string, patch: Partial<LineForm>) =>
     onChange({ ...form, lines: form.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
@@ -47,7 +49,7 @@ export function QuoteEditor({ form, sample, problems, onChange }: EditorProps) {
   const full = form.lines.length >= MAX_LINES;
 
   return (
-    <div className="@container flex flex-col gap-4">
+    <fieldset disabled={busy} className="@container m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       {sample ? (
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
@@ -188,7 +190,7 @@ export function QuoteEditor({ form, sample, problems, onChange }: EditorProps) {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
