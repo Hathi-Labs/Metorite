@@ -728,8 +728,10 @@ async def _rule_5a_claim(
 
     The lines of WB-46b, read under the chat row lock:
 
-    * a and b: an older held row of the chat, a claimed row of it or a busy
-      run. The row waits, for :data:`HOLD_MAX` at most.
+    * a: an older row of the chat still waits. This row waits behind it. The
+      oldest row never waits for this line, so each row ends.
+    * b: a claimed row of the chat, or a busy run. The row waits, for
+      :data:`HOLD_MAX` at most.
     * c: each run that waits for a message gets it, and no run starts. It
       needs no published workflow.
     * d: a run waits only at another gate, so a person gets the message.
@@ -749,9 +751,13 @@ async def _rule_5a_claim(
         state = held_state(state, (await task_view(db, chat.handover_task_id)).live)
     if state is not None:
         return False, None
+    # The rows first, then the runs. Another gateway resumes a run and then ends
+    # its row, with no chat lock. So a claimed row that this read does not see
+    # any more means that the next read sees what its run did.
+    older, claimed = await org_events.chat_ahead(
+        db, row.account_id, str(chat.id), str(row.id))
     runs = await conversation.live_runs(db, str(chat.id))
-    if _may_wait(row.received_at) and (runs.busy or await org_events.chat_waits(
-            db, row.account_id, str(chat.id), str(row.id))):
+    if older or ((claimed or runs.busy) and _may_wait(row.received_at)):
         await org_events.hold_message_event(db, str(row.id))
         return True, None
     flow = FlowStart(organization_id=org, event_pk=str(row.id),

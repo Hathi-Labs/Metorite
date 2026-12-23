@@ -943,20 +943,21 @@ _HOLD_SQL = """UPDATE wa_event SET error_code = 'flow_busy', updated_at = now()
  WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
  RETURNING id"""
 
-#: True when another row of the chat goes first: an older held row, or a row
-#: that a pass claimed for a workflow. ``wa_event`` holds no chat id, so the
-#: read finds the chat by the ``wamid`` after the first colon of the id.
-_CHAT_WAITS_SQL = """SELECT EXISTS (
-  SELECT 1 FROM wa_event e JOIN wa_messages m
-      ON m.account_id = e.account_id
-     AND m.wa_message_id = substr(e.event_id, strpos(e.event_id, ':') + 1)
-   WHERE e.account_id = CAST(:account AS uuid) AND e.kind = 'message'
-     AND m.chat_id = CAST(:chat AS uuid) AND e.id <> CAST(:id AS uuid)
-     AND ((e.state = 'running' AND e.error_code = 'flow_due')
-          OR (e.state = 'received' AND e.error_code = 'flow_busy'
-              AND (e.received_at, e.id) < (
-                  SELECT o.received_at, o.id FROM wa_event o
-                   WHERE o.id = CAST(:id AS uuid)))))"""
+#: The rows of the chat that go before one row. ``older``: a row that came
+#: first and still waits, held or not. ``claimed``: a row that a pass claimed
+#: for a workflow. ``wa_event`` holds no chat id, so the read finds the chat by
+#: the ``wamid`` after the first colon of the id.
+_CHAT_AHEAD_SQL = """SELECT COALESCE(bool_or(e.state = 'received'), false) AS older,
+       COALESCE(bool_or(e.state = 'running'), false) AS claimed
+  FROM wa_event e JOIN wa_messages m
+    ON m.account_id = e.account_id
+   AND m.wa_message_id = substr(e.event_id, strpos(e.event_id, ':') + 1)
+ WHERE e.account_id = CAST(:account AS uuid) AND e.kind = 'message'
+   AND m.chat_id = CAST(:chat AS uuid) AND e.id <> CAST(:id AS uuid)
+   AND ((e.state = 'running' AND e.error_code = 'flow_due')
+        OR (e.state = 'received' AND (e.received_at, e.id) < (
+            SELECT o.received_at, o.id FROM wa_event o
+             WHERE o.id = CAST(:id AS uuid))))"""
 
 _MOVE_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
  WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
@@ -1022,11 +1023,15 @@ async def held_message_events(db: Any, limit: int) -> list[Any]:
     return list((await db.execute(text(_HELD_MESSAGES_SQL), {"n": int(limit)})).fetchall())
 
 
-async def chat_waits(db: Any, account_id: Any, chat_id: str, event_pk: str) -> bool:
-    """True when another row of *chat_id* goes before *event_pk* (the lines a
-    and b of rule 5a). The caller holds the lock of the chat row."""
-    return bool((await db.execute(text(_CHAT_WAITS_SQL), {
-        "account": str(account_id), "chat": str(chat_id), "id": str(event_pk)})).scalar())
+async def chat_ahead(
+    db: Any, account_id: Any, chat_id: str, event_pk: str,
+) -> tuple[bool, bool]:
+    """``(older, claimed)`` of the rows of *chat_id* that go before *event_pk*
+    (the lines a and b of rule 5a). The caller holds the lock of the chat row,
+    so no new claim can appear while it reads."""
+    row = (await db.execute(text(_CHAT_AHEAD_SQL), {
+        "account": str(account_id), "chat": str(chat_id), "id": str(event_pk)})).fetchone()
+    return bool(row.older), bool(row.claimed)
 
 
 async def hold_message_event(db: Any, event_pk: str) -> bool:

@@ -1080,6 +1080,92 @@ def test_a_claimed_row_of_the_chat_holds_the_next_one(world, flows, calls, meta)
     assert _ledger(p, free) == ("done", "to_flow"), "another chat waited"
 
 
+def test_a_run_that_another_gateway_resumes_between_the_two_reads_is_not_missed(
+    asked, world, flows, meta, monkeypatch,  # noqa: F811
+):
+    """Gateway A claimed the message before this one. It resumes the run and
+    ends its row between the two reads of gateway B. B must not take the pause
+    that A settled, and no person gets the message.
+
+    Mutation: read the runs first and the rows second."""
+    from gateway.routes.whatsapp import org_events
+    from gateway.routes.workflows import conversation
+
+    p, chat, run_id = asked
+    [pause] = _pauses(p, run_id)
+    first, _ = world.message(chat)
+    _exec(p, "UPDATE wa_event SET state = 'running', error_code = 'flow_due', "
+          "updated_at = now() WHERE id = CAST(:i AS uuid)", i=first)
+    row, _ = world.message(chat)
+    reads: list[str] = []
+
+    def _between(mod: Any, name: str) -> None:
+        real = getattr(mod, name)
+
+        async def _read(*a, **kw):
+            reads.append(name)
+            if len(reads) == 2:  # gateway A commits now
+                _exec(p, "UPDATE workflow_run_pauses SET status = 'resolved', "
+                      "resolved_at = now() WHERE id = CAST(:i AS uuid)", i=pause.id)
+                _force(p, run_id, "running")
+                _exec(p, "UPDATE wa_event SET state = 'done', error_code = 'to_flow' "
+                      "WHERE id = CAST(:i AS uuid)", i=first)
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(mod, name, _read)
+
+    _between(org_events, "chat_ahead")
+    _between(conversation, "live_runs")
+    _run(p, world.org)
+    assert len(reads) == 2
+    assert _error(p, row) == ("received", "flow_busy", 0)
+    assert _tasks(p, chat) == []
+
+
+def test_two_old_messages_never_swap(asked, world, flows, meta):  # noqa: F811
+    """Both are past the 10 minutes, and the younger one is read first."""
+    p, chat, run_id = asked
+    _force(p, run_id, "running")
+    first, _ = world.message(chat)
+    second, _ = world.message(chat)
+    _run(p, world.org)
+    _older(p, first, 700)
+    _older(p, second, 650)
+    _exec(p, "UPDATE wa_event SET updated_at = now() + interval '1 hour' "
+          "WHERE id = CAST(:i AS uuid)", i=first)
+    _run(p, world.org)
+    assert _ledger(p, first) == ("done", None)
+    assert _error(p, second)[:2] == ("received", "flow_busy")
+    _run(p, world.org)
+    assert _ledger(p, second) == ("done", None)
+    assert len(_tasks(p, chat)) == 1
+
+
+def test_a_message_waits_behind_an_older_one_that_failed_once(
+    asked, world, monkeypatch,
+):
+    from gateway.routes.whatsapp import org_handover
+
+    p, chat, run_id = asked
+    first, _ = world.message(chat)
+    second, _ = world.message(chat)
+    _older(p, first, 20)
+    real, left = org_handover._apply_rules, [1]
+
+    async def _once(db, org, row):
+        if left[0] and str(row.id) == first:
+            left[0] = 0
+            raise RuntimeError("a deadlock")
+        return await real(db, org, row)
+
+    monkeypatch.setattr(org_handover, "_apply_rules", _once)
+    _run(p, world.org)
+    assert _error(p, first) == ("received", None, 1)
+    assert _error(p, second)[:2] == ("received", "flow_busy")
+    _run(p, world.org)
+    assert _state(p, run_id).node_results["ask"]["output"]["wa_event_id"] == first
+
+
 def test_a_row_held_for_ten_minutes_goes_to_a_person(asked, world, flows, meta):  # noqa: F811
     p, chat, run_id = asked
     _force(p, run_id, "running")
