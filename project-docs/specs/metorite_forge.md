@@ -1299,7 +1299,7 @@ Run these for each slice, with the files that §14 names.
 ## 19. Places: where an agent runs (FORGE-CLOUD, task 6532)
 
 **Status: APPROVED by the owner on 2026-12-23 (task 6532, answer 5e833ac8), with the three recommendations of §19.9.**
-CLD-1 is merged (pull requests 4842 and 4856). CLD-3a, the place record of CLD-3, is built (task 6562, migration `agent_cloud_places`). Both are dark behind `FORGE_PLACES_ORGS`. CLD-3b, the hand-off on the screen, is next. The test of a real codespace (CLD-S1) still needs its own yes.
+CLD-1 is merged (pull requests 4842 and 4856). CLD-3 is built (task 6562): CLD-3a is the place record (migration `agent_cloud_places`), and CLD-3b is the hand-off on the screen. All are dark behind `FORGE_PLACES_ORGS`. The test of a real codespace (CLD-S1) still needs its own yes.
 
 **The owner asked on 2026-12-23** to run, open and steer agent sessions in any place. A place is a PC, a company server, a remote PC or a cloud environment. The research with its sources is the CLOUD-0 comment on task 6532 (read 2026-12-23). The mock-up is `project-docs/research/forge_places_2026-12/index.html`.
 
@@ -1361,6 +1361,8 @@ A cloud row shows its size, its price and who pays. The price is a table in the 
 - **No Claude login comes to Metorite.** Metorite collects and stores no `setup-token` and no session token. The vendor forbids it.
 - **The first form is a hand-off.** "Start" copies a short prompt with the task id and opens claude.ai/code. The member sends it there. The session claims the task through the Metorite connector and gives its link as `external_link`. The card then looks like each other run.
 - **The second form is the fire token** of a scheduled task (the API trigger). It starts at once and returns the session link. It is experimental. The vendor does not say whether a product may store such a token. It builds only on a yes of the owner (§19.9 question 2). This place and the chat hand-off DX-8 of `external_agent_dispatch.md` share one job. CLD-3 reuses it when DX-8 builds first.
+- **What CLD-3b built.** The prompt holds the task number, the task id, the task link and the words of the member. It never holds the title, the description or a comment, because other people write those. A copy that fails opens nothing, and the card says so. The card stays open and looks for the claim. Then it shows the run.
+- **Where the member picks it.** The agent block and the short dialog of one task offer it. A bulk ask does not. It is the first choice only for a member with no connection. With the place record, the picker hides a claude.ai connection of the kind `claude_cloud`, so one place gives one row.
 - **Metorite cannot read or stop a cloud session**, because no documented API does it. The state comes from the agent's own reports. "Stop" sends the stop to the run, and the card says "Archive it on claude.ai".
 
 ### 19.5 Codespaces
@@ -1421,7 +1423,7 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 |---|---|---|---|---|
 | CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat tool. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
 | CLD-2 (6561) | "Add a place" on the "AI agents" page, with the computer and server flow of FORGE-8. The Foreman reports the kind of its machine | HIGH | `FORGE_PLACES_ORGS` | CLD-1, FORGE-8 |
-| CLD-3 (6562) | The place record (CLD-3a, built) and the Claude cloud hand-off: the prompt, the link on the run (CLD-3b) | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
+| CLD-3 (6562) | The place record (CLD-3a, built) and the Claude cloud hand-off: the prompt, the link on the run (CLD-3b, built) | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
 | CLD-S1 (6563) | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
 | CLD-4 (6564) | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
 | CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects with a one-time code | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
@@ -1527,4 +1529,5 @@ models work everywhere (chat, 2026-12-23).
 - 2026-12-23. CLD-1 (task 6560): the groups and the states of the places are merged (pull requests 4842 and 4856).
 - 2026-12-23. STEER-2 (task 6527): "Open session" and its popover are merged (pull request 4854).
 - 2026-12-23. CLD-3a (task 6562): the place record `agent_cloud_places`, its two routes and the key `cloud_places`, dark behind `FORGE_PLACES_ORGS`. §19.1 now says that a Claude cloud start opens no run. §19.3 and §19.5 say what each slice holds.
+- 2026-12-23. CLD-3b (task 6562): the hand-off to claude.ai, the "Claude cloud" block on the "AI agents" page and the Claude cloud row of the picker, dark behind `FORGE_PLACES_ORGS`. §19.4 says what was built.
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.

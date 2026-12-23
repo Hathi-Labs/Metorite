@@ -6,10 +6,14 @@
  * dialog draw the same two parts, so a machine reads the same in both.
  */
 
+import Link from "next/link";
+
+import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { type BlockPlace, placeGroups } from "../lib/agentBlock";
+import { type PickPlace, pickKey, placeGroups } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { ADD_PLACE_HREF } from "../lib/askAgent";
 import { PlaceMark } from "./AgentPlaceMark";
 
 /** The machine, when it starts, and "Change" when there is another one. */
@@ -20,8 +24,8 @@ export function PlaceLine({
   onToggle,
   disabled,
 }: {
-  place: BlockPlace;
-  places: readonly BlockPlace[];
+  place: PickPlace;
+  places: readonly PickPlace[];
   picking: boolean;
   onToggle: () => void;
   disabled?: boolean;
@@ -49,16 +53,20 @@ export function PlaceLine({
 
 /**
  * The list of machines. A press picks one. CLD-1: with groups from the server,
- * each group has one heading (`metorite_forge.md` §19.2).
+ * each group has one heading (`metorite_forge.md` §19.2). CLD-3b: with
+ * `addPlace`, the last row links to the place where a member adds one.
  */
 export function PlaceList({
   places,
   placeId,
   onPick,
+  addPlace = false,
 }: {
-  places: readonly BlockPlace[];
+  places: readonly PickPlace[];
+  /** The key of the row that is on (`pickKey`). */
   placeId: string;
-  onPick: (id: string) => void;
+  onPick: (key: string) => void;
+  addPlace?: boolean;
 }) {
   return (
     <div role="group" aria-label={BLOCK_COPY.pickLabel} className="space-y-0.5 border-t border-border pt-2" data-agent-places="">
@@ -71,13 +79,13 @@ export function PlaceList({
           ) : null}
           {rows.map((p) => (
             <Button
-              key={p.id}
+              key={pickKey(p)}
               variant="ghost"
               size="none"
               layout="flex items-center"
-              selected={p.id === placeId}
+              selected={pickKey(p) === placeId}
               className="w-full gap-2 px-2 py-2 text-left"
-              onClick={() => onPick(p.id)}
+              onClick={() => onPick(pickKey(p))}
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-foreground">{p.name}</span>
@@ -90,6 +98,16 @@ export function PlaceList({
           ))}
         </div>
       ))}
+      {addPlace ? (
+        <Link
+          href={ADD_PLACE_HREF}
+          className="cc-link flex items-center gap-2 px-2 py-2 text-sm text-primary hover:underline"
+          data-agent-add-place=""
+        >
+          <Icon name="Plus" size={14} className="shrink-0" aria-hidden />
+          {BLOCK_COPY.addPlace}
+        </Link>
+      ) : null}
     </div>
   );
 }

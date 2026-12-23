@@ -129,6 +129,7 @@ import {
   tookText,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { stopNote } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
 import { AgentBlockDetails } from "./AgentBlockDetails";
 import { AgentBlockFrame } from "./AgentBlockFrame";
@@ -137,6 +138,7 @@ import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
 import { useAgentPlaces } from "./useAgentPlaces";
+import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
@@ -245,6 +247,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [retryToken, setRetryToken] = useState(0);
   /** SW-24. The newest handoff note of a task that has no open run. */
   const [idleNote, setIdleNote] = useState<AgentActivity | null>(null);
+  /** CLD-3b: the member took the prompt to claude.ai, and no session claimed the task yet. */
+  const [handedOff, setHandedOff] = useState(false);
 
   // The newest values, for the poll's closure.
   const runRef = useRef<AgentRun | null>(null);
@@ -285,6 +289,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setSeed(null);
     setEarlier(0);
     setIdleNote(null);
+    setHandedOff(false);
     void (async () => {
       try {
         const runs = await agentRunsApi.list(task.id);
@@ -408,6 +413,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </AgentBlockFrame>
     </div>
   );
+  // CLD-3b. No run is here to poll, so the card looks for the one that the
+  // cloud session opens with its claim. A new task ends the wait.
+  useHandoffWatch(handedOff, task.id, run?.id ?? null, (found) => {
+    setHandedOff(false);
+    started({ run: found, created: false });
+  });
   if (enabled === null) return placeholder;
   if (!enabled) return null;
 
@@ -455,16 +466,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   if (!shownRun) {
     const askUi =
       canAsk && !placesState.none && !placesState.failed ? (
-        placesState.places === null ? (
+        placesState.picker === null ? (
           placeholder
         ) : (
           <AgentAskLine
-            key={seed?.n ?? 0}
+            key={`${task.id}:${seed?.n ?? 0}`}
             taskId={task.id}
             projectId={task.project_id}
             email={me}
-            places={placesState.places}
+            places={placesState.picker}
             onStarted={started}
+            taskNumber={task.task_number}
+            org={access.organization?.id}
+            addPlace={placesState.cloudOn}
+            onHandoff={setHandedOff}
             initialText={seed?.text}
             startOpen={Boolean(seed)}
             startPicking={seed?.picking}
@@ -847,6 +862,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         open={confirmStop}
         title={BLOCK_COPY.stopTitle}
         body={BLOCK_COPY.stopBody(client)}
+        note={stopNote(live, client, placesState.cloudOn, isRunMember(live, me))}
         confirmLabel={BLOCK_COPY.stopConfirm}
         confirmVariant="destructive"
         icon="CircleStop"
