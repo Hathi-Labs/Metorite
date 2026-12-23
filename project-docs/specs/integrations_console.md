@@ -2494,6 +2494,8 @@ with a key in it (§3.10.3).
 
 #### 3.10.1 The views
 
+> §3.12 (INT-SHAPE, 2026-12-23) replaces this table of views.
+
 | View | Address | What it shows |
 |---|---|---|
 | Browse | `?view=browse`, home with the flag on | One search over each provider of the connector list (`rows` and `mcp_catalog`) and each installed plugin. Pills: All, Apps, MCP servers, APIs, Plugins |
@@ -2649,6 +2651,54 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 ```
 
 ---
+
+### 3.12 The shape of the app (INT-SHAPE, task 6557)
+
+> **Status: BUILT, waits for the owner's Approve** (2026-12-23). The owner asked
+> for the final shape and delegated the design. This section changes the views
+> of §3.10.1. The cards, the connect flows and the rights of §3.10 stay.
+
+**The rule.** One job has one entry in the rail. How a tool connects is a filter
+of Browse, because an admin looks for "Notion" and not for "an MCP server".
+
+| Entry | The job |
+|---|---|
+| Browse | Find a tool and connect it. Pills: All, Apps, MCP servers, APIs, On-prem |
+| Connected | See what is connected, and repair or remove it |
+| Keys | Service keys. Rung 2 moves its panel into Browse and Connected |
+| AI agents | Let an outside AI agent act as the member |
+| On-prem | See the office computers (§3.8.17). It shows only while its gate is on |
+
+**What left the rail.**
+
+- **MCP servers and API connections** are filters of Browse. The org's own
+  servers still show above the cards of the MCP servers filter.
+- **Plugins** retired (D-API-6). Production held 0 rows on 2026-12-23. The table
+  and the routes stay until the contract migration of `api_connections.md` §2.14.
+- **Built-in skills** is now "What the assistant can do". D99 made one assistant,
+  and WS-67 loads its tools by itself. So the page shows no internal agent, no
+  tool id and no token count. Studio links to it.
+
+**The old addresses still work.** `?view=mcp` and `?view=apis` open Browse on that
+filter. `?view=plugins` opens Browse. `?view=keys`, `?view=agents` and
+`?view=skills` keep their place. The filter is in the address as `?kind=`.
+
+**The rail waits.** The page draws no rail before the shell read answers. Before
+this slice it drew the old rail first, and then the entries moved. On-prem is the
+last entry, because its gate answers later. So nothing moves when it arrives.
+
+**A filter shows only when it can narrow the list.** Connected hides a row of
+pills that holds one choice.
+
+**No screen asks for agent names.** The Add form of an MCP server sends the scope
+`*`. "Who can use" limits a server to people and groups. A server that holds an
+older, narrow scope still shows it in its panel.
+
+**A state and its button agree.** A connected card offers "Open" or "Manage", and
+never "Connect". A row that needs a new sign-in shows Reconnect on the row.
+
+**Fences:** `WhoCanUse.test.tsx`, `catalog.test.ts`, `catalogViews.test.tsx`, `console.test.ts`,
+`assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
 
 ### 3.11 The connection lifecycle
 

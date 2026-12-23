@@ -32,6 +32,7 @@
  */
 
 import { useRouter, useSearchParams } from "next/navigation";
+import { usesOwnApp } from "../lib/catalog";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
@@ -152,6 +153,9 @@ export default function ConnectionsView({
   }, [res.data]);
   // IN-8c: the dialog of a consent, and the start that it runs.
   const [askingConnect, setAskingConnect] = useState(false);
+  // INT-SHAPE: a card or a row asked for the sign-in, so only the dialog opens. A panel that
+  // mounts in the same frame marks the dialog `aria-hidden`, and a screen reader loses it.
+  const [signInOnly, setSignInOnly] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   // IN-8e: the company's own client. `null` while the gateway serves no form.
@@ -452,11 +456,13 @@ export default function ConnectionsView({
     name: string | null = open ? mcpName(open) : null,
     ownFirst: boolean = false,
   ) {
+    const openName = open ? mcpName(open) : null;
     setConnectError(null);
     setOwnForm(null);
     setOwnInput({ clientId: "", secret: "" });
     setOwnOpen(false);
     setAskingConnect(true);
+    setSignInOnly(name !== openName);
     if (!name) return;
     const form = await api.getMcpOAuthClient(name).catch(() => null);
     setOwnForm(form);
@@ -514,8 +520,10 @@ export default function ConnectionsView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {all.length > 0 && (
-        <>
+      {/* INT-SHAPE: a filter shows only when it can narrow the list. "All" and
+          one choice give the same rows. */}
+      <>
+        {appPills(all).length > 2 ? (
           <FilterPills
             items={appPills(all)}
             activeId={app}
@@ -524,13 +532,15 @@ export default function ConnectionsView({
               setStatus("all");
             }}
           />
+        ) : null}
+        {statusPills(all, app).length > 2 || status !== "all" ? (
           <FilterPills
             items={statusPills(all, app)}
             activeId={status}
             onChange={(id) => setStatus(id as StatusFilter)}
           />
-        </>
-      )}
+        ) : null}
+      </>
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
@@ -564,6 +574,12 @@ export default function ConnectionsView({
         reconnecting={reconnecting}
         guideOn={guideOn}
         onLinkReconnect={onLinkReconnect}
+        onMcpReconnect={(row) => {
+          const name = mcpName(row);
+          if (!name) return;
+          setOpenId(row.id);
+          void askConnect(name, usesOwnApp(name));
+        }}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -624,7 +640,7 @@ export default function ConnectionsView({
           ) : null}
         </ConfirmDialog>
       )}
-      {open && (
+      {open && !(signInOnly && askingConnect && connectCopy) && (
         <ConnectionSheet
           row={open}
           canManage={canManage}
@@ -686,6 +702,7 @@ export default function ConnectionsView({
             if (connecting) return;
             setAskingConnect(false);
             setConnectError(null);
+            if (signInOnly) setOpenId(null);
           }}
         >
           {ownForm ? (

@@ -11,6 +11,7 @@
 // stores a secret value. The MCP form below is write-only: it builds a body
 // and forgets the header value.
 
+import { providerLabel } from "./providerLabel";
 import type { Access } from "@/lib/access";
 import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
@@ -260,9 +261,9 @@ export function approvalLine(row: Pick<Connection, "provider" | "label" | "last_
     : "";
 }
 
-/** "Org" or the member's address. */
+/** "Company" for a shared connection, or the member's address. */
 export function scopeLabel(row: Pick<Connection, "scope" | "owner">): string {
-  if (row.scope === "org") return "Org";
+  if (row.scope === "org") return "Company";
   return row.owner || "Member";
 }
 
@@ -732,7 +733,11 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
   // switches, not as lines of text.
   return Object.entries(row.detail ?? {})
     .filter(
-      ([key]) =>
+      ([key, value]) =>
+        // INT-SHAPE: one assistant uses each server (D99), so the full scope says nothing.
+        // A narrow scope of an older server still shows.
+        !(key === "agent_scope" && String(value) === "*") &&
+        key !== "transport" &&
         key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description" && key !== "copy_at",
     )
     .map(([key, value]) =>
@@ -1210,6 +1215,8 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
   if (row.kind === "api_key" && (row.provider === "zoho-crm" || row.id === "key:zoho-crm")) {
     return "Zoho CRM (old settings)";
   }
+  // The gateway capitalises an unnamed provider ("Github"). The brand spelling wins.
+  if (row.label.toLowerCase() === row.provider.toLowerCase()) return providerLabel(row.provider);
   return row.label;
 }
 

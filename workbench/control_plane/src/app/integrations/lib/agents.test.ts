@@ -80,7 +80,7 @@ describe("A9: a member with no grants sees the AI agents view only", () => {
   });
 
   it("a holder of the feature keeps every view, and the agents view too", () => {
-    expect(visibleViews(true).map((v) => v.id)).toEqual(["connections", "keys", "plugins", "skills", "agents"]);
+    expect(visibleViews(true).map((v) => v.id)).toEqual(["connections", "keys", "agents"]);
     expect(parseView(null, true)).toBe("connections");
     expect(parseView("keys", true)).toBe("keys");
     expect(parseView("agents", true)).toBe("agents");

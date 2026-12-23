@@ -188,9 +188,6 @@ export function McpFormFields({
           />
         </Field>
       </div>
-      <Field label="Agent scope" hint="Agent names, separated by commas. Use * for all agents.">
-        <Input value={form.agentScope} onChange={set("agentScope")} />
-      </Field>
       {/* A tick of one switch clears the other (MCP-C2). */}
       <AlwaysConfirmField
         checked={form.alwaysConfirm}

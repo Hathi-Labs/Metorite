@@ -309,18 +309,29 @@ describe("the wiring", () => {
     expect(page).toContain("useIntegrationsCatalogOn()");
     // CONN-10c adds the On-prem gate as the last argument.
     expect(page).toContain("parseView(asked, accessLoading || hasFeature, catalog, onprem)");
+    // INT-SHAPE: no rail before the shell read answers, so the rail never swaps.
+    expect(page).toContain("shell.enabled && !shell.answered && !shell.failed");
   });
 
   it("waits for ?view=onprem only while the gate reads can run (task 6331)", () => {
     // Without canRead the reads have no key and never settle: the wait must not
     // hold the pane blank, so the member reaches the lock state.
-    expect(read("../page.tsx")).toMatch(/const onpremWaits =\s*asked === "onprem" && canRead && canManage && !onprem/);
+    const page = read("../page.tsx");
+    expect(page).toMatch(/const onpremReads =\s*canRead && canManage && !onprem/);
+    expect(page).toContain('const onpremWaits = asked === "onprem" && onpremReads;');
+    // INT-SHAPE: a slow gate read never holds the rail. On-prem is the last entry instead.
+    expect(page).toMatch(/const railWaits = accessLoading \|\| \(shell\.enabled/);
   });
 
   it("opens the one consent dialog from a card, never a second one", () => {
     const view = read("ConnectionsView.tsx");
     expect(view).toContain('askConnect(name, searchParams.get("own") === "1")');
     for (const f of ["CatalogView.tsx", "McpConnectPanel.tsx"]) expect(read(f)).not.toContain("startMcpOAuth");
+  });
+
+  it("opens a sign-in that a card or a row asks for with no panel under it (INT-SHAPE)", () => {
+    // A panel that mounts with the dialog makes the dialog aria-hidden.
+    expect(read("ConnectionsView.tsx")).toContain("{open && !(signInOnly && askingConnect && connectCopy) && (");
   });
 
   it("draws one logo component in both views", () => {

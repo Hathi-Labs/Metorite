@@ -74,7 +74,7 @@ describe("words", () => {
   });
 
   it("names the scope and the last sync", () => {
-    expect(scopeLabel(row())).toBe("Org");
+    expect(scopeLabel(row())).toBe("Company");
     expect(scopeLabel(ROWS[1])).toBe("dana@x.test");
     const now = Date.parse("2026-10-11T12:00:00Z");
     expect(lastSyncLabel("2026-10-11T11:56:00Z", now)).toBe("4m ago");
@@ -270,7 +270,7 @@ describe("the views", () => {
   it("opens Connections for a missing or unknown view", () => {
     expect(parseView(null)).toBe("connections");
     expect(parseView("email")).toBe("connections");
-    expect(parseView("plugins")).toBe("plugins");
+    expect(parseView("plugins")).toBe("connections");
   });
   it("builds the link of a view", () => {
     expect(viewHref("connections")).toBe("/integrations");
@@ -353,5 +353,13 @@ describe("an API row whose template gained ops (API-10a)", () => {
   it("says nothing for another code, or a row that is not an API", () => {
     expect(approvalLine({ ...row, last_error: "invalid_grant" })).toBe("");
     expect(approvalLine({ ...row, provider: "zoho" })).toBe("");
+  });
+});
+
+describe("the panel of an MCP server (INT-SHAPE)", () => {
+  it("hides the scope that means every agent, and shows a narrow one", () => {
+    const mcp = (scope: string) => row({ kind: "mcp", detail: { name: "x", transport: "http-sse", agent_scope: scope } });
+    expect(detailRows(mcp("*")).map((f) => f.label)).toEqual(["Name"]);
+    expect(detailRows(mcp("planner")).map((f) => f.label)).toEqual(["Name", "Agent scope"]);
   });
 });

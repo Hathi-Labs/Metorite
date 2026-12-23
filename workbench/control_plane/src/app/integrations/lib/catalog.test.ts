@@ -29,9 +29,9 @@ import {
   testOutcome,
 } from "./catalog";
 import { mcpBody, type Connection } from "./connections";
-import { CATALOG_VIEWS, INTEGRATION_VIEWS, homeView, isReturnAddress, parseView, viewHref, visibleViews } from "./views";
+import { CATALOG_VIEWS, INTEGRATION_VIEWS, homeView, isReturnAddress, kindHref, parseKind, parseView, viewEntry, viewHref, visibleViews } from "./views";
 
-const cards = buildCards([{ id: "p1", label: "Weather", description: "Reads the weather." }]);
+const cards = buildCards();
 const card = (label: string) => {
   const found = cards.filter((c) => c.label === label);
   expect(found, label).toHaveLength(1);
@@ -82,15 +82,17 @@ describe("one card for one provider (C2)", () => {
     expect(cards.some((c) => c.label === "Another system")).toBe(false);
   });
 
-  it("holds each catalog entry, each row but the generic one, and each plugin", () => {
+  it("holds each catalog entry and each row but the generic one", () => {
     for (const e of mcpCatalog()) expect(cards.some((c) => c.mcp?.id === e.id), e.id).toBe(true);
-    for (const label of ["Email account", "Zoho CRM", "Apollo.io", "Weather", "Zoho Books"]) card(label);
+    for (const label of ["Email account", "Zoho CRM", "Apollo.io", "Zoho Books"]) card(label);
     expect(new Set(cards.map((c) => c.key)).size).toBe(cards.length);
   });
 
   it("filters by kind, and each pill counts what it shows", () => {
     for (const pill of kindPills(cards)) expect(filterKind(cards, pill.id)).toHaveLength(pill.count);
-    expect(filterKind(cards, "plugins").map((c) => c.label)).toEqual(["Weather"]);
+    expect(kindPills(cards).map((p) => p.id)).toEqual(["all", "apps", "mcp", "apis"]);
+    // A search that empties the active filter keeps its pill.
+    expect(kindPills(searchCards(cards, "zzz"), "mcp").map((p) => p.id)).toEqual(["all", "mcp"]);
   });
 
   it("ranks a name match over a line match", () => {
@@ -161,12 +163,14 @@ describe("the state of a card (C7)", () => {
 
   it("shows one way on its own page, and each way in Browse", () => {
     const sf = card("Salesforce");
-    expect(narrowCard(sf, "browse")).toBe(sf);
+    expect(narrowCard(sf, "all")).toBe(sf);
     expect(narrowCard(sf, "mcp")).toMatchObject({ api: null, app: null });
     const api = narrowCard(sf, "apis");
     expect(api.mcp).toBeNull();
     expect(api.line).toBe(sf.api!.unlocks);
     expect(narrowCard(card("Salesforce"), "mcp").app).toBeNull();
+    // INT-SHAPE: a service that takes a key keeps its one way under "APIs".
+    expect(narrowCard(card("Apollo.io"), "apis").key_row).not.toBeNull();
   });
 
   it("reads a key server as Connected only after a Test that passed here", () => {
@@ -199,7 +203,7 @@ describe("the state of a card (C7)", () => {
 
 describe("the views with the catalog (C1 and C8)", () => {
   it("keeps today's rail with the flag off", () => {
-    expect(visibleViews(true).map((v) => v.id)).toEqual(["connections", "keys", "plugins", "skills", "agents"]);
+    expect(visibleViews(true).map((v) => v.id)).toEqual(["connections", "keys", "agents"]);
     expect(visibleViews(true)).toEqual(INTEGRATION_VIEWS);
     expect(parseView(null)).toBe("connections");
     expect(parseView("browse")).toBe("connections");
@@ -209,14 +213,31 @@ describe("the views with the catalog (C1 and C8)", () => {
 
   it("opens Browse with the flag on, and keeps the old addresses", () => {
     expect(visibleViews(true, true).map((v) => v.id)).toEqual([
-      "browse", "connections", "mcp", "apis", "plugins", "keys", "skills", "agents",
+      "browse", "connections", "keys", "agents",
     ]);
-    expect(CATALOG_VIEWS.map((v) => v.label)).toContain("MCP servers");
+    expect(CATALOG_VIEWS).toHaveLength(4);
     expect(homeView(true, true)).toBe("browse");
     expect(parseView(null, true, true)).toBe("browse");
     expect(parseView("keys", true, true)).toBe("keys");
     expect(visibleViews(false, true).map((v) => v.id)).toEqual(["agents"]);
     expect(parseView("mcp", false, true)).toBe("agents");
+  });
+
+  it("opens each address of before INT-SHAPE on the place that holds it now", () => {
+    const q = (s: string) => new URLSearchParams(s);
+    for (const [old, kind] of [["mcp", "mcp"], ["apis", "apis"], ["plugins", "all"]]) {
+      expect(parseView(old, true, true), old).toBe("browse");
+      expect(parseKind(q(`view=${old}`)), old).toBe(kind);
+    }
+    expect(parseKind(q("view=browse&kind=onprem"))).toBe("onprem");
+    expect(parseKind(q("view=browse&kind=nope"))).toBe("all");
+    expect(kindHref("mcp")).toBe("/integrations?kind=mcp&view=browse");
+    expect(kindHref("all")).toBe("/integrations?view=browse");
+    // The assistant page has an address and no rail entry.
+    expect(parseView("skills", true, true)).toBe("skills");
+    expect(parseView("skills", false, true)).toBe("agents");
+    expect(visibleViews(true, true, true).map((v) => v.id)).not.toContain("skills");
+    expect(viewEntry("skills", true).label).toBe("Assistant");
   });
 
   it("writes Connected into the address with the flag on", () => {
@@ -310,6 +331,9 @@ describe("the words (C5)", () => {
   it("sends each app way to its own place, never into the WhatsApp app", () => {
     const row = (label: string) => card(label).app!;
     expect(appLink(row("Email account")).href).toBe("/email?connect=1");
+    // INT-SHAPE: a connected row never asks to connect again.
+    expect(appLink(row("Email account"), true)).toEqual({ label: "Open Email", href: "/email" });
+    expect(appLink(row("WhatsApp Business"), true).label).toBe("Manage in Keys");
     expect(appLink(row("Zoho CRM")).href).toBe("/crm?tab=settings&section=setup");
     expect(appLink(row("WhatsApp Business")).href).toBe("/integrations?service=whatsapp&view=keys");
     expect(keyLink(card("Google Maps").key_row!).href).toBe("/integrations?service=google-maps&view=keys");
