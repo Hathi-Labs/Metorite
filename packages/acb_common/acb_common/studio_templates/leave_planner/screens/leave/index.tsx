@@ -281,7 +281,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
         </Alert>
       ) : null}
-      <RequestForm open={requesting} people={allPeople} leaves={allLeaves.filter((l) => !isRequest(l, lostRequest))} today={today} sending={busy} canWrite={left > 0}
+      <RequestForm open={requesting} people={allPeople} leaves={allLeaves.filter((l) => !isRequest(l, lostRequest))} today={today} sending={busy} canWrite={showSamples || left > 0}
         initial={{ startsOn: nextWorkingDay(today), endsOn: nextWorkingDay(today) }}
         onClose={() => setRequesting(false)} onSend={(d) => void sendRequest(d)} />
       <PersonForm open={editing !== null} person={editing === "new" ? null : editing} saving={busy} canWrite={left > 0}

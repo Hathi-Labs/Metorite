@@ -441,7 +441,9 @@ def test_no_form_opens_while_a_change_is_on_its_way() -> None:
     forms = reg.get_template_files("leave-planner")["screens/leave/forms.tsx"]
     assert "<fieldset disabled={sending}" in forms and "<fieldset disabled={saving}" in forms
     # A button that sends nothing at none left must not look ready.
-    assert forms.count("disabled={!canWrite}") == 2 and leave.count("canWrite={left > 0}") == 2
+    assert forms.count("disabled={!canWrite}") == 2 and leave.count("canWrite={left > 0}") == 1
+    # A sample request saves nothing, so it needs no change.
+    assert "canWrite={showSamples || left > 0}" in leave
     for text in (quotes["screens/quotes/index.tsx"], buys["screens/purchases/index.tsx"]):
         assert text.index("if (at !== formRun.current) return;") < text.index("const startNew")
     opens = [line for line in leave.splitlines() if "setEditing(p)" in line]
