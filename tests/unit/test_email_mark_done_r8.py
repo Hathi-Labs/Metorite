@@ -3579,3 +3579,26 @@ async def test_a_sync_between_two_reads_of_converge_sends_no_old_label(
     assert not [c for c in w.server.calls if "Done" in (c[1] or ())]
     assert w.state() == _FIXED
     assert w.opinion() == (["Done"], True)
+
+
+async def test_a_newsletter_that_a_message_still_wears_is_no_new_one(
+    db, monkeypatch,
+):
+    """(6501, 4) The Fix took "Newsletter" off. One message of the thread lost
+    it, and that teaches nothing. Another message wears it before and after
+    this sync, beside a new label. So it must stay in the old list there, or it
+    reads as one that the member added."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+
+    def pair(now: list[str], old: list[str]):
+        return SimpleNamespace(thread_id=w.thread, categories=now), old
+
+    async with _as_member(db, db.org_b):
+        await w.fix()
+        got = await stale_labels.settle_stale(w.box, [
+            pair(["Newsletter", "VIP"], ["Newsletter"]),
+            pair([], ["Newsletter"])], None)
+    assert [old for _m, old in got] == [["Newsletter"]]
