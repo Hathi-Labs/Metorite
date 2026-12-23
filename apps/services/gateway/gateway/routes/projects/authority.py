@@ -533,7 +533,7 @@ async def _leads(db: Any, user: Any, project_id: Any, led: frozenset[str] | None
 # WITHOUT a role: the lead of the project or of an ancestor.
 # ``can_manage_settings`` is a role, and a role does not count. A project
 # admin (``pm_project_grants.role``, PJM-1) does not answer for the app, so
-# that role does not make an app the member's own either (D-OP-18). This module is the one reader of
+# that role makes no own app (D-OP-18). This module is the one reader of
 # ``pm_projects.lead`` (``tests/unit/test_app_ownership_seam.py``).
 
 #: The deepest walk of the two SQL texts below. A cycle in the tree ends there.
