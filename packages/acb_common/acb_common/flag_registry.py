@@ -4007,6 +4007,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
     proactive_kind_modes
+    project_members_orgs
     project_rules_orgs
     projects_decide_orgs
     projects_sprints_orgs
