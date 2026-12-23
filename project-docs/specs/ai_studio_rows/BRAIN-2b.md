@@ -32,7 +32,7 @@ A workflow read, the catalog schema, and a new publish or a new consent of an ap
 ## Done when
 
 1. An app with only a list gives a sum by group to the owner and to an install viewer.
-2. The sum obeys the row rule, the hidden keys and the installed version, as the list does.
+2. The sum obeys the row rule, the hidden keys and the installed version, as the list does. The roles of an install (SHARE-1a) bind it too.
 3. A member of a second org gets 404. A paused app gives 423.
 4. A run with `run_as` and `measures` is refused.
 5. A customer that the member may not read gives its id and null.

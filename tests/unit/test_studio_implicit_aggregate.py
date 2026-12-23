@@ -53,7 +53,7 @@ async def test_a_run_with_run_as_gets_the_refusal_of_a_list() -> None:
     assert out.query_error is not None and out.aggregate is None
     users = [n for n, f in inspect.getmembers(invoke, inspect.isfunction)
              if f.__module__ == invoke.__name__ and "_wants_sums(" in inspect.getsource(f)]
-    assert sorted(users) == ["_run_executor", "_wants_sums"]
+    assert sorted(users) == ["_run_read", "_wants_sums"]
 
 
 def test_the_group_keys_read_as_relation_cells() -> None:
