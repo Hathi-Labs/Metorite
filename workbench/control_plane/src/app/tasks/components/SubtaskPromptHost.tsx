@@ -29,7 +29,8 @@ import { CASCADE_DEFAULTS } from "@/lib/subtaskCascade";
 import { useTaskStore } from "../lib/taskStore";
 import { isRepeatPress, type Press } from "./InboxDoneButton";
 
-const PRESS_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "touchstart", "touchend", "click"];
+const PRESS_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+const TOUCH_EVENTS = ["touchstart", "touchend"];
 
 /**
  * MW-1. The second press of a double click, or of a double tap, lands on the
@@ -53,13 +54,18 @@ export function installPressGate(target: EventTarget, asking: () => boolean): ()
     }
     // A keyboard click reports a `detail` of 0.
     if (!swallow || (e.type === "click" && p.detail === 0)) return;
-    if (e.cancelable) e.preventDefault();
+    // A passive listener must not cancel. The compatibility click is held above.
+    if (e.cancelable && !TOUCH_EVENTS.includes(e.type)) e.preventDefault();
     e.stopImmediatePropagation();
   };
-  const options = { capture: true, passive: false };
-  for (const type of PRESS_EVENTS) target.addEventListener(type, gate, options);
+  // Passive for touch, so that a scroll on a phone never waits for this gate.
+  const listeners: [string, AddEventListenerOptions][] = [
+    ...PRESS_EVENTS.map((type): [string, AddEventListenerOptions] => [type, { capture: true }]),
+    ...TOUCH_EVENTS.map((type): [string, AddEventListenerOptions] => [type, { capture: true, passive: true }]),
+  ];
+  for (const [type, options] of listeners) target.addEventListener(type, gate, options);
   return () => {
-    for (const type of PRESS_EVENTS) target.removeEventListener(type, gate, options);
+    for (const [type, options] of listeners) target.removeEventListener(type, gate, options);
   };
 }
 

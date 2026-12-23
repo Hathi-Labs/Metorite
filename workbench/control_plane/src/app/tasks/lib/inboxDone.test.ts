@@ -332,7 +332,7 @@ describe("the subtask question and the second press", () => {
     let asking = false;
     const remove = installPressGate(target, () => asking);
     const got: string[] = [];
-    for (const type of ["pointerdown", "click"]) target.addEventListener(type, (e) => got.push(e.type));
+    for (const type of ["pointerdown", "touchstart", "touchend", "click"]) target.addEventListener(type, (e) => got.push(e.type));
     const send = (type: string, at: number, x = 300, detail = 1) => {
       const e = new Event(type, { cancelable: true });
       Object.defineProperties(e, {
@@ -355,8 +355,8 @@ describe("the subtask question and the second press", () => {
   it("does not reach the dialog", () => {
     const { send, open, got } = setup();
     open();
-    send("pointerdown", 1150);
-    send("click", 1150);
+    // A double tap: the dialog reads an outside press from the touch events too.
+    for (const type of ["pointerdown", "touchstart", "touchend", "click"]) send(type, 1150);
     expect(got).toEqual([]);
   });
 
