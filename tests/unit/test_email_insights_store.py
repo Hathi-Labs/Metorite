@@ -879,7 +879,7 @@ class TestSentAgainOrOrderedAgain:
             await b.write(b.mail(day))
         assert len(b.rows()) == want
 
-    async def test_the_same_mail_goes_first_then_the_thread(self, b):
+    async def test_the_thread_goes_before_the_nearest_day(self, b):
         """Two groups match. The state shows which one took the fact."""
         a, c = b.mail(0, thread="t-1"), b.mail(30)
         for mid in (a, c):

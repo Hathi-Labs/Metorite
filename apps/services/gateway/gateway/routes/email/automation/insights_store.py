@@ -428,8 +428,9 @@ def _number_takes(mail: str, source: str, sender: str, thread: str) -> str:
 # lowest rank wins:
 #   0  its own row that the member marked. A new version must not drop a mark.
 #   1  a row with a ref that takes it (_number_takes)
-#   2  this mail   3  this thread   4  at most ``:window`` seconds apart
-#   5  one of the two mails has no date
+#   2  this thread, and this mail is in it with a gap of 0
+#   3  at most ``:window`` seconds apart
+#   4  one of the two mails has no date
 # No rank is no match, so the fact starts a group. ``gm`` is the mail of the
 # STORED row. A fact that joined before left no mail to compare with.
 _GROUP_SQL = text(
@@ -445,11 +446,10 @@ _GROUP_SQL = text(
     "g.counterpart_email IS DISTINCT FROM CAST(:sender AS text) THEN NULL "
     "WHEN g.message_id = own.id AND g.state <> 'open' "
     "AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid) THEN 0 "
-    "WHEN g.message_id = own.id THEN 2 "
     "WHEN COALESCE(NULLIF(gm.thread_id, ''), gm.id::text) "
-    "   = COALESCE(NULLIF(own.thread_id, ''), own.id::text) THEN 3 "
-    "WHEN d.gap <= :window THEN 4 "
-    "WHEN d.gap IS NULL THEN 5 END AS rank) k "
+    "   = COALESCE(NULLIF(own.thread_id, ''), own.id::text) THEN 2 "
+    "WHEN d.gap <= :window THEN 3 "
+    "WHEN d.gap IS NULL THEN 4 END AS rank) k "
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.fact_type = :fact_type "
     "AND g.amount = CAST(:amount AS numeric) "
     "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
