@@ -25,6 +25,7 @@ from acb_common.studio_access import AccessError, Viewer
 from acb_common.studio_fields import FieldError
 from acb_common.studio_rules import ConstraintError
 from gateway.studio import objects_store as store
+from gateway.studio import packages_store
 from gateway.studio.objects_store import Write
 from sqlalchemy import text
 
@@ -210,19 +211,86 @@ def test_r8_a_derived_level_is_stored_and_stays_after_its_rule_goes(w) -> None:
     assert _refused(w, _pay("personal", access=HR, total="normal")) == [(KIND, "pay", "total")]
 
 
-def test_r8_a_raise_of_a_source_raises_a_roll_up_of_another_object(w) -> None:
+def _raises(w: Any, *objects: dict[str, Any]) -> list[str]:
+    with pytest.raises(store.ObjectsOutOfSync) as bad:
+        _sync(w, *objects)
+    assert {p.kind for p in bad.value.problems} == {KIND}
+    return [p.message for p in bad.value.problems]
+
+
+def test_r8_a_raise_that_drops_the_formula_in_one_publish_raises_the_target(w) -> None:
+    _sync(w, _pay(rules=SUM, access=HR))
+    _record(w)
+    done = _sync(w, _pay("restricted", access=HR))
+    assert done.levels_set == (("pay", "a", "restricted"), ("pay", "total", "restricted"))
+    assert _levels(w) == {"pay.a": "restricted", "pay.total": "restricted"}
+
+
+def test_r8_a_dropped_formula_refuses_a_raise_that_its_target_cannot_take(w) -> None:
+    hot = _pay(rules=SUM, access=HR)
+    hot["fields"][2]["hot"] = True
+    _sync(w, hot)
+    _record(w)
+    before = _specs(w)
+    raised = _pay("restricted", access=HR)
+    raised["fields"][2]["hot"] = True
+    [text_] = _raises(w, raised)
+    assert "`total`" in text_ and "`pay.a`" in text_ and "hot" in text_
+    assert _specs(w) == before
+
+
+def test_r8_a_rollback_changes_no_stored_level_and_the_publish_after_it_refuses(w) -> None:
+    """``packages_store.rollback`` calls no sync. The publish of the old draft is an ordinary one.
+    Its text gives the way out: with no ``sensitivity``, the publish passes and the level stays."""
+    async def save(level: str) -> None:
+        async with tenant_session(w.a) as db:
+            pkg = await packages_store.get_package(db, OWNER, w.pkg[w.a])
+            manifest = {**pkg.manifest, "roles": ["hr"], "objects": [_pay(level, access=HR)]}
+            assert await packages_store.update_manifest(
+                db, OWNER, w.pkg[w.a], manifest, author=packages_store.NO_HISTORY)
+            done = await packages_store.publish_version(db, OWNER, w.pkg[w.a], "", catalog={})
+            await store.sync_objects(db, OWNER, package_id=w.pkg[w.a],
+                                     objects=done.manifest["objects"])
+
+    async def back() -> Any:
+        async with tenant_session(w.a) as db:
+            return await packages_store.rollback(db, OWNER, w.pkg[w.a], 1, catalog={},
+                                                 author=packages_store.NO_HISTORY)
+
+    _run(w.p, lambda: save("normal"))
+    _record(w)
+    _run(w.p, lambda: save("restricted"))
+    before = _specs(w)
+    old = _run(w.p, back).manifest["objects"]
+    assert old[0]["fields"][0]["sensitivity"] == "normal"
+    assert _specs(w) == before and _levels(w) == {"pay.a": "restricted"}
+    [text_] = _raises(w, *old)
+    assert "cannot go down" in text_ and "Remove `sensitivity` to keep it" in text_
+    del old[0]["fields"][0]["sensitivity"]
+    assert not _sync(w, *old).changed
+    assert _levels(w) == {"pay.a": "restricted"}
+
+
+@pytest.mark.parametrize("dropped", [False, True], ids=["the rule stays", "the rule goes"])
+def test_r8_a_raise_of_a_source_raises_a_roll_up_of_another_object(w, dropped) -> None:
     team = {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [
         {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team",
          "agg": "sum", "field": "a"}]}
+    after = {**team, "rules": []} if dropped else team
 
-    def pay(level: Any) -> dict[str, Any]:
-        out = _pay(level, hot=True)
+    def pay(level: Any, **more: Any) -> dict[str, Any]:
+        out = {**_pay(level, hot=level != "restricted"), **more}
         out["fields"].append({"key": "team", "type": "relation", "to": "team", "hot": True})
         return out
 
     _sync(w, team, pay(None))
     _record(w)
-    assert _sync(w, team, pay("personal")).levels_set == (
+    if dropped:  # `team` is open, so `cost` cannot take the level.
+        before = _specs(w)
+        [text_] = _raises(w, after, pay("restricted", rules=[], access=HR))
+        assert "`cost`" in text_ and "`pay.a`" in text_ and "`team` needs `access`" in text_
+        assert _specs(w) == before
+    assert _sync(w, after, pay("personal")).levels_set == (
         ("team", "cost", "personal"), ("pay", "a", "personal"))
 
 

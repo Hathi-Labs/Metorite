@@ -1669,7 +1669,7 @@ async def set_field_options(db: Any, object_id: str, key: str,
 
 
 _LOWERED = ("Field `{key}` of `{name}` is {old}, and `{name}` holds records or change history. "
-            "Its level cannot go down.")
+            "Its level cannot go down. Remove `sensitivity` to keep it.")
 
 
 async def set_field_level(db: Any, object_id: str, key: str, level: str) -> bool:
@@ -2159,14 +2159,21 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
     pair of a role and a key that the stored grants do not hold. Each needs the
     flag of the bound org. A lower level needs an object with no record and no
     change history. ``studio_sensitivity`` then gives the level of each computed
-    field and the other refusals. An object with no level costs no statement."""
+    field and the other refusals. An object with no level costs no statement.
+
+    The taint also reads the stored rules, because a target still holds the
+    values of a rule that this publish drops. A rule that an earlier publish
+    dropped is not covered."""
     def refuse(name: str, key: str, message: str) -> None:
         problems.append(SyncProblem(SENSITIVITY_REFUSED, name, field=key, message=message))
 
+    # An object of `keep` is not in *items*. It was checked alone when it was made,
+    # so no formula, roll-up or lookup joins it to an object of this package.
     objects: list[LevelObject] = []
     for it in items:
         stored = {f.key: f.level for f in it.row.fields} if it.row is not None else {}
-        objects.append(LevelObject(it.name, it.fields, it.rules, it.access, stored))
+        was = it.row.constraints if it.row is not None else ()
+        objects.append(LevelObject(it.name, it.fields, it.rules, it.access, stored, was))
         fresh = [f for f in it.fields
                  if f.sensitivity is not None and f.sensitivity != stored.get(f.key, NORMAL)]
         held = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
@@ -2474,7 +2481,8 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     ``options``, ``to``, ``required`` or label), a new required field on an
     object with records, a refusal of a store call, rules included, and an
     append-only object that the manifest turns back (``option_changed``,
-    OPM-1a), or a level that the package refuses (:func:`_plan_levels`, SHARE-2a). An object is never dropped, so an append-only object keeps its
+    OPM-1a), or a level that the package refuses (:func:`_plan_levels`,
+    SHARE-2a). An object is never dropped, so an append-only object keeps its
     records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 

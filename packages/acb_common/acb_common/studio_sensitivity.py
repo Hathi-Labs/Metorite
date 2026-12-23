@@ -47,13 +47,15 @@ from acb_common.studio_rules import (
 class LevelObject:
     """One object of a package. A field with ``sensitivity`` None declares no
     level, so its level is the one of *stored*, by field key, or ``normal``.
-    ``access`` None is an open object."""
+    ``access`` None is an open object. *was* holds the stored rules, of before a
+    publish. A target still holds the values of a rule that the publish drops."""
 
     name: str
     fields: Sequence[FieldSpec]
     rules: Sequence[Rule] = ()
     access: Sequence[Grant] | None = None
     stored: Mapping[str, str] = dc_field(default_factory=dict)
+    was: Sequence[Rule] = ()
 
 
 @dataclass(frozen=True)
@@ -74,33 +76,54 @@ def rank(level: str) -> int:
 
 def package_levels(objects: Sequence[LevelObject]) -> dict[str, dict[str, str]]:
     """The level of each field of each object, by object name and field key, after
-    each formula, roll-up and lookup raised its target."""
-    levels = {o.name: {f.key: f.sensitivity or o.stored.get(f.key, NORMAL) for f in o.fields}
-              for o in objects}
-    filled = [(o.name, r) for o in objects for r in o.rules if r.kind in (FORMULA, ROLLUP, LOOKUP)]
+    each formula, roll-up and lookup raised its target. The stored rules of
+    ``was`` count too. It never raises, so a name or a key that is used twice
+    takes the highest level of the two."""
+    return _taint(objects)[0]
+
+
+def _taint(objects: Sequence[LevelObject]) -> tuple[
+        dict[str, dict[str, str]], dict[tuple[str, str], str]]:
+    """The levels, and the source ``object.field`` of each field that only a rule of
+    ``was`` raised."""
+    levels: dict[str, dict[str, str]] = {}
+    for o in objects:
+        own = levels.setdefault(o.name, {})
+        for f in o.fields:
+            own[f.key] = max(own.get(f.key, NORMAL),
+                             f.sensitivity or o.stored.get(f.key, NORMAL), key=rank)
+    # The new rules come first, so *dropped* names only what a dropped rule adds.
+    filled = [(o.name, r, False) for o in objects for r in o.rules]
+    filled += [(o.name, r, True) for o in objects for r in o.was if r not in o.rules]
+    filled = [x for x in filled if x[1].kind in (FORMULA, ROLLUP, LOOKUP)]
+    dropped: dict[tuple[str, str], str] = {}
     grown = True
     while grown:
         grown = False
-        for name, rule in filled:
+        for name, rule, gone in filled:
             own, source = levels[name], levels.get(str(rule.source), {})
             target = str(rule.target)
             if target not in own:
                 continue
-            reads = [own.get(k, NORMAL) for k in rule_reads(rule)]
-            reads += [source.get(k, NORMAL) for k in source_reads(rule)]
-            most = max(reads, key=rank, default=NORMAL)
+            reads = [(own.get(k, NORMAL), f"{name}.{k}") for k in sorted(rule_reads(rule))]
+            reads += [(source.get(k, NORMAL), f"{rule.source}.{k}") for k in source_reads(rule)]
+            most, where = max(reads, key=lambda r: rank(r[0]), default=(NORMAL, ""))
             if rank(most) > rank(own[target]):
                 own[target] = most
                 grown = True
-    return levels
+                dropped.pop((name, target), None)
+                if gone:
+                    dropped[name, target] = where
+    return levels, dropped
 
 
 def level_problems(objects: Sequence[LevelObject],
                    links: Collection[tuple[str, str]] = ()) -> list[LevelProblem]:
     """Each field whose level does not fit its object. *links* adds pairs of an
     object and a field that links each line to its record, for a caller that
-    does not hold the parent object."""
-    levels = package_levels(objects)
+    does not hold the parent object. A level that a dropped rule leaves behind
+    also names its source."""
+    levels, dropped = _taint(objects)
     via = set(links) | {(str(f.to), f.lines) for o in objects for f in o.fields if f.lines}
     out: list[LevelProblem] = []
     for o in objects:
@@ -108,7 +131,9 @@ def level_problems(objects: Sequence[LevelObject],
             level = levels[o.name][f.key]
             if level == NORMAL:
                 continue
-            out.extend(LevelProblem(o.name, f.key, f"Field `{f.key}` is {level}, {why}", rule)
+            was = dropped.get((o.name, f.key))
+            tail = f" It still holds values of `{was}`." if was else ""
+            out.extend(LevelProblem(o.name, f.key, f"Field `{f.key}` is {level}, {why}{tail}", rule)
                        for why, rule in _reasons(o, f, level, (o.name, f.key) in via))
     return out
 

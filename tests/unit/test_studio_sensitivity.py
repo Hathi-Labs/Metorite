@@ -116,6 +116,23 @@ RUN = LevelObject("run", [_field("sum"), _field("half")], parse_rules([
      "expr": {"fn": "add", "args": [{"ref": "sum"}, {"ref": "sum"}]}}]), ())
 
 
+def test_a_dropped_rule_still_raises_its_target_and_the_refusal_names_both_fields() -> None:
+    old = parse_rules([{"name": "sum", "kind": "formula", "target": "total", "expr": ADD,
+                        "rounding": "half_up"}])
+
+    def pay(rules: Any = (), **total: Any) -> LevelObject:
+        return LevelObject("pay", [_field("a", "restricted"), _field("b"), _field("total", **total)],
+                           rules, (), was=old)
+
+    assert package_levels([pay()])["pay"]["total"] == "restricted" and level_problems([pay()]) == []
+    for total in ({"hot": True}, {"level": "normal"}):
+        [found] = level_problems([pay(**total)])
+        assert found.field == "total" and found.message.endswith("still holds values of `pay.a`.")
+        assert len(found.message.split()) <= 25
+    # A rule that stays is no dropped rule.
+    assert "still holds" not in level_problems([pay(old, hot=True)])[0].message
+
+
 def test_a_chain_of_formulas_and_a_roll_up_keep_the_highest_level() -> None:
     for order in ([RUN, _pay("personal")], [_pay("personal"), RUN]):
         levels = package_levels(order)
@@ -180,3 +197,23 @@ def test_the_consent_lists_a_sensitive_field() -> None:
               for k, level in (("iban", "personal"), ("note", "normal"), ("free", None))]
     found = consent({**HEAD, "objects": [{"name": "pay", "fields": fields}]})
     assert found["sensitive_fields"] == [{"object": "pay", "field": "iban"}]
+
+
+def test_the_consent_lists_a_computed_field_and_never_raises() -> None:
+    rule = {"name": "sum", "kind": "formula", "target": "total", "expr": ADD, "rounding": "half_up"}
+    fields = [{"key": "a", "type": "number", "sensitivity": "restricted"},
+              {"key": "b", "type": "number"}, {"key": "total", "type": "number"}]
+    cost = {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team",
+            "agg": "sum", "field": "total"}
+    team = {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [cost]}
+    pay = {"name": "pay", "fields": fields, "rules": [rule]}
+    found = consent({**HEAD, "objects": [team, pay]})
+    assert found["sensitive_fields"] == [
+        {"object": o, "field": f} for o, f in (("pay", "a"), ("pay", "total"), ("team", "cost"))]
+    for level in (3, [], {}, "secret"):
+        for rules in (None, 3, [None], [{}], [{"name": "x", "kind": []}], [{**rule, "expr": 3}],
+                      [{**cost, "source": [], "field": {}}]):
+            odd = {"name": "pay", "rules": rules, "fields": [
+                None, {}, {"key": []}, {"key": "a", "sensitivity": level}, {"key": "a"}]}
+            got = consent({**HEAD, "objects": [odd, odd, 3]})["sensitive_fields"]
+            assert {"object": "pay", "field": "a"} in got
