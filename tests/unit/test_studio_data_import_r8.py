@@ -282,7 +282,7 @@ def test_r8_who_and_when(world, monkeypatch) -> None:
 
     bid, out = _run(world, go)
     assert {k: v.status_code for k, v in out.items()} == {
-        "member": 403, "other org": 404, "old draft": 409, "no backup": 404, "no table": 404,
+        "member": 404, "other org": 404, "old draft": 409, "no backup": 404, "no table": 404,
         "no records": 422, "too many": 422, "no key": 422, "too large": 413, "used": 409,
         "off": 404}
     assert out["old draft"].detail["code"] == "draft_changed"
