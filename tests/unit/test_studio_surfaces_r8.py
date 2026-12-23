@@ -429,6 +429,98 @@ def test_r8_mira_sums_a_personal_field_with_access_and_not_on_an_open_object(app
                 _clean(said)
 
 
+def _teams(mid: str) -> dict[str, Any]:
+    """``shut`` has ``access``, and ``open`` has none. Each one links to a team whose first text field,
+    the title, is sensitive: ``lead`` with access and ``crew`` with none."""
+    grant = [{"role": "hr", "read": "all", "write": "all", "reveal": ["amount", "code"]}]
+    job = [{"key": "hours", "type": "number", "hot": True}]
+    return {
+        "studio": 1, "id": mid, "name": "Teams", "purpose": "Count the hours.", "roles": ["hr"],
+        "objects": [
+            {"name": "lead", "fields": [{"key": "label", "type": "text", "sensitivity": "restricted"},
+                                        {"key": "city", "type": "text"}],
+             "access": [{"role": "hr", "read": "all", "write": "all", "reveal": ["label"]}]},
+            {"name": "crew", "fields": [{"key": "label", "type": "text", "sensitivity": "personal"},
+                                        {"key": "city", "type": "text"}]},
+            {"name": "shut", "access": grant, "fields": [
+                *job, {"key": "amount", "type": "number", "hot": True, "sensitivity": "personal"},
+                {"key": "code", "type": "number", "sensitivity": "restricted"},
+                {"key": "team", "type": "relation", "to": "lead", "hot": True}]},
+            {"name": "open", "fields": [
+                *job, {"key": "amount", "type": "number", "hot": True, "sensitivity": "personal"},
+                {"key": "team", "type": "relation", "to": "crew", "hot": True},
+                {"key": "boss", "type": "relation", "to": "crew", "hot": True, "sensitivity": "personal"}]},
+        ],
+        "actions": [{"id": f"{o}_{v}", "uses": f"object:{o}.{v}"} for o in ("shut", "open") for v in ("list", "aggregate")],
+    }
+
+
+def test_r8_an_aggregate_and_the_names_of_its_groups_give_no_sensitive_value_on_a_chat(app, monkeypatch) -> None:
+    """BRAIN-2b (PR 4846) names each relation group, and a declared list sums. The title of the
+    related record is sensitive here, so the name is the id. In both orgs, for the owner and the role."""
+    monkeypatch.setattr(get_settings(), "studio_record_sums_orgs", "*")
+    amount, code, label = 819_273_645, 546_372_819, "QZTEAMNAME"
+
+    async def go() -> list[Any]:
+        out: list[Any] = []
+        for org, owner in ((app.w.a, vr.OWEN), (app.w.b, vr.ZED)):
+            status, got = await vr._call("create_package", org, owner, payload=_teams(vr._mid()))
+            assert status == 200, got
+            pid = str(got["package"]["id"])
+            status, got = await vr._call("publish", org, owner, pid, payload={})
+            assert status == 200, got
+            teams = {}
+            async with tenant_session(org) as db:
+                for name, to in (("shut", "lead"), ("open", "crew")):
+                    ids = {n: (await store.get_object_by_name(db, n, package_id=pid)).id for n in (name, to)}
+                    team = (await store.create_record(db, owner, ids[to], {"label": label, "city": "Pune"},
+                                                      package_id=pid, viewer=Viewer(owner))).id
+                    teams[name] = team
+                    more = {"code": code} if name == "shut" else {"boss": {"id": team}}
+                    await store.create_record(db, owner, ids[name], {
+                        "hours": 7, "amount": amount, "team": {"id": team}, **more}, package_id=pid, viewer=Viewer(owner))
+            members = [owner]
+            if org == app.w.a:
+                status, got = await vr._call("install_package", org, owner, pid, payload={"scope": vr.OPS},
+                                             grants=vr.PUBLISHER)
+                assert status == 201, got
+                await vr._map(app.w, pid, {"hr": [vr.ANA_LOW]})
+                members.append(vr.ANA)
+            for who in members:
+                for name in ("shut", "open"):
+                    for verb in ("list", "aggregate"):
+                        async def ask(body: Any, org: str = org, who: str = who, pid: str = pid, a: str = f"{name}_{verb}",
+                                      direct: bool = False) -> Any:
+                            return await vr._write_door(org, who, pid, a, body, direct=direct)
+                        hours = [{"op": "sum", "field": "hours"}, {"op": "average", "field": "hours"}, {"op": "count"}]
+                        plain = [await ask({"measures": hours}), await ask({"measures": hours, "group_by": {"field": "team"}})]
+                        held = ["amount", "boss"] if name == "open" else ["code"]
+                        no = [await ask({"measures": [{"op": op, "field": k}]})
+                              for k in held if k != "boss" for op in ("sum", "average")]
+                        no += [await ask({"measures": [{"op": "count"}], "group_by": {"field": k}}) for k in held]
+                        no += [await ask({"measures": [{"op": "count"}], "filter": [
+                            {"field": k, "op": "eq", "value": v}]}) for k in held if k != "boss" for v in (amount, code)]
+                        mine = await ask({"measures": [{"op": "average", "field": "amount"}]})
+                        browser = await ask({"measures": hours, "group_by": {"field": "team"}}, direct=True)
+                        out.append((name, teams[name], plain, no, mine, browser))
+        return out
+    got = vr._run(app.w, go)
+    assert len(got) == 12
+    for name, team, plain, no, mine, browser in got:
+        assert [s for s, _ in plain] == [200, 200], plain
+        said = _said(plain)
+        assert not [v for v in (str(amount), str(code), label) if v in said], said
+        assert '"names"' in said and team in said  # the group shows, and its name is the id of the record
+        assert no and {s for s, _ in no} == {422}, no
+        # A restricted field is never hot, so its sum stops one check earlier, with one text for each value.
+        assert all(any(word in _said(a) for word in ("sensitive", "restricted", "is not hot")) for _, a in no), no
+        assert not [v for v in (str(code), label) if v in _said(no)]
+        # The decision of the spec: a personal value with the right and `access` may leave on a chat.
+        assert (mine[0] == 200 and str(amount) in _said(mine)) if name == "shut" else mine[0] == 422, mine
+        # A title is the id on each surface, because a title also goes where no surface binds (2b).
+        assert browser[0] == 200 and label not in _said(browser)
+
+
 def test_r8_an_approved_write_of_a_chat_shows_no_value_and_never_stores_the_mark(app, monkeypatch) -> None:
     """The card, the stored request, the spend and its echo."""
     async def old_code(*_a: Any) -> None:
