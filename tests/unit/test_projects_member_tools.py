@@ -19,6 +19,8 @@ Each write is one class C card. The route decides.
   ``test_me_leaves_a_project``.
 * C7. ``guarded.py`` ``grant_access``: the card names a role only when one is sent.
   ``test_a_new_member_card_says_what_a_member_can_do``.
+* C8. ``guarded.py`` ``_stays_admin``: always ``""``.
+  ``test_a_person_who_stays_an_admin_gets_no_card``.
 """
 
 from __future__ import annotations
@@ -149,6 +151,42 @@ async def test_a_lower_role_says_what_goes(monkeypatch) -> None:
     card = str(asked[0])
     assert "no longer add or remove people" in card and "before Project admin" in card
     assert "your own project admin role" in card
+
+
+def _own_admin(monkeypatch, *rows: dict[str, Any]) -> list[dict]:
+    """Riya has an admin grant here, and the members read gives *rows*."""
+    def answer(call: dict) -> Any:
+        path, method = call["path"], call["method"]
+        if path == f"/projects/nodes/{PID}":
+            return {**LAUNCH, "can_write_grants": True}
+        if path == f"/projects/nodes/{PID}/members":
+            return {**MEMBERS, "rows": list(rows)}
+        if path == f"/projects/nodes/{PID}/grants" and method == "GET":
+            return {"rows": [{"id": GRANT, "project_id": PID, "subject": "riya@acme.test",
+                              "role": "admin", "yours": True}], "admins": []}
+        return {"id": GRANT, "name": "Product", "parent_project_id": None}
+
+    return fake_gateway(monkeypatch, answer)
+
+
+@pytest.mark.parametrize(("extra", "word"), [
+    ({"lead": True, "source": None}, "Choose another lead"),
+    ({"lead": False, "source": {"id": PARENT, "name": "Product"}}, "project above it"),
+])
+async def test_a_person_who_stays_an_admin_gets_no_card(monkeypatch, extra, word) -> None:
+    asked = approve(monkeypatch)
+    calls = _own_admin(monkeypatch, {"subject": "riya@acme.test", "role": "admin", **extra})
+    out = await skill_projects.grant_access(PID, "riya@acme.test", "member")
+    assert word in out and "Nothing changed" in out and not asked and not writes(calls)
+
+
+async def test_a_revoke_of_your_own_admin_role_says_so(monkeypatch) -> None:
+    for last, said in ((True, True), (False, False)):
+        asked = approve(monkeypatch)
+        _own_admin(monkeypatch, {"subject": "riya@acme.test", "role": "admin",
+                                 "grant_id": GRANT, "last_admin": last})
+        await skill_projects.revoke_access(PID, GRANT)
+        assert ("your own project admin role" in str(asked[0])) is said
 
 
 async def test_project_access_of_a_personal_project_lists_its_grants(monkeypatch) -> None:

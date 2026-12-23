@@ -2267,6 +2267,33 @@ LOWER_ROLE_IMPACT = (
 OWN_ROLE_CLAUSE = "This takes your own project admin role."
 
 
+async def _member_rows(pid: str) -> list[dict[str, Any]]:
+    """The rows of the members read, with ``last_admin`` and ``source``."""
+    pid = uuid_of(pid, "project_id")
+    return ((await get(f"/projects/nodes/{pid}/members")) or {}).get("rows") or []
+
+
+async def _stays_admin(pid: str, node: dict[str, Any], subject: str) -> str:
+    """Why a lower role here changes nothing for *subject*, or ``""``.
+
+    The project lead is a project admin by the lead (rule 3), and an admin of a
+    project above is one here too. A card that says otherwise tells a lie.
+    """
+    rows = [r for r in await _member_rows(pid)
+            if str(r.get("subject") or "").lower() == subject and r.get("role") == "admin"]
+    who = subject_words(subject)
+    if any(r.get("lead") for r in rows):
+        why = "leads the project. Choose another lead first"
+    elif any(r.get("source") for r in rows):
+        why = "is a project admin of a project above it. Change the role there"
+    else:
+        return ""
+    return (
+        f"{who} stays a project admin of {data(node.get('name'))}, because this person or "
+        f"group {why}. Nothing changed.\n  project_id: {uuid_of(pid, 'project_id')}"
+    )
+
+
 async def _change_role(
     pid: str, node: dict[str, Any], now: dict[str, Any], subject: str, role: str,
 ) -> str:
@@ -2387,6 +2414,10 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
     held = grants.get("rows") or []
     now = next((g for g in held if str(g.get("subject") or "").lower() == clean), None)
     if now is not None and wanted and wanted != (now.get("role") or "member"):
+        if wanted == "member":
+            kept = await _stays_admin(pid, node, clean)
+            if kept:
+                return kept
         return await _change_role(pid, node, now, clean, wanted)
     if now is not None:
         return (
@@ -2463,6 +2494,10 @@ async def revoke_access(project_id: str, grant: str) -> str:
     path = await _project_path(node)
     who = subject_words(str(row.get("subject") or ""))
     warnings = await _revoke_warnings(node, row, grants)
+    if row.get("yours") is True and row.get("role") == "admin" and any(
+        str(r.get("grant_id")) == gid and r.get("last_admin") for r in await _member_rows(pid)
+    ):
+        warnings.append(OWN_ROLE_CLAUSE)
     impact = " ".join([*warnings, (
         f"access narrows: {who} loses the access this grant gives to {path} and every "
         "sub-project under it. Another grant can still let some of them see it"
