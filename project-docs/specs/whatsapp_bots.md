@@ -902,7 +902,7 @@ Part 2 builds the three acts (take, hand back and resolve) and their routes. Par
 | 3 | The state is `pending` or `open`, the task is live, and it has fewer than 50 WhatsApp comments | `done` | one comment, no reply |
 | 4 | The state is `pending` or `open`, the task is live, and it holds 50 WhatsApp comments | `ignored`, `comment_cap` | none |
 | 5 | The message is late (the late rule below) | `done`, `late` with a comment when the task loads and has fewer than 50 WhatsApp comments. Else `ignored`, `comment_cap` or `late` | at most one comment, no reply |
-| 5a | WB-46a, behind `WHATSAPP_CHANNEL_EVENTS_ORGS`: the four facts of §14.3 WB-46 decision 5 hold, and the number is under its flow cap | `running`, `flow_due`, then `done`, `to_flow` or `flow_fallback` | no reply. One `dispatch_event` call with four ids (§14.3 WB-46). A task only on `flow_fallback` |
+| 5a | WB-46a, behind `WHATSAPP_CHANNEL_EVENTS_ORGS`: the four facts of §14.3 WB-46 decision 5 hold, and the number is under its flow cap | `running`, `flow_due`, then `done`, `to_flow` or `flow_fallback`. An end of rules 3 to 9 when the fallback meets one | no reply. One `dispatch_event` call with four ids (§14.3 WB-46). A task only on `flow_fallback` |
 | 6 | No setting, or no project id in it | `ignored`, `no_setting` | none |
 | 7 | `github_issues.intake_refusal` gives a word for the project now | `ignored`, `project_<word>`, such as `project_archived` | none |
 | 8 | The number made 200 captures in 24 hours (the daily cap) | `ignored`, `daily_cap` | none |
@@ -1083,7 +1083,7 @@ The rules of an act:
 **Known gaps before the flip.** The review of part 1 found two gaps. Part 1 does not build them. Each must close, or the owner must accept it, before the flag goes on in production.
 
 - The open read and the stale read of `wa_event` (`kind = 'message'` with `state = 'received'`, and `state = 'running'` with `error_code = 'reply_due'`) have no partial index. A big ledger makes each pass slow.
-- A rare deadlock can occur between the chat lock of the consumer and a delete of the hand-over task. The delete sets `handover_task_id` to NULL on the chat row, and the consumer holds that row and reads the task `FOR KEY SHARE`. Postgres ends one side, and the poison-row rule tries the row again.
+- A rare deadlock can occur between the chat lock of the consumer and a delete of the hand-over task. The delete sets `handover_task_id` to NULL on the chat row, and the consumer holds that row and reads the task `FOR KEY SHARE`. Postgres ends one side, and the poison-row rule tries the row again. The fallback of rule 5a tries one more time by itself, because its row is `running`.
 
 **Known gaps of the acts.** The review of part 2 found three points. None blocks the build. Each must close, or the owner must accept it, before the flag goes on in production.
 
@@ -1138,14 +1138,17 @@ Fences (R7):
 3. The call runs outside every `tenant_session`. There `_BACKGROUND_HELD` is None, so each run takes the background gate itself (`acb_common/db.py`). The pass holds one connection at a time.
 4. At least one run started: the row ends `done`, `to_flow`. A `DuplicateDelivery` counts as a start, so a replay makes no fallback task.
 5. **The fallback.** No run started, for example on the run cap or a refused node. Then one transaction does these steps in this order:
-   - A conditional UPDATE from `running` with `flow_due`. When it changes no row, the transaction stops.
-   - The chat row `FOR UPDATE`, then `lock_capture`, then the project `FOR SHARE`. This is the lock order of rule 10.
+   - The chat row `FOR UPDATE`. Then a conditional UPDATE from `running` with `flow_due`. When it changes no row, the transaction stops.
+   - A person can act on the thread after step 1. So rules 3, 4 and 5 apply again, with their own ends. The message becomes a comment on the task, and no second task opens (task 5515).
+   - Then `lock_capture`, then the project `FOR SHARE`. This is the lock order of rule 10.
    - Rules 6 to 9 apply again. Rule 6, 7 or 8 ends the row `ignored` with its own code, and makes no task.
    - Else the row ends `done`, `flow_fallback`. The consumer makes the task of rule 10 and sends no reply.
    - The chat then holds `pending` and the new `handover_task_id`, as after the claim of rule 10. So a person holds the thread.
 6. After 10 minutes, a row that stays `running` with `flow_due` ends `failed`, `flow_stale`. The stale end of `org_events.py` writes it, as for `reply_due`.
 
-**The cap.** A number starts at most 200 flow runs in 24 hours. The count reads the `wa_event` rows of the number that ended `to_flow`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
+**The cap.** At most 200 messages of a number start workflows in 24 hours. The cap counts messages, not runs (task 5515). One message starts one run of each published workflow that matches, so N workflows can give N times 200 runs. The engine also limits the runs that go at the same time: 2 for each workflow, and 8 in one process for all companies.
+
+The count reads the `wa_event` rows of the number that ended `to_flow`, and the rows that are still `flow_due`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
 
 **WB-46a. The start (task 5116, HIGH, no migration).** The files:
 
