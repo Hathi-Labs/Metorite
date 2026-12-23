@@ -1546,7 +1546,8 @@ async def purge_member_rows(
 
     # WS-64 PJM-6: their roles on the company's projects. The tasks and the
     # personal tree stay (D63).
-    await end_person_roles(db, org_id, addr, actor_email=actor_email)
+    deleted["project_grants"] = await end_person_roles(
+        db, org_id, addr, actor_email=actor_email)
 
     # WS-53 CRM-Q33: the member's address in the CRM state that no delete
     # above reaches, in this transaction, and the member's CRM keys.

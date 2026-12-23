@@ -2067,13 +2067,16 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 **13. The end of a role.** A grant names a slug or an address, and it outlives the group or the person. So the act that ends the group or the person ends the grant, in the same transaction.
 
-- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project.
+- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project. A grant to a group locks the row of the group, so it waits for a delete that runs.
 - **A removed person** loses each grant on the company projects (`authority.end_person_roles`). The removal, the change of status to `removed` and the purge all call it. A new invitation of the same address gives no old project role.
 - **The lead** is a project admin (rule 3). So the lead of a removed person becomes empty, and the timeline of the project records it. The "No lead" finding of Needs attention then shows the project to an org admin. This part runs only while the flag holds the organization.
 - **A suspension keeps the roles**, because the person can come back.
 - **The personal tree keeps its grants.** The seal closes it (D63), and an unseal gives it back whole.
 - **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
 - The two deletes run in each organization, with the flag on or off.
+- **The record.** The timeline of each project gets the line "Revoked" with the subject, as for a normal revoke. The purge also counts the grants.
+- **The order of the locks.** With members on, a removal locks the projects first and then deletes the grants. A revoke uses the same order, so the two cannot deadlock.
+- **Old rows.** This rule cleans nothing that ended before it shipped. The switch-over (§9g.4) clears a lead or a grant of a removed person, and a grant of a group that is gone.
 
 ### 9g.4 The switch-over (PJM-5)
 

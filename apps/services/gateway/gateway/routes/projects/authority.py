@@ -101,6 +101,7 @@ from gateway.routes.projects.core import (
     SETTINGS_REFUSAL,
     actor,
     can_manage_settings,
+    record_activity,
     record_field_change,
 )
 from gateway.routes.projects.core import personal_tree_owner as _tree_owner
@@ -487,17 +488,36 @@ async def grant_lead(db: Any, user: Any, project: Any) -> None:
     )
 
 
-async def drop_group_grants(db: Any, organization_id: Any, slug: str) -> int:
+async def _record_revokes(db: Any, rows: Any, actor_email: str | None) -> int:
+    """The timeline line of each grant that went, as ``DELETE .../grants`` writes."""
+    for row in rows:
+        await record_activity(
+            db, activity_type="system", created_by=_who(actor_email),
+            project_id=str(row.project_id), body=f"Revoked {row.subject}",
+        )
+    return len(rows)
+
+
+def _who(actor_email: str | None) -> str:
+    return (actor_email or "system").strip().lower()
+
+
+async def drop_group_grants(
+    db: Any, organization_id: Any, slug: str, *, actor_email: str | None,
+) -> int:
     """Delete each project grant of a group that the caller deletes. (Rule 13.)
 
     A grant names the slug and not the row. So a new group with the same slug
-    would get the projects, and the admin role, of the old one.
+    would get the projects, and the admin role, of the old one. The caller holds
+    the group row ``FOR UPDATE``, and ``core.assert_grant_group_exists`` waits
+    for it, so no grant can slip in behind this delete.
     """
-    return int((await db.execute(
+    rows = (await db.execute(
         text("DELETE FROM pm_project_grants WHERE lower(subject) = lower(:subject)"
-             " AND organization_id = CAST(:org AS uuid)"),
+             " AND organization_id = CAST(:org AS uuid) RETURNING project_id, subject"),
         {"subject": f"group:{slug}", "org": str(organization_id)},
-    )).rowcount or 0)
+    )).fetchall()
+    return await _record_revokes(db, rows, actor_email)
 
 
 #: The company projects that a removed person leads lose their lead. (Rule 13.)
@@ -506,6 +526,18 @@ UPDATE pm_projects SET lead = NULL, updated_at = now()
 WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)
   AND id NOT IN ({PERSONAL_TREE_SQL})
 RETURNING id
+"""
+
+#: Each project that :func:`end_person_roles` writes. A grant write locks the
+#: project first (:func:`lock_grants`), so a removal does too. The other order
+#: is a deadlock.
+LOCK_PERSON_PROJECTS_SQL = f"""
+SELECT id FROM pm_projects
+WHERE organization_id = CAST(:org AS uuid) AND id NOT IN ({PERSONAL_TREE_SQL})
+  AND (lower(btrim(lead)) = :who OR id IN (
+    SELECT project_id FROM pm_project_grants
+    WHERE lower(subject) = :who AND organization_id = CAST(:org AS uuid)))
+ORDER BY id FOR NO KEY UPDATE
 """
 
 
@@ -519,27 +551,30 @@ async def end_person_roles(
 
     - The grants on the person's own personal tree stay. ``seal.py`` closes
       that tree, and an unseal must give it back whole.
-    - The lead is a project admin too (rule 3), so it goes as well, and the
-      timeline of each project says so. Only while the flag holds the
-      organization: without members, the lead stays as it is today.
+    - The lead is a project admin too (rule 3), so it goes as well. Only while
+      the flag holds the organization: without members, the lead stays as it is
+      today.
+    - The timeline of each project records what went.
     """
     who = {"who": (email or "").strip().lower(), "org": str(organization_id)}
     if not who["who"]:
         return 0
-    gone = int((await db.execute(
+    members = project_members_allowed(who["org"])
+    if members:
+        await db.execute(text(LOCK_PERSON_PROJECTS_SQL), who)
+    rows = (await db.execute(
         text("DELETE FROM pm_project_grants WHERE lower(subject) = :who"
              " AND organization_id = CAST(:org AS uuid)"
-             f" AND project_id NOT IN ({PERSONAL_TREE_SQL})"), who,
-    )).rowcount or 0)
-    if project_members_allowed(who["org"]):
-        led = (await db.execute(text(CLEAR_LEAD_SQL), who)).fetchall()
-        for project in led:
+             f" AND project_id NOT IN ({PERSONAL_TREE_SQL})"
+             " RETURNING project_id, subject"), who,
+    )).fetchall()
+    if members:
+        for project in (await db.execute(text(CLEAR_LEAD_SQL), who)).fetchall():
             await record_field_change(
-                db, created_by=(actor_email or "system").strip().lower(),
-                project_id=str(project.id),
+                db, created_by=_who(actor_email), project_id=str(project.id),
                 changes=[{"field": "lead", "old": who["who"], "new": None}],
             )
-    return gone
+    return await _record_revokes(db, rows, actor_email)
 
 
 async def _is_admin_of(

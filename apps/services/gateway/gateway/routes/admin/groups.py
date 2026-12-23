@@ -388,7 +388,7 @@ async def delete_group(
         # then the org lock of `package_install`.
         await _run_as.drop_app_roles(db, subject=f"group:{slug}", actor_email=admin.email)
         # WS-64 PJM-6: a new group with this slug gets no old project role.
-        await drop_group_grants(db, org_id, slug)
+        await drop_group_grants(db, org_id, slug, actor_email=admin.email)
         await db.execute(
             text("DELETE FROM org_group "
                  "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),
