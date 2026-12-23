@@ -775,9 +775,10 @@ export function ComposePanel({
         )}
 
         <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="shrink-0 px-4 pb-2" />
-        {/* Footer */}
-        <div className="shrink-0 px-4 py-3 border-t border-border flex items-center justify-between">
-          <div className="flex-1">
+        {/* Footer. The line wraps inside its own width (M11). When the row has no
+            room, the buttons take a second line, so Send stays on a phone screen. */}
+        <div className="shrink-0 px-4 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
             {sendError ? (
               <span className="text-[10px] text-destructive">{sendError}</span>
             ) : draftStatus === "saving" ? (
@@ -794,7 +795,7 @@ export function ComposePanel({
               </span>
             )}
           </div>
-          <div className="flex gap-2 items-center">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
             <label
               className="px-2 py-1.5 text-xs rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer flex items-center"

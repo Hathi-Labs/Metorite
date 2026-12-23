@@ -1111,12 +1111,13 @@ def test_data3c_a_count_answer_holds_the_averages() -> None:
     # Grouped by currency: no whole average, and each group keeps its mean.
     by = reader.Counted(object="Opportunity", as_of=None, total=12,
                         group_by=reader.CURRENCY_FIELD, groups=(("INR", 8), ("USD", 4)),
-                        average_field="Amount", average="999", averaged=12,
+                        average_field="Amount", average="98765.4321", averaged=12,
                         group_averages=("100", "50"), group_averaged=(8, 4),
                         average_note=reader.BY_CURRENCY)
     out = mirror_tools.count_answer(by)
     body = _body(out)
-    assert "average" not in body and "999" not in out
+    # A long value: the block tag holds a random hex id, and "999" was once in it.
+    assert "average" not in body and "98765.4321" not in out
     assert body["average_note"] == mirror_tools.BY_CURRENCY_AVERAGE_NOTE
     assert [(g["value"], g["average"]) for g in body["groups"]] == [("INR", "100"), ("USD", "50")]
 

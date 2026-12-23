@@ -585,7 +585,8 @@ A commit ends the `SET LOCAL` tenant of a block. So each short block is a new
    puts "Done" back at once, and it sends the whole state of the thread to the
    provider (`mark_done.recheck_after_io`). The runner, its reconcile, the
    follow-up scan, an approval and a repair do this (D1, D5, D6). So does a
-   correction of the label learner (N1). The scan drafts no nudge for a thread
+   correction of the label learner (N1). The scan and the learner ask in blocks
+   of their own (`mark_done.recheck_in_own_block`). The scan drafts no nudge for a thread
    that is held now.
 2. **A sweep each sync cycle.** After the follow-up scan, `mark_done.heal_held`
    finds each held thread with an open local label. It puts "Done" back here and
@@ -958,7 +959,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). 🔨 **EM-T4a-3 PR 1 BUILT, NOT MERGED (task 6488, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** 🔨 **EM-T4a-3 PR 3 BUILT, NOT MERGED (task 6488, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -1905,7 +1906,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). 🔨 EM-T4a-3 PR 1 (the follow-up scan) BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488, 2026-12-23). PR 2 to PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). 🔨 EM-T4a-3 PR 3 (the label reconcile of the status writers) BUILT, NOT MERGED (`mt-7fd15380-label-reconcile`, task 6488, 2026-12-23). PR 2, PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2490,15 +2491,15 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-23).** 🔨 PR 1 BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488). PR 2 to PR 5 are not built. PR 1 adds no setting, no flag and no migration.
+**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). 🔨 PR 3 BUILT, NOT MERGED (`mt-7fd15380-label-reconcile`, task 6488). PR 2, PR 4 and PR 5 are not built. PR 1 and PR 3 add no setting, no flag and no migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
 | Rung | PR | Items | Demo |
 |---|---|---|---|
-| 1 | PR 1, the follow-up scan. 🔨 BUILT | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
+| 1 | PR 1, the follow-up scan. ✅ MERGED (#4800) | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
 | 2 | PR 2, the digest, the bulk apply and the subscription | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
-| 3 | PR 3, the label reconcile of the status writers | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
+| 3 | PR 3, the label reconcile of the status writers. 🔨 BUILT | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
 | 4 | PR 4, the rule actions | 1, 2 | A new mail matches a rule. Its label, its move and its draft land, and History names each act. |
 | 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
 
@@ -2520,6 +2521,84 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 **Fences of PR 1 (R7).** `email-follow-up-scan-no-session-across-io`, `email-follow-up-scan-one-nudge` and `email-follow-up-scan-stops-with-no-connection`, all in `tests/unit/test_email_automation_tenancy.py`. The R8 class is `TestTheFollowUpScanOnPostgres`.
 
+**PR 3 as built (item 3, for the two status writers).**
+
+What a member does: a member sends a reply, or fixes the status of a thread. The label of the thread then changes in the app and at the provider.
+
+- `automation/label_settle.py` holds the split. The status row commits first. Then the provider signs in with no session open. One short block sets the local labels, and `set_labels` runs with no session open.
+- `_reconcile_thread_labels` did not change. It holds the rule of the labels, and `label_settle` calls it with no provider (`mark_done.settle_labels`). So the two jobs of PR 5, `_reconcile_labels_bg` and the repair script keep their behaviour.
+- A message that loses one label and gets another one now needs one `set_labels` call, not two.
+- A rotated token has a short block of its own right after the sign-in, and again after a push that rotated it. A failed sign-in stores it too. The write gets one retry.
+- After a push, a short block looks again. It sends only what differs, for three rounds at most, and it ends with no error. When another writer changed the labels since the push, nobody knows which call landed last. The job then sends the provider each label of that message again. The normal case is one look and no extra provider call. A push that changes nothing has no look.
+- Each block locks the message rows first, and it reads the status row and the labels after that. A read before the wait for a lock is old when the lock arrives, so it decides no label.
+- The lock takes each row of the thread with `NOWAIT`, or none. When another writer holds a row, the job waits with no session open and tries again. In the reply job and the label learner, the first block waits 60 s at most, and a look waits 15.5 s at most. In the Fix route, the first block and the two looks of the label step wait 13.5 s at most, all together. The lesson of block 2 is not in this limit (see the known limits). When the first block gives up, the status stays saved, the label stays old, and the answer says so.
+
+**Which write wins (PR 3).** Two tests use the author and the time that the status row records.
+
+1. **During the model call.** An act of the member that is newer than the first read voids the write of the reply job. The acts are a Fix, a move back, a reopen, a dismiss and a Done by hand. The test is `mark_done.member_wrote_since_sql`, with `EMAIL_MARK_DONE_ORGS` on and off. A machine write does not void it. The guard for a newer inbound message did not change.
+2. **After the status write.** The job compares `classified_at` with the value of its own write, in the block that sets the labels.
+   - The row is the same, or a newer automated write chose the same status: the job sets its label.
+   - A member wrote later: the job changes no label, because that write starts a label job of its own. A thread that is held gets "Done".
+   - A closed task wrote later: the thread gets "Done". The label job of the close commits before the status does, so the older job can put its label between the two.
+   - An automated write came later with another status: the job takes off each label that the new status does not allow, and it adds none. The label that the new status needs stays.
+
+⚠️ With the flag on, the rules job decides the status at the end of its block. A rules job that is in its provider call when a Fix or a reply runs writes its status last. The status then becomes the rules result, and the Fix has answered `ok`. This was so before PR 3. Task 6501 owns it.
+
+The case of the other status exists because some automated writers bring no label. They are the filed threads (`_write_filed_fyi`), mail that no conversation rule matched, a rule that only proposes, and the backfill with Auto-run off. Without it, a thread kept an old label for good.
+
+**The lock order (PR 3).** The other writers take the message rows of a thread in different orders. The rules job and `_reconcile_labels_bg` take them by `received_at`, and then the row that gets the new label. The sync takes them in the order of its mails. A Done by hand takes the status row, and then the message rows with `NOWAIT`. A closed task holds the status row while its label job waits for the message rows. So no fixed order fits all of them. The PR 3 job holds nothing while it waits, and it only reads the status row. So it is in no cycle. `test_the_split_writers_deadlock_with_nobody` counts the deadlocks of the server.
+
+**Do two writers agree at the end (PR 3)?** Not in every order. `test_the_final_state_of_two_writers` runs each pair of six writers in both orders, with each message row held, and with `EMAIL_MARK_DONE_ORGS` on and off. It compares the status, the local label and the provider. Each sign-in is quick there. The cells speak of these orders only, and "Known limits of PR 3" lists the others. "Now" is this PR, and "main" is `1197cee230` with #4798.
+
+| Pair | Main | Now |
+|---|---|---|
+| Fix and reply | Wrong: two labels | Right, in both orders |
+| Fix or reply, with the rules job | Wrong: two labels | Right, in both orders |
+| Fix or reply, with a dismiss | Wrong: two labels | Right, when the sign-in of the dismiss is quick. ⚠️ Wrong when it is slow and a Fix or a reply runs whole meanwhile, as on main (task 599) |
+| Fix or reply, with a closed task | Wrong when the Fix or the reply came first | Right, when the close commits its status before the last look. ⚠️ Wrong when it commits later (task 6520) |
+| Fix or reply, with a Done by hand | Wrong with the flag off. With the flag on, a Fix after a Done left an old label at the provider | Right, when the sign-in of the Done is quick. ⚠️ With the flag off, wrong when it is slow and a Fix or a reply runs whole meanwhile, as on main (task 599) |
+| Dismiss and a Done by hand | Wrong with the flag off. With the flag on, a dismiss after a Done leaves an old label at the provider | The same as main |
+| Dismiss and the rules job | Wrong: two labels | The same as main |
+| Dismiss, and then a closed task | Wrong: two labels | The same as main |
+| Done by hand, and then the rules job | Wrong with the flag off: two labels | The same as main |
+| Rules job and a closed task, flag on | 🔴 Both wait for 10 minutes, or two labels | The same as main |
+| Done by hand and a closed task | Right | Right |
+
+In the orders of this test, each pair that is still wrong has no Fix and no reply in it. Its writers read the labels before they wait for a row. PR 5 splits the rules job. EM-T4a-4 (task 599) splits `_reconcile_labels_bg`. They must use `label_settle`, and then they leave `_STILL_WRONG` in the test.
+
+🔴 **OPEN, not from this PR: the rules job and a closed task can wait for each other for 10 minutes.** It needs the flag on. The rules job holds the message rows and waits for the status row. The close of the task holds the status row in one session, and it waits in a second session for the message rows. Postgres sees no deadlock, because one of the two waits is in the application. Two connections and the request then hang. After 10 minutes the database ends an idle transaction (`_IDLE_IN_TXN_TIMEOUT_MS`), and the tick of the member is then lost. `propagate_task_done_to_thread` must commit the status before it starts the label job. Task 6520 owns it.
+
+**The Fix route (PR 3).** `rule_feedback` held one block across the whole correction. Now block 1 checks the owner and the pair. The correction runs with no session open in the route. Block 2 checks the owner and the pair again, and it stores the lesson. A Fix that sets no conversation status keeps its one block. `correct_applied_labels` still calls the provider inside the block. EM-T4a-4 owns that call.
+
+**What a member can see (PR 3).**
+
+- A Fix whose status was saved is a success now, also when the labels or the lesson fail. Before PR 3, a failed label step answered `ok: false` for a status that was saved.
+- When the lesson fails after the status was saved, the answer holds `lesson_saved: false`, and `learned` names the status only. When the label step could not run, `status_correction` holds `label_changed: false`. `label_problem` then names the cause when it is known: `sign_in` or `busy`.
+- In both cases the Fix dialog stays open with the text of the member. A warning beside the success line names what failed, and the button says "Send again". Sending again is safe, because the same Fix gives the same result.
+- The warning tells the two causes apart. For a busy thread it says "Send the correction again". For a refused sign-in it says that the mailbox needs a new sign-in, and "Reconnect to sign in again". These are the words of the reconnect banner.
+- A Fix during the model call of a reply job wins over that job. Before PR 3, the reply replaced it. A later backfill can still replace the Fix (see the known limits).
+- A provider that refuses the sign-in changes no label, here or there, as before. A message that the provider refuses is skipped, and its local label stays, as before.
+
+**Known limits of PR 3.**
+
+- **The Fix route waits for the provider.** In the label step, the waits for busy rows are 13.5 s at most, so they alone do not reach the 30 s of the proxy. The next limit names two waits outside that step. The provider calls come on top: one sign-in, and one `set_labels` for each message that changed, one after the other. Outlook makes two Graph calls for each `set_labels`, and one HTTP call can take 30 s. So a long thread or a slow provider can still pass 30 s. The work then goes on with no answer, and the member does not see `label_changed: false`.
+- **Two waits of the Fix route have no short limit, as before.** The status write waits for the status row, and a closed task can hold that row. When the Fix also names a wrong cleanup rule, `correct_applied_labels` waits for the same message row in block 2. A run with a held row waited 40.1 s in all, and main does the same. So this path alone can pass the 30 s of the proxy, and the member then sees an error for a status that was saved. EM-T4a-4 (task 599) owns the second wait, and task 6520 the first one.
+- **The wait for a connection.** The route has no background gate, so each block waits 10 s at most for the pool. When the pool stays full after the status write, the account read ends the label step after 10 s. Block 2 then waits 20 s, with its retry. When the pool fills after the sign-in, the token write and the first label block wait 20 s each. So the longest wait for connections after the status write is 60 s. The waits for busy rows come on top.
+- **A Done with the flag off.** With `EMAIL_MARK_DONE_ORGS` off, a Done or a reopen of a thread that has a status row keeps the old reason. The row cannot say that a member wrote it, so the reply wins, as before PR 3. The first Done of a thread with no row stores "Marked done", and it wins. A closed task ("Task completed") does not void the reply, as before.
+- **The label learner.** It stores "Fix correction", as the Fix does. So a label that the member put on in the mail client counts as an act of the member. No other automated write can store a reason of the member or of a closed task. `mark_done.automated_reason` changes it to "Auto-classified", with the flag on and off.
+- **A slow sign-in of an older label job.** A dismiss, or a Done by hand with the flag off, commits its status and starts `_reconcile_labels_bg`. When that job is slow at its sign-in, a Fix or a reply can run whole. The older job then writes its label last, here and at the provider. The status is right, and the label is wrong. This was so before PR 3. `test_a_slow_sign_in_beats_a_later_write_known_limit` asserts the wrong end of today. EM-T4a-4 (task 599) owns it, and it turns the test around.
+- **A closed task that commits late.** Its label job commits "Done" first, and the caller commits the status after that. When a Fix or a reply sets its label between the two, and the status commits after the last look, that label stays on a thread that is DONE. The callers write a timeline line and emit an event there, and that is some milliseconds. `test_a_task_that_closes_after_a_fix` runs both ends. Task 6520 owns it.
+- **The rules job writes its status last.** With the flag on, a rules job in its provider call beats a Fix or a reply. The status and the label then agree on the rules result, and the Fix answered `ok`. Task 6501 owns it.
+- **Three writers.** With the flag on and one message row held, a Done by hand, the rules job and a Fix can end NEEDS_REPLY with no local label. The rules job reads the hold before its I/O, and it writes the status after the Fix ended the hold. On main the same order ends with "Done" and "FYI". PR 5 owns it.
+- **Three writers, with a dismiss.** With the flag on, a Done by hand, a Fix and a dismiss can come within about 150 ms. The provider can then keep "Needs Reply", and the app does not show it. This came in 4 of 24 runs, and in 0 of 24 on main. EM-T4a-4 (task 599) owns it.
+- **A busy thread keeps its old label.** When the label step of a Fix gives up (`busy`), the status is saved and nobody sets the label later. The member must send the correction again. Main waited for the row, and it set the label late. The next PR of task 6488 owns it.
+- **A Fix during the model call can be replaced later.** It stays until the Sent copy syncs. That copy is a new last message, so the backfill asks the model again, and its answer replaces the Fix. Task 6501 owns it.
+- **A provider that keeps both labels.** Another writer can send its labels, and hold the rows after that. When a push of this job lands later, the look corrects it. When that writer holds the rows for longer than a look waits (3 s in the Fix route, 15.5 s in the others), nobody corrects it, and the provider shows both labels until the next change. The log `email.label_look_gave_up` names the mailbox and the thread. PR 5 and EM-T4a-4 end the long holds.
+- **A label that a message refuses.** A provider that refuses one message keeps the old label there. The answer does not say so.
+- **A sync that read the mail before the push.** It can write the old label back into the app. The label learner then reads it as an act of the member, and it undoes the Fix. This was so before PR 3. Task 6501 owns the repair.
+
+**Fences of PR 3 (R7).** `email-label-settle-no-session-across-io`, `email-label-settle-mirror-first`, `email-label-settle-saved-is-saved` and `email-label-settle-newest-wins`, all in `tests/unit/test_email_label_settle.py`. The R8 class is `TestTheLabelsOnPostgres`.
+
 **OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
 
 **OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
@@ -2532,8 +2611,8 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 1. `_apply_rule_actions` (`actions.py:446`) plans, then pushes, then records. The provider calls, the template call and the draft run with no session.
 2. One block then writes the mirrors, the new ids and the audit row.
-3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first.
-4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). 🔨 BUILT in PR 1.
+3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first. 🔨 BUILT in PR 3 for `_mark_thread_replied` and `apply_thread_status_correction` (`automation/label_settle.py`). The two jobs keep it for PR 5.
+4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). ✅ MERGED in PR 1.
 5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
@@ -2547,7 +2626,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 **Done when.**
 
-- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4.
+- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4, and PR 3 for item 3 in its two writers.
 - An Outlook move that gives a new id writes that id to `email_messages` and to the audit row.
 - A failed provider action writes `FAILED` and no mirror, as `test_email_rule_action_failures.py` states today.
 - A digest send that raises leaves `last_digest_at` unchanged.
