@@ -2,6 +2,10 @@
 
 The first of them parses about 4,800 files, so they have their own file (task
 5747). One file runs in one worker. The rest is in ``test_affected_tests.py``.
+
+The picker reads the whole tree, as os.walk() does, so any Python change can
+turn a case red. The name of that function makes this file a scanner, and so the picker
+adds it to each Python change. The first test holds that.
 """
 
 from __future__ import annotations
@@ -17,6 +21,11 @@ sys.path.insert(0, str(_ROOT / "scripts"))
 import affected_tests as sel  # noqa: E402
 
 _AC = "packages/acb_common/acb_common/"
+
+
+def test_this_file_runs_on_each_python_change() -> None:
+    body = Path(__file__).read_text(encoding="utf-8")
+    assert sel.scanning_tests({"tests/unit/test_affected_tests_real_tree.py": body})
 
 
 @pytest.mark.parametrize(
