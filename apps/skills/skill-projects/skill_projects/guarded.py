@@ -2259,16 +2259,29 @@ def _role_or_refusal(
     return clean, ""
 
 
-async def _change_role(pid: str, node: dict[str, Any], subject: str, role: str) -> str:
+#: The clauses of a change from project admin to member (PJM-2, review 1).
+LOWER_ROLE_IMPACT = (
+    "they can no longer add or remove people, or archive or delete the project. "
+    "They still work on every task"
+)
+OWN_ROLE_CLAUSE = "This takes your own project admin role."
+
+
+async def _change_role(
+    pid: str, node: dict[str, Any], now: dict[str, Any], subject: str, role: str,
+) -> str:
     """One card for a new role of a person or a group that has a grant."""
     pid = uuid_of(pid, "project_id")
     path, who = await _project_path(node), subject_words(subject)
+    impact = _ROLE_IMPACT[role] if role == "admin" else LOWER_ROLE_IMPACT
+    own = f"{OWN_ROLE_CLAUSE} " if role == "member" and now.get("yours") is True else ""
     if not await _confirm(
         title="Change the role of this member?",
         detail=f"{path} · {who}: {_ROLE_WORDS[role]}",
         context=_guard_card(
-            f"the role changes: as a {_ROLE_WORDS[role].lower()}, {_ROLE_IMPACT[role]}",
-            {"project": path, "person": who, "role": _ROLE_WORDS[role],
+            f"{own}the role changes: as a {_ROLE_WORDS[role].lower()}, {impact}",
+            {"project": path, "person": who,
+             "role": f"{_ROLE_WORDS[role]}, before {_ROLE_WORDS[now.get('role') or 'member']}",
              "covers": "this project and every sub-project under it"},
         ),
     ):
@@ -2374,7 +2387,7 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
     held = grants.get("rows") or []
     now = next((g for g in held if str(g.get("subject") or "").lower() == clean), None)
     if now is not None and wanted and wanted != (now.get("role") or "member"):
-        return await _change_role(pid, node, clean, wanted)
+        return await _change_role(pid, node, now, clean, wanted)
     if now is not None:
         return (
             f"{subject_words(clean)} can already see {data(node.get('name'))} through a "
@@ -2391,8 +2404,12 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
              "covers": "this project and every sub-project under it"}
     if wanted:
         body["role"] = wanted
-        facts["role"] = _ROLE_WORDS[wanted]
-        impact += f". Role: {_ROLE_IMPACT[wanted]}"
+    if clean != "org" and isinstance(grants.get("admins"), list):
+        # With project members on, a grant with no role makes a member. The
+        # card says what that person can do.
+        given = wanted or "member"
+        facts["role"] = _ROLE_WORDS[given]
+        impact += f". Role: {_ROLE_IMPACT[given]}"
     if not await _confirm(
         title="Change who can see this project?",
         detail=f"{path} · add {who}",

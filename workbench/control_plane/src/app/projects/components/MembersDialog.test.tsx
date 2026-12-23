@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MembersRead } from "../lib/projectMembers";
-import { MembersView } from "./MembersDialog";
+import { MembersView, MembersWait } from "./MembersDialog";
 
 const SRC = fileURLToPath(new URL("../../..", import.meta.url));
 const source = (rel: string) => readFileSync(join(SRC, rel), "utf8").replace(/\r\n/g, "\n");
@@ -40,9 +40,10 @@ const draw = (over: Partial<MembersRead> = {}, error: string | null = null) =>
       error={error}
       search={async () => []}
       onAudience={vi.fn()}
-      onAdd={vi.fn()}
+      onAdd={async () => true}
       onRole={vi.fn()}
       onRemove={vi.fn()}
+      onJoin={vi.fn()}
     />,
   );
 
@@ -50,7 +51,7 @@ describe("MembersView", () => {
   it("gives a project admin the controls of this project only", () => {
     const html = draw();
     expect(html).toContain('aria-label="Add people or a group"');
-    expect(html).toContain("Remove Riya");
+    expect(html).toContain("Leave");
     expect(html).not.toContain("Remove Lena");
     expect(html).not.toContain("Remove Asha Rao");
     expect(html).toContain("Project lead");
@@ -69,9 +70,24 @@ describe("MembersView", () => {
     expect(html).toContain("Marketing is open to everyone, so this project is too");
     expect(html).not.toContain('aria-label="Who can see this project');
   });
+  it("offers Join on an open project that I am not in, and nowhere else", () => {
+    const open = { open_here: "g", may_write: false };
+    expect(draw({ ...open, my_role: null, rows: [] })).toContain(">Join<");
+    expect(draw({ ...open, my_role: "member" })).not.toContain(">Join<");
+    expect(draw({ my_role: null, may_write: false })).not.toContain(">Join<");
+  });
   it("shows a refusal in place, and an empty list in words", () => {
     expect(draw({}, "Make another person a project admin first.")).toContain('role="alert"');
     expect(draw({ rows: [] })).toContain("Nobody is a member yet.");
+  });
+});
+
+describe("MembersWait", () => {
+  it("offers Try again when the read failed, and says why", () => {
+    const html = renderToStaticMarkup(<MembersWait error="No connection." onRetry={vi.fn()} />);
+    expect(html).toContain("The members did not load. No connection.");
+    expect(html).toContain("Try again");
+    expect(renderToStaticMarkup(<MembersWait error={null} onRetry={vi.fn()} />)).toContain('role="status"');
   });
 });
 
@@ -82,6 +98,10 @@ describe("the page and the client", () => {
     expect(page).toContain("const membersOn = Boolean(tree.data?.members_on);");
     expect(page).toContain("canShare(members.read)");
     expect(page).toMatch(/\.\.\.\(membersOn\s+\? \{\s+onShare:/);
+  });
+  it("opens the dialog before its answer, and reads again on each open", () => {
+    expect(page).not.toContain("sharing && members.read");
+    expect(page).toContain("`${treeKey}:${Boolean(sharing)}`");
   });
   it("holds the shortcuts of the page while the dialog is open", () => {
     expect(page).toContain("Boolean(sharing) ||");

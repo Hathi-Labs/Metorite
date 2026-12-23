@@ -14,6 +14,12 @@ Run it as that file says.
 * P3. ``P`` ``list_members``: no ``in_personal_tree`` test.
   ``test_a_personal_project_lists_nobody``.
 * P4. ``P`` ``list_members``: no ``members_on`` test. ``test_flag_off_says_only_that``.
+* P5. ``P`` ``_MEMBERS_SQL``: no ``owned_by`` line.
+  ``test_a_stray_grant_on_a_personal_tree_makes_no_member``.
+* P6. ``P`` ``what_goes``: no read of the other grants.
+  ``test_the_read_says_what_the_reader_loses``.
+* P7. ``authority.py`` ``PROJECT_ADMINS_SQL``: no ``owned_by`` line on a person.
+  ``test_a_stray_grant_on_a_personal_tree_makes_no_member``.
 """
 
 from __future__ import annotations
@@ -115,6 +121,66 @@ class TestTheRead:
         m._grant(on, root, m.OWNER_P)
         read = await self._read(on, m.OWNER_P, root)
         assert read["personal"] is True and read["rows"] == [] and not read["may_write"]
+
+    async def test_a_stray_grant_on_a_personal_tree_makes_no_member(self, on):
+        """A team project under a personal root (migration 297), and stray grants
+        on that root. They open nothing, so the read must not show them."""
+        t = m._tree(on)
+        root = on.seeder.project("Mine")
+        on.seeder.one("UPDATE pm_projects SET personal_owner = :o, lead = NULL"
+                      " WHERE id = CAST(:p AS uuid) RETURNING id", o=m.VIEWER, p=root)
+        for subject, role in (("org", None), (m.MEMBER, "admin"), ("group:crew", "admin")):
+            m._grant(on, root, subject, role)
+        on.seeder.one("UPDATE pm_projects SET parent_project_id = CAST(:r AS uuid)"
+                      " WHERE id = CAST(:p AS uuid) RETURNING id", r=root, p=t.top)
+        read = await self._read_node(on, t.top)
+        assert read["open_above"] is None
+        assert not [r for r in read["rows"] if r["source"]]
+        assert [a["address"] for a in read["admins"]] == sorted([m.LEAD, m.PADMIN])
+        assert await m._bound(on, lambda db: m._a().project_admins(db, on.org, t.top)) == (
+            sorted([m.LEAD, m.PADMIN]))
+
+    async def _read_node(self, world, project: str) -> dict:
+        """The rows as the SQL gives them, for a tree that the route may hide."""
+        from gateway.routes.projects import members as mod
+        from sqlalchemy import text
+
+        walk = {"pid": project, "org": world.org, "max_depth": 64}
+
+        async def go(db):
+            grants = (await db.execute(text(mod._MEMBERS_SQL), {**walk, "me": ""})).fetchall()
+            admins = await m._a().project_admins(db, world.org, project)
+            return {
+                "rows": [{"source": g.depth} for g in grants if g.subject != "org"],
+                "open_above": next((g for g in grants if g.subject == "org" and g.depth), None),
+                "admins": [{"address": a} for a in admins],
+            }
+
+        return await m._bound(world, go)
+
+    async def test_a_lead_of_the_space_reads_as_an_admin(self, on):
+        t = m._tree(on)
+        m._grant(on, t.sub, m.LEAD)
+        read = await self._read(on, m.PADMIN, t.sub)
+        got = [(r["role"], r["lead"], r["source"] and r["source"]["id"])
+               for r in read["rows"] if r["subject"] == m.LEAD]
+        assert got == [("member", False, None), ("admin", True, t.top)]
+
+    async def test_the_read_says_what_the_reader_loses(self, on):
+        """The dialog asks before a write that takes the reader's own access."""
+        t = m._tree(on)
+        # The lead has no grant of their own, so only the company lets them in.
+        assert (await self._read(on, m.LEAD, t.top))["open_last_sight"] is True
+        read = await self._read(on, m.PADMIN, t.top)
+        assert read["open_last_sight"] is False
+        rows = {r["subject"]: r for r in read["rows"]}
+        assert (rows[m.PADMIN]["last_sight"], rows[m.PADMIN]["last_admin"]) == (False, True)
+        assert not rows[m.MEMBER]["last_sight"] and not rows[m.MEMBER]["last_admin"]
+        on.seeder.one("DELETE FROM pm_project_grants WHERE id = CAST(:g AS uuid)"
+                      " RETURNING id", g=t.grants["org"])
+        rows = {r["subject"]: r for r in (await self._read(on, m.GROUPIE, t.top))["rows"]}
+        assert rows["group:crew"]["last_sight"] is True
+        assert rows[m.PADMIN]["last_sight"] is False
 
     async def test_the_tree_says_that_members_are_on(self, on):
         assert (await m._as(on, m.MEMBER, "GET", "/tree")).json()["members_on"] is True

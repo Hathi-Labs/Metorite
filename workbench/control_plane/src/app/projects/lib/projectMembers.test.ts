@@ -11,6 +11,9 @@ import { describe, expect, it } from "vitest";
 import {
   type MembersRead,
   type ProjectMember,
+  askBeforeAudience,
+  askBeforeRemove,
+  askBeforeRole,
   askLine,
   audienceOf,
   canChange,
@@ -140,5 +143,26 @@ describe("the product words (§9f.7)", () => {
       }
     }
     expect(found).toEqual([]);
+  });
+});
+
+describe("the question before a write that takes your own access", () => {
+  it("asks for your own row, your last way in and your admin role, and for nobody else", () => {
+    expect(askBeforeRemove(row(), "Launch")).toBeNull();
+    expect(askBeforeRemove(row({ you: true }), "Launch")?.title).toBe("Leave Launch?");
+    const group = row({ kind: "group", subject: "group:crew", name: "Crew", last_sight: true });
+    expect(askBeforeRemove(group, "Launch")?.body).toContain("no longer see this project");
+    expect(askBeforeRemove(row({ last_admin: true }), "Launch")?.body).toContain("no longer be a project admin");
+  });
+  it("asks before you give up your own admin role", () => {
+    const me = row({ you: true, role: "admin", last_admin: true });
+    expect(askBeforeRole(me, "member", "Launch")).not.toBeNull();
+    expect(askBeforeRole(me, "admin", "Launch")).toBeNull();
+    expect(askBeforeRole(row({ role: "admin" }), "member", "Launch")).toBeNull();
+  });
+  it("asks before Only members when only the company lets you in", () => {
+    expect(askBeforeAudience(read({ open_last_sight: true }), "members", "Launch")).not.toBeNull();
+    expect(askBeforeAudience(read({ open_last_sight: true }), "company", "Launch")).toBeNull();
+    expect(askBeforeAudience(read(), "members", "Launch")).toBeNull();
   });
 });

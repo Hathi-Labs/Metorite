@@ -23,6 +23,8 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import SelectButton from "@/components/ui/SelectButton";
+import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
 import { fetchDirectory } from "@/lib/rooms";
 
 import { projectsApi } from "../lib/api";
@@ -31,12 +33,15 @@ import {
   type MembersRead,
   type ProjectMember,
   ROLE_OPTIONS,
+  askBeforeAudience,
+  askBeforeRemove,
+  askBeforeRole,
+  type AskFirst,
   audienceOf,
   canChange,
   canJoin,
   canLeave,
   everyoneLabel,
-  leaveCopy,
   memberHint,
   memberName,
   memberSections,
@@ -152,7 +157,8 @@ export function MembersView({
   error: string | null;
   search: (query: string) => Promise<SearchHit[]>;
   onAudience: (next: "members" | "company") => void;
-  onAdd: (subject: string, role: MemberRole) => void;
+  /** True when the add went through. A refusal keeps what the reader picked. */
+  onAdd: (subject: string, role: MemberRole) => Promise<boolean>;
   onRole: (m: ProjectMember, role: MemberRole) => void;
   onRemove: (m: ProjectMember) => void;
   onJoin: () => void;
@@ -233,9 +239,11 @@ export function MembersView({
             disabled={busy || !pick}
             onClick={() => {
               if (!pick) return;
-              onAdd(pick.id, role);
-              setPick(null);
-              setRole("member");
+              void onAdd(pick.id, role).then((added) => {
+                if (!added) return;
+                setPick(null);
+                setRole("member");
+              });
             }}
           >
             Add
@@ -283,10 +291,25 @@ export function MembersView({
   );
 }
 
+/** The dialog before its answer: a wait, or why the read failed. */
+export function MembersWait({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+  if (!error) return <SkeletonRows count={3} className="p-3" label="Loading the members" />;
+  return (
+    <div role="alert" className="space-y-2 p-3 text-sm text-foreground">
+      <p>The members did not load. {error}</p>
+      <Button size="sm" variant="secondary" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
 export function MembersDialog({
   project,
   me,
   read,
+  readError,
+  onRetry,
   onClose,
   onRead,
   onChanged,
@@ -294,77 +317,126 @@ export function MembersDialog({
   project: { id: string; name: string };
   /** The address of the reader, for Join. */
   me: string;
-  read: MembersRead;
+  /** Null while the first read runs, or when it failed. */
+  read: MembersRead | null;
+  readError: string | null;
+  /** Read the members again: Try again, or after a write that failed. */
+  onRetry: () => void;
   onClose: () => void;
   /** The members after a write, so the Share button shows them too. */
   onRead: (projectId: string, next: MembersRead) => void;
   /** The access of the reader may have changed: read the tree again. */
   onChanged: () => void;
 }) {
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [leaving, setLeaving] = useState<ProjectMember | null>(null);
+  const [asking, setAsking] = useState<{ copy: AskFirst; go: () => void } | null>(null);
   const held = new Set(
-    (read.rows ?? []).filter((r) => r.grant_id !== null).map((r) => r.subject.toLowerCase()),
+    (read?.rows ?? []).filter((r) => r.grant_id !== null).map((r) => r.subject.toLowerCase()),
   );
 
-  const act = async (write: () => Promise<unknown>, own = false) => {
+  /** One write. True when it went through. `gone`: the reader loses the project. */
+  const act = async (write: () => Promise<unknown>, gone = false): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
       await write();
-      if (own) {
-        onClose();
-        onChanged();
-        return;
-      }
-      onRead(project.id, await projectsApi.members(project.id));
-      onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally {
       setBusy(false);
+      // The list may be old, which is often why the server refused.
+      onRetry();
+      return false;
     }
+    if (gone) {
+      onClose();
+    } else {
+      // The write went through, so a read that fails is not a refusal.
+      try {
+        onRead(project.id, await projectsApi.members(project.id));
+      } catch {
+        onRetry();
+      }
+    }
+    setBusy(false);
+    onChanged();
+    return true;
   };
-  const remove = (m: ProjectMember) =>
-    void act(() => projectsApi.revokeAccess(project.id, m.grant_id as string), m.you);
+  const ask = (copy: AskFirst | null, go: () => void) => (copy ? setAsking({ copy, go }) : go());
+
+  const remove = async (m: ProjectMember) => {
+    const removed = await act(
+      () => projectsApi.revokeAccess(project.id, m.grant_id as string),
+      Boolean(m.last_sight),
+    );
+    if (!removed || m.last_sight || m.last_admin) return;
+    // A person who left can come back alone only to an open project.
+    const back = read?.may_write || Boolean(read?.open_here || read?.open_above);
+    toast.show({
+      variant: "success",
+      title: m.you ? `You left ${project.name}` : `${memberName(m)} was removed from ${project.name}`,
+      action: !back ? undefined : {
+        label: "Undo",
+        // The old role goes with it: a grant with no role makes a member.
+        onClick: () =>
+          void projectsApi.grantAccess(project.id, m.subject, m.role).then(
+            () => onChanged(),
+            (e: unknown) =>
+              toast.show({
+                variant: "error",
+                title: `${memberName(m)} was not added again`,
+                description: e instanceof Error ? e.message : String(e),
+              }),
+          ),
+      },
+    });
+  };
 
   return (
     <>
       <Modal open onClose={onClose} title={`Share ${project.name}`} icon="Users" size="md">
-        <MembersView
-          read={read}
-          busy={busy}
-          error={error}
-          search={(q) => searchDirectory(q, held)}
-          onAudience={(next) =>
-            void act(() =>
-              next === "company"
-                ? projectsApi.grantAccess(project.id, "org")
-                : projectsApi.revokeAccess(project.id, read.open_here as string),
-            )
-          }
-          onAdd={(subject, role) =>
-            void act(() => projectsApi.grantAccess(project.id, subject, role))
-          }
-          onRole={(m, role) =>
-            void act(() => projectsApi.grantAccess(project.id, m.subject, role))
-          }
-          onRemove={(m) => (canLeave(m) ? setLeaving(m) : remove(m))}
-          onJoin={() => void act(() => projectsApi.grantAccess(project.id, me))}
-        />
+        {read ? (
+          <MembersView
+            read={read}
+            busy={busy}
+            error={error}
+            search={(q) => searchDirectory(q, held)}
+            onAudience={(next) =>
+              ask(askBeforeAudience(read, next, project.name), () =>
+                void act(
+                  () =>
+                    next === "company"
+                      ? projectsApi.grantAccess(project.id, "org")
+                      : projectsApi.revokeAccess(project.id, read.open_here as string),
+                  next === "members" && Boolean(read.open_last_sight),
+                ),
+              )
+            }
+            onAdd={(subject, role) => act(() => projectsApi.grantAccess(project.id, subject, role))}
+            onRole={(m, role) =>
+              ask(askBeforeRole(m, role, project.name), () =>
+                void act(() => projectsApi.grantAccess(project.id, m.subject, role)),
+              )
+            }
+            onRemove={(m) => ask(askBeforeRemove(m, project.name), () => void remove(m))}
+            onJoin={() => void act(() => projectsApi.grantAccess(project.id, me))}
+          />
+        ) : (
+          <MembersWait error={readError} onRetry={onRetry} />
+        )}
       </Modal>
-      {leaving ? (
+      {asking ? (
         <ConfirmDialog
           open
-          title={leaveCopy(project.name).title}
-          body={leaveCopy(project.name).body}
-          confirmLabel="Leave"
-          onCancel={() => setLeaving(null)}
+          title={asking.copy.title}
+          body={asking.copy.body}
+          confirmLabel={asking.copy.confirmLabel}
+          onCancel={() => setAsking(null)}
           onConfirm={() => {
-            const m = leaving;
-            setLeaving(null);
-            remove(m);
+            const { go } = asking;
+            setAsking(null);
+            go();
           }}
         />
       ) : null}

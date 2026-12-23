@@ -17,6 +17,8 @@ Each write is one class C card. The route decides.
   ``test_me_joins_an_open_project_and_no_other``.
 * C6. ``guarded.py`` ``revoke_access``: a refusal stops each caller.
   ``test_me_leaves_a_project``.
+* C7. ``guarded.py`` ``grant_access``: the card names a role only when one is sent.
+  ``test_a_new_member_card_says_what_a_member_can_do``.
 """
 
 from __future__ import annotations
@@ -115,6 +117,44 @@ async def test_project_access_says_the_roles_and_who_to_ask(monkeypatch) -> None
     calls = _gateway(monkeypatch, on=False)
     assert "Access to «Launch» (1 grants):" in await skill_projects.project_access(PID)
     assert not [c for c in calls if c["path"].endswith("/members")]
+
+
+async def test_a_new_member_card_says_what_a_member_can_do(monkeypatch) -> None:
+    """A grant with no role makes a member, so the card names the rights."""
+    asked, calls = approve(monkeypatch), _gateway(monkeypatch)
+    await skill_projects.grant_access(PID, "sam@acme.test")
+    assert "Member" in str(asked[0]) and "move and delete any task" in str(asked[0])
+    assert [c["json"] for c in writes(calls)] == [{"subject": "sam@acme.test"}]
+    # The company makes nobody a member, and with members off there is no role.
+    for subject, on in (("org", True), ("sam@acme.test", False)):
+        asked = approve(monkeypatch)
+        _gateway(monkeypatch, on=on)
+        await skill_projects.grant_access(PID, subject)
+        assert "delete any task" not in str(asked[0])
+
+
+async def test_a_lower_role_says_what_goes(monkeypatch) -> None:
+    def answer(call: dict) -> Any:
+        path, method = call["path"], call["method"]
+        if path == f"/projects/nodes/{PID}":
+            return {**LAUNCH, "can_write_grants": True}
+        if path == f"/projects/nodes/{PID}/grants" and method == "GET":
+            return {"rows": [{"id": GRANT, "project_id": PID, "subject": "riya@acme.test",
+                              "role": "admin", "yours": True}], "admins": []}
+        return {"id": GRANT, "name": "Product", "parent_project_id": None}
+
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, answer)
+    await skill_projects.grant_access(PID, "riya@acme.test", "member")
+    card = str(asked[0])
+    assert "no longer add or remove people" in card and "before Project admin" in card
+    assert "your own project admin role" in card
+
+
+async def test_project_access_of_a_personal_project_lists_its_grants(monkeypatch) -> None:
+    _gateway(monkeypatch, members={**MEMBERS, "personal": True, "rows": []})
+    out = await skill_projects.project_access(PID)
+    assert "nobody" not in out and GRANT in out
 
 
 def test_a_switch_of_the_status_set_reads_may_switch() -> None:

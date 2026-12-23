@@ -42,6 +42,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends
 from gateway.routes.projects.authority import (
     APP_WALK_MAX_DEPTH,
+    MEMBERS_UP_SQL,
     grant_write_refusal,
     in_personal_tree,
     members_on,
@@ -50,6 +51,7 @@ from gateway.routes.projects.authority import (
 )
 from gateway.routes.projects.core import (
     _tenant_session,
+    can_manage_settings,
     load_visible_project,
     resolve_visibility,
     router,
@@ -57,17 +59,13 @@ from gateway.routes.projects.core import (
 from gateway.routes.projects.tree import visible_parent_ids
 from sqlalchemy import text
 
-#: Each grant on the project and above it, nearest first. ``people`` counts the
-#: active people of a group. ``active`` is the state of a person.
-_MEMBERS_SQL = """
-WITH RECURSIVE up AS (
-    SELECT id, parent_project_id, name, 0 AS depth FROM pm_projects
-    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
-    UNION ALL
-    SELECT p.id, p.parent_project_id, p.name, up.depth + 1
-    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
-    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
-)
+#: Each grant that opens the project, on it and above it, nearest first. The
+#: walk is the one of ``authority.py``, so a stray grant on a personal tree and
+#: a grant above a sealed project do not show. ``people`` counts the active
+#: people of a group. ``active`` is the state of a person. ``mine`` is true for
+#: a grant that lets the caller in.
+_MEMBERS_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}
 SELECT g.id AS grant_id, g.subject, g.role, up.id AS project_id, up.name AS project_name,
        up.depth,
        og.display_name AS group_name,
@@ -77,13 +75,25 @@ SELECT g.id AS grant_id, g.subject, g.role, up.id AS project_id, up.name AS proj
            AND gu.organization_id = CAST(:org AS uuid)) AS people,
        EXISTS (SELECT 1 FROM app_user au
                 WHERE lower(au.email) = lower(g.subject) AND au.status = 'active'
-                  AND au.organization_id = CAST(:org AS uuid)) AS active
+                  AND au.organization_id = CAST(:org AS uuid)) AS active,
+       (g.subject = 'org' OR lower(g.subject) = :me OR EXISTS (
+         SELECT 1 FROM org_group_member mm JOIN app_user mu ON mu.id = mm.user_id
+          WHERE mm.group_id = og.id AND lower(mu.email) = :me AND mu.status = 'active'
+            AND mu.organization_id = CAST(:org AS uuid))) AS mine
 FROM pm_project_grants g
 JOIN up ON up.id = g.project_id
 LEFT JOIN org_group og ON 'group:' || og.slug = g.subject
      AND og.organization_id = CAST(:org AS uuid)
 WHERE g.organization_id = CAST(:org AS uuid)
+  AND (up.owned_by IS NULL OR lower(g.subject) = up.owned_by)
 ORDER BY up.depth, g.subject
+"""
+
+#: The lead of the project and of each project above it, nearest first.
+_LEADS_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}
+SELECT lower(btrim(lead)) AS lead, id AS project_id, name AS project_name, depth
+FROM up WHERE nullif(btrim(lead), '') IS NOT NULL ORDER BY depth
 """
 
 _COMPANY_SQL = "SELECT display_name FROM organization WHERE id = CAST(:org AS uuid)"
@@ -109,6 +119,21 @@ def merge_members(rows: list[Any]) -> list[Any]:
     return kept
 
 
+def what_goes(grants: list[Any], g: Any, *, sees_all: bool, runs_all: bool) -> dict[str, bool]:
+    """What the caller loses when the grant *g* goes away.
+
+    ``last_sight``: the project itself. ``last_admin``: the role of project
+    admin. The dialog asks before such a write. It describes, and the write
+    route decides.
+    """
+    others = [o for o in grants if o.mine and o.grant_id != g.grant_id]
+    return {
+        "last_sight": bool(g.mine) and not sees_all and not others,
+        "last_admin": bool(g.mine) and g.role == "admin" and not runs_all
+        and not any(o.role == "admin" for o in others),
+    }
+
+
 @router.get("/nodes/{project_id}/members")
 async def list_members(
     project_id: str, user: UserContext = Depends(get_current_user),
@@ -131,10 +156,11 @@ async def list_members(
         answer |= {"may_write": not refusal, "refusal": refusal}
         if await in_personal_tree(db, node):
             return answer | {"personal": True, "admins": []}
-        grants = (await db.execute(text(_MEMBERS_SQL), {
-            "pid": str(node.id), "org": org, "max_depth": APP_WALK_MAX_DEPTH,
-        })).fetchall()
-        above = {str(g.project_id) for g in grants if g.depth}
+        me = str(vis.email or "").lower()
+        walk = {"pid": str(node.id), "org": org, "max_depth": APP_WALK_MAX_DEPTH}
+        grants = (await db.execute(text(_MEMBERS_SQL), {**walk, "me": me})).fetchall()
+        leads = (await db.execute(text(_LEADS_SQL), walk)).fetchall()
+        above = {str(g.project_id) for g in [*grants, *leads] if g.depth}
         seen = await visible_parent_ids(db, vis, above) if above else set()
 
         def source(g: Any) -> dict[str, Any] | None:
@@ -154,7 +180,10 @@ async def list_members(
         lead = str(getattr(node, "lead", None) or "").strip().lower()
         people = [str(g.subject) for g in grants if not str(g.subject).startswith("group:")]
         names = await names_of(db, [*people, *admins])
-        me = str(vis.email or "").lower()
+        keeps = {
+            "sees_all": bool(vis.unrestricted),
+            "runs_all": can_manage_settings(user) or any(r.lead == me for r in leads),
+        }
         for g in merge_members(grants):
             subject = str(g.subject)
             group = subject.startswith("group:")
@@ -170,21 +199,27 @@ async def list_members(
                 "active": bool(group or g.active),
                 "people": int(g.people or 0) if group else None,
                 "source": source(g),
+                **what_goes(grants, g, **keeps),
             })
-        if lead and lead in admins and not any(
-            r["subject"].lower() == lead for r in answer["rows"]
-        ):
-            # A lead with no grant still runs the project (rule 3).
+        shown = {r["subject"].lower() for r in answer["rows"] if r["role"] == "admin"}
+        for r in leads:
+            # A lead with no grant still runs the project, and so does the lead
+            # of a project above it (rule 3).
+            if r.lead not in admins or r.lead in shown:
+                continue
+            shown.add(r.lead)
             answer["rows"].append({
-                "grant_id": None, "subject": lead, "kind": "person",
-                "name": names.get(lead), "role": "admin", "lead": True,
-                "you": lead == me, "active": True, "people": None, "source": None,
+                "grant_id": None, "subject": r.lead, "kind": "person",
+                "name": names.get(r.lead), "role": "admin", "lead": True,
+                "you": r.lead == me, "active": True, "people": None,
+                "source": source(r), "last_sight": False, "last_admin": False,
             })
         for g in grants:
             if g.subject != "org":
                 continue
             if not g.depth:
                 answer["open_here"] = str(g.grant_id)
+                answer["open_last_sight"] = what_goes(grants, g, **keeps)["last_sight"]
             elif answer["open_above"] is None:
                 answer["open_above"] = source(g)
         answer["admins"] = [{"address": a, "name": names.get(a)} for a in admins]
