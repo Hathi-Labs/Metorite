@@ -81,11 +81,15 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_no_person_present.py": "task 3074, every test is a scan",
     "tests/unit/test_flag_reload.py": "task 3074, every test is a scan",
     "tests/unit/test_email_self_reader_tenant_fence.py": "task 3074, every test is a scan",
+    # Over the budget in the refresh of 2026-11-19 (CIV-33b). Each runs a chain of scripts, so it stays a scanner.
+    "tests/unit/test_auto_revert.py": "task 3074, dated 2026-11-19, 61 s",
+    "tests/unit/test_merge_bot.py": "task 3074, dated 2026-11-19, 36 s",
     # Over the budget in the refresh of 2026-11-26 (CIV-33b).
     "tests/unit/test_service_identity_and_webhook_auth.py": "task 4037, dated 2026-11-26, 39 s",
     # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
     "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 41 s",
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
+    "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
     # Over the budget in the refresh of 2026-12-03 (CIV-4e-1).
     # Over the budget in the refresh of 2026-12-04 (CIV-4e-1).

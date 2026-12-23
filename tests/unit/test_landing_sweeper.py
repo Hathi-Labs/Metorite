@@ -43,8 +43,6 @@ import sys
 
 import pytest
 
-from tests.unit._own_files import entries
-
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is missing")
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -284,7 +282,7 @@ def test_dry_one_line_for_each_open_pr_and_read_calls_only(w):
     w.queue("merge-bot-queue.tsv", q)
     w.queue("merge-bot.log", ["DONE 3 x"])
     w.queue("merge-queue.tsv", ["REQUEUE\t9\t1\tbox\tn"])
-    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in entries(w.lanes)}
+    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir()}
     assert w.sweep() == 0
     rep = w.report()
     assert sorted(rep) == [1, 2, 3]
@@ -295,7 +293,7 @@ def test_dry_one_line_for_each_open_pr_and_read_calls_only(w):
         assert "-X" not in argv and "--method" not in argv
         assert not set(argv) & {"merge", "edit", "comment", "ready", "close"}
     own = ("landing-sweeper.tsv", "landing-sweeper.lock")  # the report and the empty run lock
-    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in entries(w.lanes) if p.name not in own}
+    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir() if p.name not in own}
     assert {k: v for k, v in before.items()} == after
     # one run, one line per PR, appended (a second run appends again)
     w.sweep()
@@ -711,13 +709,13 @@ def test_no_freeze_leaves_the_actions(w):
 
 
 def test_protected_head_regex_mirrors_merge_bot():
-    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
+    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
     assert "PROTECTED_HEAD_RE='^(main|master|release|release/.*|green/.*|HEAD)$'" in src
     assert _load().PROTECTED_HEAD_RE.pattern == "^(main|master|release|release/.*|green/.*|HEAD)$"
 
 
 def test_check_rule_mirrors_merge_bot_py_checks():
-    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
+    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
     assert 'if not start and r.get("bucket") == "pending":' in src and 'return "9999"' in src
     m = _load()
     best = m.newest_check_rows([
@@ -740,7 +738,7 @@ def test_required_names_mirrors_merge_bot_py_required(answer):
     import re
     import subprocess
 
-    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
+    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
     found = re.search(r"^PY_REQUIRED='\r?\n(.*?)^'\r?$", src, re.S | re.M)
     assert found, "merge_bot.sh no longer defines PY_REQUIRED='...'"
     out = subprocess.run(
@@ -754,13 +752,13 @@ def test_required_names_mirrors_merge_bot_py_required(answer):
 
 
 def test_units_timer_runs_every_two_hours():
-    timer = (_ROOT / "scripts/home_server/metorite-landing-sweeper.timer").read_text(encoding="utf-8")
+    timer = (_DIR / "metorite-landing-sweeper.timer").read_text(encoding="utf-8")
     assert "OnUnitActiveSec=2h" in timer
     assert "WantedBy=timers.target" in timer
 
 
 def test_units_service_reads_env_file_with_a_dash_and_holds_no_secret():
-    svc = (_ROOT / "scripts/home_server/metorite-landing-sweeper.service").read_text(encoding="utf-8")
+    svc = (_DIR / "metorite-landing-sweeper.service").read_text(encoding="utf-8")
     assert "EnvironmentFile=-%h/.config/metorite/landing-sweeper.env" in svc
     assert "Type=oneshot" in svc
     assert "ExecStart=/usr/bin/python3 %h/.local/lib/metorite/landing_sweeper.py" in svc
@@ -1041,12 +1039,12 @@ def test_on_freeze_that_starts_mid_run_gives_no_act(w):
 
 def test_dry_and_off_make_no_write_call(w):
     _full_world(w)
-    before = {p.name: p.read_bytes() for p in entries(w.lanes)}
+    before = {p.name: p.read_bytes() for p in w.lanes.iterdir()}
     for mode in ("off", "dry"):
         w.sweep(mode)
         assert _writes(w) == [], mode
         assert _handovers(w) == [], mode
-        after = {p.name: p.read_bytes() for p in entries(w.lanes)
+        after = {p.name: p.read_bytes() for p in w.lanes.iterdir()
                  if p.name not in ("landing-sweeper.tsv", "landing-sweeper.lock")}
         assert after == before, mode
     assert {r[1] for r in w.report().values()} >= {"UPDATE", "REQUEUE", "HANDOVER", "LAND"}

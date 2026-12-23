@@ -29,11 +29,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit._own_files import entries
-
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts/home_server/auto_revert.py"
-PREMERGE = ROOT / "scripts/premerge.sh"
+SCRIPT = ROOT / "scripts" / "home_server" / "auto_revert.py"
+PREMERGE = ROOT / "scripts" / "premerge.sh"
+UNITS = ROOT / "scripts" / "home_server" / "systemd"
 PY = Path(sys.executable).as_posix()
 TEST_ID = "test_calc.py::test_add"
 #: A task id that no real task has. The reopen fake reads it from the prompt.
@@ -615,7 +614,7 @@ class Box:
     def assert_clean(self, main: str | None = None) -> None:
         """No worktree, no temp dir and no lock stay behind. The pass never moves main."""
         assert len(git(self.repo, "worktree", "list").splitlines()) == 1
-        assert not [p for p in entries(self.temp) if p.name.startswith("auto-revert")]
+        assert list(self.temp.glob("auto-revert*")) == []
         assert not (self.tmp / "state" / "lock.d").exists()
         assert self.remote_heads()["refs/heads/main"] == (main or self.tip)
 
@@ -653,10 +652,10 @@ def test_the_code_default_is_off_and_the_unit_ships_dry() -> None:
     mod = load_module()
     assert mod.read_mode(None) == ("off", "")
     assert mod.read_mode("ON") == ("on", "")
-    service = (ROOT / "scripts/home_server/systemd/metorite-auto-revert.service").read_text(encoding="utf-8")
+    service = (UNITS / "metorite-auto-revert.service").read_text(encoding="utf-8")
     assert "Environment=AUTO_REVERT_MODE=dry" in service
     assert "auto_revert.py run" in service
-    assert "OnUnitInactiveSec=" in (ROOT / "scripts/home_server/systemd/metorite-auto-revert.timer").read_text(
+    assert "OnUnitInactiveSec=" in (UNITS / "metorite-auto-revert.timer").read_text(
         encoding="utf-8"
     )
 
@@ -1265,7 +1264,7 @@ def test_the_state_file_is_written_in_one_step(
     assert len(moves) == 1 and moves[0][1] == target
     assert moves[0][0].parent == target.parent and moves[0][0] != target
     assert json.loads(target.read_text(encoding="utf-8")) == data
-    assert [p.name for p in entries(target.parent)] == ["900.json"]
+    assert sorted(p.name for p in target.parent.iterdir()) == ["900.json"]
 
 
 def test_a_probe_that_cannot_start_writes_one_line_and_the_pass_goes_on(
@@ -1358,7 +1357,7 @@ def test_the_lock_outlives_the_limit_of_the_unit() -> None:
     runs), after a bisect of up to 12. The unit stops a pass at 14 hours. A lock
     is stale only after it."""
     mod = load_module()
-    service = (ROOT / "scripts/home_server/systemd/metorite-auto-revert.service").read_text(encoding="utf-8")
+    service = (UNITS / "metorite-auto-revert.service").read_text(encoding="utf-8")
     limit = re.search(r"^TimeoutStartSec=(\d+)h$", service, re.MULTILINE)
     assert limit is not None and int(limit.group(1)) == 14
     assert mod.STALE_LOCK_S == 15 * 3600 > int(limit.group(1)) * 3600
@@ -1390,7 +1389,7 @@ def test_a_high_culprit_goes_to_a_person(tmp_path: Path, mode: str, files, title
 
 def test_the_high_paths_equal_the_merge_bot_list() -> None:
     """P1-c: the mirror of HIGH_PATHS_RE in scripts/home_server/merge_bot.sh (CIV-28b)."""
-    text = (ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
+    text = (ROOT / "scripts" / "home_server" / "merge_bot.sh").read_text(encoding="utf-8")
     parts = re.findall(r"^HIGH_PATHS_RE\+?='([^']*)'\s*$", text, re.MULTILINE)
     assert parts, "merge_bot.sh has no HIGH_PATHS_RE lines"
     assert "".join(parts) == load_module().HIGH_PATHS_RE
@@ -1578,7 +1577,7 @@ def test_lane_merge_defers_to_the_auto_revert() -> None:
     own revert of a red main waits for the pass when the mode is on. CIV-31c: the
     pass opens the culprit's task again. lane-merge does it only on a PERSON line
     of a failed reopen, so the task never opens twice."""
-    text = (ROOT / "scripts/home_server/lanes/lane-merge.md").read_text(
+    text = (ROOT / "scripts" / "home_server" / "lanes" / "lane-merge.md").read_text(
         encoding="utf-8"
     )
     lowered = " ".join(text.split()).lower()
@@ -1845,7 +1844,7 @@ def test_the_liveness_reads_no_timer() -> None:
     code = SCRIPT.read_text(encoding="utf-8")
     assert "is-active" not in code and "AUTO_REVERT_SYSTEMCTL_CMD" not in code
     assert mod.MERGE_BOT_FRESH_S > 2 * 3600
-    unit = (ROOT / "scripts/home_server/systemd/metorite-merge-bot.service").read_text(encoding="utf-8")
+    unit = (UNITS / "metorite-merge-bot.service").read_text(encoding="utf-8")
     assert re.search(r"^TimeoutStartSec=2h$", unit, re.MULTILINE)
 
 
@@ -2279,7 +2278,7 @@ def test_civ31d_the_guard_approves_only_with_its_allow_output() -> None:
 
 # ── CIV-31d (H1): one source and one reader of the mode ───────────────────
 
-READER = ROOT / "scripts/home_server/auto_revert_mode.sh"
+READER = ROOT / "scripts" / "home_server" / "auto_revert_mode.sh"
 
 
 @pytest.mark.parametrize(
@@ -2320,18 +2319,18 @@ def test_civ31d_one_reader_of_the_mode() -> None:
     code = SCRIPT.read_text(encoding="utf-8")
     assert "read_mode(unit_mode())" in code
     assert not re.search(r"environ(\.get\(|\[)\s*['\"]AUTO_REVERT_MODE", code)
-    bot = (ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
+    bot = (ROOT / "scripts" / "home_server" / "merge_bot.sh").read_text(encoding="utf-8")
     start = bot.index("auto_revert_mode() {")
     body = bot[start : bot.index("\n}\n", start)]
     assert 'bash "$ROOT/scripts/home_server/auto_revert_mode.sh"' in body
     lines = [ln for ln in bot.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("systemctl" in ln for ln in lines)
     assert sum("$(auto_revert_mode)" in ln for ln in lines) == 1  # revert_tested only
-    lane = (ROOT / "scripts/home_server/lanes/lane-merge.md").read_text(
+    lane = (ROOT / "scripts" / "home_server" / "lanes" / "lane-merge.md").read_text(
         encoding="utf-8"
     )
     assert "bash scripts/home_server/auto_revert_mode.sh" in lane
-    doc = (ROOT / "docs/home_box.md").read_text(encoding="utf-8")
+    doc = (ROOT / "docs" / "home_box.md").read_text(encoding="utf-8")
     assert "auto_revert_mode.sh" in doc and "systemctl --user daemon-reload" in doc
 
 
@@ -2591,12 +2590,12 @@ def test_civ31e_the_default_probe_is_the_helper_of_this_checkout() -> None:
     running checkout. A probed tree can predate the helper, and a relative
     path then exits 127: "cannot judge" on every probe."""
     mod = load_module()
-    helper = ROOT / "scripts/probe_present_tests.sh"
+    helper = ROOT / "scripts" / "probe_present_tests.sh"
     assert helper.is_file()
     assert helper.is_absolute()
     want = f'bash {shlex.quote(helper.as_posix())} "$@"'
     assert want == mod.DEFAULT_TEST_CMD
-    text = (ROOT / "scripts/bisect_main.sh").read_text(encoding="utf-8")
+    text = (ROOT / "scripts" / "bisect_main.sh").read_text(encoding="utf-8")
     assert '"$SCRIPT_DIR/probe_present_tests.sh"' in text
     assert 'TEST_CMD="${BISECT_TEST_CMD:-$DEFAULT_TEST_CMD}"' in text
 
@@ -2682,7 +2681,7 @@ def _helper(tmp_path: Path, root: Path, *ids: str) -> subprocess.CompletedProces
     assert BASH is not None
     env = {k: v for k, v in os.environ.items() if k != "BISECT_TEST_CMD"}
     return subprocess.run(
-        [BASH, (ROOT / "scripts/probe_present_tests.sh").as_posix(), *ids],
+        [BASH, (ROOT / "scripts" / "probe_present_tests.sh").as_posix(), *ids],
         cwd=root,
         # CIV-31g: see DEFAULT_PROBE for PROBE_NETNS_CMD.
         env={**env, "PY": PY, "PROBE_PYTEST_CMD": '"$PY" -m pytest', "PROBE_NETNS_CMD": "env"},
@@ -2698,7 +2697,7 @@ def test_civ31f_the_absent_notes_are_one_contract(tmp_path: Path) -> None:
     Each text lives in one place on each side, and the two sides agree. A change
     of one side alone turns this test red, not a probe that reads as pass."""
     mod = load_module()
-    text = (ROOT / "scripts/probe_present_tests.sh").read_text(encoding="utf-8")
+    text = (ROOT / "scripts" / "probe_present_tests.sh").read_text(encoding="utf-8")
     prefix = re.search(r'^note\(\) \{ echo "(probe_present_tests: )\$\*" >&2; \}$', text, re.M)
     absent = re.search(r'^ABSENT_NOTE="([^"]+)"$', text, re.M)
     all_absent = re.search(r'^ALL_ABSENT_NOTE="([^"]+)"$', text, re.M)
@@ -2828,7 +2827,7 @@ def test_civ31f_a_moved_test_through_the_real_bisect_is_a_vacuous_proof(tmp_path
     ids = ["test_b.py::test_add"]
     assert BASH is not None
     found = subprocess.run(
-        [BASH, (ROOT / "scripts/bisect_main.sh").as_posix(), box.sha[101], box.tip, *ids],
+        [BASH, (ROOT / "scripts" / "bisect_main.sh").as_posix(), box.sha[101], box.tip, *ids],
         cwd=box.repo,
         env=box.env("dry", **DEFAULT_PROBE),
         capture_output=True,
@@ -3012,7 +3011,7 @@ def test_civ31h_a_renamed_test_function_through_the_real_bisect_is_a_vacuous_pro
     ids = ["test_a.py::test_sum"]
     assert BASH is not None
     found = subprocess.run(
-        [BASH, (ROOT / "scripts/bisect_main.sh").as_posix(), box.sha[101], box.tip, *ids],
+        [BASH, (ROOT / "scripts" / "bisect_main.sh").as_posix(), box.sha[101], box.tip, *ids],
         cwd=box.repo,
         env=box.env("dry", **DEFAULT_PROBE),
         capture_output=True,

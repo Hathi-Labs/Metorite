@@ -7,13 +7,14 @@ functions, so the picker does not count it (task 4037). Each one refuses a folde
 of this repository, so a real scan cannot hide here.
 
 A test that uses them loses the runs on other changes too. So it spells the path
-of each script, unit and document that it reads in one string, because the picker
-looks for the full path in the text. ``test_own_files.py`` checks that.
+of each script and document that it reads in one string, because the picker looks
+for the full path in the text. ``test_own_files.py`` checks that. A test that runs
+a chain of scripts (``test_merge_bot.py``) stays a scanner: it reaches most of
+``scripts/``, and no list of names stays right.
 """
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -31,15 +32,6 @@ def entries(folder: Path) -> list[Path]:
     return sorted(_own(folder).iterdir())
 
 
-def files_below(folder: Path, pattern: str = "*") -> list[Path]:
-    """Each file at any depth of *folder* that fits *pattern*."""
-    return sorted(p for p in _own(folder).rglob(pattern) if p.is_file())
-
-
-def committed(repo: Path, ref: str) -> list[str]:
-    """The path of each file in the commit *ref* of a test's own git repo."""
-    done = subprocess.run(
-        ["git", "-C", str(_own(repo)), "ls-tree", "-r", "--name-only", ref],
-        capture_output=True, encoding="utf-8", check=True, timeout=60,
-    )
-    return done.stdout.splitlines()
+def all_below(folder: Path, pattern: str = "*") -> list[Path]:
+    """Each file and folder at any depth of *folder* that fits *pattern*."""
+    return sorted(_own(folder).rglob(pattern))

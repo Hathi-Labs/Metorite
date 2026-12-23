@@ -693,7 +693,14 @@ _COPY_NAMES = frozenset({"_internal_token", "internal_token", "internal_service_
 
 
 #: The end of one string literal and the start of the next. Python joins them.
-_JOIN = re.compile(r"""["']+(?:(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+)+""")
+#: No one pattern reads each form, so there are three: with each empty literal in
+#: the middle, with a middle literal of one prefix letter (``"R"``), and with a
+#: ``#`` that stands in a string and starts no comment.
+_JOINS = tuple(re.compile(p) for p in (
+    r"""["']+(?:(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+)+""",
+    r"""["']+(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+""",
+    r"""["']+(?:\s|\\\n|[()])*[rRuUbBfF]{0,2}["']+""",
+))
 #: An escape that can stand for a letter, a digit, ``_`` or ``-``.
 _LETTER_ESCAPE = re.compile(r"\\(?:x[2-7]|u00[2-7]|U0{6}[2-7]|N\{|[0-7]{2,3})")
 
@@ -708,8 +715,16 @@ def _may_hold(text: str, words: Iterable[str]) -> bool:
     """
     if any(word in text for word in words):
         return True
-    joined = _JOIN.sub("", unicodedata.normalize("NFKC", text)).replace("\\\n", "")
-    return any(word in joined for word in words) or bool(_LETTER_ESCAPE.search(text))
+    plain = unicodedata.normalize("NFKC", text)
+    for join in _JOINS:
+        joined = join.sub("", plain).replace("\\\n", "")
+        if any(word in joined for word in words):
+            return True
+    return bool(_LETTER_ESCAPE.search(text))
+
+
+#: A word of each name that ``token_hits`` looks for.
+_TOKEN_WORDS = ("internal_token", "INTERNAL_TOKEN", "internal_service_token")
 
 
 def _py_modules() -> list[tuple[str, object]]:
@@ -725,7 +740,7 @@ def _py_modules() -> list[tuple[str, object]]:
             rel = p.relative_to(ROOT).as_posix()
             # utf-8-sig: deps.py starts with a BOM, and a skip would hide it.
             text = p.read_text(encoding="utf-8-sig")
-            if _may_hold(text, ("internal_token", "INTERNAL_TOKEN", "internal_service_token")):
+            if _may_hold(text, _TOKEN_WORDS):
                 out.append((rel, ast.parse(text, rel)))
     return out
 
@@ -774,6 +789,10 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = "GATEWAY_INTER\\\nNAL_TOKEN"',
     'x = ("GATEWAY_INTER"  # a \\\n  "NAL_TOKEN")',
     'x = "GATEWAY_INTER" "" f"" "NAL_TOKEN"',
+    'x = "GATEWAY_INTE" "R" "NAL_TOKEN"',
+    'f("#fff", "GATEWAY_INTER" "NAL_TOKEN")',
+    "x = internal_service_token()",
+    "x = s.gateway_internal_token",
     "x = s.gateway_i\uff4eternal_token",
     'x = "GATEWAY\\x5fINTERNAL_TOKEN"',
     'x = "GATEWAY\\137INTERNAL_TOKEN"',
@@ -784,8 +803,22 @@ def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
     import ast
 
     assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"
-    assert _may_hold(source, ("INTERNAL_TOKEN", "internal_token"))
-    assert not _may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', ("INTERNAL_TOKEN",))
+    assert _may_hold(source, _TOKEN_WORDS)
+    assert not _may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', _TOKEN_WORDS)
+
+
+@pytest.mark.parametrize("name", [
+    "litellm_master_key", "LITELLM_MASTER_KEY", "llm_api_key", "LLM_API_KEY", "LITELLM_KEY",
+    "_get_llm_api_token",
+])
+def test_the_word_check_knows_each_name_of_the_llm_key(name: str) -> None:
+    read = f"{name}()" if name.startswith("_") else f"settings.{name}"
+    assert ("seed", 1) in scan(f"internal_token = {read}\n")
+
+
+def test_the_word_check_sees_a_placeholder_in_two_parts() -> None:
+    value = "change-me-dev-only"
+    assert placeholder_hits("apps/x.py", 'K = "change-me" "-dev-only"\n', frozenset({value})) == [(1, value)]
 
 
 def test_no_copy_of_the_internal_token_reader() -> None:

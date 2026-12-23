@@ -443,7 +443,8 @@ def test_a_cut_download_runs_nothing(ours: str, tmp_path: Path) -> None:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     # Each external command that the script can call only records its name.
-    for name in "bash cat chmod claude env grep head id mkdir mktemp mv python3 rm sed stat timeout".split():
+    for name in ("bash", "cat", "chmod", "claude", "env", "head", "id", "mkdir", "mktemp",
+                 "mv", "python3", "rm", "sed", "stat", "timeout", "grep"):
         stub = stubs / name
         stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 1\n', encoding="utf-8")
         stub.chmod(0o755)
@@ -817,7 +818,8 @@ def test_the_script_installs_no_other_tool(fresh: _Fresh, offer: _Offer, tmp_pat
     one installer."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in "bash cat chmod cp dirname env grep head id mkdir mktemp mv python3 rm sed stat timeout tr readlink".split():
+    for name in ("bash", "cat", "chmod", "cp", "dirname", "env", "head", "id", "mkdir",
+                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout", "tr", "readlink", "grep"):
         real = shutil.which(name, path="/usr/bin:/bin")
         if real and name != "python3":
             (tools / name).symlink_to(real)
@@ -846,7 +848,8 @@ def test_a_missing_tool_stops_before_the_token(
         fresh: _Fresh, tmp_path: Path, tool: str, words: str) -> None:
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in "bash cat chmod curl dirname env grep head id mkdir mktemp mv python3 rm sed stat timeout".split():
+    for name in ("bash", "cat", "chmod", "curl", "dirname", "env", "head", "id", "mkdir",
+                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout", "grep"):
         real = shutil.which(name, path="/usr/bin:/bin")
         if real and name != tool:
             (tools / name).symlink_to(real)
