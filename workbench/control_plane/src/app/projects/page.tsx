@@ -6459,7 +6459,7 @@ function ProjectsWorkspace() {
         open={askingTasks !== null}
         tasks={(askingTasks ?? []).map((id) => {
           const row = tasks.find((t) => t.id === id);
-          return { id, title: row?.title, projectId: row?.project_id };
+          return { id, title: row?.title, number: row?.task_number, projectId: row?.project_id };
         })}
         email={me}
         onClose={() => setAskingTasks(null)}

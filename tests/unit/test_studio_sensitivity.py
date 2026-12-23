@@ -9,6 +9,7 @@ that a manifest alone can show. ``draftProblems.test.ts`` reads the same table.
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from acb_common.studio_fields import (
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
 from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels
+from gateway.studio import objects_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "tests/fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"]
@@ -87,16 +89,53 @@ def test_two_accesses_that_differ_in_reveal_are_not_the_same() -> None:
     assert not sa.same_access(parse(["a"]), parse(None))
 
 
-def test_reveal_gives_no_right_yet() -> None:
-    """Until SHARE-2b, a scope with ``reveal`` answers as the scope without it. A key that a
-    grant hides and reveals stays hidden. SHARE-2b changes this test on purpose."""
+def test_a_grant_hides_each_sensitive_key_that_it_does_not_reveal() -> None:
+    """SHARE-2b. The right is a part of the ``hide`` keys, so each method of a scope follows it."""
     viewer = sa.Viewer("m@pay.test", frozenset({"hr"}))
-    with_it, without = (sa.scope_for(sa.parse_access([_of(r, ["iban"])]), viewer, owner=False)
-                        for r in (["iban"], None))
-    data = {"iban": "x", "note": "y"}
-    assert with_it.hidden_for(data) == without.hidden_for(data) == {"iban"}
-    assert with_it.maybe_hidden() == without.maybe_hidden() == {"iban"}
-    assert not with_it.shows_all(["iban"]) and with_it.unwritable(data) == without.unwritable(data)
+    data, keys = {"iban": "x", "note": "y"}, ("iban",)
+
+    def scope(reveal: Any, hide: Any = None, *, sensitive: Any = keys, write: Any = "all") -> sa.Scope:
+        grant = {**_of(reveal, hide), "write": write}
+        return sa.scope_for(sa.parse_access([grant]), viewer, owner=False, sensitive=sensitive)
+
+    for no_right in (scope(None), scope(["note"]), scope(["iban"], ["iban"])):
+        assert no_right.hidden_for(data) == no_right.maybe_hidden() == no_right.unwritable(data) == {"iban"}
+        assert not no_right.shows_all(["iban"]) and no_right.shows_all(["note"])
+    # A reveal never lifts a `hide`, also beside another sensitive key.
+    assert scope(["iban"], ["iban"], sensitive=("iban", "note")).maybe_hidden() == {"iban", "note"}
+    for with_right in (scope(["iban"]), scope(None, sensitive=())):
+        assert not with_right.hidden_for(data) | with_right.maybe_hidden() | with_right.unwritable(data)
+        assert with_right.shows_all(["iban"])
+    # With no sensitive key, the grants are the parsed ones, unchanged.
+    grants = sa.parse_access([_of(["iban"], ["note"])])
+    assert grants is not None
+    assert sa.scope_for(grants, viewer, owner=False).grants[0] is grants[0]
+    assert sa.scope_for(grants, viewer, owner=True, sensitive=keys).open
+
+
+def test_only_an_open_object_withholds_a_value_and_never_from_its_owner() -> None:
+    """The one seam of SHARE-2c."""
+    levels = {"iban": "restricted", "mail": "personal"}
+    assert sa.withheld_keys(levels, owner=False, is_open=True) == set(levels)
+    assert not sa.withheld_keys(levels, owner=True, is_open=True)
+    assert not sa.withheld_keys(levels, owner=False, is_open=False)
+
+
+@pytest.mark.parametrize("call", ["scope_for", "source_scope", "_View", "withheld_keys", "stored_level"])
+def test_one_place_of_the_store_decides_the_right(call: str) -> None:
+    """R7. Each scope that reads or writes a value takes the stored levels. The two calls with none
+    ask for the row rule only. No other gateway file builds a scope or a view, or reads a level."""
+    home = Path(store.__file__)
+    # `mcp_actions.py` has a class `_View` of its own.
+    found = [(path, n) for path in ([home] if call == "_View" else home.parents[1].rglob("*.py"))
+             if call in (words := path.read_text(encoding="utf-8")) for n in ast.walk(ast.parse(words))
+             if isinstance(n, ast.Call) and ast.unparse(n.func).rpartition(".")[2] == call]
+    assert found and {path for path, _ in found} == {home}
+    if call in ("scope_for", "source_scope"):
+        bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
+        assert len(bare) == (2 if call == "scope_for" else 0), bare
+    if call == "_View":
+        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
 
 
 def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:
@@ -217,3 +256,18 @@ def test_the_consent_lists_a_computed_field_and_never_raises() -> None:
                 None, {}, {"key": []}, {"key": "a", "sensitivity": level}, {"key": "a"}]}
             got = consent({**HEAD, "objects": [odd, odd, 3]})["sensitive_fields"]
             assert {"object": "pay", "field": "a"} in got
+
+
+def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
+    """The title rule of the client reads it (``packagePreview.ts::isSensitive``). A normal
+    field keeps the answer of before. The app of a viewer (``viewer.project``) gets it too."""
+    from datetime import UTC, datetime
+
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "pay", None, "a@b.test", now, now,
+                             (_field("a", "personal"), _field("b"), _field("c", "restricted")))
+    a, b, c = _object_out(obj)["fields"]
+    assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
+    assert list(a) == [*b, "sensitivity"]
