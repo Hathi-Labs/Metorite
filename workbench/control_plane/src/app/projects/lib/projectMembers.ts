@@ -83,9 +83,10 @@ export function memberHint(m: ProjectMember): string {
 export const canChange = (read: MembersRead, m: ProjectMember): boolean =>
   Boolean(read.may_write) && m.grant_id !== null && !m.lead;
 
-/** Can the reader leave with this row? It is their own grant on this project. */
+/** Can the reader leave with this row? It is their own grant on this project.
+ *  The lead stays a project admin by the lead, so the lead has no Leave. */
 export const canLeave = (m: ProjectMember): boolean =>
-  m.you && m.kind === "person" && m.grant_id !== null;
+  m.you && !m.lead && m.kind === "person" && m.grant_id !== null;
 
 /** Can the reader join? The project is open to everyone, and they are not in it. */
 export const canJoin = (read: MembersRead): boolean =>
@@ -199,7 +200,7 @@ export function askBeforeRemove(m: ProjectMember, projectName: string): AskFirst
       ? LOSE_SIGHT
       : m.last_admin
         ? LOSE_ADMIN
-        : "It goes out of your sidebar. You can still open it.",
+        : "You are no longer a member by name. You can still open it.",
     confirmLabel: m.you ? "Leave" : "Remove",
   };
 }

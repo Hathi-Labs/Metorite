@@ -2175,20 +2175,38 @@ def _me_as_subject(subject: str) -> str:
     return subject
 
 
-async def _may_join(pid: str, subject: str, role: str) -> bool:
-    """May the member join this project without a project admin? (PJM-3.)
+async def _join_or_refusal(
+    pid: str, node: dict[str, Any], subject: str, role: str, refused: str,
+) -> tuple[bool, str]:
+    """Is this write a Join, or what stops it? *refused* is the server's no to a
+    grant of a person who is not a project admin."""
+    if not refused:
+        return False, ""
+    joins, inside = await _may_join(pid, subject, role)
+    if inside:
+        return False, (
+            f"You are in {data(node.get('name'))} already. Nothing changed."
+            f"\n  project_id: {uuid_of(pid, 'project_id')}"
+        )
+    return joins, "" if joins else refused
+
+
+async def _may_join(pid: str, subject: str, role: str) -> tuple[bool, bool]:
+    """May the member join this project without a project admin, and are they in
+    it already? (PJM-3.)
 
     The members read answers it: the project is open to everyone, and the
     member is not in it. The route decides again (``assert_may_add_grant``).
     """
     if subject != _client.current_user_email().strip().lower():
-        return False
+        return False, False
     if str(role or "").strip().lower() not in ("", "member"):
-        return False
+        return False, False
     pid = uuid_of(pid, "project_id")
     got = (await get(f"/projects/nodes/{pid}/members")) or {}
     is_open = bool(got.get("open_here") or got.get("open_above"))
-    return bool(got.get("members_on")) and is_open and not got.get("my_role")
+    on, inside = bool(got.get("members_on")), bool(got.get("my_role"))
+    return on and is_open and not inside, on and inside
 
 
 def _unknown_group(subject: str, grants: dict[str, Any]) -> str:
@@ -2402,7 +2420,8 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
         return refused
     pid, node = await _node(project_id)
     refused = grant_refusal(node)
-    if refused and not await _may_join(pid, clean, role):
+    joins, refused = await _join_or_refusal(pid, node, clean, role, refused)
+    if refused:
         return refused
     grants = (await get(f"/projects/nodes/{pid}/grants")) or {}
     refused = _unknown_group(clean, grants)
@@ -2430,6 +2449,11 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
         f"access widens: {who} will see {path} and every sub-project under it, "
         "with their tasks"
     )
+    if joins:
+        impact = (
+            f"you join {path} and every sub-project under it. You can see it already, "
+            "because it is open to everyone"
+        )
     body = {"subject": clean}
     facts = {"project": path, "gives access to": who,
              "covers": "this project and every sub-project under it"}
@@ -2442,7 +2466,7 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
         facts["role"] = _ROLE_WORDS[given]
         impact += f". Role: {_ROLE_IMPACT[given]}"
     if not await _confirm(
-        title="Change who can see this project?",
+        title="Join this project?" if joins else "Change who can see this project?",
         detail=f"{path} · add {who}",
         context=_guard_card(impact, facts),
     ):
@@ -2482,7 +2506,11 @@ async def revoke_access(project_id: str, grant: str) -> str:
     # PJM-3 (rule 9): Leave needs no project admin. `admins` is in the read of
     # the grants only while projects have members.
     mine = _client.current_user_email().strip().lower()
-    own = row is not None and str(row.get("subject") or "").lower() == mine
+    own = (
+        row is not None and str(row.get("subject") or "").lower() == mine
+        # The owner never leaves a personal project. The server says so.
+        and not node.get("personal")
+    )
     if refused and not (own and isinstance(grants.get("admins"), list)):
         return refused
     if row is None:

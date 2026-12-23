@@ -35,6 +35,13 @@ describe("the page", () => {
     expect(page.match(/roots=\{navRoots\}/g)).toHaveLength(2);
     expect(page).toContain("lookupRoots(spaceRoots, personal)");
   });
+  it("opens a name through the nav, which also leaves the dashboard", () => {
+    const at = page.indexOf("<BrowseProjects");
+    expect(page.slice(at, at + 500)).toContain("navSelect(node);");
+  });
+  it("tells the drop which rows the rail drew", () => {
+    expect(page).toContain("inFullTree(roots, drawn, movingId, target)");
+  });
   it("holds the shortcuts of the page while Browse is open", () => {
     expect(page).toContain("    browsing ||");
   });

@@ -210,12 +210,12 @@ WORDS = "Only a project admin can add or remove people."
 VIEWER = "pm@fracktal.in"
 
 
-def _closed_to_me(monkeypatch, members: dict[str, Any], rows: list[dict[str, Any]]):
+def _closed_to_me(monkeypatch, members: dict[str, Any], rows: list[dict[str, Any]], **node: Any):
     """The member may not write grants, and the members read says the rest."""
     def answer(call: dict) -> Any:
         path, method = call["path"], call["method"]
         if path == f"/projects/nodes/{PID}":
-            return {**LAUNCH, "can_write_grants": False, "grant_refusal": WORDS}
+            return {**LAUNCH, "can_write_grants": False, "grant_refusal": WORDS, **node}
         if path == f"/projects/nodes/{PARENT}":
             return {"id": PARENT, "name": "Product", "parent_project_id": None}
         if path == f"/projects/nodes/{PID}/members":
@@ -232,9 +232,10 @@ async def test_me_joins_an_open_project_and_no_other(monkeypatch) -> None:
     calls = _closed_to_me(monkeypatch, {"open_here": GRANT, "my_role": None}, [])
     out = await skill_projects.grant_access(PID, "me")
     assert len(asked) == 1 and [c["json"] for c in writes(calls)] == [{"subject": VIEWER}], out
+    card = str(asked[0])
+    assert "you join" in card and "access widens" not in card
     for members, subject, role in (
         ({"open_here": None, "my_role": None}, "me", ""),       # closed
-        ({"open_here": GRANT, "my_role": "member"}, "me", ""),  # in it already
         ({"open_here": GRANT, "my_role": None}, "me", "admin"),
         ({"open_here": GRANT, "my_role": None}, "sam@acme.test", ""),
     ):
@@ -243,6 +244,11 @@ async def test_me_joins_an_open_project_and_no_other(monkeypatch) -> None:
         out = await skill_projects.grant_access(PID, subject, role)
         assert out.startswith("Refused:") and WORDS in out
         assert not asked and not writes(calls)
+    # In it already, through a group: no card, and the words say so.
+    asked = approve(monkeypatch)
+    calls = _closed_to_me(monkeypatch, {"open_here": None, "my_role": "member"}, [])
+    out = await skill_projects.grant_access(PID, "me")
+    assert "You are in" in out and not asked and not writes(calls)
 
 
 async def test_me_leaves_a_project(monkeypatch) -> None:
@@ -257,6 +263,11 @@ async def test_me_leaves_a_project(monkeypatch) -> None:
     asked = approve(monkeypatch)
     calls = _closed_to_me(monkeypatch, {"my_role": "member"}, rows)
     out = await skill_projects.revoke_access(PID, "sam@acme.test")
+    assert out.startswith("Refused:") and not asked and not writes(calls)
+    # The owner never leaves a personal project, so no card asks.
+    asked = approve(monkeypatch)
+    calls = _closed_to_me(monkeypatch, {"my_role": None}, rows, personal=True)
+    out = await skill_projects.revoke_access(PID, "me")
     assert out.startswith("Refused:") and not asked and not writes(calls)
 
 

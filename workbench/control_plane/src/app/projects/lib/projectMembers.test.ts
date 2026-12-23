@@ -17,6 +17,7 @@ import {
   askLine,
   audienceOf,
   canChange,
+  canLeave,
   canShare,
   memberHint,
   memberName,
@@ -99,6 +100,8 @@ describe("the rows", () => {
     expect(canChange(read(), row({ grant_id: null }))).toBe(false);
     expect(canChange(read({ may_write: false }), row())).toBe(false);
     expect(canChange(read(), row({ lead: true }))).toBe(false);
+    expect(canLeave(row({ you: true }))).toBe(true);
+    expect(canLeave(row({ you: true, lead: true }))).toBe(false);
   });
   it("names a person with no directory name by the address", () => {
     expect(memberName(row({ name: null }))).toBe("riya@acme.test");

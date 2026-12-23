@@ -104,7 +104,7 @@ import { AskAgentDialog } from "./components/AskAgentDialog";
 import { MergeTasksDialog } from "./components/MergeTasksDialog";
 import { MoveTasksDialog } from "./components/MoveTasksDialog";
 import { useSubtaskComplete } from "./components/useSubtaskComplete";
-import { type TreeDropTarget, planTreeDrop } from "./lib/treeDrop";
+import { type DropNode, type TreeDropTarget, inFullTree, planTreeDrop } from "./lib/treeDrop";
 import { LifecyclePolicy } from "./components/LifecyclePolicy";
 import { StatusManager } from "./components/StatusManager";
 import ImportDialog from "./components/ImportDialog";
@@ -602,7 +602,7 @@ function ProjectNav({
   /** WS-27bk §9.12.4 — open the "Move to…" picker for a row. */
   onMove: (node: ProjectRow) => void;
   /** WS-27bk §9.12.4 slice 2 — a completed drag in the rail. */
-  onDropNode: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode: DropNode;
   /** The + on the Spaces heading. */
   onNewSpace: () => void;
   /** The row being named, drawn in place by the tree. */
@@ -2313,10 +2313,16 @@ function ProjectsWorkspace() {
     [spaceRoots, membersOn, scope]
   );
   const openToJoin = useMemo(() => (membersOn ? joinable(roots) : []), [membersOn, roots]);
+  const scopeTurn = useRef(0);
+  const scopeWrite = useRef<Promise<void>>(Promise.resolve());
   const pickScope = useCallback(
     (next: ProjectScope) => {
       setScopeNow(next);
-      projectsApi.setScope(next).catch((e: unknown) => {
+      // One write after the other, so the last press is the one that stays.
+      const turn = ++scopeTurn.current;
+      const write = scopeWrite.current.then(() => projectsApi.setScope(next));
+      scopeWrite.current = write.then(() => undefined, (e: unknown) => {
+        if (turn !== scopeTurn.current) return;
         setScopeNow(null);
         toast.show({
           variant: "error",
@@ -4753,8 +4759,14 @@ function ProjectsWorkspace() {
    * `null` means the drop changed nothing. Writing it would cost an activity
    * row and a refetch to put a node back where it already was.
    */
-  async function dropNode(movingId: string, target: TreeDropTarget) {
-    const planned = planTreeDrop(roots, movingId, target);
+  async function dropNode(
+    movingId: string,
+    target: TreeDropTarget,
+    drawn: readonly ProjectRow[],
+  ) {
+    const planned = planTreeDrop(
+      roots, movingId, inFullTree(roots, drawn, movingId, target),
+    );
     if (planned === null) return;
     if ("refusal" in planned) {
       setError(planned.refusal);
@@ -6533,12 +6545,12 @@ function ProjectsWorkspace() {
           onClose={() => setBrowsing(false)}
           onOpen={(node) => {
             setBrowsing(false);
-            setApp(null);
-            setSelected(node);
+            // It also leaves the dashboard, which holds no selection.
+            navSelect(node);
           }}
           onJoin={async (node) => {
             await projectsApi.grantAccess(node.id, me);
-            await tree.refresh();
+            tree.refresh();
             toast.show({ variant: "success", title: `You joined “${node.name}”` });
           }}
         />

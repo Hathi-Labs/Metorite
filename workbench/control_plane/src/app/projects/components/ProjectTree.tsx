@@ -35,7 +35,7 @@ import type { ProjectRow } from "../lib/api";
 import { type ProjectMenuHandlers, projectMenuItems } from "../lib/projectMenu";
 import { accentForSlot } from "@/lib/categorical";
 import { openFolds, toggleFold, useFoldOpen } from "../lib/treeFold";
-import { type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
+import { type DropNode, type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
 
 import {
   childCreationOptions,
@@ -296,7 +296,9 @@ interface Props {
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode?: DropNode;
+  /** The line of an empty tree, when the caller knows a better next step. */
+  emptyText?: string;
   /** The node being named, drawn in place. Null = nothing is being created. */
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
@@ -442,9 +444,7 @@ function Node({
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
-  /** The line of an empty tree, when the caller knows a better next step. */
-  emptyText?: string;
+  onDropNode?: DropNode;
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
   onCancelCreate?: () => void;
@@ -958,7 +958,7 @@ export function ProjectTree({
           const moving = draggingId;
           setDraggingId(null);
           setOver(null);
-          if (moving) onDropNode(moving, target);
+          if (moving) onDropNode(moving, target, roots);
         },
         end: () => {
           setDraggingId(null);

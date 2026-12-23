@@ -22,6 +22,8 @@ holds a project ``sub``.
   ``test_the_switch_is_for_a_person_who_sees_each_project``.
 * S8. ``A`` ``OPEN_PROJECTS_SQL``: the walk enters a personal tree.
   ``test_no_walk_enters_a_personal_tree``.
+* S9. ``A`` ``OPEN_PROJECTS_SQL``: no ``sealed_at`` lines.
+  ``test_no_walk_enters_a_sealed_tree``.
 """
 
 from __future__ import annotations
@@ -169,6 +171,19 @@ class TestMyProjects:
         user = SimpleNamespace(organization_id=on.org)
         opened = await m._bound(on, lambda db: m._a().open_projects(db, user))
         assert t.sub in opened and root not in opened and child not in opened
+
+    async def test_no_walk_enters_a_sealed_tree(self, on):
+        """A sealed root with an ``org`` grant, and a sealed child of an open space."""
+        t = m._tree(on)
+        root = on.seeder.project("Sealed top")
+        m._grant(on, root, "org")
+        child = m._sub(on, "Sealed below", t.top)
+        for pid in (root, child):
+            on.seeder.one("UPDATE pm_projects SET sealed_at = now() WHERE id ="
+                          " CAST(:p AS uuid) RETURNING id", p=pid)
+        user = SimpleNamespace(organization_id=on.org)
+        opened = await m._bound(on, lambda db: m._a().open_projects(db, user))
+        assert t.sub in opened and not {root, child} & set(opened)
 
 
 @m._DB_GATE

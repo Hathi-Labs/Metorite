@@ -113,17 +113,20 @@ export default function BrowseProjects({
   onClose,
 }: {
   rows: readonly JoinableProject[];
-  /** Writes the member's own grant, then reads the tree again. */
+  /** Writes the member's own grant, then asks for a new tree. */
   onJoin: (node: ProjectRow) => Promise<void>;
   onOpen: (node: ProjectRow) => void;
   onClose: () => void;
 }) {
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  // The new tree comes after the join. Until then the row must not offer a
+  // second Join, so a joined row goes at once.
+  const [joined, setJoined] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   return (
     <Modal open onClose={onClose} title={BROWSE_LABEL} icon="Compass" size="md">
       <BrowseView
-        rows={rows}
+        rows={rows.filter((row) => !joined.has(row.node.id))}
         joiningId={joiningId}
         error={error}
         onOpen={onOpen}
@@ -131,6 +134,7 @@ export default function BrowseProjects({
           setJoiningId(node.id);
           setError(null);
           onJoin(node)
+            .then(() => setJoined((ids) => new Set(ids).add(node.id)))
             .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
             .finally(() => setJoiningId(null));
         }}
