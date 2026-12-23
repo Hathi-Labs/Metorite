@@ -518,10 +518,12 @@ def core_refs(fields: Sequence[FieldSpec], data: Mapping[str, Any],
     """BRAIN-7. The core records that the relation fields of *data* name, as
     ``<node kind>:<id>``. *fields* and *data* are what ONE reader may read, so
     a hidden key gives nothing. *objects* are the declared objects of the app
-    (:func:`core_kind_of`). An id that is no UUID gives nothing. Pure."""
+    (:func:`core_kind_of`). An id that is no UUID gives nothing. SHARE-2c: a
+    sensitive field gives nothing, also when *data* holds its value. Pure."""
     out: set[str] = set()
     for f in fields:
-        target = core_kind_of(f.to, objects) if f.type == "relation" else None
+        plain = f.type == "relation" and f.level == NORMAL
+        target = core_kind_of(f.to, objects) if plain else None
         if target is None:
             continue
         raw = data.get(f.key)
