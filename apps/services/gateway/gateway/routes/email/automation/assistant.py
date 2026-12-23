@@ -24,7 +24,7 @@ from gateway.routes.email.core import (
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
-from gateway.routes.email.signature import SignatureForms
+from gateway.routes.email.signature import SignatureForms  # noqa: E402 (as each import here)
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
