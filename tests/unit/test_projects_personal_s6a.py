@@ -18,7 +18,7 @@ Hermetic: no Postgres, no network.
 from __future__ import annotations
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import bulk as pm_bulk
 from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import personal as pm_personal
@@ -219,7 +219,7 @@ async def test_next_with_subtasks_writes_the_overlay_and_the_children(
             energy="high", time_estimate_mins=45,
             subtasks=["Shortlist venues", "", "Call the top two"],
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     overlay = _overlay(db, task["id"], "alice@fracktal.in")
@@ -264,7 +264,7 @@ async def test_delegate_goes_through_the_move_seam_and_records_the_wait(
             assignee=pm_personal.OrganizeAssignee(name="Bob", email="bob@fracktal.in"),
             due_at="2026-10-01T00:00:00+00:00",
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     assignees = {a["assignee"] for a in db.rows("pm_task_assignees")
@@ -298,7 +298,7 @@ async def test_delegating_inside_my_personal_root_is_refused_by_the_assign_guard
                 kind="delegate", next_action="Do it",
                 assignee=pm_personal.OrganizeAssignee(name="Bob", email="bob@fracktal.in"),
             ),
-            user=ALICE,
+            BackgroundTasks(), user=ALICE,
         )
     assert caught.value.status_code == 422
     assert "personal project" in str(caught.value.detail)
@@ -316,7 +316,7 @@ async def test_do_now_completes_for_the_project_not_only_for_me(
     _assign(db, task.id, "alice@fracktal.in")
 
     out = await pm_personal.organize_my_task(
-        str(task.id), pm_personal.OrganizeIn(kind="do-now"), user=ALICE,
+        str(task.id), pm_personal.OrganizeIn(kind="do-now"), BackgroundTasks(), user=ALICE,
     )
 
     row = next(t for t in db.rows("pm_tasks") if str(t["id"]) == str(task.id))
@@ -339,7 +339,7 @@ async def test_calendar_sets_the_shared_deadline_and_my_hard_date(
         pm_personal.OrganizeIn(
             kind="calendar", next_action="Go", due_at="2026-10-02T09:00:00+00:00",
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     row = next(t for t in db.rows("pm_tasks") if str(t["id"]) == task["id"])
@@ -364,7 +364,7 @@ async def test_project_mints_a_personal_child_and_files_the_task_there(
             outcome="Kitchen renovated by March",
             subtasks=["Measure", "Get quotes"],
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     child = next(p for p in db.rows("pm_projects")
@@ -400,7 +400,7 @@ async def test_a_team_task_cannot_become_a_private_project(
             pm_personal.OrganizeIn(
                 kind="project", next_action="Start", outcome="Mine now",
             ),
-            user=ALICE,
+            BackgroundTasks(), user=ALICE,
         )
     assert caught.value.status_code == 422
     assert "personal" in str(caught.value.detail)
@@ -429,7 +429,7 @@ async def test_the_decision_rules_are_400s_with_the_old_messages(
     task = await _captured(db)
     with pytest.raises(HTTPException) as caught:
         await pm_personal.organize_my_task(
-            task["id"], pm_personal.OrganizeIn(**payload), user=ALICE,
+            task["id"], pm_personal.OrganizeIn(**payload), BackgroundTasks(), user=ALICE,
         )
     assert caught.value.status_code == 400
     assert message in str(caught.value.detail)
@@ -443,7 +443,7 @@ async def test_somebody_elses_task_is_a_404(db: FakeProjectsDB) -> None:
     db.tables["pm_project_grants"] = []
     with pytest.raises(HTTPException) as caught:
         await pm_personal.organize_my_task(
-            str(task.id), pm_personal.OrganizeIn(kind="trash"), user=ALICE,
+            str(task.id), pm_personal.OrganizeIn(kind="trash"), BackgroundTasks(), user=ALICE,
         )
     assert caught.value.status_code == 404
 
@@ -568,7 +568,7 @@ async def test_a_delegated_task_leaves_my_lists_when_my_grant_is_revoked(
             kind="delegate", next_action="Draft it",
             assignee=pm_personal.OrganizeAssignee(name="Bob", email="bob@fracktal.in"),
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
     assert (await pm_personal.my_task(str(task.id), user=ALICE))["disposition"] == "WAITING"
 
@@ -603,7 +603,7 @@ async def test_delegating_clears_my_block_for_the_work_i_handed_away(
             kind="delegate", next_action="Do it",
             assignee=pm_personal.OrganizeAssignee(name="Bob", email="bob@fracktal.in"),
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
     overlay = _overlay(db, str(task.id), "alice@fracktal.in")
     assert overlay["scheduled_start"] is None and overlay["scheduled_end"] is None

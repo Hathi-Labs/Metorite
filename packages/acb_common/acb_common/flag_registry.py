@@ -2289,6 +2289,17 @@ class FlagRegistry(BaseSettings):
     # change. A flip is gate `enforcement-flip`.
     # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
     graph_search_orgs: str = ""
+    # WS-STU BRAIN-7 (ai_studio.md §14, knowledge_graph.md §4.1). The
+    # organization ids whose nightly graph sweep writes a `studio_relation`
+    # edge from a relation field of a Studio record to the core record that it
+    # names, and whose company search opens such a record as the member. `*` is
+    # each org. Empty, the default, means no organization: no edge, no read. It
+    # needs `graph_sweep_orgs` to write, and `graph_search_orgs`, `studio_orgs`
+    # and `studio_search_orgs` to show. The one reader is
+    # `gateway.kb_entities.graph.studio_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE dark: the owner approves the flip (D218.5). Fences:
+    # tests/unit/test_kg_studio_records.py, test_kg_studio_records_r8.py.
+    graph_studio_orgs: str = ""
 
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
@@ -3161,6 +3172,16 @@ class FlagRegistry(BaseSettings):
     # (expense_claims, hiring, purchase_requests, spares, support_desk) fails
     # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
     studio_app_skills_orgs: str = ""
+
+    # STU-ART (task 6523): STUDIO_ART_ORGS lists the org ids where the graphics
+    # of a Studio app are made, uploaded and deleted. Each make buys one
+    # picture. `*` opens every org. Empty opens none: the asset routes answer
+    # 404, and a save may not add the `assets` key. Reader:
+    # `gateway.routes.studio.flags.art_allowed`, which also needs STUDIO_ORGS.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section 14,
+    # Group ART.
+    studio_art_orgs: str = ""
 
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the

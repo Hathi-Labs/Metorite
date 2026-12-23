@@ -44,10 +44,18 @@ Mutations (R7). Each one turns the named test red.
   ``test_an_account_id_that_is_not_a_uuid_reads_none_and_asks_nothing``.
 * M13. ``tools.linked_email_of`` matches with ``$``, so a trailing newline
   passes. ``test_only_two_plain_ids_pass``.
+* M14. A caller drops what ``complete_for_member`` hands back, or queues the
+  label step inside its block (task 6520).
+  ``test_each_caller_hands_on_the_marked_thread``.
+* M15. ``complete_for_member`` runs the hop with no savepoint.
+  ``test_a_failed_line_does_not_fail_the_tick``.
+* M16. The ``background`` argument of a route gets a default.
+  ``test_a_direct_caller_cannot_leave_out_the_background_tasks``.
 """
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -57,6 +65,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from agent_edge import tools
+from fastapi import BackgroundTasks
 from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import personal as pm_personal
 from gateway.routes.tasks import email_link
@@ -188,15 +197,6 @@ class _Db:
         return SimpleNamespace(fetchone=lambda: None)
 
 
-@pytest.fixture
-def no_labels(monkeypatch):
-    async def _labels(*_a):
-        return None
-
-    from gateway.routes.email import automation
-    monkeypatch.setattr(automation, "_reconcile_labels_bg", _labels)
-
-
 class TestTheGatewayShowsTheLinkToTheOwner:
 
     async def test_the_owner_gets_ids_only(self):
@@ -223,19 +223,21 @@ class TestTheGatewayShowsTheLinkToTheOwner:
 
 class TestTheDoneHopSaysWhatItChanged:
 
-    async def test_the_hop_returns_the_link_when_it_marks_the_thread(self, no_labels):
+    async def test_the_hop_returns_the_link_when_it_marks_the_thread(self):
         task = SimpleNamespace(id="task-1", origin=ORIGIN)
         got = await email_link.propagate_task_done_to_thread(
             _Db(), task, closer_email=OWNER)
-        assert got == (ACCOUNT, THREAD)
+        # The third value is the stamp of the write. This session has no clock.
+        assert got == (ACCOUNT, THREAD, None)
+        assert isinstance(got, email_link.ThreadMarkedDone)
 
-    async def test_the_hop_returns_none_when_the_thread_is_already_done(self, no_labels):
+    async def test_the_hop_returns_none_when_the_thread_is_already_done(self):
         task = SimpleNamespace(id="task-1", origin=ORIGIN)
         got = await email_link.propagate_task_done_to_thread(
             _Db(status="DONE"), task, closer_email=OWNER)
         assert got is None
 
-    async def test_the_hop_returns_none_for_a_member_without_the_mailbox(self, no_labels):
+    async def test_the_hop_returns_none_for_a_member_without_the_mailbox(self):
         task = SimpleNamespace(id="task-1", origin=ORIGIN)
         db = _Db(owns=False)
         got = await email_link.propagate_task_done_to_thread(
@@ -251,7 +253,8 @@ class TestTheTickWritesTheTimelineLine:
     @pytest.fixture
     def tick(self, monkeypatch):
         lines: list[dict[str, Any]] = []
-        hop: dict[str, Any] = {"returns": (ACCOUNT, THREAD), "calls": []}
+        hop: dict[str, Any] = {"returns": email_link.ThreadMarkedDone(ACCOUNT, THREAD, "stamp"),
+                               "calls": []}
 
         async def _status_owner(_db, project_id):
             return project_id
@@ -321,8 +324,8 @@ class TestTheTickWritesTheTimelineLine:
         assert tick.hop["calls"] == [] and tick.lines == []
 
     async def test_a_failed_line_does_not_fail_the_tick(self, tick, monkeypatch):
-        """The hop already told the provider Done. A line that fails must not
-        roll the tick back, so the line runs in a savepoint and is suppressed."""
+        """A line that fails must not roll the tick back, so the line runs in
+        a savepoint and is suppressed. The hop has a savepoint of its own."""
         async def _boom(_db, **_kw):
             raise RuntimeError("no timeline today")
 
@@ -339,9 +342,30 @@ class TestTheTickWritesTheTimelineLine:
 
         db = SimpleNamespace(begin_nested=_Nested)
         task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
-        moved = await pm_personal.complete_for_member(db, task, OWNER)
+        moved, marked = await pm_personal.complete_for_member(db, task, OWNER)
         assert moved["to"].category == "done"
-        assert savepoints == ["in", "out"]
+        assert savepoints == ["in", "out", "in", "out"]
+        assert marked == tick.hop["returns"], "the label step was lost"
+
+    async def test_the_tick_hands_back_the_marked_thread(self, tick):
+        task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
+        _moved, marked = await pm_personal.complete_for_member(object(), task, OWNER)
+        assert marked == (ACCOUNT, THREAD, "stamp")
+        tick.hop["returns"] = None
+        _moved, marked = await pm_personal.complete_for_member(object(), task, OWNER)
+        assert marked is None
+
+    def test_the_label_step_gets_the_three_values_and_none_starts_nothing(self):
+        from gateway.routes.email import automation
+
+        jobs = BackgroundTasks()
+        email_link.queue_label_step(jobs, None)
+        assert jobs.tasks == []
+        email_link.queue_label_step(
+            jobs, email_link.ThreadMarkedDone(ACCOUNT, THREAD, "stamp"))
+        [job] = jobs.tasks
+        assert job.func is automation.settle_closed_task
+        assert job.args == (ACCOUNT, THREAD, "stamp")
 
 
 #: The gateway modules that may name the Done hop or the tick helper.
@@ -384,3 +408,95 @@ class TestThePatchRouteLeavesTheThreadAlone:
             rel: hit for rel, hit in callers.items() if rel not in TICK_MODULES}
         # The scan sees the three modules, so it is not blind.
         assert set(callers) == TICK_MODULES, callers
+
+
+#: Each function that calls ``complete_for_member`` or ``_organize``, and what
+#: it does with the thread that comes back. ``queue`` gives it to
+#: ``queue_label_step`` after its block. ``return`` hands it to its own caller.
+#: ``test`` reads it only: the thread of ``mark_done_by_thread`` has the label
+#: job of its caller (``test_thread_done_mailbox_r8.py``).
+MARK_CALLERS: dict[tuple[str, str], str] = {
+    ("routes/projects/personal.py", "complete_task"): "queue",
+    ("routes/projects/personal.py", "_organize"): "return",
+    ("routes/projects/personal.py", "organize_my_task"): "queue",
+    ("routes/projects/item_lens.py", "mark_done_by_thread"): "test",
+}
+
+
+def _ends_in(call: ast.AST, *names: str) -> bool:
+    fn = getattr(call, "func", None)
+    return isinstance(call, ast.Call) and (
+        getattr(fn, "id", None) or getattr(fn, "attr", None)) in names
+
+
+def _what_happens_to_the_mark(fn: ast.AST) -> set[str]:
+    """What *fn* does with the second value of each such call: ``dropped``,
+    ``queue``, ``queue in the block``, ``return`` or ``test``."""
+    calls = [n for n in ast.walk(fn) if _ends_in(n, "complete_for_member", "_organize")]
+    names: set[str] = set()
+    for node in ast.walk(fn):
+        value = getattr(node, "value", None)
+        if (isinstance(node, ast.Assign) and isinstance(value, ast.Await)
+                and value.value in calls
+                and isinstance(node.targets[0], ast.Tuple)):
+            second = node.targets[0].elts[1]
+            if isinstance(second, ast.Name) and not second.id.startswith("_"):
+                names.add(second.id)
+                calls.remove(value.value)
+    if calls:
+        return {"dropped"}
+    inside = {id(n) for block in ast.walk(fn) if isinstance(block, ast.AsyncWith)
+              for n in ast.walk(block)}
+    does: set[str] = set()
+    for node in ast.walk(fn):
+        if not any(isinstance(n, ast.Name) and n.id in names
+                   and isinstance(n.ctx, ast.Load) for n in ast.walk(node)):
+            continue
+        if _ends_in(node, "queue_label_step"):
+            does.add("queue in the block" if id(node) in inside else "queue")
+        elif isinstance(node, ast.Return):
+            does.add("return")
+        elif isinstance(node, ast.If):
+            does.add("test")
+    return does or {"dropped"}
+
+
+class TestNoCallerForgetsTheLabelStep:
+    """Task 6520. The labels of the thread follow the commit of the tick, so
+    each caller must hand on what ``complete_for_member`` gives back."""
+
+    def test_each_caller_hands_on_the_marked_thread(self):
+        found: dict[tuple[str, str], set[str]] = {}
+        for path in sorted(GATEWAY.rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if "complete_for_member" not in source:
+                continue
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef) and any(
+                        _ends_in(n, "complete_for_member", "_organize")
+                        for n in ast.walk(fn)):
+                    found[(path.relative_to(GATEWAY).as_posix(), fn.name)] = (
+                        _what_happens_to_the_mark(fn))
+        assert found == {k: {v} for k, v in MARK_CALLERS.items()}
+
+    @pytest.mark.parametrize("body,want", [
+        ("await complete_for_member(db, t, e)", "dropped"),
+        ("moved = await complete_for_member(db, t, e)", "dropped"),
+        ("moved, _m = await complete_for_member(db, t, e)", "dropped"),
+        ("moved, m = await complete_for_member(db, t, e)", "dropped"),
+        ("async with s() as db:\n  moved, m = await complete_for_member(db, t, e)\n"
+         "  queue_label_step(jobs, m)", "queue in the block"),
+        ("async with s() as db:\n  moved, m = await complete_for_member(db, t, e)\n"
+         "queue_label_step(jobs, m)", "queue"),
+    ])
+    def test_the_scan_can_fail(self, body, want):
+        code = "async def f():\n" + "\n".join(f"  {x}" for x in body.split("\n"))
+        assert _what_happens_to_the_mark(ast.parse(code).body[0]) == {want}
+
+    def test_a_direct_caller_cannot_leave_out_the_background_tasks(self):
+        """A call with no request must still settle the labels. No code calls
+        the two routes directly today. The argument has no default, so such a
+        call gives one and runs it, or it fails at once."""
+        for route in (pm_personal.complete_task, pm_personal.organize_my_task):
+            got = inspect.signature(route).parameters["background"]
+            assert got.default is inspect.Parameter.empty, route.__name__

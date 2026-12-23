@@ -20,6 +20,13 @@ Fences:
   the tests here run, an older split job leaves no label over a newer status.
   The orders that still end wrong have a test named ``..._known_limit``, and
   §10.4.6 of the spec names the task that owns each one.
+* ``tick-writes-status-only`` (R8, task 6520). While the transaction of a tick
+  is open, it uses one connection, it calls no provider, and it waits for no
+  message row. ``test_the_tick_waits_for_no_mail_row`` and
+  ``test_a_tick_beside_a_rules_job_ends``.
+* ``tick-labels-after-commit`` (R8, task 6520). The label step of a tick runs
+  after its commit. A fault of that step leaves the tick and the answer 200,
+  and a tick that rolls back starts none.
 
 Run (real Postgres)::
 
@@ -30,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -44,14 +52,18 @@ from acb_common import db as common_db
 from acb_common import get_settings
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, HTTPException
+from gateway.routes.email import automation as automation_pkg
 from gateway.routes.email import core as email_core
 from gateway.routes.email.automation import label_settle, mark_done
 from gateway.routes.email.automation import replyzero as replyzero_mod
 from gateway.routes.email.automation import rules as rules_mod
+from gateway.routes.projects import personal as pm_personal
 from gateway.routes.tasks import email_link
+from sqlalchemy import event as sa_event
 from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from tests.unit import _agent_board_r8 as board
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_automation_tenancy import (  # noqa: F401
     _BY_ACCOUNT,
@@ -82,6 +94,9 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 from tests.unit.test_read_tool_paging_r8 import _user
+
+#: The member of organization B, who owns the mailbox of the R8 world.
+_B = "b@contoso.test"
 
 _T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -542,6 +557,43 @@ def test_the_close_of_a_task_stores_the_reason_that_the_settle_step_reads():
     assert source.count(f"'{mark_done.TASK_DONE_REASON}'") == 2
 
 
+@pytest.mark.parametrize("busy", [0, 3])
+async def test_the_label_step_of_a_tick_holds_no_session_and_waits_long(
+        busy, env):
+    """``tick-labels-after-commit`` (task 6520). The tick committed DONE. Its
+    label step signs in and pushes with no session open, stores the rotated
+    token, and takes the long waits, because no member waits for it."""
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.db.busy = busy
+    await replyzero_mod.settle_closed_task(
+        _DC_ACC, "t1", env.db.status.classified_at)
+    assert {n for n, _o in env.provider.seen} == {"authenticate", "set_labels"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert env.state["most"] == 1, "two sessions were open at once"
+    assert env.db.labels()["p3"] == ["Done"]
+    assert {k: set(v) for k, v in env.db.labels().items()} == env.provider.remote
+    assert env.db.creds == ['enc:{"access_token": "t1"}']
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:busy + 1]]
+
+
+async def test_the_label_step_of_a_tick_tries_the_account_read_once_more(env):
+    """One full pool at the first block must not lose the labels."""
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.fail = lambda n: n == 1
+    await replyzero_mod.settle_closed_task(_DC_ACC, "t1", None)
+    assert env.db.labels()["p3"] == ["Done"]
+
+
+async def test_the_label_step_of_a_tick_waits_as_long_as_the_reply_job(env):
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.db.busy = 999
+    with structlog.testing.capture_logs() as caps:
+        await replyzero_mod.settle_closed_task(_DC_ACC, "t1", None)
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:]]
+    [log] = [c for c in caps if c["event"] == "email.closed_task_labels_skipped"]
+    assert log["problem"] == "busy"
+
+
 async def test_a_look_that_gives_up_names_the_thread(env):
     """The rows stay busy after the push, so nobody can check it. The log says
     which thread."""
@@ -729,8 +781,8 @@ class _Remote(_FakeProvider):
         super().__init__()
         self.remote: dict[str, set[str]] = {}
         self.during: tuple[str, object] | None = None
-        #: Set when the block of a closed task has committed its status.
-        self.closed: asyncio.Event | None = None
+        #: The organization that was bound at each sign-in.
+        self.tenants: list[str | None] = []
 
     async def _hook(self, name: str) -> None:
         if self.during and self.during[0] == name:
@@ -738,6 +790,7 @@ class _Remote(_FakeProvider):
             await hook()
 
     async def authenticate(self) -> bool:
+        self.tenants.append(common_db.current_tenant())
         await self._hook("authenticate")
         return True
 
@@ -758,13 +811,14 @@ _WRITERS = ("fix", "reply", "rules", "done", "dismiss", "task")
 #: (``test_a_slow_sign_in_beats_a_later_write_known_limit``). EM-T4a-3 PR 5 and
 #: EM-T4a-4 take these pairs out.
 _STILL_WRONG = {frozenset(p) for p in (
-    ("dismiss", "done"), ("dismiss", "rules"), ("dismiss", "task"),
-    ("done", "rules"), ("rules", "task"))}
+    ("dismiss", "done"), ("dismiss", "rules"), ("done", "rules"))}
 
 
-def test_the_matrix_excuses_no_pair_with_the_fix_or_the_reply():
-    """In the orders of the matrix only. It says nothing about other orders."""
-    assert not {"fix", "reply"} & set().union(*_STILL_WRONG)
+def test_the_matrix_excuses_no_pair_with_a_split_writer():
+    """In the orders of the matrix only. It says nothing about other orders.
+    The three split writers are the Fix, the reply and, since task 6520, the
+    tick of a task."""
+    assert not {"fix", "reply", "task"} & set().union(*_STILL_WRONG)
 
 
 @_DB_GATE
@@ -1116,17 +1170,38 @@ class TestTheLabelsOnPostgres:
         await jobs()
 
     @staticmethod
-    async def _closed_task(w):
-        async with email_core._tenant_session() as db:
-            await email_link.propagate_task_done_to_thread(
-                db, SimpleNamespace(id="x", origin={
-                    "kind": "email", "account_id": w.acc, "thread_id": w.tid}),
-                closer_email="b@contoso.test")
-            # The real callers write a timeline line and emit an event before
-            # their block commits the status.
-            closed = w.provider.closed = asyncio.Event()
-            await asyncio.sleep(0.05)
-        closed.set()
+    def _linked_task(w) -> str:
+        """An open task of the member, captured from the thread of *w*."""
+        if getattr(w, "board", None) is None:
+            w.board = board.project(w.p, w.p.org_b, _B)
+        tid = board.task(w.p, w.p.org_b, _B, w.board, assignee=_B)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
+                           "WHERE id = CAST(:t AS uuid)"),
+                      {"t": tid, "o": json.dumps({
+                          "kind": "email", "account_id": w.acc,
+                          "thread_id": w.tid})})
+        return tid
+
+    async def _tick(self, w, task_id: str, route: str = "complete") -> list:
+        """The REAL route, up to its answer. Returns the background jobs, which
+        the server runs after that."""
+        jobs, who = BackgroundTasks(), board._principal(_B, w.p.org_b)
+        if route == "complete":
+            await pm_personal.complete_task(task_id, jobs, user=who)
+        else:
+            await pm_personal.organize_my_task(
+                task_id, pm_personal.OrganizeIn(kind="do-now"), jobs, user=who)
+        return jobs
+
+    async def _closed_task(self, w):
+        await (await self._tick(w, self._linked_task(w)))()
+
+    @staticmethod
+    def _task_is_done(w, task_id: str) -> bool:
+        return _scalar(w.p.admin_engine, "SELECT s.category FROM pm_tasks t JOIN "
+                       "pm_task_statuses s ON s.id = t.status_id WHERE "
+                       "t.id = CAST(:t AS uuid)", {"t": task_id}) == "done"
 
     def _writer(self, w, name: str, other: str):
         return {
@@ -1210,17 +1285,10 @@ class TestTheLabelsOnPostgres:
             monkeypatch.setattr(label_settle, name, (0, *[0.02] * 500))
         monkeypatch.setattr(mark_done, "SETTLE_DELAYS", (0, *[0.02] * 500))
         monkeypatch.setattr(replyzero_mod, "_assert_account_owner", AsyncMock())
-        monkeypatch.setattr(email_link, "_closer_owns_mailbox",
-                            AsyncMock(return_value=True))
         real = w.provider.set_labels
 
         async def _slow(pmid, add=None, remove=None):
             await asyncio.sleep(0.06)
-            # A push takes longer than the end of a closed task. An event, not a
-            # time, so a slow box gives the same order. The task needs no row
-            # by then, so nobody waits for this push.
-            if w.provider.closed is not None:
-                await w.provider.closed.wait()
             await real(pmid, add=add, remove=remove)
 
         w.provider.set_labels = _slow
@@ -1369,68 +1437,340 @@ class TestTheLabelsOnPostgres:
 
     # ── the known limits: each test asserts the wrong end of today ──
 
-    @pytest.mark.parametrize("second", ["fix", "reply"])
-    @pytest.mark.parametrize("first,held_on", [
-        ("dismiss", False), ("dismiss", True), ("done", False)])
+    @pytest.mark.parametrize("second,first,held_on", [
+        *((s, f, h) for s in ("fix", "reply") for f, h in (
+            ("dismiss", False), ("dismiss", True), ("done", False))),
+        ("task", "dismiss", False), ("task", "dismiss", True)])
     async def test_a_slow_sign_in_beats_a_later_write_known_limit(
             self, first, held_on, second, world, monkeypatch):
         """⚠️ A known limit, as on main. The label job of a dismiss, or of a
         Done by hand with the flag off, is slow at its sign-in. A Fix or a reply
         runs whole meanwhile. The older job writes last. EM-T4a-4 (task 599)
         splits ``_reconcile_labels_bg``, and it must turn this test around: the
-        label is then "Awaiting Reply"."""
+        label is then "Awaiting Reply". A tick has the same limit beside a slow
+        dismiss, and the label is then "Done"."""
         w = world
         _flag(monkeypatch, held_on)
         self._quick(w, monkeypatch)
         w.provider.during = ("authenticate", lambda: (
             self._fix(w, "AWAITING_REPLY") if second == "fix"
-            else self._reply(w)))
+            else self._writer(w, second, first)))
         await self._writer(w, first, second)
-        assert self._status(w)[0] == "AWAITING"
+        assert self._status(w)[0] == (
+            "DONE" if second == "task" else "AWAITING")
         assert self._all(w) == {"FYI" if first == "dismiss" else "Done"}
 
+    # ── the tick of a task from an email (task 6520) ──
+
     @pytest.mark.parametrize("held_on", [False, True])
-    @pytest.mark.parametrize("commit", ["push", "end"])
-    async def test_a_task_that_closes_after_a_fix(
-            self, commit, held_on, world, monkeypatch):
-        """The label job of a closed task commits before the status does, and
-        the Fix sets its label between the two. When the status commits during
-        the push, the look puts "Done" back. ⚠️ A known limit: when it commits
-        after the last look, the label of the Fix stays. Task 6520 commits the
-        status first, and "end" must then be "Done" too."""
+    @pytest.mark.parametrize("when", ["authenticate", "set_labels", "end"])
+    async def test_a_task_that_closes_beside_a_fix_ends_done(
+            self, when, held_on, world, monkeypatch):
+        """The tick commits during the sign-in of a Fix, during its push, or
+        after its last look. The label follows the last status each time."""
         w = world
         _flag(monkeypatch, held_on)
         self._quick(w, monkeypatch)
-        labelled, free = asyncio.Event(), asyncio.Event()
-        jobs: list[asyncio.Task] = []
-
-        async def _close() -> None:
-            async with email_core._tenant_session() as db:
-                await email_link.propagate_task_done_to_thread(
-                    db, SimpleNamespace(id="x", origin={
-                        "kind": "email", "account_id": w.acc,
-                        "thread_id": w.tid}), closer_email="b@contoso.test")
-                labelled.set()
-                await free.wait()
-
-        async def _start() -> None:
-            jobs.append(asyncio.create_task(_close()))
-            await labelled.wait()
-            if commit == "push":
-                w.provider.during = ("set_labels", _commit)
-
-        async def _commit() -> None:
-            free.set()
-            await jobs[0]
-
-        w.provider.during = ("authenticate", _start)
         async with asyncio.timeout(20):
+            if when != "end":
+                w.provider.during = (when, lambda: self._closed_task(w))
             await self._fix(w, "AWAITING_REPLY")
-            await _commit()
+            if when == "end":
+                await self._closed_task(w)
         assert self._status(w) == ("DONE", "Task completed")
-        assert self._all(w) == {
-            "Done" if commit == "push" else "Awaiting Reply"}
+        assert self._all(w) == {"Done"}
         self._same_there(w)
+
+    async def test_a_lost_label_step_is_done_by_the_job_beside_it(
+            self, world, monkeypatch):
+        """Why ``label_settle._apply`` keeps its "Task completed" branch. The
+        gateway restarts after the tick, so its label step never runs. A Fix
+        that signs in meanwhile sets "Done"."""
+        w = world
+        self._quick(w, monkeypatch)
+        w.provider.during = (
+            "authenticate", lambda: self._tick(w, self._linked_task(w)))
+        await self._fix(w, "AWAITING_REPLY")
+        assert self._status(w)[0] == "DONE"
+        assert self._all(w) == {"Done"}
+        self._same_there(w)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("stored", [True, False])
+    @pytest.mark.parametrize("route", ["complete", "do-now"])
+    async def test_the_tick_waits_for_no_mail_row(
+            self, route, stored, held_on, world, monkeypatch):
+        """``tick-writes-status-only``. Another writer holds each message row
+        for the whole tick. The tick ends, on one connection, with no provider
+        call. The label step then waits for the rows, and "Done" lands."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        if not stored:
+            self._sql(w, "DELETE FROM email_thread_status WHERE thread_id = :t "
+                      "AND account_id = CAST(:a AS uuid)")
+        task = self._linked_task(w)
+        pool = common_db.get_engine().sync_engine
+        out = {"now": 0, "most": 0}
+
+        def _taken(*_a):
+            out["now"] += 1
+            out["most"] = max(out["most"], out["now"])
+
+        def _given(*_a):
+            out["now"] -= 1
+
+        sa_event.listen(pool, "checkout", _taken)
+        sa_event.listen(pool, "checkin", _given)
+        with w.p.admin_engine.begin() as holder:
+            holder.execute(text(
+                "UPDATE email_messages SET updated_at = now() WHERE "
+                "account_id = CAST(:a AS uuid) AND thread_id = :t"),
+                {"a": w.acc, "t": w.tid})
+            async with asyncio.timeout(8):
+                jobs = await self._tick(w, task, route)
+            assert out["most"] == 1, "the tick used a second connection"
+            assert w.provider.tenants == [], "the tick called the provider"
+            assert self._status(w) == ("DONE", "Task completed")
+            assert self._task_is_done(w, task)
+            assert "Done" not in self._all(w)
+        await jobs()
+        assert self._all(w) == {"Done"}
+        self._same_there(w)
+
+    async def test_a_tick_beside_a_rules_job_ends(self, world, monkeypatch):
+        """The hang of task 6520. The rules job holds the message rows, and the
+        member ticks. The rules job then waits for the status row of the tick.
+        Before the repair, the tick waited for the rows on a second connection,
+        and nobody went on for 10 minutes."""
+        w = world
+        _flag(monkeypatch, True)
+        self._quick(w, monkeypatch)
+        real, inside, ticked = (
+            w.provider.set_labels, asyncio.Event(), asyncio.Event())
+        blocked: list[bool] = []
+
+        async def _set(pmid, add=None, remove=None):
+            if asyncio.current_task().get_name() == "rules" and not inside.is_set():
+                inside.set()
+                await ticked.wait()  # the tick wrote the status row
+            await real(pmid, add=add, remove=remove)
+
+        async def _emit(*_a):
+            """The last act of the tick before its commit."""
+            ticked.set()
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if _rows(w.p.admin_engine, "SELECT 1 AS one FROM "
+                         "pg_stat_activity WHERE datname = current_database() "
+                         "AND wait_event_type = 'Lock'", {}):
+                    blocked.append(True)
+                    return
+
+        w.provider.set_labels = _set
+        monkeypatch.setattr(pm_personal, "emit", _emit)
+        task = self._linked_task(w)
+        # On the code before the repair, the hop never reaches the emit.
+        hop = email_link.propagate_task_done_to_thread
+
+        async def _hop(*a, **kw):
+            asyncio.get_running_loop().call_later(0.5, ticked.set)
+            return await hop(*a, **kw)
+
+        monkeypatch.setattr(email_link, "propagate_task_done_to_thread", _hop)
+        rules = asyncio.create_task(self._rules_job(w), name="rules")
+        try:
+            async with asyncio.timeout(8):
+                await inside.wait()
+                jobs = await self._tick(w, task)
+                await asyncio.gather(rules, jobs())
+        finally:
+            rules.cancel()
+            await asyncio.gather(rules, return_exceptions=True)
+        assert blocked == [True], "the rules job never waited for the tick"
+        assert self._task_is_done(w, task)
+        want = label_settle._STATUS_LABELS[self._status(w)[0]]
+        assert self._all(w) == {want}
+        self._same_there(w)
+
+    @pytest.mark.parametrize("fault", [
+        "sign_in_refused", "sign_in_raises", "push_raises", "rows_busy",
+        "no_connection", "step_raises"])
+    async def test_a_fault_of_the_label_step_leaves_the_tick(
+            self, fault, world, monkeypatch):
+        """``tick-labels-after-commit``. The answer is 200, and the task and
+        the status stand. The real router runs here, so an error that the step
+        raises goes up through the test client."""
+        w = world
+        self._quick(w, monkeypatch)
+        task = self._linked_task(w)
+        holder = None
+        if fault == "sign_in_refused":
+            monkeypatch.setattr(w.provider, "authenticate",
+                                AsyncMock(return_value=False))
+        elif fault == "sign_in_raises":
+            monkeypatch.setattr(w.provider, "authenticate", AsyncMock(
+                side_effect=ProviderSignInUnchecked(
+                    "microsoft", "sign-in", "timeout")))
+        elif fault == "push_raises":
+            monkeypatch.setattr(w.provider, "set_labels", AsyncMock(
+                side_effect=RuntimeError("refused")))
+        elif fault == "rows_busy":
+            monkeypatch.setattr(label_settle, "_FIRST_DELAYS", (0, 0.05))
+            holder = w.p.admin_engine.connect()
+            holder.execute(text(
+                "UPDATE email_messages SET updated_at = now() WHERE "
+                "account_id = CAST(:a AS uuid)"), {"a": w.acc})
+        elif fault == "no_connection":
+            monkeypatch.setattr(replyzero_mod, "_account_row", AsyncMock(
+                side_effect=common_db.BackgroundSlotTimeout(1, 30)))
+        else:
+            monkeypatch.setattr(replyzero_mod, "settle_thread", AsyncMock(
+                side_effect=RuntimeError("no such column")))
+        try:
+            with structlog.testing.capture_logs() as caps:
+                async with board._session(w.p) as call, asyncio.timeout(20):
+                    got = await call(board._principal(_B, w.p.org_b), "POST",
+                                     f"/projects/tasks/{task}/complete")
+        finally:
+            if holder is not None:
+                holder.close()
+        assert got.status_code == 200, got.text
+        assert self._task_is_done(w, task)
+        assert self._status(w) == ("DONE", "Task completed")
+        # A message that refuses keeps the local label, as in each settle job.
+        assert ("Done" in self._all(w)) is (fault == "push_raises")
+        logged = {c["event"] for c in caps}
+        assert (fault == "push_raises") or logged & {
+            "email.closed_task_labels_skipped",
+            "email.closed_task_labels_failed"}, logged
+
+    async def test_a_tick_that_rolls_back_starts_no_label_step(
+            self, world, monkeypatch):
+        w = world
+        self._quick(w, monkeypatch)
+        step = AsyncMock()
+        monkeypatch.setattr(automation_pkg, "settle_closed_task", step)
+        monkeypatch.setattr(pm_personal, "attach_agent_state", AsyncMock(
+            side_effect=HTTPException(status_code=409, detail="no")))
+        task, jobs = self._linked_task(w), BackgroundTasks()
+        with pytest.raises(HTTPException):
+            await pm_personal.complete_task(
+                task, jobs, user=board._principal(_B, w.p.org_b))
+        assert jobs.tasks == []
+        assert not self._task_is_done(w, task)
+        assert self._status(w) == ("NEEDS_REPLY", "seed")
+
+    @pytest.mark.parametrize("where", ["_closer_owns_mailbox", "status_stamp"])
+    async def test_an_sql_error_of_the_hop_does_not_abort_the_tick(
+            self, where, world, monkeypatch):
+        """An error that is only suppressed leaves the transaction aborted, and
+        the next statement of the tick then fails. With the savepoint, the tick
+        stands, the status write of the hop goes back, and no label changes."""
+        w = world
+        self._quick(w, monkeypatch)
+
+        async def _broken(db, *_a):
+            await db.execute(text("SELECT 1 / 0"))
+
+        monkeypatch.setattr(
+            email_link if where == "_closer_owns_mailbox" else label_settle,
+            where, _broken)
+        task = self._linked_task(w)
+        jobs = await self._tick(w, task)
+        assert jobs.tasks == []
+        assert self._task_is_done(w, task)
+        assert self._status(w) == ("NEEDS_REPLY", "seed")
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("when", ["before", "authenticate", "set_labels"])
+    @pytest.mark.parametrize("act,ends", [
+        ("reopen", "Needs Reply"), ("undo", "Done")])
+    async def test_a_tick_and_an_undo_at_once(
+            self, act, ends, when, held_on, world, monkeypatch):
+        """The member ticks, and then reopens the thread before the label step
+        of the tick, during its sign-in or during its push. The labels follow
+        the last status. An Undo of the tick moves the task only, so the thread
+        stays Done (owner choice A)."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        task = self._linked_task(w)
+
+        async def _act() -> None:
+            if act == "reopen":
+                await self._resolve(w, done=False)
+                return
+            async with board._session(w.p) as call:
+                got = await call(
+                    board._principal(_B, w.p.org_b), "PATCH",
+                    f"/projects/tasks/{task}",
+                    {"status_id": w.board["lanes"]["todo"]})
+            assert got.status_code == 200, got.text
+
+        jobs = await self._tick(w, task)
+        if when == "before":
+            await _act()
+        else:
+            w.provider.during = (when, _act)
+        async with asyncio.timeout(20):
+            await jobs()
+        assert self._task_is_done(w, task) is (act == "reopen")
+        assert label_settle._STATUS_LABELS[self._status(w)[0]] == ends
+        assert self._all(w) == {ends}
+        # A reopen with the flag on sends the conversation labels only, so the
+        # cleanup label can stay at the provider, with no tick too.
+        talk = set(mark_done._CONVERSATION_LABELS)
+        assert {lab for mid in (w.old, w.new) for lab in
+                w.provider.remote[self._pmid(w, mid)]} & talk == {ends}
+
+    async def test_two_companies_tick_the_same_thread_id_at_once(
+            self, world, monkeypatch):
+        """Each label step runs in the organization of its own request. A task
+        of company A that names the mailbox of company B marks nothing."""
+        w = world
+        self._quick(w, monkeypatch)
+        a_mail = "a@example.com"
+        acc = _seed_account(w.p.admin_engine, org=w.p.org_a, owner=a_mail)
+        mid = _seed_message(
+            w.p.admin_engine, org=w.p.org_a, account_id=acc, thread_id=w.tid,
+            received_at=w.at, categories=["Needs Reply"])
+        w.provider.remote[self._pmid(w, mid)] = {"Needs Reply"}
+        home = board.project(w.p, w.p.org_a, a_mail)
+
+        def _task_of_a(account: str) -> str:
+            tid = board.task(w.p, w.p.org_a, a_mail, home)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
+                               "WHERE id = CAST(:t AS uuid)"),
+                          {"t": tid, "o": json.dumps({
+                              "kind": "email", "account_id": account,
+                              "thread_id": w.tid})})
+            return tid
+
+        who_a = board._principal(a_mail, w.p.org_a)
+        who_b = board._principal(_B, w.p.org_b)
+        async with board._session(w.p) as call, asyncio.timeout(20):
+            got = await call(who_a, "POST",
+                             f"/projects/tasks/{_task_of_a(w.acc)}/complete")
+            assert got.status_code == 200, got.text
+            assert w.provider.tenants == []
+            assert self._status(w) == ("NEEDS_REPLY", "seed")
+            both = await asyncio.gather(
+                call(who_a, "POST", f"/projects/tasks/{_task_of_a(acc)}/complete"),
+                call(who_b, "POST",
+                     f"/projects/tasks/{self._linked_task(w)}/complete"))
+        assert [g.status_code for g in both] == [200, 200]
+        assert sorted(w.provider.tenants) == sorted([w.p.org_a, w.p.org_b])
+        assert self._all(w) == {"Done"}
+        self._same_there(w)
+        assert self._labels(w, mid) == ["Done"]
+        assert w.provider.remote[self._pmid(w, mid)] == {"Done"}
+        _isolated(w.p, "email_thread_status", w.acc, expect_b=1)
+        for org, count in ((w.p.org_a, 1), (w.p.org_b, 0)):
+            assert _count_as(w.p.app_url, org, "SELECT count(*) FROM "
+                             f"email_thread_status {_BY_ACCOUNT} AND "
+                             "status = 'DONE'", {"a": acc}) == count
 
     # ── the author of a machine write ──
 
