@@ -228,7 +228,7 @@ def row_viewer(member: str, app: Any, org: str | None) -> Viewer:
     With *app* an :class:`InstalledApp` and *org* on ``STUDIO_APP_ROLES_ORGS``,
     the viewer carries the roles of the install and the installed access. It
     keeps only the roles that the installed version declares, and
-    ``editor``. So a map that is older than the version gives no unknown role.
+    ``+editor``. So a map that is older than the version gives no unknown role.
     Each other call gives the member with no role and no installed access: the
     owner of a package, a package of the product, and an org off the flag."""
     if not isinstance(app, InstalledApp) or not app_roles_on(org):

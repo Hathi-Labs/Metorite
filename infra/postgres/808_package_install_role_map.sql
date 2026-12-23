@@ -11,7 +11,7 @@
 --
 -- Why: a member who does not own a Studio app gets `read_only` for each
 --   write. This map gives a member a role of the installed version, or the
---   reserved role `editor`. The row rules of C8a then decide each record.
+--   reserved role `+editor`. The row rules of C8a then decide each record.
 --
 -- What: one nullable column on `package_install`, with no default.
 --   * `role_map`: {"<role>": ["<subject>", ...]}. A subject is an address,

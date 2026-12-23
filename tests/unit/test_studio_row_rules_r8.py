@@ -1715,7 +1715,7 @@ def test_r8_the_same_installed_access_gives_the_answers_of_the_role(world) -> No
 @pytest.mark.parametrize("installed", [None, ()], ids=["was_open", "was_closed"])
 def test_r8_a_changed_access_stops_each_read_and_each_write(world, installed: Any) -> None:
     """Finding 2. The rows hold the grants of the newest publish."""
-    viewer = _as_installed(world, E1, "employee", "editor", slip=installed)
+    viewer = _as_installed(world, E1, "employee", "+editor", slip=installed)
     for call in (lambda: _list(world, viewer), lambda: _get(world, viewer, world.s1)):
         with pytest.raises(AccessChanged):
             call()
@@ -1736,7 +1736,7 @@ def test_r8_a_publish_that_opens_an_object_opens_nothing_to_an_older_version(wor
 
 
 def test_r8_an_object_that_the_version_does_not_hold_reads_nothing(world) -> None:
-    viewer = _as_installed(world, E1, "employee", "editor", slip=...)
+    viewer = _as_installed(world, E1, "employee", "+editor", slip=...)
     assert _list(world, viewer).records == () and _get(world, viewer, world.s1) is None
     assert isinstance(_refused(world, viewer, Write("delete", world.slip.id, world.s1)),
                       AccessDenied)
@@ -1753,7 +1753,7 @@ def test_r8_a_changed_source_hides_its_roll_up_target(world) -> None:
 def test_r8_an_open_object_reads_and_only_the_editor_writes_it(world) -> None:
     """Finding 4, in the store: the object itself and a roll-up parent."""
     plain = _as_installed(world, X1, "clerk", pkg=world.pkg2)
-    editor = _as_installed(world, X1, "clerk", "editor", pkg=world.pkg2)
+    editor = _as_installed(world, X1, "clerk", "+editor", pkg=world.pkg2)
     assert _get2(world, plain, world.crew.id, world.c1) is not None
     for write in (Write("update", world.crew.id, world.c1, {"name": "no"}),
                   Write("delete", world.crew.id, world.c1),
@@ -1770,7 +1770,7 @@ def test_r8_an_open_object_reads_and_only_the_editor_writes_it(world) -> None:
 def test_r8_a_line_needs_a_parent_that_the_member_may_write(world) -> None:
     """Finding 6. `claim` is the lines object of `slip` and no roll-up reads it.
     M1 reads slip s1 as a manager and writes no slip. An editor writes a claim."""
-    reader = _as_installed(world, M1, "manager", "editor")
+    reader = _as_installed(world, M1, "manager", "+editor")
     assert _get(world, reader, world.s1) is not None
     new = Write("create", world.claim.id, data={"slip": {"id": world.s1}, "what": "taxi"})
     cause = _refused(world, reader, new)
@@ -1780,7 +1780,7 @@ def test_r8_a_line_needs_a_parent_that_the_member_may_write(world) -> None:
         "slip": {"id": str(uuid.uuid4())}, "what": "x"}))
     assert isinstance(gone, FieldError)
     # E1 writes the own slip, so E1 writes its lines.
-    mine = _as_installed(world, E1, "employee", "editor")
+    mine = _as_installed(world, E1, "employee", "+editor")
     line = _write(world, mine, new)[0]
     for write in (Write("update", world.claim.id, line.id, {"what": "bus"}),
                   Write("delete", world.claim.id, line.id)):

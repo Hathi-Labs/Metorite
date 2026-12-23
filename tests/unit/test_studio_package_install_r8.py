@@ -1025,7 +1025,7 @@ def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld
         return {
             "pid": pid, "empty": await _roles(rworld.a, OWEN, pid),
             "group": await _roles(rworld.a, OWEN, pid, {"scope": OPS.upper().replace(
-                "GROUP", "group"), "role_map": {"clerk": [ANA, OPS, ANA_LOW], "editor": [ENG],
+                "GROUP", "group"), "role_map": {"clerk": [ANA, OPS, ANA_LOW], "+editor": [ENG],
                                                 "reader": []}}),
             "private": await _roles(rworld.a, OWEN, pid, {
                 "scope": "private", "role_map": {"reader": ["org"]}}),
@@ -1034,9 +1034,9 @@ def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld
         }
 
     got = _run(rworld, go)
-    base = {"scope": OPS, "version": 1, "roles": [*_ROLED, "editor"]}
+    base = {"scope": OPS, "version": 1, "roles": [*_ROLED, "+editor"]}
     assert got["empty"] == (200, {**base, "role_map": {}})
-    want = {"clerk": sorted([ANA_LOW, OPS]), "editor": [ENG]}
+    want = {"clerk": sorted([ANA_LOW, OPS]), "+editor": [ENG]}
     assert got["group"] == got["read"] == (200, {**base, "role_map": want})
     assert got["private"] == (200, {**base, "scope": "private", "role_map": {"reader": ["org"]}})
     assert got["clear"] == (200, {**base, "role_map": {}})
@@ -1045,8 +1045,8 @@ def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld
     assert _map_of(rworld, got["pid"], "private") == {"reader": ["org"]}
     rows = [d for d in _role_audits(rworld, got["pid"])]
     assert [(r["scope_kind"], r["scope"], r["roles"], r["was"]) for r in rows] == [
-        ("group", OPS, {"clerk": 2, "editor": 1}, {}), ("private", "private", {"reader": 1}, {}),
-        ("group", OPS, {}, {"clerk": 2, "editor": 1})]
+        ("group", OPS, {"clerk": 2, "+editor": 1}, {}), ("private", "private", {"reader": 1}, {}),
+        ("group", OPS, {}, {"clerk": 2, "+editor": 1})]
     assert "@" not in json.dumps(rows)
 
 

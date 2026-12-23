@@ -64,7 +64,7 @@ written. With ``installed`` set, :func:`scope_for` adds four rules:
   roll-up or a lookup, :func:`source_scope` gives a closed scope instead, so
   the target is hidden.
 * An object with no ``access`` is open to read. Only the reserved role
-  :data:`EDITOR` writes it, and :func:`parse_roles` refuses that name.
+  :data:`EDITOR` writes it, and no manifest can declare it.
 * An object with ``access`` follows its grants, and ``EDITOR`` adds nothing.
 
 SHARE-1a also adds one rule to each write (:meth:`Scope.unwritable`). A read
@@ -114,8 +114,9 @@ ALL = "all"
 #: The marker of the viewer in a ``where``.
 ME = "$me"
 #: SHARE-1a. The reserved role that writes an object with no ``access``. An
-#: install maps members to it, and no manifest declares it.
-EDITOR = "editor"
+#: install maps members to it. The ``+`` keeps it out of :data:`_NAME_RE`, so
+#: no manifest can declare it, and a declared role ``editor`` is a plain role.
+EDITOR = "+editor"
 #: The JSON text of the grants of one object, in bytes. The CHECK
 #: ``studio_objects_access_shape`` holds the same number, so a publish over it
 #: gets a sync problem and never a database fault.
@@ -198,7 +199,8 @@ class Viewer:
         if "@" not in clean or not storable_text(clean) or len(clean) > 254:
             raise ValueError("A viewer is the email address of a member.")
         roles = frozenset(self.roles)
-        if not all(isinstance(r, str) and _NAME_RE.fullmatch(r) for r in roles):
+        if not all(isinstance(r, str) and (r == EDITOR or _NAME_RE.fullmatch(r))
+                   for r in roles):
             raise ValueError("A role is lower-case letters, digits and _, a letter first.")
         object.__setattr__(self, "email", clean)
         object.__setattr__(self, "roles", roles)
@@ -218,9 +220,6 @@ def parse_roles(raw: Any) -> tuple[str, ...]:
         if not isinstance(role, str) or not _NAME_RE.fullmatch(role):
             raise AccessError(
                 f"[{i}]", "A role is lower-case letters, digits and _, a letter first, at most 48.")
-        if role == EDITOR:
-            raise AccessError(f"[{i}]", f"`{EDITOR}` is a reserved role. A member in it writes the "
-                                        "objects that have no `access`. Pick another name.")
         if role in seen:
             raise AccessError(f"[{i}]", f"Role `{role}` is listed twice. Each must be unique.")
         seen.add(role)

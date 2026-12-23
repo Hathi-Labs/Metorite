@@ -2294,6 +2294,10 @@ The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 the flag, the stored maps stay and give no role. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
 
+⚠️ **Do not open it before SHARE-1b is on production** (task 6551). SHARE-1b
+takes a leaver and an unshared person out of each map. It also keeps the address
+of a writer from the workflow of another member.
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.

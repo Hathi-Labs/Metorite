@@ -289,7 +289,7 @@ def world(promoted, monkeypatch):  # noqa: F811
 
 @pytest.fixture
 def staff(monkeypatch):
-    """C8b gives a viewer its roles. Until then, this gives each viewer of the
+    """This test sets no role map. It gives each viewer of the
     route the role ``staff``, so the real row rule runs."""
     monkeypatch.setattr(files._viewer, "row_viewer",
                         lambda email, *_: Viewer(email, roles=frozenset({"staff"})))

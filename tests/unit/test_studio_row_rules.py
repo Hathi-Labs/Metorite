@@ -905,13 +905,18 @@ def test_a_read_role_never_widens_a_write_role() -> None:
     assert sa.Scope(ME, True).unwritable(TEAM) == frozenset()
 
 
-def test_the_manifest_refuses_a_declared_editor() -> None:
-    with pytest.raises(sa.AccessError, match="reserved role"):
-        sa.parse_roles(["clerk", "editor"])
-    manifest = {"studio": 1, "id": "x", "name": "X", "purpose": "p", "roles": ["editor"],
-                "objects": [{"name": "visit", "fields": [{"key": "site", "type": "text"}]}],
-                "actions": []}
-    assert any(e.path == "$.roles[0]" for e in validate_manifest(manifest))
+def test_no_manifest_declares_the_reserved_role_and_editor_is_a_plain_one() -> None:
+    """An app from before SHARE-1a may declare ``editor``. It still publishes,
+    and the role writes no open object."""
+    def errors(role: str) -> list[str]:
+        return [e.path for e in validate_manifest({
+            "studio": 1, "id": "x", "name": "X", "purpose": "p", "roles": [role],
+            "objects": [{"name": "visit", "fields": [{"key": "site", "type": "text"}]}],
+            "actions": []})]
+
+    assert "$.roles[0]" in errors(sa.EDITOR) and "$.roles[0]" not in errors("editor")
+    assert sa.parse_roles(["clerk", "editor"]) == ("clerk", "editor")
+    assert not sa.scope_for(None, _installed(None, "editor"), owner=False, name="slip").open
 
 
 def _app(roles: set[str], **over: Any) -> Any:
@@ -928,7 +933,7 @@ def test_the_one_helper_gives_roles_only_behind_the_flag(monkeypatch) -> None:
     from acb_common import get_settings
     from gateway.package_host import viewer as host
 
-    app = _app({"clerk", "editor", "ghost"})
+    app = _app({"clerk", "+editor", "ghost"})
     for listed, org in (("", "o1"), ("o2", "o1"), ("*", None)):
         monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
         assert host.row_viewer(ME, app, org) == sa.Viewer(ME)
@@ -936,13 +941,13 @@ def test_the_one_helper_gives_roles_only_behind_the_flag(monkeypatch) -> None:
     assert host.row_viewer(ME, object(), "o1") == sa.Viewer(ME)
     got = host.row_viewer(ME, app, "O1")
     # `ghost` is in the map and not in the version, so it gives nothing.
-    assert got.roles == {"clerk", "editor"}
+    assert got.roles == {"clerk", "+editor"}
     assert got.installed == {"slip": (_CLERK, _READER), "note": None, "bad": ()}
     assert host.may_write(got, "slip") and host.may_write(got, "note")
     assert not host.may_write(got, "bad") and not host.may_write(got, "other")
     reader = host.row_viewer(ME, _app({"reader"}), "o1")
     assert not host.may_write(reader, "slip") and not host.may_write(reader, "note")
-    editor = host.row_viewer(ME, _app({"editor"}), "o1")
+    editor = host.row_viewer(ME, _app({"+editor"}), "o1")
     assert not host.may_write(editor, "slip") and host.may_write(editor, "note")
     assert not host.may_write(sa.Viewer(ME, frozenset({"clerk"})), "slip")
 

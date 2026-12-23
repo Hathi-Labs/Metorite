@@ -3498,6 +3498,8 @@ async def set_install_roles(
             detail={"op": "package.roles", "scope_kind": kind, "scope": name,
                     "install_id": install.id, "was": was,
                     "roles": {role: len(subjects) for role, subjects in found.role_map.items()}})
+    # A cached timer title goes with the role that read it.
+    await _bump_my_day(user)
     _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
               roles=len(found.role_map))
     return _roles_out(found, name)

@@ -91,6 +91,7 @@ from gateway.studio import objects_store
 from sqlalchemy import text
 
 from tests.unit._install_consent import with_consent
+from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -175,7 +176,7 @@ async def _call(route: str, org: str, email: str, pid: str | None = None,
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route in ("create_package", "save_draft", "publish", "install_package"):
+    if route in ("create_package", "save_draft", "publish", "install_package", "set_install_roles"):
         kwargs["request"] = _Request(payload)
     response = Response()
     response.status_code = None  # type: ignore[assignment]
@@ -699,6 +700,7 @@ def _roles_manifest(mid: str) -> dict[str, Any]:
                 {"key": "text", "type": "text"}],
              "access": [_all("clerk"), _all("helper"), {"role": "lead", "read": "all"}]},
         ],
+        "shell": {"search": ["slip"]},
         "actions": [*({"id": f"{o}_{v}", "uses": f"object:{o}.{v}"}
                       for o in ("note", "slip", "job", "task") for v in _VERBS),
                     {"id": "note_done", "uses": "object:note.create", "set": {"text": "done"}}],
@@ -927,7 +929,7 @@ def test_r8_an_open_object_takes_a_write_from_the_editor_only(rworld) -> None:
 
     async def go() -> list[list[tuple[int, Any]]]:
         out = []
-        for role_map in ({"clerk": [OPS]}, {"editor": [OPS]}):
+        for role_map in ({"clerk": [OPS]}, {"+editor": [OPS]}):
             await _map(w, w.app, role_map)
             out.append([await _write_door(w.a, ANA, w.app, a, b) for a, b in calls])
         out.append([await _write_door(w.a, ANA, w.app, "slip_update",
@@ -949,7 +951,7 @@ def test_r8_a_save_with_lines_and_a_line_on_a_parent_that_the_member_only_reads(
     w = rworld
 
     async def go() -> dict[str, tuple[int, Any]]:
-        await _map(w, w.app, {"clerk": [ANA], "helper": [BEN], "editor": [BEN]})
+        await _map(w, w.app, {"clerk": [ANA], "helper": [BEN], "+editor": [BEN]})
         saved = await _write_door(w.a, ANA, w.app, "job_create", {"data": {
             "title": "Roof", "tasks": [{"data": {"text": "one"}}, {"data": {"text": "two"}}]}})
         assert saved[0] == 200, saved
@@ -998,7 +1000,7 @@ def test_r8_a_part_of_a_newer_version_never_takes_or_names_a_write(rworld) -> No
         doc["objects"][3]["fields"].append({"key": "cost", "type": "number"})
 
     async def go() -> list[tuple[int, Any]]:
-        await _map(w, w.app, {"editor": [OPS], "clerk": [OPS]})
+        await _map(w, w.app, {"+editor": [OPS], "clerk": [OPS]})
         await _publish_v2(w, change)
         rid = await _own(w, w.app, "note", {"text": "n", "cost": 42})
         return [
@@ -1027,7 +1029,7 @@ def test_r8_a_refusal_by_a_rule_of_a_newer_version_names_nothing_of_it(rworld) -
         doc["objects"][0]["rules"] = [old]
 
     async def go() -> list[tuple[int, Any]]:
-        await _map(w, w.app, {"editor": [OPS]})
+        await _map(w, w.app, {"+editor": [OPS]})
         await _publish_v2(w, one)
         twice = [await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "n"}})]
         # Now the install takes version 2, which declares the rule.
@@ -1058,7 +1060,7 @@ def test_r8_a_changed_access_answers_app_changed_until_the_install_moves(rworld)
                                   {"id": w.slip, "data": {"text": "x"}})]
 
     async def go() -> tuple[Any, Any, Any]:
-        await _map(w, w.app, {"clerk": [OPS], "editor": [OPS]})
+        await _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]})
         await _publish_v2(w, change)
         old = await calls()
         other = await _door(w.a, ANA, w.app, "note_list", {})
@@ -1089,7 +1091,7 @@ def test_r8_each_other_write_path_of_a_viewer_stays_read_only(rworld, monkeypatc
     body = {"id": w.slip, "data": {"text": "x"}}
 
     async def go() -> list[tuple[int, Any]]:
-        await _map(w, w.app, {"clerk": [OPS], "editor": [OPS]})
+        await _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]})
         door = [await _write_door(w.a, ANA, w.app, "slip_update", body, query=q, direct=d)
                 for q, d in (({"preview": "1"}, True), ({"preview": "1"}, False),
                              ({"ask": "1"}, False), ({"request_id": str(uuid.uuid4())}, False),
@@ -1117,7 +1119,7 @@ def test_r8_the_flag_off_gives_the_answers_of_before(rworld, monkeypatch) -> Non
     """The map stays in the row. With the flag off, or with another org on it, the
     member has no role: each write is `read_only`, and the open object reads."""
     w = rworld
-    _run(w, lambda: _map(w, w.app, {"clerk": [OPS], "editor": [OPS]}))
+    _run(w, lambda: _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]}))
     for listed in ("", w.b):
         monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
 
@@ -1155,9 +1157,8 @@ def test_r8_only_the_map_of_the_widest_install_counts(rworld) -> None:
     assert _codes([_run(w, go)]) == [(403, "read_only")]
 
 
-def test_r8_the_search_and_the_saved_views_read_with_the_roles(rworld, monkeypatch) -> None:
-    """The other readers take the same helper: a clerk sees the slips, and
-    `salary` is no key of a saved view."""
+def test_r8_the_saved_views_read_with_the_roles(rworld, monkeypatch) -> None:
+    """A clerk sees the slips, and `salary` is no key of a saved view."""
     from gateway.package_host import viewer as host_viewer
     from gateway.routes.studio import views
 
@@ -1183,6 +1184,64 @@ def test_r8_the_search_and_the_saved_views_read_with_the_roles(rworld, monkeypat
 
     none, clerk, changed = _run(w, go)
     assert (none, clerk, changed) == (frozenset(), {"who", "text"}, frozenset())
+
+
+def test_r8_the_search_reads_with_the_roles_of_the_install(rworld, monkeypatch) -> None:
+    """No role finds nothing, and a clerk finds the slip. After a newer publish
+    opens the object, the old install finds nothing (audit finding 1)."""
+    from gateway.studio import search
+
+    w = rworld
+    monkeypatch.setattr(get_settings(), "studio_search_orgs", "*")
+    monkeypatch.setattr(search, "BUDGET_S", 30.0)
+
+    async def found(org: str, email: str) -> set[str]:
+        token = bind_tenant(org)
+        try:
+            return {f.record_id for f in await search.search_records(_user(org, email), "a", 20)}
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[set[str]]:
+        out = [await found(w.a, ANA)]
+        await _map(w, w.app, {"clerk": [ANA]})
+        out += [await found(w.a, ANA), await found(w.a, BEN), await found(w.b, ZED)]
+        await _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))
+        out.append(await found(w.a, ANA))
+        return out
+
+    none, clerk, other, stranger, changed = _run(w, go)
+    assert w.slip in clerk
+    assert (none, other, stranger, changed) == (set(), set(), set(), set())
+
+
+def test_r8_an_org_map_on_an_org_install_opens_each_member_of_that_org(rworld, monkeypatch) -> None:
+    """The subject `org` on an org install, through the real route. Cat is in no
+    group of the app. Org B gets 404, and the change moves the My Day cache."""
+    from gateway.routes.studio import packages
+
+    w, bumped = rworld, []
+
+    async def bump(user: Any) -> None:
+        bumped.append(user.email)
+
+    monkeypatch.setattr(packages, "_bump_my_day", bump)
+
+    async def go() -> list[tuple[int, Any]]:
+        await approve_live(w.a, OWEN, w.app, BEN)
+        status, got = await _call("install_package", w.a, OWEN, w.app,
+                                  payload={"scope": "org"}, grants=PUBLISHER)
+        assert status == 201, got
+        status, got = await _call("set_install_roles", w.a, OWEN, w.app, payload={
+            "scope": "org", "role_map": {"+editor": ["org"]}}, grants=PUBLISHER)
+        assert status == 200, got
+        return [await _write_door(org, who, w.app, "note_update",
+                                  {"id": w.note, "data": {"text": who}})
+                for org, who in ((w.a, ANA), (w.a, CAT), (w.b, ZED))]
+
+    ana, cat, zed = _run(w, go)
+    assert (ana[0], cat[0], zed[0]) == (200, 200, 404)
+    assert bumped == [OWEN]
 
 
 def test_r8_a_click_write_of_a_custom_screen_is_the_same_direct_write(rworld, monkeypatch) -> None:

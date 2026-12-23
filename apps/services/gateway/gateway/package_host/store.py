@@ -80,7 +80,7 @@ setter and the consent, for the consent screen and the Studio needs row.
 writes ``role_map`` of one install under the org lock, and answers the counts
 of the old map. :func:`read_role_map` reads it with no lock. NULL gives no
 role. A key is a role that the INSTALLED version declares, or the reserved
-role ``editor``. A subject passes ``normalize_grant_subject`` (D12), and a
+role ``+editor``. A subject passes ``normalize_grant_subject`` (D12), and a
 group must exist in the bound org (``org_groups``, the group list of the grant
 routes). The store does not check that an address is a member: a role gives
 nothing to a person who does not see the install.
@@ -1846,7 +1846,7 @@ class RoleMapRefused(InstallError):
 @dataclass(frozen=True)
 class RoleMap:
     """The roles of one install (SHARE-1a). ``roles`` are the names that a map
-    of the installed version may hold, ``editor`` last. ``role_map`` is the
+    of the installed version may hold, ``+editor`` last. ``role_map`` is the
     stored map, and ``{}`` when the install gives no role."""
 
     install_id: str
@@ -1866,7 +1866,7 @@ def _stored_map(raw: Any) -> dict[str, tuple[str, ...]]:
 
 
 def _map_roles(raw: Any) -> tuple[str, ...]:
-    """The roles that an install of these declared roles gives, ``editor`` last."""
+    """The roles that an install of these declared roles gives, ``+editor`` last."""
     if isinstance(raw, str | bytes):
         raw = json.loads(raw)
     declared = [r for r in raw if isinstance(r, str)] if isinstance(raw, list) else []
