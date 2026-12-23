@@ -616,7 +616,8 @@ class BodyFetch:
     3. :meth:`store` runs in a later block. It writes the body and the rotated
        creds (the EM-T4c idiom), each in its own savepoint.
 
-    Only ``_compose_assist_run`` uses it. Each other caller keeps
+    ``_compose_assist_run`` and the follow-up nudge
+    (``automation/followups.py``) use it. Each other caller keeps
     ``hydrate_message_body(db, message_id, user_email)``.
     """
 
@@ -743,10 +744,11 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
 
     The fetch reads the body alone (``get_message_body``), and it ends at
     ``BODY_FETCH_TIMEOUT_S`` (WS-17 EM-T17 PR-A, §17.3.7). Each caller gets
-    this: the reply drafter, the rule draft and the follow-up nudge.
+    this: the reply drafter and the rule draft.
 
-    Compose-assist holds no session across the provider, so it runs the same
-    steps through :class:`BodyFetch` (EM-T17 PR-A1). Both write through
+    Compose-assist and the follow-up nudge hold no session across the provider,
+    so they run the same steps through :class:`BodyFetch` (EM-T17 PR-A1,
+    EM-T4a-3 PR 1). Both write through
     ``_hydrated_columns`` and ``_store_hydrated_body``.
     """
     row = await _hydrate_row(db, message_id)

@@ -44,6 +44,8 @@ export interface ChatMessage {
   sender: string | null;
   body: string;
   media_name: string | null;
+  /** What became of a voice note (TC-8d). An older gateway gives none. */
+  voice?: string | null;
   edited: boolean;
 }
 
@@ -396,13 +398,18 @@ export interface WaStatus {
   qr_expires_at?: string | null;
 }
 
-/** One group of the number. `file_channel_id` is a group from a file with the same name. */
+/**
+ * One group of the number. `file_channel_id` is a group from a file with the
+ * same name. `kept_channel_id` is the group of an earlier link: a new link goes
+ * on with it, and it keeps its readers and its time.
+ */
 export interface WaGroup {
   id: string;
   title: string;
   size: number;
   linked: boolean;
   file_channel_id: string | null;
+  kept_channel_id?: string | null;
 }
 
 /** What the admin picked for one group. */

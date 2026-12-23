@@ -593,3 +593,36 @@ def test_the_periods_are_the_ones_of_the_store_and_the_page() -> None:
     for label, days in wg.KEEP.items():
         if days:
             assert f'value: "{days}", label: "{label}"' in src, label
+
+
+# ── The repairs before the flip (task 6470) ─────────────────────────────────
+
+@pytest.mark.parametrize("title", ["\u200b\u200d", "\u2060 \u200b", "«»"])
+async def test_a_name_that_shows_nothing_opens_no_card(gw: Gateway, card: Any, title: str) -> None:
+    gw.groups = [_group(DISPATCH, title)]
+    out = await _ask("link_whatsapp_group", group=_handle(DISPATCH), readers=["me"])
+    _no(out, "no name that can be used")
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_a_reader_with_no_name_shows_as_on_the_page(gw: Gateway, card: Any) -> None:
+    """``personDisplayName``: the part before the @, and never the mail domain."""
+    gw.people = [(MEMBER, "Ana"), (ARUN, ARUN)]
+    gw.chats[0]["readers"] = [{"email": RAVI, "name": "", "active": True}]
+    await _ask("link_whatsapp_group", group="Site visits", readers=[ARUN])
+    said = json.dumps(card.cards[0], ensure_ascii=False, default=str)
+    assert "These people can look it up: ravi and arun." in said, said
+
+
+async def test_letter_case_never_opens_the_card_of_another_group(gw: Gateway, card: Any) -> None:
+    gw.groups = [_group(SALES, "Sales", linked=True), _group(DISPATCH, "Sales 🚀")]
+    _no(await _ask("link_whatsapp_group", group="sales", readers=["me"]), "linked already")
+    assert card.cards == []
+
+
+async def test_the_card_shows_the_whole_name(gw: Gateway, card: Any) -> None:
+    title = "Pune and Nashik dispatch, returns and spare parts of the north region " + "x" * 48
+    assert 80 < len(title) <= 120
+    gw.groups = [_group(DISPATCH, title)]
+    await _ask("link_whatsapp_group", group=_handle(DISPATCH), readers=["me"])
+    assert f"Group: «{title}»" in json.dumps(card.cards[0], ensure_ascii=False, default=str)
