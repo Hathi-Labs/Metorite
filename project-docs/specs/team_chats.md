@@ -935,7 +935,7 @@ Fences: `src/lib/sharedFile.test.ts`, `src/app/manifest.test.ts`, `src/proxy.tes
 5. **The dialog opens with the file.** It goes to "Bring in a newer file" when exactly one group that the admin reads has the name of the file. Else it goes to "Add a group". It sends nothing before the admin presses the button.
 6. **A member who is no admin** sees one sentence, and the file goes.
 7. **The file does not stay.** The page reads it once and deletes it. The page refuses a file that waited more than 10 minutes. A file that nobody took goes when Team chats opens again, at a sign-out and at a switch of the account.
-8. **Only the installed app takes a file.** The share sheet opens that app. A form on another site opens a tab of the browser, and a tab takes no file. So another site cannot put false messages in the dialog.
+8. **Only the installed app takes a file.** The share sheet opens that app. A tab of the browser takes no file, so a form on another site that opens a tab cannot fill the dialog. No test proves what Android does when such a form opens the app itself. The phone test of the flip checks it.
 9. **The flag off.** The page ignores `shared` in the address. A phone that has the worker loses it when Team chats opens.
 10. **What the sheet offers.** A `.txt` file and a `.zip` file only. A photo does not show the app.
 

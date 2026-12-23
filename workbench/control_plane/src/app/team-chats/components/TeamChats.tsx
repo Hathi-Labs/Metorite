@@ -100,7 +100,7 @@ function useSharedFile(o: {
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    if (shareTargetOn() && shared === null) dropSharedFile();
+    if (shared === null) dropSharedFile();
   }, [shared]);
   useEffect(() => {
     if (!shareTargetOn()) return;
