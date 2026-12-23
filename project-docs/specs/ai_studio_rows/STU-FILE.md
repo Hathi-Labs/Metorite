@@ -76,7 +76,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
    - `reach.reach_package`. No package gives 404. A paused package of the owner gives 423 `package_paused`.
    - The connection gate of I1a (`invoke._needs_connection`), with the id of the declared write. A refusal gives 409 `needs_connection`.
    - The declaration. The manifest must declare `object:<name>.create` or `object:<name>.update`. Else 403 `not_declared`, as the door and the CSV import (C11b) answer.
-   - A viewer of an install gets 403 `read_only`. J2a says that a viewer writes nothing, and `invoke.refusal_for` refuses each class B and C action of a viewer.
+   - A viewer of an install gets 403 `read_only`. J2a says that a viewer writes nothing, and `invoke.refusal_for` refuses each class B and C action of a viewer. SHARE-1f (task 6600) opens the upload for a member whose role writes the object, behind `STUDIO_APP_ROLES_ORGS`.
    - The object of the package. None gives 404.
    - The field must be a `file` field of the object. Else 422 `field_invalid`.
    - An object with a `writer` gets 422 `access_denied`, as the render of D13c does. Only its module writes it, so no screen write can claim a file there.
@@ -188,6 +188,7 @@ So a later publish that hides the field hides the file too. With a version compa
 | Encodes at one time | 1 for Studio, of the 2 children of `signature_image.MAX_CHILDREN` | A Studio semaphore around `encode_capture` |
 | Rate | 30 uploads for each member in each minute, and 500 in each day, in one package | The upload rows of `app_audit`, in session B |
 | Org total | The pooled quota of D108 item 5: 5 GB for each org until PLN-15 (owner, 2026-12-09) | One SUM of `size_bytes` of the org, under the org lock |
+| Member total | 10 percent of the org total, for an upload to an app that the member does not own (SHARE-1f). It counts each upload of the member in the org. The owner of the app has no such limit | One SUM of `size_bytes` of the member, under the org lock |
 
 A refusal names the limit and the next step. The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`, with "This workspace is at its storage limit. Remove old files, then try again."
 
@@ -218,7 +219,7 @@ The rate does not count live file rows. A loop that claims and replaces a file d
 - The gateway reads no seat count today. Seats live in the Customer Console (`customer_console/seats.py`).
 - The meter of AM-5 and its settings `ARTIFACT_SEAT_QUOTA_MB` are not built.
 - So until PLN-15 gives the gateway the storage limit of the org, the count takes one seat: 5 GB for each org.
-- When AM-5 builds the one meter, the meter adds the Studio bytes through `files_store.org_bytes`. One pooled sum then holds artifacts and Studio files. No second meter is built.
+- When AM-5 builds the one meter, the meter adds the Studio bytes through `files_store.used_bytes`. One pooled sum then holds artifacts and Studio files. No second meter is built.
 
 **PLN-14.** The smallest plan of a seat allows a file of 100 MB, so the 10 MB cap of this row never goes past a plan. A later rung raises the cap with PLN-14. That needs a new CHECK and a put in parts (`object_store.put_file`).
 
@@ -448,7 +449,7 @@ Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
   - `claim_staged` and `release_files` serve Q3. `held_files` skips a released row.
   - `read_file` splits the metadata read from the bytes.
   - `describe` gives the type, the size and the name for the card.
-  - `staged_count` and `org_bytes` serve Q5.
+  - `staged_count` and `used_bytes` serve Q5.
   - `held_keys`, `drop_stale_staged` and `drop_released` serve the sweep, with the SQL of Q9.
   - `put_file` writes `source = 'render'`.
   - `RecordFile` gets `object_key`, `source`, `sha256` and `released_at`, and its `content` becomes optional.
@@ -699,7 +700,7 @@ The owner answered on 2026-12-09: "Approve all three recommendations". So option
 ## Non-goals
 
 - No move of the render PDFs from `content` to the store. Task 701 (MT-1g) owns it.
-- No upload by a viewer of an install. J2a refuses each write of a viewer, and this row follows the door.
+- No upload by a viewer of an install. J2a refuses each write of a viewer, and this row follows the door. SHARE-1f (task 6600) adds that upload.
 - No file over 10,000,000 bytes, no video and no put in parts.
 - No restricted file and no encryption (C9, FO-10).
 - No original of a photo (FO-67).

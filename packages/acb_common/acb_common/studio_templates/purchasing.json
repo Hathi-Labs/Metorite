@@ -9,7 +9,7 @@
       "name": "request",
       "label": "Purchase request",
       "fields": [
-        {"key": "number", "type": "text", "label": "Request number", "required": true},
+        {"key": "number", "type": "text", "label": "Request number", "required": true, "hot": true},
         {"key": "title", "type": "text", "label": "What to buy", "required": true},
         {"key": "team", "type": "text", "label": "Team"},
         {"key": "requested_by", "type": "text", "label": "Requested by"},

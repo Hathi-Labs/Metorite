@@ -3178,8 +3178,10 @@ class FlagRegistry(BaseSettings):
     # Studio app gives a member the roles of its install. The owner maps
     # members and groups to roles (`/studio/packages/{id}/install/roles`), and
     # a role that writes opens the direct create, update and delete of the
-    # action door. `*` opens every org. Empty opens none: each member who does
-    # not own the app only reads it, and both routes answer 404. Reader:
+    # action door, and the upload of a file (SHARE-1f). The package read then
+    # answers `can`, the verbs of the member for each object. `*` opens every
+    # org. Empty opens none: each member who does not own the app only reads
+    # it, and both routes answer 404. Reader:
     # `acb_common.studio_flags.app_roles_on`. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-1a.md.
@@ -3359,7 +3361,9 @@ class FlagRegistry(BaseSettings):
 
     # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
     # member uploads a file to a `file` field of a Studio record
-    # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.
+    # (POST /studio/packages/{id}/objects/{name}/files). A member who does not
+    # own the app also needs a role of STUDIO_APP_ROLES_ORGS that writes the
+    # object. `*` opens every org.
     # Empty opens none, and the route answers 404 with no session and no body
     # read. The route also needs the object store: with OBJECT_STORE_ENABLED
     # off it answers 503 `files_off`. Reader:

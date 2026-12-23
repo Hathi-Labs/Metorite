@@ -2365,6 +2365,11 @@ then create, change and delete records of the app. `*` lists every org, and the
 default is empty. Empty means that each member who does not own the app only
 reads it, and that both roles routes answer 404.
 
+SHARE-1f (task 6600) adds two things for such a member. The member can upload a
+file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
+holds the org too. The package read names what the member may do on each object
+(`package.can`).
+
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
 the flag, the stored maps stay and give no role. A reload applies a change, and
@@ -2598,6 +2603,8 @@ may write the object sends the bytes to
 default is empty. Empty means the route answers 404 with no session and no read
 of the body. Its one reader is
 `gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+A member who does not own the app needs a role that writes the object, so
+`STUDIO_APP_ROLES_ORGS` must hold the org for that member.
 
 The route also needs `STUDIO_ORGS` and the object store. With
 `OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a

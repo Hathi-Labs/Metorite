@@ -41,3 +41,9 @@ export function memberMessage(code: string, reason?: unknown): string {
   if (code === "door_refused" && isMemberReason(reason)) return reason.trim();
   return memberWordsByCode()[code] ?? READ_REFUSED_WORDS;
 }
+
+/**
+ * Task 6499. What a screen gets when nobody knows if the change ran. It is not a refusal, so an app never says
+ * "is not saved" for it. The frame marks this answer with `unsure` (`ActionResult`).
+ */
+export const UNSURE_SENTENCE = "The connection dropped, so this change may be saved. Look for it before you try again.";

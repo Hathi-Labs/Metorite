@@ -88,8 +88,8 @@ __all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "MAX_KEYS_PER_READ", "SOURCE_RENDE
            "SOURCE_UPLOAD", "STAGED_HOURS", "SWEEP_LIMIT", "UPLOAD_RATE_SQL", "UPLOAD_SLUG",
            "FileInfo", "FileStoreError", "RecordFile", "claim_staged", "describe",
            "drop_released", "drop_replaced", "drop_stale_staged", "held_files", "held_keys",
-           "org_bytes", "put_file", "read_file", "release_files", "stage_file",
-           "staged_count", "upload_rate"]
+           "put_file", "read_file", "release_files", "stage_file",
+           "staged_count", "upload_rate", "used_bytes"]
 
 #: The most bytes of one file. The CHECK ``studio_record_files_size`` holds the
 #: same number, and it is ``pdf_render.MAX_DOCUMENT_PDF_BYTES``.
@@ -227,9 +227,12 @@ _STAGED_COUNT_SQL = (
 
 #: STU-FILE Q5. Each byte that the org holds in this table: staged, claimed,
 #: released and render rows. A released row counts until the sweep deletes it.
-_ORG_BYTES_SQL = (
-    "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM studio_record_files "
-    f"WHERE organization_id = {_BOUND_ORG}"
+#: SHARE-1f: the second sum holds the uploads of one member, over all apps of the
+#: org. A render is no upload, so it is not in that sum.
+_USED_BYTES_SQL = (
+    "SELECT COALESCE(sum(size_bytes), 0)::bigint, COALESCE(sum(size_bytes) FILTER "
+    "(WHERE source = 'upload' AND created_by = lower(:me)), 0)::bigint "
+    f"FROM studio_record_files WHERE organization_id = {_BOUND_ORG}"
 )
 
 #: STU-FILE Q9. The keys of a list that a row of the org holds, in ONE
@@ -557,9 +560,11 @@ async def staged_count(db: Any, member: str) -> int:
         "me": _member(member), "hours": STAGED_HOURS})).scalar_one())
 
 
-async def org_bytes(db: Any) -> int:
-    """STU-FILE Q5. The bytes of each file row of the bound org."""
-    return int((await db.execute(text(_ORG_BYTES_SQL))).scalar_one())
+async def used_bytes(db: Any, member: str) -> tuple[int, int]:
+    """STU-FILE Q5 and SHARE-1f. The bytes of each file row of the bound org, and
+    the bytes of the uploads of *member* in it. One statement reads both."""
+    row = (await db.execute(text(_USED_BYTES_SQL), {"me": _member(member)})).one()
+    return int(row[0]), int(row[1])
 
 
 async def upload_rate(db: Any, member: str, *, package_id: str) -> tuple[int, int]:

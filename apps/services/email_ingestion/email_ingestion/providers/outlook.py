@@ -2034,6 +2034,21 @@ class OutlookProvider(BaseEmailProvider):
             out.append({"name": name, "color": color if is_preset(color) else None})
         return sorted(out, key=lambda x: (x["name"] or "").lower())
 
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """See the base, over the master categories. ``{}`` when Graph refused
+        the list (403 on some personal accounts) or did not answer."""
+        try:
+            client = await self._get_client()
+            resp = await client.get("/me/outlook/masterCategories")
+            resp.raise_for_status()
+            listed = {(c.get("displayName") or "").lower()
+                      for c in resp.json()["value"]}
+            return {name: name for name in label_ids if name.lower() in listed}
+        except Exception as exc:
+            logger.warning("outlook.category_list_failed error=%s",
+                           type(exc).__name__)
+            return {}
+
     async def _ensure_categories(self, names: list[str]) -> None:
         """Create any missing Outlook master categories so an applied category is
         a real, coloured category (matches Gmail's label-on-apply behaviour).
@@ -3027,7 +3042,8 @@ class OutlookProvider(BaseEmailProvider):
         # Categories (Outlook user categories, e.g. "Red category"). Graph
         # returns the full category list on every message, and set_labels writes
         # back to the same field, so this genuinely round-trips — an empty list
-        # means the user cleared them, not that we failed to look.
+        # means the user cleared them, not that we failed to look. An item with
+        # no list at all says nothing about them (task 6640, point 4).
         categories = raw.get("categories", []) or []
 
         # Flag status
@@ -3087,7 +3103,7 @@ class OutlookProvider(BaseEmailProvider):
             is_flagged=is_flagged,
             importance=importance,
             categories=categories,
-            categories_authoritative=True,
+            categories_authoritative=isinstance(raw.get("categories"), list),
             unsubscribe_link=unsubscribe_link,
             received_at=received_at,
             received_at_estimated=estimated,

@@ -17,6 +17,8 @@
  * 6. The frame logs no "Blocked form submission".
  * 7. A button with no type attribute does not submit (kit parts draw such buttons), and Enter in a form with two
  *    fields and no button submits nothing, as the browser (review of PR 4860).
+ * 8. A button that the screen swaps for its Save button during the click does not submit (task 6671). The next
+ *    click, on the Save button, does.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -40,6 +42,7 @@ const SCREEN = {
     "export default function Forms() {",
     '  const [out, setOut] = useState("none");',
     "  const [n, setN] = useState(0);",
+    "  const [editing, setEditing] = useState(false);",
     "  const saw = (text: string) => { setN((x) => x + 1); setOut(text); };",
     '  return <div className="flex flex-col gap-2 p-3">',
     '    <form data-f1="" onSubmit={(e) => { e.preventDefault(); saw("saved:" + String(new FormData(e.currentTarget).get("note") ?? "")); }}>',
@@ -63,6 +66,10 @@ const SCREEN = {
     '    <form data-f6="" onSubmit={(e) => { e.preventDefault(); saw("two-fields-submitted"); }}>',
     '      <input data-a="" name="a" />',
     '      <input data-b="" name="b" type="email" />',
+    "    </form>",
+    '    <form data-f7="" onSubmit={(e) => { e.preventDefault(); saw("swap-saved"); }}>',
+    '      <input data-in7="" name="t" />',
+    '      {editing ? <Button data-swap="" type="submit">Save</Button> : <Button data-swap="" type="button" onClick={() => { setEditing(true); setOut("editing"); }}>Edit</Button>}',
     "    </form>",
     '    <p data-out={out} data-n={String(n)}>{out}</p>',
     "  </div>;",
@@ -213,4 +220,17 @@ test("Enter in a form with two fields and no button sends nothing, as the browse
   await page.waitForTimeout(800);
   await expect(out(frame)).toHaveAttribute("data-out", "none");
   await expect(out(frame)).toHaveAttribute("data-n", "0");
+});
+
+
+test("a button that turns into the Save button during the click does not submit, and Save then does (task 6671)", async ({ page }) => {
+  const frame = await open(page);
+  await frame.locator("[data-swap]").click();
+  await expect(out(frame)).toHaveAttribute("data-out", "editing");
+  await page.waitForTimeout(800);
+  await expect(out(frame)).toHaveAttribute("data-out", "editing");
+  await expect(out(frame)).toHaveAttribute("data-n", "0");
+  await frame.locator("[data-swap]").click();
+  await expect(out(frame)).toHaveAttribute("data-out", "swap-saved");
+  await expect(out(frame)).toHaveAttribute("data-n", "1");
 });
