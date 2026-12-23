@@ -16,7 +16,8 @@ these hold:
   (C5a), and an object that it does not name shows in no answer;
 * the member meets each connection that the version needs (I1a), as at the
   door;
-* the row rules of the object read the record for the member (C8a).
+* the row rules of the object read the record for the member (C8a), with the
+  roles of the member on that install (SHARE-1a, ``viewer.row_viewer``).
 
 **What a record names.** :attr:`OpenRecord.names` holds the core records that
 the record names, in the fields that THIS member reads. A key that the row
@@ -44,6 +45,7 @@ from acb_common.studio_access import Viewer
 from acb_common.studio_fields import core_refs, record_title
 
 from gateway.db import tenant_session as _tenant_session
+from gateway.package_host.viewer import row_viewer
 from gateway.studio import objects_store
 from gateway.studio.reach import live_package, reach_package
 from gateway.studio.search import _reads_declared, _stop_if_cancelled, search_objects
@@ -125,7 +127,6 @@ async def open_records(user: Any, ids: list[str]) -> list[OpenRecord]:
     member = str(getattr(user, "email", "") or "").strip().lower()
     if not ids or "@" not in member or not graph.studio_allowed(org):
         return []
-    who = Viewer(member)
     deadline = time.monotonic() + BUDGET_S
     out: list[OpenRecord] = []
     async with _tenant_session() as db:
@@ -143,7 +144,9 @@ async def open_records(user: Any, ids: list[str]) -> list[OpenRecord]:
                     app = apps[pid]
                     left = deadline - time.monotonic()
                     if app is not None and left > 0:
-                        out += await _read_object(db, *app, name, mine, who, left)
+                        # SHARE-1a: the roles of a member belong to one install.
+                        out += await _read_object(db, *app, name, mine,
+                                                  row_viewer(member, app[0], org), left)
             except Exception as exc:  # one object never fails the others
                 _stop_if_cancelled(exc)
                 _log.warning("studio.graph_records.read_failed", error=type(exc).__name__)

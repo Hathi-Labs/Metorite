@@ -15,6 +15,7 @@ of company search on a CRM company.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -356,6 +357,40 @@ def test_r8_a_row_rule_hides_the_edge(world, crm) -> None:  # noqa: F811
     assert len(open_) == 1 and ana == [] and len(owen) == 1
     # The reader itself refuses the record, and not only the edge.
     assert ana_opens == [] and len(owen_opens) == 1
+
+
+def test_r8_a_role_of_the_install_opens_the_edge(world, crm, monkeypatch) -> None:  # noqa: F811
+    """SHARE-1a: the read takes the roles of the member on the install. A role
+    that may not see the relation field gets the record and no edge."""
+    async def go() -> Any:
+        doc = _manifest(f"c5a{base.TAG}-app{next(base._COUNTER)}")
+        doc["roles"] = ["clerk", "guest"]
+        doc["objects"][0]["access"] = [
+            {"role": "clerk", "read": "all"},
+            {"role": "guest", "read": "all", "hide": ["customer"]}]
+        status, got = await base._call("create_package", world.a, OWEN, payload=doc)
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        base._MIDS[pid] = doc["id"]
+        await _publish(world.a, OWEN, pid)
+        await _install(world.a, OWEN, pid)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        out = []
+        for listed, role in (("*", None), ("*", "clerk"), ("*", "guest"), ("", "clerk")):
+            monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
+            role_map = json.dumps({role: [ANA]}) if role else None
+            with world.p.admin_engine.begin() as c:
+                assert c.execute(text(
+                    "UPDATE package_install SET role_map = CAST(:m AS jsonb) "
+                    "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'group'"), {
+                        "m": role_map, "p": pid}).rowcount == 1
+            out.append((len(await _opened(world.a, ANA, rid)),
+                        len(await _seen(world.a, ANA, crm["one"]))))
+        return out
+
+    assert _run(world, go) == [(0, 0), (1, 1), (1, 0), (0, 0)]
 
 
 def test_r8_a_change_after_the_sweep_hides_the_old_edge_at_once(world, crm) -> None:  # noqa: F811
