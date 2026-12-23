@@ -133,13 +133,13 @@ def test_the_parity_table_holds_each_route() -> None:
 
     for method, path in ROUTES:
         key = f"{method} /api{path}"
-        assert key not in cp.COVERED, key
+        assert key not in cp.DEBT, key
         if path.removeprefix(BASE) in PAIRING:
             assert cp.EXEMPT[key][0] == "member-only", key
-            assert key not in cp.DEBT, key
+            assert key not in cp.COVERED, key
         else:
             # Paid by task 6231 (TC-WA-3b).
-            assert cp.DEBT.get(key) == "P-10", key
+            assert cp.COVERED[key][1] == f"{method} {path}", key
             assert key not in cp.EXEMPT, key
 
 
@@ -468,7 +468,7 @@ async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
     assert _count(wa, "team_chat_wa_links") == 1
     groups = (await _get(wa, "admin", "/groups")).json()["groups"]
     assert groups == [{"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
-                       "file_channel_id": None}]
+                       "file_channel_id": None, "kept_channel_id": None}]
     again = await _post(wa, "admin", "/link", _link_body())
     assert (again.status_code, _code(again)) == (409, "linked")
     audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]

@@ -191,6 +191,11 @@ def _signal_of(kind: str) -> shell.Signal:
     if kind == "idle_work":
         # IDLE-6d: the idle work of the machines, keyed on the day.
         return feed._idle_work_signal(3, 1, NOW)
+    if kind == "usage_week":
+        # ORG-USAGE-4a: the weekly usage totals, keyed on the Monday of the week.
+        return feed._usage_week_signal({"members": 3, "used": 2, "questions": 9,
+                                        "credits": "1.5000"},
+                                       date(2026, 10, 5), date(2026, 10, 11), TZ)
     if kind == "followup_offer":
         # PW-1: the one offer, keyed on the mailbox. It folds with no kind.
         return feed._followup_offer_signal(ACCT, {"waiting": 3, "wait_days": 3})

@@ -447,6 +447,15 @@ def test_the_map_parts_follow_the_facts_of_the_org():
     assert build_studio_files(code_first=True, maps_route=True) == off
     assert build_studio_files(code_first=False, maps=True, maps_route=True) == build_studio_files(code_first=False)
 
+    # MAPS-3b (task 6452): the place fact needs the maps, and it does not need the routes.
+    assert build_studio_files(code_first=True, maps_place=True) == off
+    placed = build_studio_files(code_first=True, maps=True, maps_place=True)
+    assert set(placed) == set(on)
+    assert {p for p in on if on[p] != placed[p]} == {KIT_STAMP, "AGENTS.md", "SHA256SUMS"}
+    for files, want in ((off, False), (on, False), (placed, True)):
+        assert json.loads(files[KIT_STAMP])["mapsPlace"] is want
+        assert (b"PlaceSearch" in files["AGENTS.md"]) is want
+
     def facts(**kw) -> tuple[bool, bool, bool]:
         stamp = json.loads(build_studio_files(**kw)[KIT_STAMP])
         return stamp["codeFirst"], stamp["maps"], stamp["mapsRoute"]
@@ -468,6 +477,21 @@ def test_agents_md_holds_the_one_map_rule():
         assert f"`{name}" in STUDIO_MAP_RULES and f"export declare function {name}(" in types, name
     for prop in ("label", "height", "markers", "fit", "onMarkerClick", "routes"):
         assert f"`{prop}" in STUDIO_MAP_RULES and re.search(rf"^    {prop}\??: ", types, re.M), prop
+
+
+def test_agents_md_holds_the_one_place_rule_for_an_org_with_places():
+    """MAPS-3b D9: the second text, with its own cap. Each name of it is an export of the kit types."""
+    from acb_common.studio_map_rules import STUDIO_MAP_RULES, STUDIO_PLACE_RULES
+
+    agents = build_studio_files(code_first=True, maps=True, maps_place=True)["AGENTS.md"].decode("utf-8")
+    assert agents.count(STUDIO_PLACE_RULES.strip()) == 1 and agents.count(STUDIO_MAP_RULES.strip()) == 1
+    assert len(STUDIO_PLACE_RULES.split()) <= 70
+    types = (STUDIO_KIT_DIR / "types/maps.d.ts").read_text(encoding="utf-8")
+    for name in ("PlaceSearch", "placeMarker", "placeView"):
+        assert name in STUDIO_PLACE_RULES and f"export declare function {name}(" in types, name
+    assert re.search(r"^    onPick: ", types, re.M)
+    lane = (STUDIO_KIT_DIR / "types/cc.d.ts").read_text(encoding="utf-8")
+    assert "place?(request: PlaceRequest): Promise<PlaceAnswer>;" in lane
 
 
 def test_claude_md_and_gemini_md_point_to_agents_md():
@@ -503,7 +527,7 @@ _SECRET = re.compile(
 
 
 def test_the_zip_holds_no_token_no_address_and_no_org_data():
-    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True, maps=True, maps_route=True))) as zf:
+    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True, maps=True, maps_route=True, maps_place=True))) as zf:
         for name in zf.namelist():
             text = zf.read(name).decode("utf-8")
             assert not _SECRET.search(text), f"{name} holds a secret or an id"
@@ -597,17 +621,19 @@ def test_the_tenant_comes_from_the_session(client, monkeypatch):
     assert c.get("/agent-kit/studio/app.zip?organization_id=22222222-2222-4222-8222-222222222222").status_code == 404
 
 
-@pytest.mark.parametrize(("maps", "route"), [(False, False), (True, False), (True, True)])
-def test_the_route_stamps_the_map_facts_of_the_session_org(client, monkeypatch, maps, route):
-    """MAPS-4: ``maps_on`` and ``route_on`` of the bound tenant, never a value of the request (R5)."""
+@pytest.mark.parametrize(("maps", "route", "place"), [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True), (True, True, True)])
+def test_the_route_stamps_the_map_facts_of_the_session_org(client, monkeypatch, maps, route, place):
+    """MAPS-4 and MAPS-3b: ``maps_on``, ``route_on`` and ``place_on`` of the bound tenant, never a value of the request (R5)."""
     c, _ = client
     settings = get_settings()
     monkeypatch.setattr(settings, "studio_orgs", ORG)
     monkeypatch.setattr(settings, "studio_code_first_orgs", ORG)
     monkeypatch.setattr(settings, "maps_orgs", ORG if maps else "22222222-2222-4222-8222-222222222222")
     monkeypatch.setattr(settings, "maps_route_orgs", ORG if route else "")
-    res = c.get("/agent-kit/studio/app.zip?maps=true&mapsRoute=true")
+    monkeypatch.setattr(settings, "maps_place_orgs", ORG if place else "22222222-2222-4222-8222-222222222222")
+    res = c.get("/agent-kit/studio/app.zip?maps=true&mapsRoute=true&mapsPlace=true")
     with zipfile.ZipFile(BytesIO(res.content)) as zf:
         stamp = json.loads(zf.read(KIT_STAMP))
-    assert (stamp["maps"], stamp["mapsRoute"]) == (maps, route)
-    assert res.content == build_studio_kit_zip(code_first=True, maps=maps, maps_route=route)
+    assert (stamp["maps"], stamp["mapsRoute"], stamp["mapsPlace"]) == (maps, route, place)
+    assert res.content == build_studio_kit_zip(code_first=True, maps=maps, maps_route=route, maps_place=place)

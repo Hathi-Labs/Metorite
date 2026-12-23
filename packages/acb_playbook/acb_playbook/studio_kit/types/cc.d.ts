@@ -29,6 +29,7 @@ export interface MapLane {
     tile(request: MapRequest): Promise<MapLaneAnswer>;
     openCredit(name: string): Promise<unknown>;
     route?(request: RouteRequest): Promise<RouteResult>;
+    place?(request: PlaceRequest): Promise<PlaceAnswer>;
 }
 
 export interface MapLaneAnswer {
@@ -58,10 +59,47 @@ export type MapRequest = {
     ext: "json" | "png";
 };
 
+export declare const PLACE_KINDS: readonly [
+    "pin",
+    "city",
+    "district"
+];
+
 export interface PickRequest {
     object: string;
     field: string;
     accept?: string;
+}
+
+export interface PlaceAnswer {
+    matches: PlaceMatch[];
+    exact: boolean;
+    country_named: boolean;
+    names: string[];
+    longer: string[];
+}
+
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+
+export interface PlaceMatch {
+    lat: number;
+    lng: number;
+    label: string;
+    road: string | null;
+    area: string | null;
+    city: string | null;
+    state: string | null;
+    postcode: string | null;
+    country: string | null;
+    kind: PlaceKind;
+    provider: "table" | "sample";
+    at: string;
+    approximate: boolean;
+    attribution: string;
+}
+
+export interface PlaceRequest {
+    q: string;
 }
 
 export declare const ROUTE_PROFILES: readonly [

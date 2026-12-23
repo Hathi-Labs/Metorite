@@ -84,6 +84,15 @@ class Page:
 
 
 @dataclass(frozen=True)
+class Hole:
+    """A time in which the record of the group may miss messages. A hole of
+    one message has two equal times."""
+
+    from_at: datetime
+    to_at: datetime
+
+
+@dataclass(frozen=True)
 class Found:
     """What one search gives, newest first.
 
@@ -286,6 +295,51 @@ async def _walk(db: Any, sql: str, channel_id: str, cursor: _Cursor | None,
         cursor = _Cursor(last["sent_at"], int(last["seq"]))
         if sql is _NEWEST_SQL:
             sql = _OLDER_SQL
+
+
+#: The most lines of one page, one for each minute. A lost key fails each
+#: message of a person for a while, and a minute shows those as one hole.
+MAX_HOLES = 200
+
+#: The open holes that touch one page. *edge* is the message that the caller
+#: paged from, so a hole between two pages is on one of them. A hole older
+#: than the period of the group goes with its messages.
+_HOLES_SQL = f"""
+SELECT min(g.from_at) AS from_at, max(g.to_at) AS to_at
+  FROM team_channel_gaps g
+ WHERE g.organization_id = {_BOUND_ORG}
+   AND g.channel_id = CAST(:cid AS uuid)
+   AND g.closed_at IS NULL
+   AND (CAST(:keep AS integer) IS NULL
+        OR g.to_at >= now() - make_interval(days => CAST(:keep AS integer)))
+   AND (CAST(:low AS timestamptz) IS NULL OR g.to_at >= CAST(:low AS timestamptz))
+   AND (CAST(:high AS timestamptz) IS NULL OR g.from_at <= CAST(:high AS timestamptz))
+ GROUP BY date_trunc('minute', g.from_at)
+ ORDER BY min(g.from_at) DESC NULLS LAST
+ LIMIT {MAX_HOLES}
+"""
+
+
+async def read_holes(
+    db: Any, channel: ReadableChannel, page: Page, *,
+    before: str | None = None, after: str | None = None,
+) -> tuple[Hole, ...]:
+    """The open holes of the time that *page* covers, oldest first (TC-8a,
+    §7.11 item 6). Give the *before* or the *after* of the page.
+
+    The caller holds a :class:`ReadableChannel`, so only a reader gets them. A
+    hole has two times and nothing else."""
+    first = page.messages[0].sent_at if page.messages else None
+    last = page.messages[-1].sent_at if page.messages else None
+    edge = None
+    if before or after:
+        row = await _find(db, channel.id, before or after or "")
+        edge = None if row is None else row._mapping["sent_at"]
+    low = edge if after else first if page.has_older else None
+    high = edge if before else last if page.has_newer else None
+    rows = (await db.execute(text(_HOLES_SQL), {
+        "cid": channel.id, "keep": channel.keep_days, "low": low, "high": high})).all()
+    return tuple(Hole(r.from_at, r.to_at) for r in reversed(rows))
 
 
 def _message_uuid(value: str) -> str | None:

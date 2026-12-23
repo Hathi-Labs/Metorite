@@ -51,6 +51,14 @@ export interface MessagePage {
   messages: ChatMessage[];
   has_older: boolean;
   has_newer: boolean;
+  /** Where messages may be missing in the time of this page (TC-8a). */
+  holes: Hole[];
+}
+
+/** One open hole: messages may be missing between the two times. */
+export interface Hole {
+  from: string;
+  to: string;
 }
 
 export interface FoundPage {
@@ -190,6 +198,7 @@ export async function readMessages(
     messages: body.messages ?? [],
     has_older: body.has_older === true,
     has_newer: body.has_newer === true,
+    holes: body.holes ?? [],
   };
 }
 
@@ -373,12 +382,6 @@ export async function removeGroup(chatId: string): Promise<void> {
 /** The state of the WhatsApp number of the company, as the server says it. */
 export type WaState = "none" | "pairing" | "connected" | "disconnected" | "logged_out" | "banned";
 
-/** One open hole: messages may be missing between the two times. */
-export interface WaHole {
-  from: string;
-  to: string;
-}
-
 /**
  * The number of the company. `qr` comes only to the admin who started the
  * pairing. Keep it in memory only: never in a URL, a log or local storage.
@@ -388,7 +391,7 @@ export interface WaStatus {
   name: string;
   last_message_at: string | null;
   pairing_by_other: boolean;
-  holes: { count: number; oldest_from: string | null; shown: WaHole[] };
+  holes: { count: number; oldest_from: string | null; shown: Hole[] };
   qr?: string;
   qr_expires_at?: string | null;
 }

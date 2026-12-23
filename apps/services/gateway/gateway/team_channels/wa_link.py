@@ -239,6 +239,21 @@ SELECT l.channel_id::text
    AND c.state = 'active'
 """
 
+_WAL_OF_ORG = f"'{store.WAL_PREFIX}' || {_BOUND_ORG}::text || ':'"
+_KEPT_SQL = f"""
+SELECT substr(c.provider_id, length({_WAL_OF_ORG}) + 1), c.id::text
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.kind = 'whatsapp_group'
+   AND c.state = 'active'
+   AND starts_with(c.provider_id, {_WAL_OF_ORG})
+   AND NOT EXISTS (
+       SELECT 1 FROM team_chat_wa_links l
+        WHERE l.organization_id = c.organization_id
+          AND l.channel_id = c.id
+          AND l.unlinked_at IS NULL)
+"""
+
 _INSERT_LINK_SQL = f"""
 INSERT INTO team_chat_wa_links
        (organization_id, channel_id, group_jid, linked_by, notice_confirmed_at)
@@ -439,6 +454,15 @@ async def linked_groups(db: Any) -> set[str]:
     active, for the list of groups of the page (TC-WA-3)."""
     sql = _LINKED_SQL.replace("SELECT l.channel_id::text", "SELECT l.group_jid", 1)
     return {str(r[0]) for r in (await db.execute(text(sql))).all()}
+
+
+async def kept_groups(db: Any) -> dict[str, str]:
+    """The active channel of each group of the live device that has no open
+    link, by its JID. An unlink keeps the channel, its readers and its period
+    (§7.12.6), and a link again uses that channel. So a door that asks for the
+    consent of an admin can name the people who read it already (TC-WA-3b)."""
+    rows = (await db.execute(text(_KEPT_SQL))).all()
+    return {str(r[0]): str(r[1]) for r in rows}
 
 
 async def linked_channels(db: Any) -> list[str]:

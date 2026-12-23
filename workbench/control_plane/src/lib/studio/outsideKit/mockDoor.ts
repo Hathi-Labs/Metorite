@@ -30,7 +30,8 @@
  * write takes the shape of a bare row too, as the real door of a code-first org does (`writeBody.ts` beside
  * it, STU-CF-R3). Off, the default, a write takes only `{data}` or `{id, data}`, as the door of main does.
  * STU-MAPS MAPS-4 (task 6252): `kit.json` also holds `maps` and `mapsRoute`. With `maps` and `codeFirst`, the mock
- * puts `cc.maps` beside the door, and with `mapsRoute` too it holds `route` (`mapMock.ts`). Else `cc.maps` is absent,
+ * puts `cc.maps` beside the door, and with `mapsRoute` too it holds `route` (`mapMock.ts`). With `mapsPlace` it
+ * holds `place` (MAPS-3b, task 6452), with or without the routes. Else `cc.maps` is absent,
  * as in the frame of an organization with no maps.
  * This file imports only `./writeBody` and `./mapMock`, which the kit ships beside it. The kit copy is a byte copy of
  * this file, so it reads no kit file itself.
@@ -62,6 +63,8 @@ export interface MockDoorOptions {
   maps?: boolean;
   /** Road routes are on for the organization. It does nothing without `maps`. */
   mapsRoute?: boolean;
+  /** Place search is on for the organization. It does nothing without `maps`. */
+  mapsPlace?: boolean;
 }
 
 /** The `door` of `window.cc`, on sample rows. */
@@ -159,6 +162,6 @@ export function installMockDoor(
 ): MockDoor {
   const door = createMockDoor(samples, options);
   const maps = options.codeFirst === true && options.maps === true;
-  (target as { cc?: unknown }).cc = maps ? { door, maps: createMockMaps(options.mapsRoute === true) } : { door };
+  (target as { cc?: unknown }).cc = maps ? { door, maps: createMockMaps(options.mapsRoute === true, options.mapsPlace === true) } : { door };
   return door;
 }

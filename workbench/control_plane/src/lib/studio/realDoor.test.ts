@@ -87,6 +87,17 @@ function fakeFetch(status = 200, body: unknown = { records: [], total: 0 }, head
   return { impl: impl as unknown as typeof fetch, calls, spy: impl };
 }
 
+// MAPS-3b D5 (task 6452): the live door is the one that asks the place table. The member `place?` is optional, so only
+// this test sees that the line is gone. Mutation: remove `place` from `createRealDoor` -> red.
+describe("the place lookup of the live door", () => {
+  it("posts the text in the body of /api/maps/place, and no query in the URL", async () => {
+    const { impl, calls } = fakeFetch(200, { matches: [], exact: false });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.place?.({ q: "Pune" }).catch(() => undefined);
+    expect(calls).toEqual([{ url: "/api/maps/place", body: { q: "Pune" } }]);
+  });
+});
+
 // STU-LAND review P0a of PR 4156: off the code-first fact a write posts main's body, as the screen passed it.
 // On the fact it posts the shape of `writeBody`. Mutation: call `writeBody` with the fact off -> red.
 describe("the write body follows the code-first fact", () => {

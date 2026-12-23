@@ -26,6 +26,11 @@ import path from "node:path";
  * calls the bridge made. A refused request makes no call. `page.route` serves
  * every page, so no server answers a request of this spec. The second origin
  * `http://localhost:3988` copies the shape of `studio-custom-screen.spec.ts`.
+ *
+ * Task 6475: the shell draws the page in a host node and moves it between the
+ * `<main>` of its desktop and phone layouts (`lib/shell/pageHost.ts`). With
+ * `shell` set, the harness has that shape, with the REAL `pageHostRef`, as
+ * `studio-screen-frame.spec.ts` does for a custom screen.
  */
 
 // Playwright runs from `workbench/control_plane`, beside its config.
@@ -119,11 +124,13 @@ const HELD_MS = 40_000;
 const HELD_HTML = '<!doctype html><html><body><p data-held="">Held</p><img src="/held.png"></body></html>';
 
 const ENTRY = `
-import { createElement as h } from "react";
+import { createElement as h, Fragment, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import SandboxedHtml from "@/components/SandboxedHtml";
 import AppLeftState from "@/app/build/apps/components/AppLeftState";
 import { useAppFrame } from "@/app/build/apps/lib/ccBridge";
+import { pageHostRef } from "@/lib/shell/pageHost";
 
 const H = window.__harness;
 
@@ -138,7 +145,23 @@ function Page() {
   );
 }
 
-createRoot(document.getElementById("root")).render(h(Page));
+// Task 6475: the page in the host of the shell (AppShell, task 4807). The desktop layout is a div and the phone
+// layout a Fragment, so a switch makes React remove the old main before it gives the new main to the ref. "old" is
+// the ref of main before task 5566: a plain appendChild when the main mounts, with no move event.
+const host = document.createElement("div");
+host.style.display = "contents";
+const oldRef = (main) => { if (main && host.parentNode !== main) main.appendChild(host); };
+function Shell() {
+  const [phone, setPhone] = useState(false);
+  useEffect(() => { window.__phone = setPhone; }, []);
+  const hold = useMemo(() => (H.shell === "old" ? oldRef : pageHostRef(host)), []);
+  const frame = phone
+    ? h(Fragment, null, h("nav", null, "phone bar"), h("main", { ref: hold, id: "narrow" }))
+    : h("div", { "data-app-shell": "" }, h("aside", null, "sidebar"), h("main", { ref: hold, id: "wide" }));
+  return h(Fragment, null, frame, createPortal(h(Page), host));
+}
+
+createRoot(document.getElementById("root")).render(H.shell ? h(Shell) : h(Page));
 `;
 
 let bundle = "";
@@ -166,7 +189,7 @@ interface Escape {
 }
 
 /** Each App Runtime call the bridge made, as `METHOD path`, and the second origin. */
-async function open(page: Page, appHtml = APP_HTML): Promise<{ calls: string[]; esc: Escape }> {
+async function open(page: Page, appHtml = APP_HTML, shell?: "new" | "old"): Promise<{ calls: string[]; esc: Escape }> {
   const calls: string[] = [];
   const esc: Escape = { served: [], reports: [] };
   await page.route(`**/api/apps/${SLUG}/**`, async (route) => {
@@ -206,7 +229,7 @@ async function open(page: Page, appHtml = APP_HTML): Promise<{ calls: string[]; 
     return route.fulfill({ status: 404, body: "" });
   });
   const harness = JSON.stringify({
-    slug: SLUG, appHtml, artifactHtml: ARTIFACT_HTML,
+    slug: SLUG, appHtml, artifactHtml: ARTIFACT_HTML, shell: shell ?? null,
   }).replace(/</g, "\\u003c");
   const html =
     `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div>` +
@@ -426,4 +449,68 @@ test("5805: an app capture pagehide listener cannot stop the left event", async 
   await expect.poll(() => esc.served.length).toBe(1);
   await expect(page.locator("#app [data-app-state=left]")).toBeVisible({ timeout: 4_000 });
   expect(await events()).toContain("left");
+});
+
+/**
+ * Task 6475: the switch of a resize or a turned tablet. The phone layout takes the place of the desktop one, or back.
+ * `plain` takes `moveBefore` away for the rest of the test, as in a browser that has none, such as an older Safari.
+ */
+async function turn(page: Page, phone: boolean, plain = false): Promise<void> {
+  await page.evaluate(({ phone, plain }) => {
+    if (plain) (Element.prototype as unknown as { moveBefore?: unknown }).moveBefore = undefined;
+    (window as unknown as { __phone: (on: boolean) => void }).__phone(phone);
+  }, { phone, plain });
+}
+
+const answered = (page: Page) => async () =>
+  (await appFrame(page)).evaluate(() => document.getElementById("out")?.textContent ?? "");
+
+test("6475: a switch of layout with moveBefore keeps the app frame, its nonce and its state", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, APP_HTML, "new");
+  const before = await nonceOf(page);
+  const app = await appFrame(page);
+  await app.evaluate(() => { (window as unknown as { __mark: string }).__mark = "kept"; });
+  for (const phone of [true, false]) {
+    await turn(page, phone);
+    await page.waitForTimeout(3_000);
+    await expect(page.locator(`#${phone ? "narrow" : "wide"} #app iframe`)).toHaveCount(1);
+    await expect(page.locator("#app [data-app-state=left]")).toHaveCount(0);
+    expect(await nonceOf(page)).toBe(before);
+    expect(await app.evaluate(() => (window as unknown as { __mark?: string }).__mark)).toBe("kept");
+  }
+});
+
+// Mutations, each red: drop the PAGE_HOST_MOVE listener of useAppFrame (the second load stops the frame), or drop
+// `setMoves` (the moved frame keeps the old nonce and gets no answer).
+test("6475: with no moveBefore, a switch of layout mounts a fresh app frame with a new nonce, not 'left its page'", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, APP_HTML, "new");
+  const before = await nonceOf(page);
+  await turn(page, true, true);
+  // The beat limit is 9 s, so a stop of the old frame by its beat would show by now.
+  await page.waitForTimeout(11_000);
+  await expect(page.locator("#app [data-app-state=left]")).toHaveCount(0);
+  await expect(page.locator("#narrow #app iframe")).toHaveCount(1);
+  const fresh = await nonceOf(page);
+  expect(fresh).not.toBe(before);
+  // The fresh frame has the bridge: its own `cc.user()` call is answered.
+  await expect.poll(answered(page), { timeout: 15_000 }).toBe("me:viewer@example.com");
+  // A late `left` of the moved frame names the old nonce, and the bridge refuses it.
+  const left = (nonce: string) => page.evaluate(({ nonce, slug }) => {
+    window.postMessage({ __ccsdk: true, event: "left", slug, mode: "live", nonce }, "*");
+  }, { nonce, slug: SLUG });
+  await left(before);
+  await page.waitForTimeout(2_000);
+  await expect(page.locator("#app [data-app-state=left]")).toHaveCount(0);
+  // The probe can stop a frame: the same `left` with the live nonce does.
+  await left(fresh);
+  await expect(page.locator("#app [data-app-state=left]")).toBeVisible({ timeout: 5_000 });
+});
+
+test("6475, the control: the ref of main before task 5566 stops the app frame on the same switch, so the case above sees the bug", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, APP_HTML, "old");
+  await turn(page, true);
+  await expect(page.locator("#app [data-app-state=left]")).toBeVisible({ timeout: 15_000 });
 });

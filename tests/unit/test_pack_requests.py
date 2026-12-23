@@ -549,6 +549,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # TC-9b (task 6321): the day of every group of the member.
     "team_chats_day": ("what happened in my WhatsApp groups today?",
                        "give me the daily brief of my group chats for yesterday"),
+    # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
+    "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
+    "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
+    "unlink_whatsapp_group": ("unlink the WhatsApp group Dispatch",),
     # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
     "show_map": ("show our customers on a map", "sales by state for this quarter",
                  "where are our customer sites?"),
@@ -753,7 +757,8 @@ def _chosen(words: str) -> tuple[str, ...]:
     # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
     # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
     # MAPS-1b-i: and with the one that MAPS_ORGS hides.
-    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK},
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
+                                              tp.WA_GROUPS_PACK},
                      base_tools=BASE).slugs
 
 

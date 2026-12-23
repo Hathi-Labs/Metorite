@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-22): MAPS-3a, a place name in the chat, is built on the branch `maps-places` (task 6251). It is dark behind `MAPS_PLACE_ORGS` ("Built (MAPS-3a)").**
+**Status (2026-12-22): MAPS-3a, a place name in the chat, is on `main` (PR 4759, task 6251). It is dark behind `MAPS_PLACE_ORGS` ("Built (MAPS-3a)"). MAPS-3b, a place in a screen, is BUILT on the branch `maps-3b` (task 6452), dark behind the same flag ("Built (MAPS-3b)").**
 
 **Status (2026-12-21): MAPS-1b-iii, the rule of Mira for a screen, is built on the branch `maps-1b-iii` (task 6432), with D10 of MAPS-2. It is dark behind `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` ("Built (1b-iii)").**
 
@@ -16,7 +16,7 @@ Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head hol
 
 **Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-3b, MAPS-3c, MAPS-5 and MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-3c, MAPS-5 and MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -1152,7 +1152,7 @@ cd workbench/control_plane && npx playwright test e2e/chat-map-card.spec.ts --pr
 
 ### Built (MAPS-3a), 2026-12-22
 
-MAPS-3a is BUILT on the branch `maps-places` (task 6251), dark behind `MAPS_PLACE_ORGS`. It adds no table and no migration, and it makes no outside call.
+MAPS-3a is BUILT and on `main` (PR 4759, task 6251), dark behind `MAPS_PLACE_ORGS`. It adds no table and no migration, and it makes no outside call.
 
 - **A PIN with no point of its own.** The table holds 6,754 of them. It gives the point of the city, or of the district. So 781001 is a `district` match, and `map_route` refuses it.
 - **Two towns with one name in one state.** 37 names have two or three towns in one state, such as Udaipur in Rajasthan. The label cannot tell them apart, so the refusal asks for the PIN code.
@@ -1181,14 +1181,78 @@ MAPS-3a is BUILT on the branch `maps-places` (task 6251), dark behind `MAPS_PLAC
 
 ### MAPS-3b — a place in a screen, from the table (HIGH), task 6452
 
-- `cc.maps.place({q})` gives the answer of `POST /maps/place`, through the BFF and the lane of a screen.
-- The kit, the mock door and `STUDIO_MAP_RULES` name the call.
-- An app saves the point into a `geo` field and the words into `text` fields, through the door write.
+**The interaction (3b).** A member types a city or a PIN code in a screen of an app and clicks Find place. The map shows the place, or the screen shows the choices. The member clicks Save, and the record keeps the point and its words.
+
+`cc.maps.place({q})` gives the answer of `POST /maps/place` (3a D2 and D3). The gateway route does not change. The slice adds no table, no migration, no provider and no flag.
+
+**D1. The fact and its three flags.** The shell read says `studio_maps_place: true` when three lists hold the org: `MAPS_PLACE_ORGS`, `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS`. It does not need `MAPS_ROUTE_ORGS`, so an org can have places and no routes. The client resets the fact on each path that resets `studio_maps_route`, so a change of tenant never keeps it.
+
+**D2. The marker of the SDK.** `cc.maps.place` has its own marker in the map part of the SDK, beside the marker of the route. Off the fact, the marker is empty, and the script equals the script of before, byte for byte. The call posts only `{q}`.
+
+**D3. The lane.** `maps.place` has its own bucket of 2 calls a second and its own cap of 300 for each mount. It never takes from the 20 calls a second of the door, and never from the route lane. Past either, the screen gets `runtime_busy`. The parent checks the text with the grammar of 3a D2 and sends only `q`.
+
+**D4. The BFF.** `POST /api/maps/place` checks the origin and the session, as the route does. A body past 4 KiB or outside the grammar gets 400, and no gateway call runs. The text goes in the body only, never in a URL or a log line. The answer of the gateway passes back with `Retry-After` and `Cache-Control: no-store`.
+
+**D5. The door part and the sample answer.** `PlaceDoor` holds `place`, as `RouteDoor` holds `route`. It is not a member of `StudioDataDoor`. Only `createRealDoor` asks the BFF. Each preview door and the mock door of the outside kit answer one sample place, with `provider: "sample"` and no network.
+
+**D6. The kit part.** `PlaceSearch` of `@cc/ui/maps` holds the field, the button, the choices, the words and the credit. `onPick` gives the place, or `null` when the member changes the text.
+
+- One sure place goes to `onPick` at once. It is one match with `exact: true`, in India, or with a country in the text.
+- Several matches are choices, and the member picks one.
+- With `exact: false`, or one place outside India with no country in the text, each match is an offer. It goes to `onPick` only after a click.
+- No match shows plain words with the next step.
+- `PlaceSearch` never writes. The Save of the screen does.
+
+**D7. The credit.** The credit of GeoNames shows beside the result. It is the `attribution` of the answer, drawn as text.
+
+**D8. The map and the save.** `placeMarker(place)` gives the marker of a place, and a kind other than `pin` draws hollow. `placeView(place)` takes the map to it, because the fit of `MapView` runs once.
+
+The screen saves `{lat, lng}` in a `geo` field, and `label` and `kind` in `text` fields. The write is the door write of today, with the card of L1c. After a reload, `placeMarker` draws the saved record from these three values.
+
+**D9. The second rule.** `STUDIO_PLACE_RULES` is a second constant in `acb_common/studio_map_rules.py`, with its own cap of 70 words. `STUDIO_MAP_RULES` does not change, because it holds 79 of its 80 words. Mira reads the place rule only for an org with the three flags of D1. The outside kit holds the same text for the same orgs, and `kit.json` holds `mapsPlace`.
+
+**D10. The parity.** `POST /api/maps/place` is a COVERED row of `chat_parity.py`, with `map_place` as its tool.
+
+**The flip.** The flip of `MAPS_PLACE_ORGS` opens 3a and 3b together. So the owner preview of the flip needs the captures of 3a and of 3b.
 
 **Done when (MAPS-3b).**
 
 1. Off the flag, the call is absent. Fence: `ccBridge.test.ts`.
 2. A screen finds a place and saves its point and its words on a record. Fence: `e2e/studio-map-place.spec.ts` (new).
+3. `studio_maps_place` is true only with the three flags of D1, and it does not need `MAPS_ROUTE_ORGS`. Off, the SDK script equals the script of before, byte for byte. Fence: `test_auth_me_shell.py`, `test_auth_me_shell_r8.py`, `shellPrefs.test.ts` and `ccBridge.test.ts`.
+4. The BFF sends only `{q}`, in the body. A bad body gets 400 with no gateway call. A 404, a 429 and a 503 pass back with `Retry-After`. No URL and no log holds the query. Fence: `route.test.ts` of the BFF and `place.test.ts`.
+5. The lane has its own bucket and its own cap for each mount. It never takes from the 20 calls a second of the door. Fence: `ccBridge.test.ts`.
+6. Each preview door and the mock door answer a marked sample with no network. Fence: `sampleDoor.test.ts` and `mockDoor.test.ts`.
+7. Several matches are choices. An offer never saves by itself. No match shows plain words. Fence: `place.test.ts` and `e2e/studio-map-place.spec.ts`.
+8. The credit shows beside the result, from `attribution`. An approximate place draws hollow. Fence: `e2e/studio-map-place.spec.ts`.
+9. The save goes through the door write into a `geo` field and `text` fields, with the card of L1c. The record shows them after a reload. Fence: `e2e/studio-map-place.spec.ts`.
+10. The committed kit equals a fresh build, and `kit.json` holds `mapsPlace`. Fence: `kitFiles.test.ts` and `test_studio_outside_kit.py`.
+11. Mira and the kit get the place rule only for an org with the fact, and `STUDIO_MAP_RULES` does not change. Fence: `test_studio_code_tools.py` and `test_studio_outside_kit.py`.
+12. `POST /api/maps/place` is a COVERED row. Fence: `test_chat_parity.py` and `test_home_tools.py`.
+
+### Verify (MAPS-3b)
+
+```bash
+timeout 900 uv run pytest -q tests/unit/test_auth_me_shell.py tests/unit/test_maps_place.py tests/unit/test_maps_flag.py tests/unit/test_maps_pack_dark.py tests/unit/test_studio_outside_kit.py tests/unit/test_studio_code_tools.py tests/unit/test_studio_screen_imports.py tests/unit/test_tool_packs_registry.py tests/unit/test_chat_parity.py tests/unit/test_home_tools.py tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py tests/unit/test_flag_doc_sorted.py tests/unit/test_read_tool_paging.py
+# R8, with a database of scripts/dev_db.sh:
+timeout 900 uv run pytest -q tests/unit/test_auth_me_shell_r8.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/app/build/apps/lib/ccBridge.test.ts "src/app/api/maps/[[...path]]/route.test.ts" src/lib/shell/shellPrefs.test.ts src/lib/studio src/components
+cd workbench/control_plane && node scripts/build-studio-kit.mjs --check && npx playwright test e2e/studio-map-place.spec.ts e2e/studio-map-route.spec.ts e2e/studio-map-frame.spec.ts --project=ci
+```
+
+### Built (MAPS-3b), 2026-12-22
+
+MAPS-3b is BUILT on the branch `maps-3b` (task 6452), dark behind `MAPS_PLACE_ORGS`. It adds no table, no migration, no provider and no flag. The gateway route did not change.
+
+- **The part.** A screen draws `<PlaceSearch onPick={...}/>`. A change of the text takes the pick away, so a Save never keeps the place of an older text.
+- **Two towns with one label.** Udaipur of Rajasthan is in the table two times. The choices then show the coordinates, so the member can tell them apart.
+- **The words of a 503.** The BFF passes the 503 of the gateway back. The page shows its own words for it, because the gateway text is for a developer.
+- **The answers of the test.** `e2e/maps/placeAnswers.json` holds the answers that `gateway/maps/places.py` gave on 2026-12-22.
+- **Known limits.**
+  - A saved record shows no GeoNames credit after a reload, unless the screen saves that text too. A saved route has the same limit.
+  - Each preview answers one fixed sample place near Bengaluru for each text.
+  - The card of L1c shows the point and the words as the text of the write. It draws no map.
+  - The limits of the table in "Built (MAPS-3a)" bind here too.
 
 ### MAPS-3c — a full address, reverse and nearby (HIGH), task 6453
 
@@ -1248,7 +1312,7 @@ MAPS-4 is built on the branch `maps-kit` (task 6252). It adds no flag and no mig
 - **The caps and the key.** An outside app runs in the same frame as each Studio screen. So it uses the lane of MAPS-1a and MAPS-2, with the same caps, and it receives no key.
 - **The door type.** The outside kit gets no `route` on `StudioDataDoor`. A screen calls `cc.maps.route`, and only the page around it asks `RouteDoor`. So the lane is the one path for a route.
 - **The one map rule.** The text lives in `acb_common/studio_map_rules.py` as `STUDIO_MAP_RULES`, and `AGENTS.md` reads it. `_STUDIO_MAP_RULES` of Mira is the same object (MAPS-1b-iii, task 6432).
-- **Not built.** The place calls of `cc.maps`, because MAPS-3 is not built. MAPS-3 adds them to the lane type, to `mapMock.ts` and to the kit.
+- **Place calls.** MAPS-3b added `cc.maps.place` to the lane type, to `mapMock.ts` and to the kit. MAPS-3c adds `reverse` and `nearby`.
 - **"Load from GitHub" (D259).** No route of the gateway loads an app from GitHub yet. When it lands, it must use the same check with the maps fact.
 
 ---
