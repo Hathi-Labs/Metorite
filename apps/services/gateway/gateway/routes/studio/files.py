@@ -135,6 +135,8 @@ that no write of the member sets (``Scope.closed_keys``) is refused. That holds 
 sensitive key too, if a file field ever takes a level (SHARE-2a refuses one
 today). The claim binds the member who uploaded, so nobody attaches the file of
 another member. A staged row answers nobody. Flag off: ``read_only``.
+The uploads of such a member take at most one part of :data:`MEMBER_FILE_SHARE` of
+the org total, counted over all apps of the org under the same lock.
 Fences: part m of ``test_studio_file_upload_r8.py``.
 
 Each upload that reaches session A writes one ``app_audit`` row, also a refused
@@ -252,6 +254,10 @@ UPLOADS_PER_DAY = 500
 #: The gateway reads no seat count until PLN-15, so it counts one seat (owner
 #: question Q1, 2026-12-09).
 ORG_FILE_BYTES = 5 * 1024 * 1024 * 1024
+#: SHARE-1f. The part of :data:`ORG_FILE_BYTES` that the uploads of one member
+#: take, over all apps of the org: one of 10. It binds an upload to an app that
+#: the member does not own.
+MEMBER_FILE_SHARE = 10
 #: The codes of the refusals, and one sentence that names the next step.
 FILE_INVALID = "file_invalid"
 FILE_TOO_LARGE = "file_too_large"
@@ -286,6 +292,9 @@ MINUTE_TEXT = (
 DAY_TEXT = (
     f"You can upload {UPLOADS_PER_DAY} files in a day in one app, so try again tomorrow.")
 QUOTA_TEXT = "This workspace is at its storage limit. Remove old files, then try again."
+MEMBER_QUOTA_TEXT = (
+    "Your files are at the storage limit of one member. Remove old files that you added, "
+    "then try again tomorrow.")
 GONE_TEXT = "The upload stopped before its end, so send the file again."
 
 #: The uploads in flight, by org, and by ``<org>/<member>``.
@@ -523,17 +532,20 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
                 object_name: str, pid: str, rid: str, fid: str) -> files_store.RecordFile | None:
     """Steps 4 to 8 of the order above. None means 404. A busy store raises 503."""
     action = _get_action(package.manifest, object_name)
+    who = _viewer.row_viewer(user.email, package, user.organization_id)
     if is_viewer and (object_name not in package.object_names or action is None):
         return None
-    # I1a: the same helper as the door. A refusal hides the file (404).
+    # I1a: the same helper as the door. A refusal hides the file (404). SHARE-1f:
+    # with the roles on, the approval of the install meets an `org` need here too,
+    # as in `_may_upload`. With the flag off, such a need hides the file as before.
+    install = package if is_viewer and who.installed is not None else None
     if await _needs_connection(db, user.email, package.manifest, action or "",
-                               org=user.organization_id):
+                               org=user.organization_id, install=install):
         return None
     obj = await objects_store.get_object_by_name(db, object_name, package_id=pid)
     if obj is None:
         return None
     live = None
-    who = _viewer.row_viewer(user.email, package, user.organization_id)
     if is_viewer:
         # D13c round 2 (P0): a viewer reads a file only at the live version.
         live = await _resolve.live_version(db, app_id=pid)
@@ -725,10 +737,19 @@ def _viewer_refusal(app: _viewer.InstalledApp, who: Viewer, up: _Upload,
     return None
 
 
+@dataclass(frozen=True)
+class _Target:
+    """The object of an upload that the door opens. *shared* says that the member
+    does not own the app (:func:`_over_limit`)."""
+
+    obj: objects_store.StudioObject
+    shared: bool
+
+
 async def _may_upload(db: Any, user: UserContext, up: _Upload
-                      ) -> tuple[_Fail | None, objects_store.StudioObject | None]:
+                      ) -> tuple[_Fail | None, _Target | None]:
     """The door of an upload (Q2 step 7), in the order of ``invoke._check``: the
-    refusal, or the object. A package that the member cannot read raises 404,
+    refusal, or the target. A package that the member cannot read raises 404,
     and the caller writes no audit row, as at the door."""
     reached = await reach_package(db, user.email, user.organization_id, up.package_id)
     if reached is None:
@@ -767,13 +788,14 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
     if obj.writer is not None:
         # Only its logic module writes the object, so no write claims a file.
         return _refused(ACCESS_DENIED, str(objects_store.option_refusal(obj))), None
-    return None, obj
+    return None, _Target(obj, shared=app is not None)
 
 
-async def _over_limit(db: Any, up: _Upload, size: int) -> _Fail | None:
+async def _over_limit(db: Any, up: _Upload, size: int, *, shared: bool) -> _Fail | None:
     """Q5. The limit that one more file of *size* bytes passes, or None. Session
     A asks it before the body read. Session B asks it again under the org lock,
-    so the answer is exact for any number of processes."""
+    so the answer is exact for any number of processes. *shared* says that the
+    member does not own the app, so :data:`MEMBER_FILE_SHARE` binds too."""
     minute, day = await files_store.upload_rate(db, up.member, package_id=up.package_id)
     if minute >= UPLOADS_PER_MINUTE:
         return _answer(429, UPLOAD_RATE, MINUTE_TEXT, retry_after="60")
@@ -783,6 +805,9 @@ async def _over_limit(db: Any, up: _Upload, size: int) -> _Fail | None:
         return _answer(429, TOO_MANY_STAGED, STAGED_TEXT)
     if await files_store.org_bytes(db) + size > ORG_FILE_BYTES:
         return _answer(429, STORAGE_QUOTA, QUOTA_TEXT)
+    if shared and await files_store.member_bytes(db, up.member) + size \
+            > ORG_FILE_BYTES // MEMBER_FILE_SHARE:
+        return _answer(429, STORAGE_QUOTA, MEMBER_QUOTA_TEXT)
     return None
 
 
@@ -960,21 +985,21 @@ async def _stage(user: UserContext, up: _Upload, stored: _Stored,
     """Step 6, session B: the door again on a fresh read, the locks, the limits
     again, the staged row and the audit row. All of it commits together."""
     async with _tenant_session() as db:
-        fail, obj = await _may_upload(db, user, up)
+        fail, target = await _may_upload(db, user, up)
         if fail is None:
             try:
                 if not await objects_store.lock_package(db, up.package_id):
                     raise _not_found()
             except objects_store.StoreBusy:
                 fail = _write_busy(UPLOAD_BUSY_TEXT)
-        if fail is None:
-            fail = await _over_limit(db, up, len(stored.data))
+        if fail is None and target is not None:
+            fail = await _over_limit(db, up, len(stored.data), shared=target.shared)
         file_id: str | None = None
         if fail is None:
-            assert obj is not None
+            assert target is not None
             file_id = await files_store.stage_file(
-                db, up.member, package_id=up.package_id, object_id=obj.id, field_key=up.field,
-                name=stored.name, mime=stored.mime, size_bytes=len(stored.data),
+                db, up.member, package_id=up.package_id, object_id=target.obj.id,
+                field_key=up.field, name=stored.name, mime=stored.mime, size_bytes=len(stored.data),
                 object_key=put.key, sha256=str(put.sha256))
         await record_app_audit_in(
             db, app_id=up.package_id, user_email=up.member, kind="action",
@@ -982,12 +1007,12 @@ async def _stage(user: UserContext, up: _Upload, stored: _Stored,
     return fail, file_id
 
 
-async def _check_room(up: _Upload, stored: _Stored) -> _Fail | None:
+async def _check_room(up: _Upload, stored: _Stored, shared: bool) -> _Fail | None:
     """Step 5, before the put: the limits with the real size of the file, in a
     session of its own. A refusal here leaves no object in the store. Session
     B asks again under the org lock, because another upload can come between."""
     async with _tenant_session() as db:
-        fail = await _over_limit(db, up, len(stored.data))
+        fail = await _over_limit(db, up, len(stored.data), shared=shared)
         if fail is not None:
             await record_app_audit_in(db, app_id=up.package_id, user_email=up.member,
                                       kind="action", detail=_upload_detail(up, fail, stored))
@@ -999,10 +1024,11 @@ async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[
     session closed, because an ``HTTPException`` inside the block would roll its
     audit row back."""
     async with _tenant_session() as db:
-        fail, _ = await _may_upload(db, user, up)
+        fail, target = await _may_upload(db, user, up)
+        shared = target is not None and target.shared
         if fail is None:
             # The smallest file holds one byte, so an org at its limit stops here.
-            fail = await _over_limit(db, up, 1)
+            fail = await _over_limit(db, up, 1, shared=shared)
         if fail is not None:
             await record_app_audit_in(db, app_id=up.package_id, user_email=up.member,
                                       kind="action", detail=_upload_detail(up, fail))
@@ -1011,7 +1037,7 @@ async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[
     # No session is open from here to session B.
     try:
         stored = await _prepare(await _upload_body(request), up)
-        fail = await _check_room(up, stored)
+        fail = await _check_room(up, stored, shared)
         if fail is not None:
             raise fail.error
         put = await _put(stored, up.org)

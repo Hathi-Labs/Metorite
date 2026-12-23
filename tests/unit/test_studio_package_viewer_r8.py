@@ -1169,7 +1169,12 @@ def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
     """Each kind of object of `can`. `log` is append-only, `ledger` and `books` are
     written by a logic module, and `part` declares two verbs only. `card` is
     sensitive with a grant that reveals it, and `phone` is sensitive on an open
-    object. `site_total` adds the parts, so a write of a part reads its parent."""
+    object. `site_total` adds the parts, so a write of a part reads its parent.
+
+    The clerk cannot make a `ticket` (the required `code` is hidden), a `quote` (a
+    formula reads the hidden `rate`, so `qty` is blocked) or a `bin` (its total reads
+    crates that the clerk does not see). The initial state of a `job` is filled, so
+    the hidden `state` stops nobody. A worker of `own` cannot name itself."""
     def cols(*more: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"key": "text", "type": "text"}, *more]
 
@@ -1188,6 +1193,32 @@ def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
              "agg": "count"}]},
         {"name": "part", "fields": cols(
             {"key": "site", "type": "relation", "to": "site_total", "hot": True})},
+        {"name": "ticket", "fields": cols({"key": "code", "type": "text", "required": True}),
+         "access": [{**_all("clerk"), "hide": ["code"]}, _all("carder"), _READER]},
+        {"name": "own", "fields": cols({"key": "who", "type": "person", "hot": True}),
+         "access": [{**_WORKER, "hide": ["who"]}, _all("carder")]},
+        {"name": "job", "fields": cols(
+            {"key": "state", "type": "select", "options": ["open", "shut"], "required": True}),
+         "access": [{**_all("clerk"), "hide": ["state"]}, _all("carder")], "rules": [
+             {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+              "moves": [{"from": "open", "to": "shut"}]}]},
+        {"name": "quote", "fields": cols(
+            {"key": "qty", "type": "number", "required": True}, {"key": "rate", "type": "number"},
+            {"key": "total", "type": "number"}),
+         "access": [{**_all("clerk"), "hide": ["rate"]}, _all("carder")], "rules": [
+             {"name": "total", "kind": "formula", "target": "total",
+              "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"ref": "rate"}]}, "rounding": "half_up"}]},
+        {"name": "crate", "fields": cols(
+            {"key": "bin", "type": "relation", "to": "bin", "hot": True}),
+         "access": [_all("carder")]},
+        {"name": "bin", "fields": cols(
+            {"key": "size", "type": "number", "required": True}, {"key": "held", "type": "number"},
+            {"key": "left", "type": "number"}),
+         "access": [_all("clerk"), _all("carder")], "rules": [
+             {"name": "held", "kind": "rollup", "target": "held", "source": "crate", "via": "bin",
+              "agg": "count"},
+             {"name": "left", "kind": "formula", "target": "left",
+              "expr": {"fn": "sub", "args": [{"ref": "size"}, {"ref": "held"}]}, "rounding": "half_up"}]},
     ]
     verbs = {"part": ("list", "create")}
     return {"studio": 1, "id": mid, "name": "Slips", "purpose": "Track the slips of a team.",
@@ -1236,11 +1267,17 @@ def cworld(world, monkeypatch):
     invoke._IN_FLIGHT.clear()
 
 
+#: The other keys of a record of each object that needs more than ``text``.
+_MORE: dict[str, dict[str, Any]] = {
+    "slip": {"who": ANA_LOW}, "own": {"who": ANA_LOW}, "ticket": {"code": "c1"},
+    "quote": {"qty": 2}, "bin": {"size": 9}}
+
+
 async def _seed(w: Any, pid: str, name: str) -> str:
     """One new record of *name* that each role with a row rule reads."""
-    data: dict[str, Any] = {"text": "a"}
+    data: dict[str, Any] = {"text": "a", **_MORE.get(name, {})}
     if name == "slip":
-        data |= {"who": ANA_LOW, "boss": ANA_LOW}
+        data["boss"] = ANA_LOW
     async with tenant_session(w.a) as db:
         obj = await objects_store.get_object_by_name(db, name, package_id=pid)
         assert obj is not None
@@ -1251,11 +1288,10 @@ async def _seed(w: Any, pid: str, name: str) -> str:
 
 
 def _creates(name: str, data: dict[str, Any]) -> list[dict[str, Any]]:
-    """The bodies of a create. A slip names Ana, and then nobody, because the row
-    rule of a role decides which of the two the store takes."""
-    if name != "slip":
-        return [{"data": data}]
-    return [{"data": {"who": ANA_LOW, **data}}, {"data": data}]
+    """The bodies of a create: with the other keys of the object, and with none of
+    them. The roles of the member decide which of the two the store takes."""
+    more = _MORE.get(name)
+    return [{"data": data}] if more is None else [{"data": {**more, **data}}, {"data": data}]
 
 
 async def _verbs_of_the_door(w: Any, pid: str, email: str, name: str) -> list[str]:
@@ -1323,6 +1359,14 @@ def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> N
         assert can["slip"]["closed"] == closed
     else:
         assert can["slip"]["closed"] == []
+    # A create that can never save is out, and the other two write verbs stay.
+    if roles == ("clerk",):
+        gone = {n for n, v in door.items() if "update" in v and "create" not in v}
+        assert gone == {"ticket", "quote", "bin"} and "create" in door["job"]
+    if roles == ("worker",):
+        assert door["own"] == ["list", "get", "update", "delete"]
+    if roles == ("carder",):
+        assert all("create" in door[n] for n in ("ticket", "own", "job", "quote", "bin"))
     # The world is not empty of a difference: the reads and the writes both move.
     assert door["note"][:2] == ["list", "get"] and ("create" in door["note"]) == ("+editor" in roles)
     assert "@" not in json.dumps(can) and "group:" not in json.dumps(can)
@@ -1353,9 +1397,10 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
 
 
 def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld) -> None:
-    """Version 2 closes ``note`` and ``site_total``, and it adds an object and a hidden
-    field. The install stays at version 1. A write of a part stops too, because the
-    store builds the scope of its roll-up parent."""
+    """Version 2 closes ``note`` and ``site_total``, and it adds an object, a field
+    and a sensitive field. The install stays at version 1. A write of a part stops too, because the
+    store builds the scope of its roll-up parent. Mutation: drop ``app.field_keys``
+    from ``viewer.can_do``, and `novel` shows."""
     w = cworld
 
     async def go() -> tuple[Any, ...]:
@@ -1369,6 +1414,10 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
         doc["objects"][5]["access"] = [_all("clerk")]
         doc["objects"].append({"name": "newer", "fields": [{"key": "text", "type": "text"}]})
         doc["objects"][2]["fields"].append({"key": "fresh", "type": "text"})
+        # A sensitive field of version 2 on an object with access. Each role of the
+        # scope hides it, and `closed` still names no field of a newer version.
+        doc["objects"][1]["fields"].append(
+            {"key": "novel", "type": "text", "sensitivity": "restricted"})
         assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
         status, got = await _call("publish", w.a, OWEN, pid, payload={})
         assert status == 200, got
@@ -1380,6 +1429,7 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
     assert {n: can[n]["verbs"] for n in door} == door
     assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
     assert "newer" not in can and "fresh" not in json.dumps(can)
+    assert can["slip"]["closed"] == ["card", "salary"] and "novel" not in json.dumps(can)
 
 
 def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:

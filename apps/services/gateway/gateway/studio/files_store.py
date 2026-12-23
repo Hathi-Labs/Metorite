@@ -88,7 +88,7 @@ __all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "MAX_KEYS_PER_READ", "SOURCE_RENDE
            "SOURCE_UPLOAD", "STAGED_HOURS", "SWEEP_LIMIT", "UPLOAD_RATE_SQL", "UPLOAD_SLUG",
            "FileInfo", "FileStoreError", "RecordFile", "claim_staged", "describe",
            "drop_released", "drop_replaced", "drop_stale_staged", "held_files", "held_keys",
-           "org_bytes", "put_file", "read_file", "release_files", "stage_file",
+           "member_bytes", "org_bytes", "put_file", "read_file", "release_files", "stage_file",
            "staged_count", "upload_rate"]
 
 #: The most bytes of one file. The CHECK ``studio_record_files_size`` holds the
@@ -230,6 +230,13 @@ _STAGED_COUNT_SQL = (
 _ORG_BYTES_SQL = (
     "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG}"
+)
+
+#: SHARE-1f. Each byte that one member uploaded in the org, over all its apps:
+#: staged, claimed and released. A render is no upload, so it does not count.
+_MEMBER_BYTES_SQL = (
+    "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND source = 'upload' AND created_by = lower(:me)"
 )
 
 #: STU-FILE Q9. The keys of a list that a row of the org holds, in ONE
@@ -557,6 +564,11 @@ async def staged_count(db: Any, member: str) -> int:
 async def org_bytes(db: Any) -> int:
     """STU-FILE Q5. The bytes of each file row of the bound org."""
     return int((await db.execute(text(_ORG_BYTES_SQL))).scalar_one())
+
+
+async def member_bytes(db: Any, member: str) -> int:
+    """SHARE-1f. The bytes of each upload of *member* in the bound org."""
+    return int((await db.execute(text(_MEMBER_BYTES_SQL), {"me": _member(member)})).scalar_one())
 
 
 async def upload_rate(db: Any, member: str, *, package_id: str) -> tuple[int, int]:

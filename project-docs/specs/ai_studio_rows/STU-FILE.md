@@ -188,6 +188,7 @@ So a later publish that hides the field hides the file too. With a version compa
 | Encodes at one time | 1 for Studio, of the 2 children of `signature_image.MAX_CHILDREN` | A Studio semaphore around `encode_capture` |
 | Rate | 30 uploads for each member in each minute, and 500 in each day, in one package | The upload rows of `app_audit`, in session B |
 | Org total | The pooled quota of D108 item 5: 5 GB for each org until PLN-15 (owner, 2026-12-09) | One SUM of `size_bytes` of the org, under the org lock |
+| Member total | 10 percent of the org total, for an upload to an app that the member does not own (SHARE-1f). It counts each upload of the member in the org. The owner of the app has no such limit | One SUM of `size_bytes` of the member, under the org lock |
 
 A refusal names the limit and the next step. The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`, with "This workspace is at its storage limit. Remove old files, then try again."
 

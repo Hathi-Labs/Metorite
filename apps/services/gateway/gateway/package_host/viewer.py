@@ -83,7 +83,12 @@ from acb_common.studio_manifest import manifest_hash, parse_uses, reads_core
 from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
-from gateway.studio.objects_store import Record, StudioObject, object_scope
+from gateway.studio.objects_store import (
+    Record,
+    StudioObject,
+    create_never_saves,
+    object_scope,
+)
 from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill
 
 _log = get_logger(__name__)
@@ -270,8 +275,8 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
 def may_save(app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
     """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks
     (``reads_core``): the door saves nothing for a viewer of such an app
-    (BRAIN-8a). The upload and :func:`can_do` ask it. ``invoke._check`` asks the
-    same two functions, because it also refuses a logic module. Pure."""
+    (BRAIN-8a). The action door (``invoke._check``), the upload and
+    :func:`can_do` ask it, so a new condition here binds the three. Pure."""
     return may_write(viewer, object_name) and not reads_core(app.manifest)
 
 
@@ -309,13 +314,25 @@ def can_do(app: InstalledApp, viewer: Viewer,
     * ``verbs``: the declared verbs of :data:`READ_VERBS` and :data:`WRITE_VERBS`
       that the door runs for some record. The row rule still decides each record.
       An object that a logic module writes has no write verb, and an append-only
-      object has no ``update`` and no ``delete``.
+      object has no ``update`` and no ``delete``. ``create`` is out when the store
+      refuses each create (``objects_store.create_never_saves``).
     * ``closed``: the installed keys that no write of the member sets
       (``Scope.closed_keys``). Empty with no write verb.
 
     A changed access gives an entry with no verb, as no role does. ⚠️ A key that
     only the surface withholds (``withheld_keys``) is not in ``closed``, because
-    the store takes a write of it. A need of a connection is not in the answer."""
+    the store takes a write of it.
+
+    ⚠️ The answer does not tell these refusals of the door:
+
+    * a need of a connection
+    * a write of a key that a rule over unread data blocks (``blocked_keys``),
+      and a create that needs a key which a parent object blocks
+      (``_block_children``)
+    * a delete that a rule over unread data refuses (``_check_delete``)
+    * a write of a relation to a roll-up parent that the member only reads. When
+      the access of that parent changed, the refusal is ``app_changed``
+    * an action whose ``set`` pins a key of ``closed``."""
     if viewer.installed is None:
         return None
     declared, out = _declared_verbs(app), {}
@@ -335,6 +352,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
                 and not _write_stops(viewer, obj.name, rows):
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]
+            if "create" in writes and create_never_saves(viewer, obj, scope, rows):
+                writes.remove("create")
             verbs += writes
             closed = scope.closed_keys() & app.field_keys(obj.name) if writes else closed
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed)}

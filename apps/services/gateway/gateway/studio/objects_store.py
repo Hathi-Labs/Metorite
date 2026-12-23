@@ -3042,6 +3042,46 @@ def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
                      sensitive={f.key for f in obj.fields if f.level != NORMAL})
 
 
+def create_never_saves(viewer: Viewer, obj: StudioObject, scope: Scope,
+                       rows: Sequence[StudioObject]) -> bool:
+    """SHARE-1f. True when the store refuses EACH create of *viewer* on *obj*,
+    whatever the body holds. *scope* is :func:`object_scope`, and *rows* are the
+    stored objects of the package. It runs no statement, and it asks the helpers
+    of :func:`_apply_write`. Three cases:
+
+    * A required field that no write of the viewer sets, or that a rule over
+      unread data blocks, and that the store does not fill. The store fills an
+      initial state, an autonumber, a filled field and a computed field.
+    * No write grant reads the new record, because the viewer cannot set the
+      person field of any ``where``.
+    * A tainted rule reads a value that the store fills (:func:`_sent` and
+      :func:`_lookup_pins`).
+
+    ⚠️ Not covered: a key that is blocked through a roll-up of a parent object
+    (:func:`_block_children`)."""
+    if scope.open:
+        return False
+    # The grants of a source give a roll-up or a lookup target, as in `_tainted`.
+    sources = {o.name: source_scope(o.access, viewer, name=o.name, rules=o.constraints,
+                                    sensitive={f.key for f in o.fields if f.level != NORMAL})
+               for o in rows}
+    rules = tuple(obj.constraints)
+    hidden = with_formulas(scope.maybe_hidden() | rollup_hidden(rules, sources), rules)
+    readers = [r for o in rows for r in o.constraints if r.kind == ROLLUP and r.source == obj.name]
+    held = _Held(obj.name, list(obj.fields), rules, scope=scope,
+                 blocked=blocked_keys(scope, rules, hidden, readers),
+                 taint=tainted_rules(scope, rules, hidden))
+    filled = {**with_initial(rules, {}), **{
+        f.key: True for f in (*autonumber_fields(obj.fields), *filled_fields(obj.fields))}}
+    if (_sent(held, {}) | _lookup_pins(held, filled)) & held.blocked:
+        return True
+    stops = scope.closed_keys() | held.blocked
+    if not scope.write_all and stops.issuperset(scope.write_keys):
+        return True
+    return any(f.required and f.lines is None and f.key in stops
+               and f.key not in held.computed and f.key not in filled for f in obj.fields)
+
+
 async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
     """D13c. Each key of the object *object_id* that SOME reader may not see
     on SOME record, or None when the package holds no such object.

@@ -470,6 +470,8 @@ def test_the_limits_are_the_table_of_the_row() -> None:
     # D108 item 5 and owner question Q1: one seat, 5 GB, as ARTIFACT_MEMBER_QUOTA_MB 5120.
     assert files.ORG_FILE_BYTES == 5120 * 1024 * 1024
     assert files_store.STAGED_HOURS == 48
+    # SHARE-1f: one member who does not own the app takes 10 percent.
+    assert files.MEMBER_FILE_SHARE == 10
 
 
 @pytest.mark.parametrize("field", ["title", "gone"])

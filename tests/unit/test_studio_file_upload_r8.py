@@ -71,6 +71,7 @@ l. The upload route, with the real door and the real locks. A staged row and
 m. With ``STUDIO_APP_ROLES_ORGS`` on, a member whose role writes the object
    uploads, attaches and opens a file. A reader, a hidden key, and a field of a
    newer version are refused. Nobody opens or attaches the file of another member.
+   Such a member has a byte limit over all apps of the org, also in a race.
 
 Run (a PRIVATE ladder database, one R8 suite at a time, because the
 ``promoted`` fixture drops ``<db>_h3rls``)::
@@ -218,7 +219,8 @@ async def _route(route: str, org: str, email: str, pid: str | None = None,
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route in ("create_package", "save_draft", "publish", "install_package"):
+    if route in ("create_package", "save_draft", "publish", "install_package",
+                 "set_install_roles"):
         kwargs["request"] = _Request(payload)
     response = Response()
     response.status_code = None  # type: ignore[assignment]
@@ -2401,3 +2403,155 @@ def test_r8_an_upload_opens_at_an_older_version_and_a_render_does_not(shared, mo
     got = _run(w, go)
     assert got["saved"] == 200 and got["own"] == got["memo"] == (200, PDF)
     assert got["off"] == got[1] == got[2] == (404, b"")
+
+
+def _member_room(w: Any, monkeypatch: Any, room: int, email: str = ANA) -> None:
+    """The byte limit of one member is what *email* holds now, and *room* more. The
+    limit of the org stays far away."""
+    async def held() -> int:
+        async with tenant_session(w.a) as db:
+            return await files_store.member_bytes(db, email)
+
+    limit = _run(w, held) + room
+    monkeypatch.setattr(files, "ORG_FILE_BYTES", limit * 1_000_000)
+    monkeypatch.setattr(files, "MEMBER_FILE_SHARE", 1_000_000)
+
+
+def test_r8_the_byte_limit_of_a_member_who_does_not_own_the_app(shared, monkeypatch) -> None:
+    """At the limit, then one byte over. The staged file of another app and the
+    attached file count. Ben, Owen (the owner) and org B are not affected.
+    Mutations: drop the test of ``shared``, or drop the member from
+    ``_MEMBER_BYTES_SQL``, or count the staged rows only."""
+    w = shared
+
+    async def first() -> None:
+        await _give(w, {"staff": [ANA, BEN]})
+        await _stage(w.a, ANA, w.pid, w.inv)
+        _, fid = await _up(w, ANA)
+        assert (await _save(w, ANA, "bill_update", {
+            "id": w.bill, "data": {"pdf": {"id": fid}}}))[0] == 200
+
+    _run(w, first)
+    _member_room(w, monkeypatch, 3 * len(PDF) - 1, email=ZED)  # Zed holds nothing in org A
+    assert _run(w, lambda: _send(w, ANA, pid=w.app, obj="bill"))[0] == 429
+    _member_room(w, monkeypatch, len(PDF) - 1)
+    puts = len(w.puts.objects)
+    status, got, _ = _run(w, lambda: _send(w, ANA, pid=w.app, obj="bill"))
+    assert (status, got) == (429, {"code": "storage_quota_exhausted",
+                                   "message": files.MEMBER_QUOTA_TEXT})
+    assert len(w.puts.objects) == puts, "the refused file was put"
+    _member_room(w, monkeypatch, len(PDF))
+    assert _run(w, lambda: _up(w, ANA))[0] == 201
+    assert _run(w, lambda: _up(w, ANA)) == (429, "storage_quota_exhausted")
+    assert _run(w, lambda: _up(w, BEN))[0] == 201
+
+    async def owner() -> list[int]:
+        # Owen passes the limit of a member in the own app.
+        return [(await _up(w, OWEN))[0] for _ in range(5)] + [
+            (await _send(w, ZED, org=w.b, pid=w.pid_b))[0] for _ in range(5)]
+
+    assert _run(w, owner) == [201] * 10
+
+
+def test_r8_the_bytes_of_the_address_in_another_org_do_not_count(shared, monkeypatch) -> None:
+    """The same address holds files in org B. Mutation: none in the application, for
+    the policy of the table holds too. It guards both."""
+    w = shared
+    _run(w, lambda: _give(w, {"staff": [ANA]}))
+    _member_room(w, monkeypatch, len(PDF))
+    _run(w, lambda: _stage(w.b, ANA, w.pid_b, w.inv_b))
+    assert _run(w, lambda: _up(w, ANA))[0] == 201
+
+
+def test_r8_two_uploads_past_the_limit_of_a_member_give_one_refusal(
+        shared, monkeypatch) -> None:
+    """Both uploads pass session A, and the org lock of session B lets one through.
+    Mutation: drop ``shared`` from the call in ``_stage``, and both answer 201."""
+    w = shared
+    _run(w, lambda: _give(w, {"staff": [ANA]}))
+    _member_room(w, monkeypatch, len(PDF))
+    _slow_stage(monkeypatch)
+
+    async def go() -> Any:
+        w.puts.on_put = _barrier(2)
+        return await asyncio.gather(_up(w, ANA), _up(w, ANA))
+
+    got = sorted(_run(w, go), key=lambda g: g[0])
+    assert got[0][0] == 201 and got[1] == (429, "storage_quota_exhausted"), got
+    assert _files_of(w, w.app) == 1
+
+
+def test_r8_an_app_that_reads_core_records_takes_no_upload(shared, monkeypatch) -> None:
+    """BRAIN-8a: the door saves nothing for a viewer of such an app, so no write
+    claims the file. Mutation: ``may_write`` for ``may_save`` in ``_may_upload``."""
+    w = shared
+    monkeypatch.setattr(get_settings(), "studio_core_reads_orgs", w.a)
+
+    async def go() -> list[Any]:
+        await _give(w, {"staff": [ANA], "+editor": [ANA]})
+        out = [(await _up(w, ANA))[0]]
+        doc = _shared_manifest(w.smid)
+        doc["actions"].append({"id": "deals", "uses": "crm.list_deals"})
+        assert (await _route("save_draft", w.a, OWEN, w.app, payload=doc))[0] == 200
+        assert (await _route("publish", w.a, OWEN, w.app, payload={}))[0] == 200
+        moved = await _route("install_package", w.a, OWEN, w.app, payload={"scope": OPS},
+                             grants=PUBLISHER)
+        assert moved[0] in (200, 201), moved
+        save = await _save(w, ANA, "bill_create", {"data": {"title": "x"}})
+        return [*out, save[0], await _up(w, ANA), await _up(w, ANA, "att", "memo"),
+                (await _up(w, OWEN))[0]]
+
+    assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201]
+
+
+def test_r8_an_approved_org_account_opens_the_own_file_only_with_the_flag_on(
+        shared, monkeypatch) -> None:
+    """The app needs an org account, and an admin approved it for this version. The
+    member uploads, saves and opens the file. With the flag off the file of a shared
+    record stays 404, as before SHARE-1f. Mutations: drop ``install`` from the call
+    in ``_read``, or pass it with the flag off."""
+    from tests.unit._studio_approval import approve_live
+    from tests.unit.test_studio_connections_whose_r8 import _approve_account, _connect
+
+    w, name = shared, f"mcp:bills-{TAG}"
+
+    async def setup() -> None:
+        doc = {**_shared_manifest(w.smid), "connections": [{"name": name, "as": "org"}]}
+        assert (await _route("save_draft", w.a, OWEN, w.app, payload=doc))[0] == 200
+        assert (await _route("publish", w.a, OWEN, w.app, payload={}))[0] == 200
+        await approve_live(w.a, OWEN, w.app, BEN)
+        status, got = await _route("install_package", w.a, OWEN, w.app,
+                                   payload={"scope": "org"}, grants=PUBLISHER)
+        assert status in (200, 201), got
+        status, got = await _route("set_install_roles", w.a, OWEN, w.app, payload={
+            "scope": "org", "role_map": {"staff": [ANA], "+editor": [ANA]}}, grants=PUBLISHER)
+        assert status == 200, got
+
+    async def opened() -> list[Any]:
+        up = await _up(w, ANA)
+        saved = await _save(w, ANA, "bill_update", {"id": w.bill, "data": {"pdf": {"id": up[1]}}})
+        w.fid = up[1]
+        _, att = await _up(w, ANA, "att", "memo")
+        w.att = att
+        memo = await _save(w, ANA, "memo_update", {"id": w.memo, "data": {"att": {"id": att}}})
+        return [up[0], saved[0], memo[0], await _get_file(w, ANA, w.bill, w.fid),
+                await _get_file(w, ANA, w.memo, att, "memo")]
+
+    try:
+        _run(w, setup)
+        _connect(w, w.a, provider=name)
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", w.a)
+        assert _run(w, lambda: _up(w, ANA)) == (409, "needs_connection")
+        assert _run(w, lambda: _approve_account(w, w.a, w.app, 2, provider=name, who=BEN))[0] == 200
+        assert _run(w, opened) == [201, 200, 200, (200, PDF), (200, PDF)]
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        assert _run(w, lambda: _get_file(w, ANA, w.memo, w.att, "memo")) == (404, b"")
+        # The need alone hides it: with the gate off, the member opens the open object.
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
+        assert _run(w, lambda: _get_file(w, ANA, w.memo, w.att, "memo")) == (200, PDF)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", w.a)
+        _admin(w, "DELETE FROM integration_connections WHERE provider = :p", p=name)
+        assert _run(w, lambda: _get_file(w, ANA, w.bill, w.fid)) == (404, b"")
+    finally:
+        _admin(w, "DELETE FROM integration_connections WHERE provider = :p", p=name)
