@@ -31,6 +31,11 @@ file save of a draft shows its card.
 install dialog of ``NEXT_PUBLIC_STUDIO_INSTALL_WORDS`` does:
 :func:`install_words_on`. ``acb_skills.studio_tools`` reads it. Default OFF,
 and off means that the card lists the raw terms, as before.
+
+``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
+the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
+``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
+with a new argument reads nothing.
 """
 
 from __future__ import annotations
@@ -129,5 +134,19 @@ def install_words_on(organization_id: str | None) -> bool:
     try:
         listed = _parse_orgs(str(getattr(get_settings(), "studio_install_words_orgs", "") or ""))
     except Exception:  # never change the card after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def record_sums_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, or holds ``*``
+    (BRAIN-2, task 6534). Default OFF. The one reader of the setting. The
+    caller passes the bound tenant of the run, never a value from request
+    input (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_record_sums_orgs", "") or ""))
+    except Exception:  # no new mode after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed

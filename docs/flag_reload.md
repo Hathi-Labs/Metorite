@@ -2557,6 +2557,14 @@ also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
+(`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
+a Studio app, and she opens one record by its id. The door runs each read as the
+member. `*` lists every org, and the default is empty, so a call with a new
+argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
+The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
 (`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
 reads its revisions, reads one revision, and reverts to a revision. `*` lists
