@@ -639,7 +639,12 @@ class SignatureForms:
         reads each form as the dedupe of ``build_signed_bodies`` does
         (:func:`_spaced_form`). Else a live body that holds the compact form
         gets the full one as a second signature. False keeps the search of
-        main."""
+        main.
+
+        SG-5b part 2. The words of the compact form can be the first part of
+        the full one (a name and an address). A text that holds the full form
+        then holds both, and it keeps the full one, or the HTML swap changes
+        only a part of it."""
         signature = self.of(kind)
         if not self.rendered:
             if _in_body(signature, body_text, spaced=spaced):
@@ -648,7 +653,10 @@ class SignatureForms:
                 if held != signature and _in_body(held, body_text, spaced=spaced):
                     return held
             return signature
-        for held in dict.fromkeys((signature, self.full, self.short, self.stored)):
+        order = (signature, self.full, self.short, self.stored)
+        if signature_text(signature) in signature_text(self.full):
+            order = (self.full, *order)
+        for held in dict.fromkeys(order):
             held_text = signature_text(held)
             if spaced:
                 held_text = _spaced_form(held, body_text or "", held_text,

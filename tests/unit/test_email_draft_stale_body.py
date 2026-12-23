@@ -1217,10 +1217,10 @@ def test_for_body_finds_each_form_of_a_live_text(form: str, reply_mode: str) -> 
     want = getattr(forms, form)
     live = "Hi Ravi,\n\n" + draft_body.live_html_text(want)
 
-    assert drafting.draft_form(forms, live, spaced=True) == want
-    assert drafting._signed_draft(forms, live, spaced=True) == live
+    assert drafting.draft_form(forms, live, "new", spaced=True) == want
+    assert drafting._signed_draft(forms, live, "new", spaced=True) == live
     main = forms.full if form == "stored" else want
-    assert drafting.draft_form(forms, live) == main
+    assert drafting.draft_form(forms, live, "new") == main
 
 
 def test_a_form_in_the_quote_never_counts_as_held() -> None:
@@ -1236,9 +1236,9 @@ def test_a_form_in_the_quote_never_counts_as_held() -> None:
     quote = f"-----Original Message-----\nFrom: Asha\n\nOld text\n\n{raw}"
 
     signed = f"Hi Ravi,\n\n{live}\n\n{quote}"
-    assert drafting._signed_draft(forms, signed, spaced=True) == signed
+    assert drafting._signed_draft(forms, signed, "new", spaced=True) == signed
 
-    bare = drafting._signed_draft(forms, f"Hi Ravi,\n\n{quote}", spaced=True)
+    bare = drafting._signed_draft(forms, f"Hi Ravi,\n\n{quote}", "new", spaced=True)
     assert "Contoso" in bare.split("-----Original")[0], bare
 
 

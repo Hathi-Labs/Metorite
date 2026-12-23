@@ -301,14 +301,14 @@ class TestTheResolverOnRealSql:
             async with tenant_engine_scope(_app_dsn(promoted)):
                 async with _tenant_session() as db:
                     drafted = drafting.draft_form(
-                        await drafting._account_forms(db, acc), "")
-                    _, about_sig = await assistant_mod._load_assistant_about(db, acc)
+                        await drafting._account_forms(db, acc), "", "reply")
+                    _, about_forms = await assistant_mod._load_assistant_about(db, acc)
                 got = await assistant_mod.get_assistant_settings(account_id=acc, user=user)
                 put = await assistant_mod.put_assistant_settings(
                     AssistantSettingsModel(account_id=acc, signature=main), user=user)
         finally:
             release_tenant(token)
-        assert drafted == about_sig == main
+        assert drafted == about_forms.of("reply") == main
         assert got["signature"] == main
         assert got["signature_text"] == put["signature_text"] == sig.signature_text(main)
         # SG-5b: with the flag off, the text of a reply and of a forward is

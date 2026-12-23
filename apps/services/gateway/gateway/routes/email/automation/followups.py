@@ -311,14 +311,16 @@ async def _read_scan(
     ), {"id": account_id})).fetchone()
     if not acc:
         return None
-    about, signature = await _load_assistant_about(db, account_id)
+    about, forms = await _load_assistant_about(db, account_id)
     # A nudge speaks as THIS mailbox, the same as a reply (MB-14,
     # EM-T8e-1 review round 1). One read for the run.
     me = await resolve_self(db, account_id)
     return _Scan(account_id=account_id, user_id=acc.user_id,
                  provider_name=acc.provider,
                  credentials=acc.credentials_encrypted, rows=rows,
-                 about=about, signature=signature, me=me)
+                 # A nudge writes no local row, so no ``draft_kind`` holds its
+                 # kind and its send reads it as ``new`` (§23.3.6, decision c).
+                 about=about, signature=forms.of("new"), me=me)
 
 
 async def _sign_in(scan: _Scan) -> bool:

@@ -24,6 +24,7 @@ from gateway.routes.email.core import (
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
+from gateway.routes.email.signature import SignatureForms
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -51,8 +52,10 @@ def _rank_kb_by_relevance(
 async def _load_assistant_about(
     db: Any, account_id: str, *,
     include_kb: bool = True, query: str | None = None,
-) -> tuple[str, str]:
-    """Return (enriched_about, signature) for draft context.
+) -> tuple[str, SignatureForms]:
+    """Return (enriched_about, forms) for draft context. ``forms`` holds each
+    form of the signature, and each writer takes the form of its own kind
+    (SG-5b part 2, §23.3.6 decision 10).
 
     `enriched_about` bundles the user's About text with their personal
     instructions, writing style, and knowledge base as tagged blocks, so the
@@ -71,11 +74,10 @@ async def _load_assistant_about(
            FROM email_assistant_settings WHERE account_id = :aid"""
     ), {"aid": account_id})).fetchone()
     about = (row.about if row else "") or ""
-    # WS-17 SG-2 (D-EM-66): the resolver gives the signature. A drafted step
-    # asks for ``new`` until SG-5 passes the kind of the step.
-    from gateway.routes.email.signature import resolve_signature
+    # WS-17 SG-2 (D-EM-66): the resolver gives the signature.
+    from gateway.routes.email.signature import signature_forms
 
-    signature = await resolve_signature(db, account_id, "new")
+    forms = await signature_forms(db, account_id)
     personal = (getattr(row, "personal_instructions", None) or "") if row else ""
     style = (getattr(row, "writing_style", None) or "") if row else ""
     learned_style = (
@@ -147,7 +149,7 @@ async def _load_assistant_about(
             + "\n</learned_patterns>"
         )
 
-    return "\n\n".join(parts), signature
+    return "\n\n".join(parts), forms
 
 
 def _learned_text(value: Any, *, one_line: bool = False) -> str:

@@ -285,9 +285,9 @@ async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     return sent
 
 
-async def _drafted(db: _Db, body: str) -> str:
+async def _drafted(db: _Db, body: str, kind: str | None = None) -> str:
     """The body that a draft path writes (``upsert_draft``, ``save_draft``)."""
-    return drafting._signed_draft(await drafting._account_forms(db, _ACC), body)
+    return drafting._signed_draft(await drafting._account_forms(db, _ACC), body, kind)
 
 
 @pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
@@ -369,9 +369,12 @@ async def test_rule_7_each_draft_reader_gets_the_bytes_of_main(
 
     monkeypatch.setattr(voice_profile, "load_voice_profile_block", _no_profile)
     forms = await drafting._account_forms(_Db(stored), _ACC)
-    assert drafting.draft_form(forms, _REPLY) == _main_bytes(stored)
     _, got = await assistant_mod._load_assistant_about(_Db(stored), _ACC)
-    assert got == _main_bytes(stored)
+    assert got == forms
+    for kind in (None, *sig.SIGNATURE_KINDS):
+        assert drafting.draft_form(forms, _REPLY, kind) == _main_bytes(stored)
+    for kind in sig.SIGNATURE_KINDS:
+        assert forms.of(kind) == _main_bytes(stored)
 
 
 async def test_the_reply_card_reads_the_reply_form(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -508,9 +511,9 @@ def test_the_scan_passes_a_read_of_another_column(source: str) -> None:
 
 
 #: Each reader of §23.3.3: its file, its function, the resolver call it makes,
-#: and the kinds it passes. The draft paths pass ``new`` until SG-5b. SG-5a:
-#: a send takes ``signature_forms`` and ``for_body``, and each draft send and
-#: seal takes ``draft_form``.
+#: and the kinds it passes. SG-5a: a send takes ``signature_forms`` and
+#: ``for_body``. SG-5b: a draft send takes ``draft_form`` with the kind of the
+#: row, and each seal takes ``held_form``.
 READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/transport/send.py", "send_email"):
         ("signature_forms", frozenset({"reply", "new"})),
@@ -524,10 +527,20 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
         ("for_body", frozenset({"new"})),
     ("routes/email/automation/drafting.py", "send_draft_endpoint"):
         ("draft_form", frozenset()),
+    ("routes/email/automation/drafting.py", "held_form"):
+        ("for_body", frozenset({"new"})),
     ("routes/email/automation/drafting.py", "draft_seal"):
-        ("draft_form", frozenset()),
+        ("held_form", frozenset()),
+    ("routes/email/automation/drafting.py", "draft_reply_smart"):
+        ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/drafting.py", "save_draft"):
+        ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/actions.py", "_apply_rule_actions"):
+        ("_signed_draft", frozenset({"reply", "forward"})),
+    ("routes/email/automation/followups.py", "_read_scan"):
+        ("_load_assistant_about", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "_load_assistant_about"):
-        ("resolve_signature", frozenset({"new"})),
+        ("signature_forms", frozenset()),
     ("routes/email/automation/assistant.py", "get_assistant_settings"):
         ("signature_forms", frozenset({"new", "reply", "forward"})),
     ("routes/email/automation/assistant.py", "put_assistant_settings"):
@@ -535,7 +548,7 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/automation/reply_card.py", "_load_mail"):
         ("resolve_signature", frozenset({"reply"})),
     ("routes/email/automation/held_card.py", "seal_of"):
-        ("draft_form", frozenset()),
+        ("held_form", frozenset()),
 }
 
 
@@ -581,7 +594,7 @@ def test_the_two_wrappers_call_the_resolver() -> None:
     drafting_fns = _functions(_EMAIL / "automation/drafting.py")
     assistant_fns = _functions(_EMAIL / "automation/assistant.py")
     assert "signature_forms" in {_name(c) for c in _calls(drafting_fns["_account_forms"])}
-    assert "resolve_signature" in {
+    assert "signature_forms" in {
         _name(c) for c in _calls(assistant_fns["_load_assistant_about"])}
 
 
@@ -786,17 +799,18 @@ _OUTLOOK_QUOTE = ("From: Kim <kim@client.test>\nSent: Monday, 9 November 2026\n"
                   f"To: Jane\nSubject: Quote\n\nIs the quote fixed?\n\n{_FULL_TEXT}")
 
 
-def _draft_row(body: str) -> SimpleNamespace:
+def _draft_row(body: str, kind: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         provider_message_id="pm-d", subject="Re: Quote",
         to_addresses=[{"email": "kim@client.test"}], cc_addresses=[], bcc_addresses=[],
-        body_text=body, thread_id=None)
+        body_text=body, thread_id=None, draft_kind=kind)
 
 
 async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
-                      expect: Any = None) -> dict[str, Any]:
+                      expect: Any = None, kind: str | None = None) -> dict[str, Any]:
     """One ``POST /email/drafts/send`` through the real route, with a fake
-    session and a fake provider. Answers the kwargs of the signing update."""
+    session and a fake provider. Answers the kwargs of the signing update.
+    ``kind`` is the ``draft_kind`` of the row."""
     sent: dict[str, Any] = {}
 
     class _Provider:
@@ -810,6 +824,9 @@ async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
         async def get_message_body(self, _pmid: str) -> Any:
             return SimpleNamespace(body_text=body, body_html="")
 
+        async def get_draft_recipients(self, _pmid: str) -> dict[str, list[str]]:
+            return {"to": ["kim@client.test"], "cc": [], "bcc": []}
+
     @asynccontextmanager
     async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
         yield db
@@ -821,7 +838,7 @@ async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     async def _owner(*_a: Any, **_k: Any) -> None:
         return None
 
-    db.draft = _draft_row(body)
+    db.draft = _draft_row(body, kind)
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _owner)
@@ -1135,11 +1152,11 @@ _SEALS = (
 
 @pytest.mark.parametrize("seal", _SEALS, ids=lambda s: s[1])
 def test_sg5a_the_three_seals_take_one_form(seal: tuple[str, str]) -> None:
-    """Each seal takes its form from ``draft_form``, and no seal picks a form
+    """Each seal takes its form from ``held_form``, and no seal picks a form
     of its own. Otherwise a chat-card send of a compact reply answers 409."""
     rel, name = seal
     called = {_name(c) for c in _calls(_functions(_GATEWAY / rel)[name])}
-    assert "draft_form" in called, (rel, name)
+    assert "held_form" in called, (rel, name)
     assert not called & {"of", "for_body", "resolve_signature"}, (rel, name, called)
 
 
@@ -1423,9 +1440,9 @@ _LINE_0_QUOTES: dict[str, str] = {
 }
 
 
-async def _rule_forward(quote: str, signature: str) -> str:
+async def _rule_forward(quote: str, forms: sig.SignatureForms) -> str:
     """The body that a rule FORWARD with no content writes, through the real
-    action (``actions._apply_rule_actions``). It signs with the call of main."""
+    action (``actions._apply_rule_actions``)."""
     from unittest.mock import AsyncMock, patch
 
     from gateway.routes.email.automation import actions
@@ -1443,7 +1460,7 @@ async def _rule_forward(quote: str, signature: str) -> str:
             AsyncMock(), _Provider(), "msg-1", "pm-parent",
             [{"type": "FORWARD", "content": "", "to_address": "geo@acme.test"}],
             email={"from": "Ravi <ravi@acme.test>", "subject": "Specs", "body": body},
-            signature=signature)
+            forms=forms)
     assert done == ["FORWARD"], done
     return made["body_text"]
 
@@ -1464,7 +1481,7 @@ async def test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once(
     else:
         forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
         if name == "forwarded":
-            body = await _rule_forward(quote, forms.of("new"))
+            body = await _rule_forward(quote, forms)
         else:
             body = append_signature_text(forms.of("new"), quote)  # main's call
     assert body.count("Jane Doe") == 1, body
@@ -1548,3 +1565,197 @@ async def test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms(
     signed = await _backstop(monkeypatch, _Db("", _template("short")), quote)
     noted = f"Geo, see below.\n\n{signed}"
     assert await _backstop(monkeypatch, _Db("", _template("short")), noted) == noted
+
+
+# ── 11. SG-5b part 2: each draft writer and the send use the kind ───────────
+#
+# Decision 1: a reply carries one signature in ``full`` and ``short`` mode, and
+# none in ``none`` mode. The form comes from the ``draft_kind`` of the row.
+
+#: ``reply_mode`` -> the text that a reply or a forward carries.
+_WANT = {"full": _FULL_TEXT, "short": _SHORT_TEXT, "none": ""}
+
+
+def _signed(body: str, form: str) -> str:
+    """``body`` with ``form`` under the new text and above the ``On`` quote."""
+    head, mark, tail = body.partition(f"\n\n{_MARKER}")
+    return f"{head}\n\n{form}{mark}{tail}" if form else body
+
+
+@pytest.mark.parametrize("body", [_NEW_TEXT, f"{_NEW_TEXT}\n\n{_TRAIL}",
+                                  f"{_NEW_TEXT}\n\n{_QUOTE_WITH_COMPACT}"],
+                         ids=["no-quote", "quote", "compact-quote"])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+async def test_sg5b_a_writer_and_the_send_give_the_form_of_the_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str | None, reply_mode: str, body: str,
+) -> None:
+    """Done-when a and b. A write gives the form once, above the quote. A
+    second write adds nothing. The send of the signed draft, and the send of a
+    draft with no form (the agreed text of a reply card), give the same text.
+    NULL reads as ``new`` (decision 7)."""
+    _flag(monkeypatch, "*")
+    form = _WANT[reply_mode] if kind in ("reply", "forward") else _FULL_TEXT
+    want = _signed(body, form)
+
+    def db() -> _Db:
+        return _Db("", _template(reply_mode))
+
+    drafted = await _drafted(db(), body, kind)
+    assert drafted == want
+    assert await _drafted(db(), drafted, kind) == want
+    for stored in (drafted, body):
+        sent = await _send_draft(monkeypatch, db(), stored, kind=kind)
+        assert sent["sent"] == "pm-d"
+        if form:
+            assert sent["body_text"] == want
+            _one_table_above(sent["body_html"] + "|", "Kim wrote:" if "wrote:" in body else "|")
+        else:  # the draft goes as it is, with no write
+            assert set(sent) == {"sent"}
+
+
+@pytest.mark.parametrize("held", ["full", "short", "stored"])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+async def test_sg5b_a_form_that_the_draft_holds_stays_and_gets_no_second_one(
+    monkeypatch: pytest.MonkeyPatch, kind: str, reply_mode: str, held: str,
+) -> None:
+    """An old draft holds the full form, or the stored one from before the
+    layout. The save and the send keep it, once, in each mode."""
+    _flag(monkeypatch, "*")
+    stored = "<p>Jane Doe at Contoso</p>"
+    form = {"full": _FULL_TEXT, "short": _SHORT_TEXT, "stored": "Jane Doe at Contoso"}[held]
+    body = _signed(f"{_NEW_TEXT}\n\n{_TRAIL}", form)
+    assert await _drafted(_Db(stored, _template(reply_mode)), body, kind) == body
+    sent = await _send_draft(monkeypatch, _Db(stored, _template(reply_mode)), body, kind=kind)
+    assert sent["body_text"] == body
+    assert sent["body_html"].count("Jane Doe") == 1, sent["body_html"]
+
+
+def test_sg5b_a_full_form_that_starts_with_the_compact_one_stays_whole() -> None:
+    """A name and an address: the compact text is the first line of the full
+    one. A reply that holds the full form keeps it, so the HTML swap takes the
+    whole of it. A reply that holds the compact form keeps that one."""
+    fields = {"name": "Jane Doe", "email": "jane@contoso.test"}
+    full, short = (signature_render.render(layout, fields)[0]
+                   for layout in ("classic", signature_render.SHORT_LAYOUT))
+    assert signature_text(short) in signature_text(full)
+    forms = sig.SignatureForms(stored="", full=full, short=short, reply_mode="short",
+                               rendered=True)
+    assert forms.for_body("reply", f"{_NEW_TEXT}\n\n{signature_text(full)}") == full
+    assert forms.for_body("reply", f"{_NEW_TEXT}\n\n{signature_text(short)}") == short
+    assert forms.for_body("reply", _NEW_TEXT) == short
+
+
+#: The digest of a card that main drew (``89e977b598``) for each body below,
+#: with the ``new`` form. Taken from main, so a card drawn before the deploy
+#: and sent after it goes.
+_CARD_BODIES: dict[str, str] = {
+    "full": f"{_NEW_TEXT}\n\n{_FULL_TEXT}",
+    "compact": f"{_NEW_TEXT}\n\n{_SHORT_TEXT}",
+    "unsigned": _NEW_TEXT,
+    # The case where a digest of the ``reply`` form differs: the new text has
+    # no form, and the quote holds the full one of an earlier mail.
+    "unsigned-over-a-signed-quote": f"{_NEW_TEXT}\n\n{_OUTLOOK_QUOTE}",
+}
+_PLAIN_SEAL = "9500702587040efbcfcb39e8391b79d69623cd2dcedfac2616b9ba91d214c6a3"
+_MAIN_CARD_SEALS: dict[str, str] = {
+    "full": _PLAIN_SEAL,
+    "compact": _PLAIN_SEAL,
+    "unsigned": _PLAIN_SEAL,
+    "unsigned-over-a-signed-quote":
+        "0a244cd4e37a672cc1ac3bfe55eaed8f3603d739df63b7cc9f3547ed2168144c",
+}
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+@pytest.mark.parametrize("name", list(_CARD_BODIES))
+async def test_sg5b_a_card_send_goes_and_a_card_from_before_the_deploy_too(
+    monkeypatch: pytest.MonkeyPatch, name: str, kind: str | None, reply_mode: str,
+) -> None:
+    """Decision 9. The card and the send give one digest, the one of main, for
+    each kind and mode. So a card, or a schedule, from before the deploy or
+    from before a change of ``reply_mode`` sends, and never answers 409."""
+    _flag(monkeypatch, "*")
+    body = _CARD_BODIES[name]
+    digest = await _seal(monkeypatch, _Db("", _template(reply_mode)), body)
+    assert digest == _MAIN_CARD_SEALS[name]
+    sent = await _send_draft(
+        monkeypatch, _Db("", _template(reply_mode)), body, kind=kind,
+        expect=drafting.DraftExpect(to=["kim@client.test"], text_digest=digest))
+    assert sent["sent"] == "pm-d"
+    # Another text still answers 409, and nothing goes.
+    with pytest.raises(HTTPException) as caught:
+        await _send_draft(
+            monkeypatch, _Db("", _template(reply_mode)), body + " More.", kind=kind,
+            expect=drafting.DraftExpect(to=["kim@client.test"], text_digest=digest))
+    assert caught.value.status_code == 409
+
+
+@pytest.mark.parametrize("mode", ["custom", "company"])
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+async def test_sg5b_none_on_a_custom_row_drops_the_signature_in_each_reply_path(
+    monkeypatch: pytest.MonkeyPatch, kind: str, mode: str,
+) -> None:
+    """Decision b: the choice of the member holds. New mail keeps it."""
+    _flag(monkeypatch, "*")
+
+    def db() -> _Db:
+        return _Db(_STORED_LINE, _template("none", mode=mode, layout=None))
+
+    assert await _drafted(db(), _NEW_TEXT, kind) == _NEW_TEXT
+    assert set(await _send_draft(monkeypatch, db(), _NEW_TEXT, kind=kind)) == {"sent"}
+    assert await _drafted(db(), _NEW_TEXT, "new") == f"{_NEW_TEXT}\n\n{_STORED_LINE}"
+    sent = await _send_draft(monkeypatch, db(), _NEW_TEXT, kind="new")
+    assert sent["body_text"] == f"{_NEW_TEXT}\n\n{_STORED_LINE}"
+
+
+@pytest.mark.parametrize("stored", ["", _STORED_LINE, _UNDERSCORE_FIRST, "-- \nRavi Kumar",
+                                    "<p>Ravi <b>Kumar</b></p>"])
+@pytest.mark.parametrize("case", [*_RULE_7_CASES, "flag-on-custom-full"])
+async def test_sg5b_rule_7_each_kind_writes_and_sends_the_bytes_of_main(
+    monkeypatch: pytest.MonkeyPatch, case: str, stored: str,
+) -> None:
+    """Done-when d. No row, the flag off, or a ``custom`` row in ``full`` or
+    ``short``: each kind writes and sends what the frozen code of main gives."""
+    flag, row = _RULE_7_CASES.get(case, ("*", _template("full", mode="custom", layout=None)))
+    _flag(monkeypatch, flag)
+    db = _Db(stored, row)
+    forms = await drafting._account_forms(db, _ACC)
+    if not flag:
+        assert db.sql == [sig.STORED_SIGNATURE_SQL]
+    for body in _corpus():
+        want = _main_build_signed_bodies(stored, body)
+        assert drafting.held_form(forms, body) == stored
+        for kind in (None, *sig.SIGNATURE_KINDS):
+            form = drafting.draft_form(forms, body, kind)
+            assert form == stored
+            assert drafting._signed_draft(forms, body, kind) == want[0]
+            assert build_signed_bodies(form, body, above_quote=forms.rendered) == want
+
+
+async def test_sg5b_the_composer_strip_finds_the_compact_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member opens a compact draft and asks the AI for a new text. The step
+    takes the form that the text holds, so the text less that form is empty,
+    and the result gets one signature and not two."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template("short")), _ACC)
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    for body, want in ((_SHORT_TEXT, forms.short), (_FULL_TEXT, forms.full), ("", forms.full)):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        assert step.signature == want
+        assert sig.strip_signature_text(step.signature, body) == ""

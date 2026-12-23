@@ -21,6 +21,7 @@ from email_ingestion.providers.base import trash_checked
 from gateway import outbound_guard
 from gateway.routes.email.automation.assistant import EMAIL_TASK_TIERS
 from gateway.routes.email.automation.drafting import (
+    _NO_FORMS,
     _agent_draft_reply,
     _build_reply_context,
     _fetch_reply_memories,
@@ -29,6 +30,7 @@ from gateway.routes.email.automation.drafting import (
     _is_no_draft,
     _record_rule_draft,
     _resolve_existing_thread_draft,
+    _signed_draft,
     _upsert_local_draft,
 )
 from gateway.routes.email.automation.identity import (
@@ -45,6 +47,7 @@ from gateway.routes.email.core import (
     _trash_message_id,
 )
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
+from gateway.routes.email.signature import SignatureForms
 from sqlalchemy import text
 
 
@@ -578,7 +581,7 @@ def _action_copies(action: dict[str, Any]) -> tuple[list[str] | None, list[str] 
 async def _apply_rule_actions(
     db: Any, provider: Any, message_id: str, provider_msg_id: str,
     actions: list[dict[str, Any]], email: dict[str, str] | None = None,
-    about: str = "", signature: str = "", user_email: str = "",
+    about: str = "", forms: SignatureForms = _NO_FORMS, user_email: str = "",
     account_id: str = "", errors_out: list[dict[str, str]] | None = None,
     rule_id: str = "",
 ) -> list[str]:
@@ -587,7 +590,9 @@ async def _apply_rule_actions(
 
     ``rule_id`` keys the NOTIFY_ME request, so a second run of one rule on one
     message records one request (WS-59 RE-5). ``user_email`` is the mailbox
-    owner, and NOTIFY_ME tells that member only.
+    owner, and NOTIFY_ME tells that member only. ``forms`` is the signature of
+    the mailbox: a reply draft takes its ``reply`` form and FORWARD takes its
+    ``forward`` form (SG-5b part 2, §23.3.6 decision 10).
 
     If ``errors_out`` is provided, each action that raises is appended as
     ``{"type", "error"}`` so the History view can show inbox-zero-style
@@ -741,7 +746,7 @@ async def _apply_rule_actions(
                         db, str(message_id), user_email)
                     draft_email["_rule_draft"] = True  # old thread cap (task 5890)
                     body = await _agent_draft_reply(
-                        draft_email, about, signature, user_email, use_agent=True,
+                        draft_email, about, forms.of("reply"), user_email, use_agent=True,
                         confidence=draft_conf,
                         model=draft_tier, account_id=account_id,
                     )
@@ -753,10 +758,7 @@ async def _apply_rule_actions(
                     continue
                 # Signature-in-body: the rule-created draft shows the signature
                 # upstream too (idempotent; send re-signing dedups).
-                from gateway.routes.email.signature import (
-                    append_signature_text,
-                )
-                body = append_signature_text(signature, body)
+                body = _signed_draft(forms, body, "reply")
                 to = a.get("to_address") or email.get("from", "")
                 if not to:
                     continue
@@ -821,10 +823,7 @@ async def _apply_rule_actions(
                 fwd_subject = a.get("subject") or f"Fwd: {email.get('subject', '')}"
                 # Sign the forward note too — the splitter keeps the signature
                 # ABOVE the "---------- Forwarded message" block.
-                from gateway.routes.email.signature import (
-                    append_signature_text,
-                )
-                fwd = append_signature_text(signature, fwd)
+                fwd = _signed_draft(forms, fwd, "forward")
                 fcc, fbcc = _action_copies(a)  # H-404, as for a reply
                 fwd_pid = await provider.create_draft(
                     to=[a["to_address"]],
