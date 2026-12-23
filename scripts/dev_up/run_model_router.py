@@ -39,11 +39,13 @@ reads it, so an eval that spends YOUR key counts every call of the stack.
 
 **The prices and the budget cap (task 6522).** LiteLLM's local price map has
 no price for gemini-4-hydrogen, so LiteLLM prices its calls at 0. The runner
-gives each text model of the keyed tier map its token price, from
-``_FALLBACK_RATES`` of ``answer_limits.py``, the one rate table of the repo,
-READ from its source. A model with no rate gets the rate of gemini-4-hydrogen,
-never 0. When ``DEV_MODEL_MAX_BUDGET_USD`` holds a number, the spend callback
-also refuses each new call once the calls of this router cost that much.
+gives each model that ``_FALLBACK_RATES`` of ``answer_limits.py`` names (the
+one rate table of the repo, READ from its source) its token price in the keyed
+tier map. Each other model keeps the price of LiteLLM's map ("a price that the
+map gives always wins"). When ``DEV_MODEL_MAX_BUDGET_USD`` holds a number, the
+spend callback also refuses each new call once the calls of this router cost
+that much. A call that LiteLLM prices at 0 counts toward the cap at the highest
+rates of the table, never at 0.
 LiteLLM's own ``max_budget`` does not bind with no database (measured on
 2026-12-23), so the callback holds the cap. The count is in memory: a restart
 of the router starts it at 0 again, and calls that run at the same time can
@@ -58,6 +60,7 @@ from __future__ import annotations
 import atexit
 import importlib.util
 import json
+import math
 import os
 import signal
 import stat
@@ -147,8 +150,13 @@ def apply_gemini4_patch() -> str:
 
 #: The one rate table of the repo. It is READ with ``ast``, never imported.
 RATES_FILE = REPO / "apps/services/orchestrator/orchestrator/answer_limits.py"
-#: The rate of a model that the table does not name: the most costly model of the tier maps.
-CEILING_MODEL = "gemini-4-hydrogen"
+
+
+def ceiling_of(rates: dict[str, tuple[float, float, float]]) -> tuple[float, float, float]:
+    """The highest input, output and cache-read rate of the table: the price of a call that
+    LiteLLM priced at 0, for the cap only. The spend log keeps the price that LiteLLM gave."""
+    return (max(r[0] for r in rates.values()), max(r[1] for r in rates.values()),
+            max(r[2] for r in rates.values()))
 
 
 def read_rates(path: Path | None = None) -> dict[str, tuple[float, float, float]]:
@@ -173,21 +181,21 @@ def budget_from(text: str | None) -> float | None:
     if not text:
         return None
     value = float(text)
-    if not value > 0:
+    if not (value > 0 and math.isfinite(value)):
         raise ValueError(text)
     return value
 
 
 def apply_prices(data: dict, rates: dict[str, tuple[float, float, float]]) -> dict:
-    """Give each text model of a tier map (LiteLLM proxy config) its token
-    price. A price that the map already gives stays. An image model is priced
-    per image, so it keeps its own price."""
+    """Give each model of a tier map (LiteLLM proxy config) that *rates* names its
+    token price. A model that *rates* does not name keeps the price of LiteLLM's
+    map, and a price that the tier map already gives stays."""
     for model in data.get("model_list") or []:
-        if (model.get("model_info") or {}).get("mode") == "image_generation":
-            continue
         params = model.setdefault("litellm_params", {})
         name = str(params.get("model") or "").rsplit("/", 1)[-1].strip().lower()
-        rate_in, rate_out, rate_cached = rates.get(name) or rates[CEILING_MODEL]
+        if name not in rates:
+            continue
+        rate_in, rate_out, rate_cached = rates[name]
         params.setdefault("input_cost_per_token", rate_in)
         params.setdefault("output_cost_per_token", rate_out)
         params.setdefault("cache_read_input_token_cost", rate_cached)
@@ -304,7 +312,19 @@ def budget_refusal(total: float, cap: float) -> Exception:
     return HTTPException(status_code=429, detail={"error": text})
 
 
-def install_spend_log(path: Path | None, cap: float | None = None) -> object:
+def call_cost(row: dict, ceiling: tuple[float, float, float] | None) -> float:
+    """The USD of one call for the cap: LiteLLM's price, or, when LiteLLM gave 0
+    for tokens that were spent, the tokens at the *ceiling* rates."""
+    given = row.get("cost_usd") or 0.0
+    if given > 0 or ceiling is None:
+        return float(given)
+    prompt, cached = row["prompt_tokens"], min(row["cached_tokens"], row["prompt_tokens"])
+    rate_in, rate_out, rate_cached = ceiling
+    return (prompt - cached) * rate_in + cached * rate_cached + row["completion_tokens"] * rate_out
+
+
+def install_spend_log(path: Path | None, cap: float | None = None,
+                      ceiling: tuple[float, float, float] | None = None) -> object:
     """Add a LiteLLM callback that counts each call, writes it to *path* when
     there is one, and refuses each new call once the calls cost *cap* USD. The
     file is made at the start, so a reader knows that the log is on before the
@@ -316,21 +336,22 @@ def install_spend_log(path: Path | None, cap: float | None = None) -> object:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    seen: deque[str] = deque(maxlen=1024)
+    seen: deque[tuple[str, bool]] = deque(maxlen=2048)
 
     class SpendLog(CustomLogger):
         total = 0.0
 
         def _record(self, kwargs, response_obj, ok: bool) -> None:
-            # The proxy calls both the sync and the async failure method for one refused call.
-            # One line for each call id.
+            # The proxy calls both the sync and the async failure method for one failed try.
+            # One line for each call id and outcome: a retry that fails and then works keeps
+            # both lines, so the paid try counts (review of PR 4828).
             call_id = str((kwargs or {}).get("litellm_call_id") or "")
             if call_id:
-                if call_id in seen:
+                if (call_id, ok) in seen:
                     return
-                seen.append(call_id)
+                seen.append((call_id, ok))
             row = spend_row(kwargs, response_obj, ok)
-            self.total += row["cost_usd"] or 0.0
+            self.total += call_cost(row, ceiling)
             if path is not None:
                 append_spend(path, row)
 
@@ -414,7 +435,8 @@ def main(argv: list[str]) -> int:
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
     spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
     if spend_log or budget is not None:
-        install_spend_log(Path(spend_log) if spend_log else None, budget)
+        install_spend_log(Path(spend_log) if spend_log else None, budget,
+                          ceiling_of(rates) if rates else None)
     if spend_log:
         print(f"run_model_router: the spend log: {spend_log}", flush=True)
     if budget is not None:

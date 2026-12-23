@@ -276,7 +276,6 @@ class TestKeyFile:
         assert _runner().PATCH.is_file()
 
 
-@needs_bash
 class TestSpendLog:
     """Task 6522: the router writes one JSON line for each model call, so an eval
     on the developer's key counts every call of the stack. The line holds names,
@@ -314,7 +313,10 @@ class TestSpendLog:
             "        cb.log_failure_event(kw, None, 0, 1)\n"
             "        refused = {'model': 'tier-balanced', 'litellm_call_id': 'c-1'}\n"
             "        cb.log_failure_event(refused, None, 0, 1)\n"
-            "        asyncio.run(cb.async_log_failure_event(refused, None, 0, 1))\n",
+            "        asyncio.run(cb.async_log_failure_event(refused, None, 0, 1))\n"
+            "        retried = dict(kw, litellm_call_id='c-2')\n"
+            "        cb.log_failure_event({'model': 'tier-balanced', 'litellm_call_id': 'c-2'}, None, 0, 1)\n"
+            "        asyncio.run(cb.async_log_success_event(retried, Resp(), 0, 1))\n",
             encoding="utf-8")
         return fake
 
@@ -336,8 +338,10 @@ class TestSpendLog:
         text = log.read_text(encoding="utf-8")
         assert KEY not in text and "secret prompt" not in text
         rows = [json.loads(line) for line in text.splitlines()]
-        # The refused call reached both failure methods, and it has one line.
-        assert [r["ok"] for r in rows] == [True, False, False]
+        # The refused call reached both failure methods, and it has one line. The retried call
+        # (call id c-2) failed once and then worked: both lines stay, so the paid try counts.
+        assert [r["ok"] for r in rows] == [True, False, False, False, True]
+        assert rows[4]["prompt_tokens"] == 1200
         ok = rows[0]
         assert ok["model"] == "gemini-4-hydrogen" and ok["group"] == "tier-balanced"
         assert (ok["prompt_tokens"], ok["completion_tokens"], ok["cached_tokens"]) == (1200, 300, 1000)
@@ -346,12 +350,23 @@ class TestSpendLog:
                            "cost_usd", "ok"}
         assert KEY not in res.stdout + res.stderr
 
-    def test_no_log_name_installs_no_callback(self, tmp_path):
-        """Mutation: install the log with no path → a file lands in the cwd."""
-        runner = _runner()
-        body = RUNNER.read_text(encoding="utf-8")
-        assert 'os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()' in body
-        assert runner.spend_row({}, None, True)["prompt_tokens"] == 0
+    def test_no_log_name_and_no_cap_install_no_callback(self, tmp_path):
+        """Mutation: install the callback with no path and no cap → a file lands in the cwd."""
+        fake = self._fake_litellm_with_callbacks(tmp_path)
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import litellm\ndef run_server():\n    print('CALLBACKS', len(litellm.callbacks))\n",
+            encoding="utf-8")
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8474",
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "CALLBACKS 0" in res.stdout
+        assert _runner().spend_row({}, None, True)["prompt_tokens"] == 0
 
     def test_a_row_reads_usage_when_litellm_gives_no_standard_object(self):
         runner = _runner()
@@ -392,29 +407,41 @@ class TestBudgetCap:
         with pytest.raises(RuntimeError):
             runner.read_rates(other)
 
-    def test_each_text_model_gets_a_price(self):
-        """Mutation: skip a model with no rate → its calls cost 0 and never reach the cap."""
+    def test_only_a_model_of_the_table_gets_its_price(self):
+        """Review of PR 4828: a price that LiteLLM's map gives always wins (answer_limits.py).
+        Mutation: price flash or Claude at the hydrogen rate → their count reads 15% low or 3 times low."""
         runner = _runner()
         rates = {"gemini-4-hydrogen": (1.0, 2.0, 0.5)}
         data = {"model_list": [
             {"model_name": "tier2", "litellm_params": {"model": "gemini/gemini-4-hydrogen"}},
             {"model_name": "tier-fast", "litellm_params": {"model": "gemini/gemini-3.5-flash"}},
-            {"model_name": "own", "litellm_params": {"model": "x/y", "input_cost_per_token": 9.0}},
+            {"model_name": "own", "litellm_params": {"model": "gemini/gemini-4-hydrogen",
+                                                       "input_cost_per_token": 9.0}},
             {"model_name": "tier-image", "litellm_params": {"model": "gemini/img"},
              "model_info": {"mode": "image_generation"}},
         ]}
         hyd, flash, own, img = (m["litellm_params"] for m in runner.apply_prices(data, rates)["model_list"])
         assert (hyd["input_cost_per_token"], hyd["output_cost_per_token"], hyd["cache_read_input_token_cost"]) == (
             1.0, 2.0, 0.5)
-        assert flash["input_cost_per_token"] == 1.0  # no rate: the ceiling, never 0
+        assert "input_cost_per_token" not in flash and "input_cost_per_token" not in img
         assert own["input_cost_per_token"] == 9.0 and own["output_cost_per_token"] == 2.0
-        assert "input_cost_per_token" not in img
+
+    def test_a_call_priced_at_zero_counts_at_the_ceiling(self):
+        """Mutation: add a LiteLLM price of 0 as 0 → a model with no price never reaches the cap."""
+        runner = _runner()
+        rates = {"a": (1.0, 4.0, 0.1), "b": (2.0, 3.0, 0.2)}
+        ceiling = runner.ceiling_of(rates)
+        assert ceiling == (2.0, 4.0, 0.2)
+        row = {"cost_usd": 0.0, "prompt_tokens": 10, "cached_tokens": 4, "completion_tokens": 5}
+        assert runner.call_cost(row, ceiling) == 6 * 2.0 + 4 * 0.2 + 5 * 4.0
+        assert runner.call_cost({**row, "cost_usd": 0.5}, ceiling) == 0.5
+        assert runner.call_cost({**row, "cost_usd": None}, None) == 0.0
 
     @pytest.mark.parametrize("text,want", [("", None), (" ", None), ("10", 10.0), ("2.5", 2.5)])
     def test_the_budget_text(self, text, want):
         assert _runner().budget_from(text) == want
 
-    @pytest.mark.parametrize("text", ["0", "-1", "ten", "nan"])
+    @pytest.mark.parametrize("text", ["0", "-1", "ten", "nan", "inf"])
     def test_a_bad_budget_is_refused(self, text):
         with pytest.raises(ValueError):
             _runner().budget_from(text)
@@ -440,7 +467,10 @@ class TestBudgetCap:
             "    print('PRICE', hyd['input_cost_per_token'], hyd['output_cost_per_token'])\n"
             "    print('NO-LITELLM-CAP', 'max_budget' not in (data.get('litellm_settings') or {}))\n"
             "    kw = {'standard_logging_object': {'model': 'gemini-4-hydrogen', 'response_cost': 5.0}}\n"
+            "    free = {'standard_logging_object': {'model': 'x', 'response_cost': 0, 'prompt_tokens': 1000}}\n"
             "    for cb in litellm.callbacks:\n"
+            "        asyncio.run(cb.async_log_success_event(free, None, 0, 1))\n"
+            "        print('FREE-COUNTS', round(cb.total, 6))\n"
             "        for n in range(3):\n"
             "            try:\n"
             "                asyncio.run(cb.async_pre_call_hook(None, None, {'n': n}, 'completion'))\n"
@@ -461,7 +491,10 @@ class TestBudgetCap:
         assert res.returncode == 0, res.stderr
         assert "PRICE 1.5e-06 7.5e-06" in res.stdout and "NO-LITELLM-CAP True" in res.stdout
         assert "PASSED 0" in res.stdout and "PASSED 1" in res.stdout
-        assert "REFUSED 2" in res.stdout and "USD 10.0000 of USD 7.5" in res.stdout
+        # A call that LiteLLM priced at 0 counts at the ceiling: 1000 input tokens x 4e-06, the
+        # input rate of argon, the highest of the table.
+        assert "FREE-COUNTS 0.004" in res.stdout
+        assert "REFUSED 2" in res.stdout and "USD 10.0040 of USD 7.5" in res.stdout
         assert "the budget cap: USD 7.5" in res.stdout
         bad = subprocess.run([sys.executable, RUNNER.as_posix(), "--dry-run"], capture_output=True, text=True,
                              encoding="utf-8", timeout=60, env={**env, "DEV_MODEL_MAX_BUDGET_USD": "ten"})
@@ -475,6 +508,7 @@ class TestBudgetCap:
         assert _sections(res.stdout)["model"]["DEV_MODEL_MAX_BUDGET_USD"] == "10"
 
 
+@needs_bash
 class TestDevUpModel:
     def test_print_env_names_the_key_file_and_never_the_key(self, tmp_path):
         f = _key_file(tmp_path)
