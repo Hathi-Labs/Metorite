@@ -1,12 +1,12 @@
 -- ============================================================================
--- 805_package_install_role_map.sql - the roles of the members of one install
+-- 808_package_install_role_map.sql - the roles of the members of one install
 -- (WS-STU SHARE-1a, Metorite task 6550)
 -- ============================================================================
 -- Spec: project-docs/specs/ai_studio_rows/SHARE-1a.md · ai_studio.md §19.7 ·
 --   R1 · R5 · R6.
 --
--- R1: on 2026-12-23 main held 803 as its top file, and open PR 4815 held
---   804. So this file took 805. Check the number again at merge
+-- R1: on 2026-12-23 main held 803 as its top file. Open PRs 4815, 4832, 4833
+--   and 4835 held 804 and 805 twice each. So this file took 808. Check the number again at merge
 --   (scripts/premerge.sh).
 --
 -- Why: a member who does not own a Studio app gets `read_only` for each
