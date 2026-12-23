@@ -2552,10 +2552,11 @@ async def revoke_access(project_id: str, grant: str) -> str:
     members = isinstance(grants.get("admins"), list)
     if members and row is None and wanted.lower() == mine and not node.get("personal"):
         # A leave by a person whose way in is a group, or a project above.
+        why = ("You see every project of the company" if grants.get("you_see_all") else
+               "Your access comes another way, such as a group or a project above it")
         return (
             f"{data(node.get('name'))} has no grant for you by name, so there is nothing to "
-            "leave here. Your access comes from a group, from a project above it, or from a "
-            f"grant to everyone. project_access shows which one.\n  project_id: {pid}"
+            f"leave here. {why}. project_access shows who can see it.\n  project_id: {pid}"
         )
     if refused and not (own and members):
         return refused

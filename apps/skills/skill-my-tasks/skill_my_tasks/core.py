@@ -1768,9 +1768,12 @@ async def my_tasks_organize(
     if assignee_name:
         body["assignee"] = {"name": assignee_name,
                             "email": assignee_email or None}
-    if kind == "delegate" and (
-            stop := await _join_gate(project_id, item_id, assignee_email.strip())):
-        return stop
+    # `personal._is_delegated`: each of these kinds hands the task over when it
+    # names an assignee, so each can add a person.
+    if body.get("assignee") and kind in ("delegate", "next", "project", "calendar"):
+        who = (assignee_email or assignee_name).strip()
+        if stop := await _join_gate(project_id, item_id, who):
+            return stop
     item = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     mine = await _my_project_ids()
     # Before the status write, which reads the item again.
@@ -2259,13 +2262,16 @@ async def _join_gate(project_id: str, item_id: str, who: str) -> str:
     """
     if "@" not in who:
         return ""
-    pid = project_id or str((await _my_task(item_id)).get("project_id") or "")
-    if not pid:
-        return ""
     try:
+        # The board's read, not mine: a person can hand over a task that is not
+        # theirs yet.
+        task = await _request("GET", f"{_TASKS}/{item_id}") or {}
+        pid = project_id or str(task.get("project_id") or "")
+        if not pid:
+            return ""
         view = await _request("GET", f"{_NODES}/{pid}/audience", params={"people": who})
     except _GatewayError as exc:
-        if exc.status == 404:  # They do not see the project. The write decides.
+        if exc.status == 404:  # They do not see it. The write decides.
             return ""
         raise
     joins = ", ".join(str(a) for a in (view or {}).get("joins") or [])
@@ -2273,9 +2279,12 @@ async def _join_gate(project_id: str, item_id: str, who: str) -> str:
         return ""
     if view.get("may_add") is False:
         return f"Not in this project: {joins}. {view.get('refused') or ''} Nothing was changed."
+    node = await _request("GET", f"{_NODES}/{pid}") or {}
     return await _card(
         "Add this person to the project?",
-        f"{_data(joins)} joins the project with this task, and can then see all of its tasks.")
+        f"{_data(joins)} joins the project {_data(node.get('name'))} with the task "
+        f"{_data(task.get('title'))}. They can then see that project and every "
+        "sub-project under it.")
 
 
 def _joined_line(answer: Any) -> str:

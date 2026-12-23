@@ -132,9 +132,17 @@ async def test_a_bulk_card_names_the_project_that_refuses(monkeypatch) -> None:
 MY_DOORS = {
     "organize": lambda core: core.my_tasks_organize(
         UUID, "delegate", project_id=UUID, assignee_name="N", assignee_email=NEW),
+    # An address in the name is an address for the server too.
+    "organize by the name": lambda core: core.my_tasks_organize(
+        UUID, "delegate", project_id=UUID, assignee_name=NEW),
+    # Each kind that hands over (`personal._is_delegated`).
+    "organize next": lambda core: core.my_tasks_organize(
+        UUID, "next", project_id=UUID, assignee_name="N", assignee_email=NEW),
+    "organize calendar": lambda core: core.my_tasks_organize(
+        UUID, "calendar", project_id=UUID, assignee_name="N", assignee_email=NEW),
     "delegate": lambda core: core.my_tasks_delegate(UUID, "N", assignee_email=NEW),
     "delegate and move": lambda core: core.my_tasks_delegate(
-        UUID, "N", assignee_email=NEW, project_id=UUID),
+        UUID, "N", assignee_email=NEW, project_id=UUID, next_action="do"),
 }
 
 
@@ -150,7 +158,10 @@ async def test_my_tasks_asks_before_a_person_joins(monkeypatch, door) -> None:
         if path.endswith("/audience"):
             return state["view"]
         if method == "GET":
-            return {"id": UUID, "title": "T", "project_id": UUID, "rows": []}
+            if path.startswith("/projects/my/tasks/") and not writes_seen:
+                raise core._GatewayError("not mine yet", 404)
+            return {"id": UUID, "title": "Fix it", "name": "Villa", "project_id": UUID,
+                    "rows": []}
         writes_seen.append(path)
         return {"id": UUID, "title": "T", "project_id": UUID,
                 "members_added": [{"subject": NEW}]}
@@ -161,7 +172,8 @@ async def test_my_tasks_asks_before_a_person_joins(monkeypatch, door) -> None:
     monkeypatch.setattr(core, "_request", request)
     monkeypatch.setattr(core, "_card", card)
     out = await MY_DOORS[door](core)
-    assert NEW in out and NEW in cards[0] and writes_seen
+    assert NEW in out and writes_seen
+    assert all(w in cards[0] for w in (NEW, "«Villa»", "«Fix it»"))
     # Denied, or not allowed: nothing is written.
     writes_seen.clear()
     state["answer"] = "denied"

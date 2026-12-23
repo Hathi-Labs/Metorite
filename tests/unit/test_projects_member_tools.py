@@ -285,7 +285,7 @@ async def test_a_leave_with_no_row_says_where_the_access_comes_from(monkeypatch)
     asked = approve(monkeypatch)
     calls = _closed_to_me(monkeypatch, {"my_role": "member"}, rows)
     out = await skill_projects.revoke_access(PID, "me")
-    assert "comes from a group" in out and not out.startswith("Refused:")
+    assert "such as a group" in out and not out.startswith("Refused:")
     assert not asked and not writes(calls)
 
 
