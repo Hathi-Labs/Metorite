@@ -119,8 +119,6 @@ async def _door(ns, door: str, who: str) -> None:
 async def test_each_door_ends_the_roles_of_a_person(
     members_on, quiet_patch, door, dsn) -> None:
     ns, who = members_on, o._address("gone")
-    if door == "patch" and dsn is o._owner_dsn:
-        pytest.skip("the PATCH route binds the app role itself")
     o._seed_member(ns, who, ns.org_a)
     t = _world(ns, who)
     async with tenant_engine_scope(dsn(ns)):

@@ -474,6 +474,15 @@ async def drop_group_grants(db: Any, organization_id: Any, slug: str) -> int:
     )).rowcount or 0)
 
 
+#: The company projects that a removed person leads lose their lead. (Rule 13.)
+CLEAR_LEAD_SQL = f"""
+UPDATE pm_projects SET lead = NULL, updated_at = now()
+WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)
+  AND id NOT IN ({PERSONAL_TREE_SQL})
+RETURNING id
+"""
+
+
 async def end_person_roles(
     db: Any, organization_id: Any, email: str, *, actor_email: str | None,
 ) -> int:
@@ -497,11 +506,7 @@ async def end_person_roles(
              f" AND project_id NOT IN ({PERSONAL_TREE_SQL})"), who,
     )).rowcount or 0)
     if project_members_allowed(who["org"]):
-        led = (await db.execute(
-            text("UPDATE pm_projects SET lead = NULL, updated_at = now()"
-                 " WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)"
-                 f" AND id NOT IN ({PERSONAL_TREE_SQL}) RETURNING id"), who,
-        )).fetchall()
+        led = (await db.execute(text(CLEAR_LEAD_SQL), who)).fetchall()
         for project in led:
             await record_field_change(
                 db, created_by=(actor_email or "system").strip().lower(),
