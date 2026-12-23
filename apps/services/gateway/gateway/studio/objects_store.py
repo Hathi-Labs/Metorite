@@ -428,6 +428,7 @@ from acb_common.studio_fields import (
     autonumber_reset,
     autonumber_text,
     check_can_be_hot,
+    drop_blank_texts,
     entry_bytes,
     filled_fields,
     hot_value,
@@ -6211,6 +6212,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     plain = held.fields if held.plan is None else list(held.plan.plain)
     linked = _link(batch, step)
     if step.op == "create":
+        # Task 6674: a blank text of an optional field is no value on a create, so it counts as not sent.
+        step = replace(step, data=drop_blank_texts(held.fields, step.data))
         _refuse_hidden_write(held, step.data, create=True)
         refuse_mark(held.fields, step.data)
         _refuse_autonumber_keys(held, step.data)
