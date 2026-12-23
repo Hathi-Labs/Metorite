@@ -18,7 +18,6 @@ from __future__ import annotations
 import inspect
 import math
 
-import acb_common.studio_flags  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_skills import india_outline_guard as g
 

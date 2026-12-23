@@ -39,7 +39,6 @@ import copy
 from pathlib import Path
 from typing import Any
 
-import gateway.main  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 
 from tests.unit.test_steer_follow_up import (  # noqa: F401

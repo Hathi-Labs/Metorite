@@ -25,7 +25,6 @@ import pytest
 
 pytest.importorskip("agent_framework", reason="MAF not installed")
 
-import gateway.main  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills import skill_packs as sp
 from acb_skills import tool_packs as tp

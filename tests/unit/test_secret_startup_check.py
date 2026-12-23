@@ -18,7 +18,6 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import agent_edge.app  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,8 +119,11 @@ def _secret_log(monkeypatch):
     rec = _Recorder(_LOG)
     monkeypatch.setattr(secret_check, "_log", rec)
     # The edge app holds the same function. A reload would give it another
-    # globals dict, so patch that one too.
-    monkeypatch.setitem(edge_app.check_startup_secrets.__globals__, "_log", rec)
+    # globals dict, so patch that one too. Never patch one dict twice: the undo
+    # would write the recorder back, and it would stay (task 6648).
+    edge_globals = edge_app.check_startup_secrets.__globals__
+    if edge_globals is not vars(secret_check):
+        monkeypatch.setitem(edge_globals, "_log", rec)
     yield
     _LOG.clear()
 

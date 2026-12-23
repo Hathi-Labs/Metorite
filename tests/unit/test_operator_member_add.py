@@ -30,7 +30,6 @@ import pytest
 pytest.importorskip("fastapi")
 
 import acb_auth.offboard as offboard
-import gateway.routes.signup  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 

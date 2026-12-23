@@ -58,7 +58,6 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import orchestrator.executor  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 
 from tests.unit._sandbox_broker_fakes import bound_run, configure_env

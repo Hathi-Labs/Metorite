@@ -21,7 +21,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import acb_common
-import gateway.main  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import httpx
 import pytest
 from acb_skills import documents, spreadsheets

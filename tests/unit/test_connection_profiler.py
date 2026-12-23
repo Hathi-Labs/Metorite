@@ -113,7 +113,6 @@ from typing import Any
 # first import ran under the fake below, `from gateway.db import tenant_session`
 # would bind the fake for the whole process, and test_data_query_r8 would fail.
 import gateway.datasets.store  # noqa: F401 (task 6433, see the note above)
-import gateway.main  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_common import get_settings
 from acb_common.tenant_redis import TenantRedis

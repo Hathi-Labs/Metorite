@@ -963,21 +963,23 @@ _kept_fakes: KeptFakes | None = None
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
-    """Fail the last test of a file when a product module keeps a fake."""
+    """Take back each fake that a product module keeps after its test file."""
+    kept: list[str] = []
     try:
         result = yield
     finally:
-        # Also after a teardown error, so the next file does not get the blame.
+        # Also after a teardown error, so the next file meets no fake and no blame.
         if _kept_fakes is not None:
             _kept_fakes.after_test(item.nodeid)
-    if _kept_fakes is not None and (nextitem is None or nextitem.path != item.path):
-        kept = _kept_fakes.end_of_file()
-        if kept:
-            pytest.fail(
-                "A product module keeps a fake of this file. Import the module "
-                "before the patch (tests/_kept_fakes.py):\n  " + "\n  ".join(kept),
-                pytrace=False,
-            )
+            if nextitem is None or nextitem.path != item.path:
+                kept = _kept_fakes.end_of_file()
+    if kept:
+        pytest.fail(
+            "A product module keeps a fake of this file, and the check cannot "
+            "take it back. Import the module before the patch, or undo the "
+            "patch (tests/_kept_fakes.py):\n  " + "\n  ".join(kept),
+            pytrace=False,
+        )
     return result
 
 

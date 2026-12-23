@@ -41,7 +41,6 @@ import structlog
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
 pytest.importorskip("mcp", reason="mcp not installed")
 
-import acb_skills.tool_result_spill  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 from acb_common import get_settings
 from acb_common.db import bind_tenant, clear_tenant, release_tenant
 from acb_skills import ask_tools, permission_policy

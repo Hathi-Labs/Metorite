@@ -32,7 +32,6 @@ from tests.unit._native_maf_harness import (
 )
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
-import acb_skills.org_facts_tools  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 
 AGENT = ("crm-assistant", "apps/agents/agent-crm")
 
