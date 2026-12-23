@@ -3102,7 +3102,7 @@ def test_the_flag_reaches_the_first_check_and_the_role_picks_the_verb(monkeypatc
     """The door asks ``package_host.viewer.may_write`` with the viewer of the one
     helper. With the flag off, that viewer has no installed access."""
     app = _viewer.InstalledApp(
-        id="p1", version=1, roles=frozenset({"editor"}),
+        id="p1", version=1, roles=frozenset({"+editor"}),
         manifest={"objects": [{"name": "visit", "fields": []}]})
     for listed, want in (("", False), ("o2", False), ("o1", True), ("*", True)):
         monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
