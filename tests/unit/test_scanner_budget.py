@@ -91,7 +91,6 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
-    "tests/unit/test_person_asks_r8.py": "task 4495, new in the refresh of 2026-12-01, 37 s",
     # Over the budget in the refresh of 2026-12-03 (CIV-4e-1).
     # Over the budget in the refresh of 2026-12-04 (CIV-4e-1).
     "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-04, 64 s",
@@ -111,10 +110,13 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_make_spreadsheet_r8.py": "task 4495, new in the refresh of 2026-12-21, 63 s",
     "tests/unit/test_studio_package_routes.py": "task 4495, new in the refresh of 2026-12-21, 67 s",
     # Over the budget in the refresh of 2026-12-22 (CIV-4e-1).
-    "tests/unit/test_assistant_profile_private.py": "task 4495, new in the refresh of 2026-12-22, 53 s",
     "tests/unit/test_box_connect_served.py": "task 4495, new in the refresh of 2026-12-22, 56 s",
-    "tests/unit/test_probe_present_tests.py": "task 4495, new in the refresh of 2026-12-22, 60 s",
     "tests/unit/test_studio_live_preview.py": "task 4495, new in the refresh of 2026-12-22, 62 s",
+    # Over the budget in the refresh of 2026-12-23 (CIV-4e-1).
+    "tests/unit/test_attachment_ocr_allow_list.py": "task 4495, new in the refresh of 2026-12-23, 58 s",
+    "tests/unit/test_crm_upsert_from_source_fence.py": "task 4495, new in the refresh of 2026-12-23, 71 s",
+    "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-23, 66 s",
+    "tests/unit/test_workflow_runs_record_link.py": "task 4495, new in the refresh of 2026-12-23, 70 s",
 }
 
 
