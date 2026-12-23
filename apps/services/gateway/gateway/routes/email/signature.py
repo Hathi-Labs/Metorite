@@ -31,6 +31,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.linear_text import unescape
 from acb_skills.reply_card import visible_spacing as _visible_spacing
 from email_ingestion.body_backfill import html_text
 from gateway.routes.email.quoting import (
@@ -141,6 +142,78 @@ def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
     return any(_holds_signature(form, main_html)
                for form in dict.fromkeys((forms.full, forms.short, forms.stored))
                if signature_html(form))
+
+
+#: What Exchange never writes when it turns a text body into HTML. Its result
+#: has a ``<font size>`` and a ``font-size`` only. The last line is the styles
+#: of Outlook: a person wrote or changed the draft there.
+_FORMATTED = re.compile(
+    r"(?i)<(?:img|table|ul|ol|b|strong|i|em|u|s|strike|h[1-6]|blockquote)\b(?=[\s>/])"
+    r"|<[a-z][^<>]*\b(?:color|face|bgcolor|background|font-weight|font-style|font-family"
+    r"|text-decoration)\s*[=:]"
+    r"|<[a-z][^<>]*\bclass\s*=\s*[\"']?(?:Mso|WordSection|elementToProof)")
+_LINK_START = re.compile(r"(?i)<a\s([^<>]*)>")
+_HREF = re.compile(r"(?i)\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"']+))")
+_LINK_END = re.compile(r"(?i)([^<]*)</a\b")
+_IMG_SRC = re.compile(r"(?i)<img\b[^<>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)")
+
+
+def _is_formatted(seen: str) -> bool:
+    """True when the HTML holds more than a text body: a format, a picture, a
+    table, or a link whose text is not its address. A server can make a link
+    of a bare address by itself, so such a link does not count."""
+    if _FORMATTED.search(seen):
+        return True
+    for link in _LINK_START.finditer(seen):
+        if (href := _HREF.search(link.group(1))) is None:
+            continue
+        shown = _LINK_END.match(seen, link.end())
+        if shown is None or _address(shown.group(1)) != _address(
+                next(filter(None, href.groups()), "")):
+            return True
+    return False
+
+
+def _address(value: str) -> str:
+    """An address of a link, or its text, with no scheme, to compare them."""
+    return re.sub(r"^(?:https?://|mailto:)", "", unescape(value).strip().lower()).rstrip("/")
+
+
+def sign_live_html(
+    signature: str, signed: tuple[str, str | None], live_html: str, *,
+    unsigned: str, above_quote: bool,
+) -> tuple[str, str | None]:
+    """The text and the HTML of a signed send of an Outlook draft, from the
+    HTML that Outlook holds now (task 6457). ``signed`` is the pair that
+    :func:`build_signed_bodies` made from ``unsigned``, the text of the draft.
+    On main that pair went out, so the links and the formatting were lost.
+
+    The TEXT decides, and the HTML follows it, so the two parts agree:
+
+    * HTML with no formatting goes as the pair. Metorite saves a draft as a
+      text, with a plain signature, and the pair carries the rich one.
+    * When the text holds the signature, the HTML goes as it is.
+    * Else the signature goes into the HTML where the pair has it: right
+      after the new text (``draft_body.live_html_cut``).
+    * When the HTML does not agree with the text, the pair goes, as on main."""
+    from gateway.routes.email.draft_body import live_html_cut, seen_html
+
+    seen = seen_html(live_html or "")
+    if not _is_formatted(seen):
+        return signed
+    # A signature with no words adds none to the text, so the text cannot tell.
+    if signature_text(signature) and signed[0] == unsigned:
+        return unsigned, live_html
+    split = _split_at_trailing_quote if above_quote else split_quoted_text
+    cut = live_html_cut(live_html, split(unsigned)[0])
+    if cut is None:
+        return signed
+    sig_html = signature_html(signature)
+    pictures = _IMG_SRC.findall(sig_html)
+    if not signature_text(signature) and pictures and all(
+            src in seen[:cut] for src in pictures):
+        return unsigned, live_html
+    return signed[0], f"{live_html[:cut]}<br><br>{sig_html}{live_html[cut:]}"
 
 
 def sign_html(signature: str, body_html: str) -> str:

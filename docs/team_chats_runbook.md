@@ -34,20 +34,29 @@ If the admin removes the whole group and adds it again, the list of removed peop
 
 ## 4. Turn Team chats off for one company
 
-`TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. **The flag has no `*` minus a list.** A value of `*,<org id>` still opens every org.
+`TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. A second list, `TEAM_CHATS_OFF_ORGS`, closes one org, and it wins (task 6174). Do not change `TEAM_CHATS_ORGS` for one company.
 
-To exclude one company, replace `*` with the list of every other org id. Use `scripts/flag_flip.sh TEAM_CHATS_ORGS --set "<id>,<id>,..." --task <n>`. Count the org ids with the owner before you run it. A new company then needs an `--add` to get Team chats.
+**First, when the company has a linked number.** Ask its admin to open Team chats and press Disconnect. Ask the admin to finish each request to remove a group or a person (§2 and §3) too. When the company is on the list, each of these pages answers 404. Then only the phone itself can end the link. Until then, the service still receives the messages of the number, and it drops them.
 
-The flag reloads with no restart (`docs/flag_reload.md`). The flip is an owner act. Any value other than empty is OWNER-ONLY, so the command needs `--owner-approved <answer id>`.
+1. Run `bash scripts/flag_flip.sh TEAM_CHATS_OFF_ORGS --add <org id> --task <n>`. Add `--dry-run` first to see the change. This closes, so it needs no owner answer.
+2. To give Team chats back, run the same command with `--remove <org id> --owner-approved <answer id>`. That is an owner act, because it opens the history again.
+
+The flag reloads with no restart (`docs/flag_reload.md`).
+
+**Connect WhatsApp stops too.** The door answers a signed 404, and the service drops each new message of that company. Those messages do not come back, and the page shows no hole for them. An edit and a delete are lost too. So a message that its sender deleted in that time shows again when you give Team chats back.
+
+Tell the company first. To keep the messages, do not use this list.
+
+**Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at a release, and it does not know this flag. The company then opens again. So do not use this list on Aroh before task 6472.
 
 What the company sees when the flag is off:
 
 - Each route under `/team-chats` answers 404 with the code `not_found`.
 - The page says "Team chats is not on for your company yet."
-- The pack `team-chats` hides itself for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
+- The packs `team-chats` and `whatsapp-groups` hide themselves for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
 - The job that finds What happened stops with the reason `off`.
 
-The data stays. A listed org gets it all back when the flag opens again.
+The data stays, and the hourly delete keeps running. The org gets its history back when you take it off the list.
 
 ## 5. Roll back the flag for everybody
 
@@ -185,10 +194,10 @@ It needs five things:
 - The job queue runs.
 - The Router is on.
 - The group has a reader.
-- The group has an active payer: the member of the newest import first, else the admin who linked it from Connect WhatsApp (D-TCH-11a).
+- The group has an active payer: the member of the newest import whose member is active, else the admin who linked it from Connect WhatsApp (D-TCH-11a).
 - The company has credits.
 
-Check `team_chats.insights_end` for the `reason`. A member who left leaves a gap, and task 6169 closes it.
+Check `team_chats.insights_end` for the `reason`. When each member who added a file has left, and no admin linked the group, the job does not read it. An admin adds a file or links the group, and it goes on.
 
 **A live group and the cap of the day.** A group that is linked from Connect WhatsApp never ends. So the job calls the model each day for each busy group. Only the cap of the org bounds that cost: 100 calls in a UTC day (`gateway/jobs/daily_cap.py`). At the cap, the job ends with the reason `daily_cap` before the call. The cursor of the group does not move, so the next day reads the same messages.
 
