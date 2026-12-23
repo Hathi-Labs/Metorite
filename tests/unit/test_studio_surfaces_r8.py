@@ -570,6 +570,7 @@ def test_r8_the_echo_of_a_workflow_write_holds_no_sensitive_value(app, monkeypat
     async def holds(*_a: Any) -> bool:
         return True
     monkeypatch.setattr(invoke, "_holds_studio", holds)
+    # `_workflow_result` answers ids and codes only, because the run row stores the output of a node.
     for org, who in (_members(app)[0], _members(app)[2]):
         at = app.at[org]
         for action, obj, rid in (("pay_update", "pay", at.pay), ("memo_update", "memo", at.memo)):

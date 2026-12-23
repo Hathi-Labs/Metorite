@@ -3368,12 +3368,13 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
-async def _ask_mark(db: Any, package: packages_store.Package, obj: Any, data: Any,
-                    lines: list[_Line]) -> _Fail | None:
+async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
+                    split: tuple[Any, list[_Line]] | None) -> _Fail | None:
     """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
     value, from the check of the store (``objects_store.refuse_mark``). The write
     would fail after the approval, so no card opens. It reads the object of a line
-    only when that line holds the mark."""
+    only when that line holds the mark. *split* is the answer of :func:`_split_lines`."""
+    data, lines = split or (None, [])
     for line in (None, *lines):
         target, sent = (obj, data) if line is None else (None, line.data)
         if not holds_mark(sent):
@@ -3439,7 +3440,7 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     elif isinstance(split, _Fail):
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
-    elif (marked := await _ask_mark(db, package, obj, *split)) is not None:
+    elif (marked := await _ask_mark(db, package, obj, split)) is not None:
         out.fail = marked
     else:
         binding = store.studio_binding(member, REQUEST_APP, package.id)
