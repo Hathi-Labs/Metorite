@@ -1554,6 +1554,7 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
    - It says "Archived on <date>. Restore it to change its work."
    - A row that was filed with an ancestor (`archived_root_id` is not its own id) says "Archived with <ancestor name> on <date>."
    - The bar holds one Restore button. Restore runs the unarchive of `archived_root_id`, the same act as Unarchive on the rail menu. The whole filed branch returns.
+   - The hidden case (task 6484, row HP-3a of `project_management_app.md` §14.9). When the member cannot see the row that filed this one, the bar has no Restore button. It says "Archived on <date> together with a space or project that you cannot open. Ask a person who can open it to restore it." The rail menu of that row has no Unarchive.
 2. **Read-only on the server.** A task write into a project with `archived_at` answers 409: "This project is archived. Restore it to change its work."
    - Refused: make a task, edit a field, change the status, assignees, tags, dates or the parent, move a task, set positions, add a subtask, a comment, an attachment or a relation, and unarchive a task. The server also refuses a task delete, an agent delete, a move OUT of an archived project, a Check result and an epic contract save. A bulk act follows the bulk refusal rule that exists. It names each refused task.
    - The overlay exception: NEXT, INBOX or WAITING on a closed task reopens it (D77). The reopen changes the status, so the server refuses it. The bulk overlay act names the task as failed.
