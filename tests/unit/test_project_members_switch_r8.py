@@ -294,7 +294,7 @@ class TestTheSwitch:
         _run(clean, "UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:p AS uuid)", p=inner)
         _aged(clean, t, str(inner), maker=m.MEMBER, days=1)
         got = await _switch(clean, apply=True)
-        assert [p["project_id"] for p in got["projects"]] == [t.top]
+        assert [p["project_id"] for p in got["projects"]] == [t.top] and got["left_open"] == []
         assert m.MEMBER not in m._rows(clean, t.top)
         assert m._rows(clean, shut.top) == {"org": None} == m._rows(clean, mine.top)
 
