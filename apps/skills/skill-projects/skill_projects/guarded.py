@@ -1639,7 +1639,7 @@ async def set_status_set(project_id: str, mode: str, copy_from: str = "") -> str
         return "mode is inherit or own."
     pid, node = await _node(project_id)
     current = (await get(f"/projects/nodes/{pid}/status-set")) or {}
-    refused = status_edit_refusal(current, node.get("name"))
+    refused = status_edit_refusal(current, node.get("name"), switch=True)
     if refused:
         return refused
     if which == "inherit" and not current.get("can_inherit"):
@@ -2202,6 +2202,108 @@ def _unknown_group(subject: str, grants: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: The roles of a project member (WS-64 PJM-2, D-OP-18), as a card says them.
+_ROLE_WORDS = {"member": "Member", "admin": "Project admin"}
+_ROLE_IMPACT = {
+    "member": "they can create, change, move and delete any task, and change the statuses",
+    "admin": "they can also add and remove people, and archive or delete the project",
+}
+
+
+def _role_or_refusal(
+    role: str, subject: str, grants: dict[str, Any],
+) -> tuple[str, str]:
+    """``(role, "")``, or ``("", refusal)``. An empty *role* sends none.
+
+    ``admins`` is in the grants read only while the organization has project
+    members, so its absence is the server's answer that a role does nothing.
+    """
+    clean = str(role or "").strip().lower()
+    if not clean or (subject == "org" and clean == "member"):
+        return "", ""
+    if clean not in _ROLE_WORDS:
+        return "", f"{REFUSED} role is member or admin, so nothing was done."
+    if not isinstance(grants.get("admins"), list):
+        return "", (
+            f"{REFUSED} Project roles are not on for this organization yet, so nothing "
+            "was done.\nNext: To let them see the project, call the tool with no role."
+        )
+    if subject == "org":
+        return "", (
+            f"{REFUSED} Everyone in the company cannot be a project admin, so nothing was "
+            "done.\nNext: Ask the member which person or group gets the role."
+        )
+    return clean, ""
+
+
+#: The clauses of a change from project admin to member (PJM-2, review 1).
+LOWER_ROLE_IMPACT = (
+    "they can no longer add or remove people, or archive or delete the project, "
+    "unless they are an admin of the company. They still work on every task"
+)
+OWN_ROLE_CLAUSE = "This takes your own project admin role."
+
+
+async def _member_rows(pid: str) -> list[dict[str, Any]]:
+    """The rows of the members read, with ``last_admin`` and ``stays_admin``."""
+    pid = uuid_of(pid, "project_id")
+    return ((await get(f"/projects/nodes/{pid}/members")) or {}).get("rows") or []
+
+
+_STAYS_ADMIN = {
+    "lead": "this person leads the project. Choose another lead first",
+    "above": "of a role on a project above it. Change it there",
+    "group": "of a group that is a project admin here. Change the group",
+}
+
+
+def _stays_admin(pid: str, node: dict[str, Any], row: dict[str, Any]) -> str:
+    """Why a lower role here changes nothing for this person, or ``""``.
+
+    The members read says it (``members.stays_admin``), so the tool holds no
+    copy of rule 3. A card that says otherwise tells a lie.
+    """
+    why = _STAYS_ADMIN.get(str(row.get("stays_admin") or ""))
+    if not why:
+        return ""
+    return (
+        f"{subject_words(str(row.get('subject') or ''))} stays a project admin of "
+        f"{data(node.get('name'))}, because {why}. Nothing changed."
+        f"\n  project_id: {uuid_of(pid, 'project_id')}"
+    )
+
+
+async def _change_role(
+    pid: str, node: dict[str, Any], now: dict[str, Any], subject: str, role: str,
+) -> str:
+    """One card for a new role of a person or a group that has a grant."""
+    pid = uuid_of(pid, "project_id")
+    row = next((r for r in await _member_rows(pid)
+                if str(r.get("grant_id")) == str(now.get("id"))), {})
+    kept = _stays_admin(pid, node, row) if role == "member" else ""
+    if kept:
+        return kept
+    path, who = await _project_path(node), subject_words(subject)
+    impact = _ROLE_IMPACT[role] if role == "admin" else LOWER_ROLE_IMPACT
+    own = f"{OWN_ROLE_CLAUSE} " if role == "member" and row.get("last_admin") else ""
+    if not await _confirm(
+        title="Change the role of this member?",
+        detail=f"{path} · {who}: {_ROLE_WORDS[role]}",
+        context=_guard_card(
+            f"{own}the role changes: as a {_ROLE_WORDS[role].lower()}, {impact}",
+            {"project": path, "person": who,
+             "role": f"{_ROLE_WORDS[role]}, before {_ROLE_WORDS[now.get('role') or 'member']}",
+             "covers": "this project and every sub-project under it"},
+        ),
+    ):
+        return _not_confirmed()
+    made = (await post(f"/projects/nodes/{pid}/grants", {"subject": subject, "role": role})) or {}
+    return (
+        f"{who} is now a {_ROLE_WORDS[role].lower()} of {path}."
+        f"\n  project_id: {pid}\n  grant_id: {made.get('id')}"
+    )
+
+
 async def _sees_parent(node: dict[str, Any]) -> bool:
     """Can the member see the parent of *node*? A grant covers the subtree, so a
     member who sees the parent also sees *node* without a grant on it."""
@@ -2270,12 +2372,13 @@ async def _project_path(node: dict[str, Any]) -> str:
 
 
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
-async def grant_access(project_id: str, subject: str) -> str:
+async def grant_access(project_id: str, subject: str, role: str = "") -> str:
     """Let more people see a project and every sub-project under it. subject
     is org (everyone in the organization), group:<slug> (one group) or one
-    member's email address. ONE subject per call. The card names the project
-    path and who will see it. The server decides if the member may change who
-    can see the project, and a refusal comes back in its words."""
+    member's email address. ONE subject per call. role is member or admin (a
+    project admin adds people). For a subject with access it changes the role.
+    The card names the project path and who will see it. The server decides if
+    the member may do it, and a refusal comes back in its words."""
     if _many(subject) or _many(project_id):
         return f"grant_access {ONE_ACT.replace('id', 'subject')}"
     clean, refused = _subject_or_refusal("grant_access", subject)
@@ -2289,8 +2392,14 @@ async def grant_access(project_id: str, subject: str) -> str:
     refused = _unknown_group(clean, grants)
     if refused:
         return refused
+    wanted, refused = _role_or_refusal(role, clean, grants)
+    if refused:
+        return refused
     held = grants.get("rows") or []
-    if any(str(g.get("subject") or "").lower() == clean for g in held):
+    now = next((g for g in held if str(g.get("subject") or "").lower() == clean), None)
+    if now is not None and wanted and wanted != (now.get("role") or "member"):
+        return await _change_role(pid, node, now, clean, wanted)
+    if now is not None:
         return (
             f"{subject_words(clean)} can already see {data(node.get('name'))} through a "
             f"grant on it. Nothing changed.\n  project_id: {pid}"
@@ -2301,17 +2410,24 @@ async def grant_access(project_id: str, subject: str) -> str:
         f"access widens: {who} will see {path} and every sub-project under it, "
         "with their tasks"
     )
+    body = {"subject": clean}
+    facts = {"project": path, "gives access to": who,
+             "covers": "this project and every sub-project under it"}
+    if wanted:
+        body["role"] = wanted
+    if clean != "org" and isinstance(grants.get("admins"), list):
+        # With project members on, a grant with no role makes a member. The
+        # card says what that person can do.
+        given = wanted or "member"
+        facts["role"] = _ROLE_WORDS[given]
+        impact += f". Role: {_ROLE_IMPACT[given]}"
     if not await _confirm(
         title="Change who can see this project?",
         detail=f"{path} · add {who}",
-        context=_guard_card(
-            impact,
-            {"project": path, "gives access to": who,
-             "covers": "this project and every sub-project under it"},
-        ),
+        context=_guard_card(impact, facts),
     ):
         return _not_confirmed()
-    row = (await post(f"/projects/nodes/{pid}/grants", {"subject": clean})) or {}
+    row = (await post(f"/projects/nodes/{pid}/grants", body)) or {}
     return (
         f"{who} can now see {path} and every sub-project under it."
         f"\n  project_id: {pid}\n  grant_id: {row.get('id')}"
@@ -2354,6 +2470,10 @@ async def revoke_access(project_id: str, grant: str) -> str:
     path = await _project_path(node)
     who = subject_words(str(row.get("subject") or ""))
     warnings = await _revoke_warnings(node, row, grants)
+    if row.get("yours") is True and row.get("role") == "admin" and any(
+        str(r.get("grant_id")) == gid and r.get("last_admin") for r in await _member_rows(pid)
+    ):
+        warnings.append(OWN_ROLE_CLAUSE)
     impact = " ".join([*warnings, (
         f"access narrows: {who} loses the access this grant gives to {path} and every "
         "sub-project under it. Another grant can still let some of them see it"

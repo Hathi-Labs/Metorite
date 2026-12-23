@@ -63,6 +63,7 @@ import {
   mapDetail,
 } from "./lib/api";
 import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
+import { type MembersRead, canShare } from "./lib/projectMembers";
 import { clearReady, markReadyOnOpen } from "./lib/agentReady";
 import {
   appliedMessage,
@@ -74,6 +75,9 @@ import { NewFromTemplateDialog } from "./components/NewFromTemplateDialog";
 import { SaveAsTemplateDialog } from "./components/SaveAsTemplateDialog";
 import { FieldManager } from "./components/FieldManager";
 import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
+import { MembersDialog } from "./components/MembersDialog";
+import { ShareButton } from "./components/ShareButton";
+import { useProjectMembers } from "./components/useProjectMembers";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
 import { AgentWorkStrip } from "./components/AgentWorkStrip";
@@ -1124,6 +1128,10 @@ function ProjectsWorkspace() {
     return personalRoots(tree.data, MY_WORK_LIVE);
   }, [tree.data]);
   const allRoots = useMemo(() => lookupRoots(roots, personal), [roots, personal]);
+  // WS-64 PJM-2 (D-OP-18): the server says that projects have members here.
+  const membersOn = Boolean(tree.data?.members_on);
+  /** The project whose Members dialog is open. */
+  const [sharing, setSharing] = useState<ProjectRow | null>(null);
   const [grants, setGrants] = useState<GrantRow[]>([]);
   const [selected, setSelected] = useState<ProjectRow | null>(null);
   const [statuses, setStatuses] = useState<StatusRow[]>([]);
@@ -2292,19 +2300,35 @@ function ProjectsWorkspace() {
     selectedTakesRepo && hasRepoLink(repo.read, selected?.id) && takesIssuesFilter(mode);
   const fromIssues = issuesOffered && issuesFor === selected?.id;
   const treeMenuActions: ProjectMenuHandlers = useMemo(
-    () =>
-      repo.on
+    () => ({
+      ...projectMenuActions,
+      ...(repo.on
         ? {
-            ...projectMenuActions,
-            onGitHubRepo: (project) => {
+            onGitHubRepo: (project: ProjectRow) => {
               setApp(null);
               setSelected(project);
               setRepoDialogFor(project);
             },
           }
-        : projectMenuActions,
-    [repo.on, projectMenuActions]
+        : {}),
+      ...(membersOn
+        ? {
+            onShare: (project: ProjectRow) => {
+              // On a phone the tree sheet would sit over the dialog.
+              setSheet(null);
+              setSharing(project);
+            },
+          }
+        : {}),
+    }),
+    [repo.on, membersOn, projectMenuActions]
   );
+  /** The project of the Share button: a team project on screen, else none. */
+  const shareTarget =
+    membersOn && !app && selected && !selected.personal && !isPersonalRoot(selected)
+      ? selected
+      : null;
+  const members = useProjectMembers(sharing?.id ?? shareTarget?.id ?? null, `${treeKey}:${Boolean(sharing)}`);
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -3977,6 +4001,7 @@ function ProjectsWorkspace() {
     Boolean(savingTemplateOf) ||
     Boolean(pickingUnder) ||
     Boolean(workStyleFor) ||
+    Boolean(sharing) ||
     Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
@@ -5086,6 +5111,21 @@ function ProjectsWorkspace() {
               if (e.key === "Escape") setManageOpen(false);
             }}
           >
+            {/* PJM-2: the narrow header has no room for the Share button. */}
+            {compact && shareTarget ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setSharing(shareTarget);
+                }}
+              >
+                <Icon name="Users" className="h-3.5 w-3.5 text-muted-foreground" />
+                Share
+              </button>
+            ) : null}
             {/* WS-27bk §9.12.2(b). First, because it is the one item about
                 YOU rather than about the project's configuration — and the
                 only one a member reaches repeatedly.
@@ -5284,8 +5324,20 @@ function ProjectsWorkspace() {
   const compactChrome = compactChromeEnabled();
   // WS-64 OP-12: the lens and the project actions. With the compact chrome they
   // sit at the right of the title line, and the tab row owns the line below.
+  /** WS-64 PJM-2 — Share, on a space too, which has no other header tool. */
+  const shareTool =
+    // The dialog of another row reads that row, so these faces are not its.
+    shareTarget && (!sharing || sharing.id === shareTarget.id) && canShare(members.read) ? (
+      <ShareButton
+        read={members.read as MembersRead}
+        // The title line of a space is no size container, and it has room.
+        compact={compactChrome && !dashboardOnly}
+        onOpen={() => setSharing(shareTarget)}
+      />
+    ) : null;
   const headerTools = () => (
     <>
+        {shareTool}
         {/* HDR-1 (§9e.3 rule 7) — ONE attention control, which reads
             "36 need attention". It is pressed while the lens is open. It
             hides when the count is 0, and stays while the lens is open, so
@@ -6301,7 +6353,7 @@ function ProjectsWorkspace() {
         open={askingTasks !== null}
         tasks={(askingTasks ?? []).map((id) => {
           const row = tasks.find((t) => t.id === id);
-          return { id, title: row?.title, projectId: row?.project_id };
+          return { id, title: row?.title, number: row?.task_number, projectId: row?.project_id };
         })}
         email={me}
         onClose={() => setAskingTasks(null)}
@@ -6371,6 +6423,19 @@ function ProjectsWorkspace() {
           pickingUnder && void makeFromPicker(pickingUnder.parent, template, name, startDate)
         }
       />
+
+      {sharing ? (
+        <MembersDialog
+          key={`members:${sharing.id}`}
+          project={sharing}
+          read={members.read}
+          readError={members.error}
+          onRetry={members.reload}
+          onClose={() => setSharing(null)}
+          onRead={members.put}
+          onChanged={() => setTreeKey((k) => k + 1)}
+        />
+      ) : null}
 
       <ConvertFolderDialog
         project={convertingNode}
@@ -6832,6 +6897,8 @@ function ProjectsWorkspace() {
               />
               {compactChrome && !isMyTasksApp(app) && !noProjectChrome ? (
                 <div className="ml-auto flex shrink-0 items-center gap-1">{headerTools()}</div>
+              ) : dashboardOnly && shareTool ? (
+                <div className="ml-auto shrink-0">{shareTool}</div>
               ) : null}
             </div>
             {/* ARC-2a (§9b.6 rule 1) — one bar for an archived space, project

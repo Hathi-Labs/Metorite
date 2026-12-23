@@ -458,6 +458,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C",
               off_door=LATER),
         Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A", off_door=GRANT),
+        # WS-64 PJM-2: the members and their roles, with the projects above.
+        Route("GET", "/projects/nodes/{project_id}/members", "project_access", "A",
+              off_door=GRANT),
         # RX-1: who can see a project, for the card of a held chat.
         Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A",
               off_door=GRANT),

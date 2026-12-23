@@ -1660,6 +1660,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "secret",
         "Gives a box a new token and shows it once. A secret never goes through the chat.",
     ),
+    # CLD-3b (task 6562, metorite_forge.md section 19.3): the member's Claude cloud place.
+    "POST /api/agent-access/cloud-places": (
+        "member-only",
+        "Adds the member's own Claude cloud place, where an agent can start on the member's paid "
+        "plan. The gateway refuses a signed agent (metorite_forge.md section 19.5).",
+    ),
+    "DELETE /api/agent-access/cloud-places/{}": (
+        "member-only",
+        "Removes the member's own Claude cloud place. The gateway refuses a signed agent "
+        "(metorite_forge.md section 19.5).",
+    ),
     "GET /api/integrations/api/salesforce": (
         "oauth",
         "API-11. Reads whether the org's Salesforce connection is set up, for the admin's form.",
