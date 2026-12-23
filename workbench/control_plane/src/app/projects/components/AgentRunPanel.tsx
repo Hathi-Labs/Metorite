@@ -248,7 +248,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /** SW-24. The newest handoff note of a task that has no open run. */
   const [idleNote, setIdleNote] = useState<AgentActivity | null>(null);
   /** CLD-3b: the member took the prompt to claude.ai, and no session claimed the task yet. */
-  const [handedOff, setHandedOff] = useState(false);
+  // The task of the open hand-off card. A late copy cannot move it to another task.
+  const [handedOffFor, setHandedOffFor] = useState<string | null>(null);
 
   // The newest values, for the poll's closure.
   const runRef = useRef<AgentRun | null>(null);
@@ -289,7 +290,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setSeed(null);
     setEarlier(0);
     setIdleNote(null);
-    setHandedOff(false);
+    setHandedOffFor(null);
     void (async () => {
       try {
         const runs = await agentRunsApi.list(task.id);
@@ -415,8 +416,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   );
   // CLD-3b. No run is here to poll, so the card looks for the one that the
   // cloud session opens with its claim. A new task ends the wait.
-  useHandoffWatch(handedOff, task.id, run?.id ?? null, (found) => {
-    setHandedOff(false);
+  useHandoffWatch(handedOffFor === task.id, task.id, run?.id ?? null, (found) => {
+    setHandedOffFor(null);
     started({ run: found, created: false });
   });
   if (enabled === null) return placeholder;
@@ -479,7 +480,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             taskNumber={task.task_number}
             org={access.organization?.id}
             addPlace={placesState.cloudOn}
-            onHandoff={setHandedOff}
+            onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
             initialText={seed?.text}
             startOpen={Boolean(seed)}
             startPicking={seed?.picking}

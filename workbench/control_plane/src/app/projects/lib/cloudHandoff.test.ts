@@ -228,10 +228,16 @@ describe("the claim", () => {
   const run = (id: string, status: string) => ({ id, status }) as AgentRun;
 
   it("shows the new open run, and never the one that the panel holds", () => {
-    expect(claimedRun([run("new", "in_progress"), run("old", "completed")], "old")?.id).toBe("new");
-    expect(claimedRun([run("old", "in_progress")], "old")).toBeNull();
-    expect(claimedRun([run("done", "completed")], null)).toBeNull();
-    expect(claimedRun(null, null)).toBeNull();
+    const before = new Set(["old", "done"]);
+    expect(claimedRun([run("new", "in_progress"), run("old", "completed")], "old", before)?.id).toBe("new");
+    expect(claimedRun([run("old", "in_progress")], "old", before)).toBeNull();
+    // An old finished run is not the claim, also when the panel holds no run.
+    expect(claimedRun([run("done", "completed")], null, before)).toBeNull();
+    // A session that claimed and finished while the member was away.
+    expect(claimedRun([run("new", "completed"), run("done", "completed")], null, before)?.id).toBe("new");
+    // No first read yet: only an open run counts.
+    expect(claimedRun([run("new", "completed")], null, null)).toBeNull();
+    expect(claimedRun(null, null, null)).toBeNull();
   });
 });
 
