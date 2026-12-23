@@ -204,8 +204,13 @@ def _surface_sites(words: str) -> tuple[dict[str, list[str]], set[str]]:
                 sites.setdefault(name, []).append((named or place or ["none"])[0])
                 if "'app'" in (named or place):
                     app.add(name)
-            elif call == "replace" and any(k.arg == "surface" for k in n.keywords):
-                sites.setdefault(name, []).append(f"replace {named}")
+            elif any(k.arg == "surface" for k in n.keywords) or (
+                    call == "setattr" and len(n.args) > 1 and ast.unparse(n.args[1]) == "'surface'"):
+                # Any callee can carry the surface to a viewer, as `_Outcome` does.
+                value = named or [ast.unparse(n.args[2])]
+                sites.setdefault(name, []).append(f"{call} {value[0]}")
+                if "'app'" in value:
+                    app.add(name)
     return sites, app
 
 
@@ -220,6 +225,9 @@ def _all_sites() -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]
                 continue
             rel = path.relative_to(root).as_posix().removeprefix(f"{GATEWAY}/")
             found, places = _surface_sites(words)
+            if "studio" not in rel and "studio_access" not in words:
+                # The keyword `surface` of another domain. The literal `app` still counts there.
+                found = {k: kept for k, v in found.items() if (kept := [s for s in v if " " not in s])}
             sites.update({(rel, k): sorted(v) for k, v in found.items()})
             app |= {(rel, k) for k in places}
     return sites, app
@@ -253,10 +261,12 @@ def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof()
 @pytest.mark.parametrize("bad", [
     "async def peek(db): return Viewer('a@b.c')", "x = _viewer.row_viewer(m, p, o, surface='app')",
     "def f(m): return Viewer(m, frozenset(), None, 'app')", "def f(v): return replace(v, surface='app')",
-    "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V"])
+    "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V",
+    "def f(): return _Outcome(action='x', surface='app')", "def f(out): setattr(out, 'surface', 'app')",
+    "async def f(db): await _run_read(db, m, p, r, b'', _Outcome(action='x', surface='app'))"])
 def test_the_scan_sees_a_new_place(bad: str) -> None:
     sites, app = _surface_sites(bad)
-    assert sites and ("app" not in bad.lower() or app or "replace" in bad)
+    assert sites and ("app" not in bad.lower() or app)
 
 
 @pytest.mark.parametrize("call", ["scope_for", "source_scope", "_View", "withheld_keys", "stored_level"])

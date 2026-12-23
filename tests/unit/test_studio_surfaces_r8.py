@@ -30,12 +30,13 @@ from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import MARK, SURFACES, Viewer
 from acb_skills import studio_tools as st
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from gateway import app_requests
 from gateway.retrieval import sources
-from gateway.routes.studio import invoke
-from gateway.studio import logic
+from gateway.routes.studio import invoke, views
+from gateway.studio import logic, views_store
 from gateway.studio import objects_store as store
 from gateway.studio.objects_store import Write
 from pydantic import BaseModel
@@ -449,6 +450,216 @@ def test_r8_an_approved_write_of_a_chat_shows_no_value_and_never_stores_the_mark
         _card, (status, no) = vr._run(app.w, lambda: asked("pay_update", {"iban": MARK}))
         assert status == 422 and "mark of a restricted value" in _said(no)
         assert vr._record_data(app.w, at.pay)["iban"] == IBAN and vr._record_data(app.w, at.pay)["note"] == "seen"
+
+
+def test_r8_an_ask_that_sends_the_mark_opens_no_card(app) -> None:
+    """The write would fail after the approval. The check is the one of the store."""
+    org, at = app.w.a, app.at[app.w.a]
+
+    def runs() -> int:
+        with app.w.p.admin_engine.connect() as c:
+            return c.execute(text("SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' "
+                                  "AND member_email = :m"), {"m": vr.OWEN}).scalar_one()
+    before = runs()
+    for action, body in (("pay_update", {"id": at.pay, "data": {"iban": MARK}}),
+                         ("pay_create", {"data": {"note": f" {MARK} "}}),
+                         ("memo_update", {"id": at.memo, "data": {"text": MARK}})):
+        status, no = vr._run(app.w, lambda a=action, b=body: vr._write_door(
+            org, vr.OWEN, at.pid, a, b, query={"ask": "1"}, direct=False))
+        assert status == 422 and "mark of a restricted value" in _said(no), no
+    assert runs() == before
+
+
+def test_r8_the_echo_of_a_workflow_write_holds_no_sensitive_value(app, monkeypatch) -> None:
+    async def holds(*_a: Any) -> bool:
+        return True
+    monkeypatch.setattr(invoke, "_holds_studio", holds)
+    for org, who in (_members(app)[0], _members(app)[2]):
+        at = app.at[org]
+        for action, obj, rid in (("pay_update", "pay", at.pay), ("memo_update", "memo", at.memo)):
+            data = {"note" if obj == "pay" else "text": "seen", **({"iban": IBAN} if obj == "pay" else {"fee": FEE})}
+
+            async def go(org: str = org, who: str = who, pid: str = at.pid, action: str = action,
+                         rid: str = rid, data: Any = data, obj: str = obj) -> Any:
+                token = bind_tenant(org)
+                try:
+                    return await invoke.run_workflow_write(
+                        organization_id=org, member=who, package_id=pid, action=action, data=data,
+                        record_id=rid, run_id=str(uuid.uuid4()), node_id="n1", decision_id=str(uuid.uuid4()),
+                        expected_digest=invoke.workflow_write_digest(
+                            package_id=pid, action=action, uses=f"object:{obj}.update", record_id=rid, data=data))
+                finally:
+                    release_tenant(token)
+            got = vr._run(app.w, go)
+            assert got["ok"] is True, got
+            assert MARK not in _clean(got)
+            assert "seen" in str(vr._record_data(app.w, rid))
+
+
+def _wage(mid: str) -> dict[str, Any]:
+    """Each rule that a sensitive value can decide: a range over a formula, a guard and a unique."""
+    return {
+        "studio": 1, "id": mid, "name": "Wage", "purpose": "Pay the team.", "roles": ["hr"],
+        "objects": [{"name": "wage", "fields": [
+            {"key": "note", "type": "text"}, {"key": "amount", "type": "number", "sensitivity": "restricted"},
+            {"key": "plus", "type": "number"}, {"key": "total", "type": "number", "sensitivity": "restricted"},
+            {"key": "bonus", "type": "number", "sensitivity": "personal"},
+            {"key": "badge", "type": "text", "hot": True, "sensitivity": "personal"},
+            {"key": "state", "type": "select", "options": ["open", "done"]}],
+            "rules": [
+                {"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+                 "expr": {"fn": "add", "args": [{"ref": "amount"}, {"ref": "plus"}]}},
+                {"name": "cap", "kind": "range", "field": "total", "max": 1_000_000},
+                {"name": "one", "kind": "unique", "fields": ["badge"]},
+                {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+                 "moves": [{"from": "open", "to": "done", "guard": [
+                     {"field": "bonus", "op": "gt", "value": 500}]}]}],
+            "access": [{"role": "hr", "read": "all", "write": "all", "reveal": ["amount", "total", "bonus", "badge"]}]}],
+        "actions": [{"id": f"wage_{v}", "uses": f"object:wage.{v}"} for v in ("create", "update")],
+    }
+
+
+def test_r8_a_preview_with_no_proof_answers_each_try_with_one_refusal(app) -> None:
+    """P1 of the verifier. 20 previews found the exact amount, with no card. Each rule below gives
+    two answers to a call with the proof, and one to a call without it. Nothing is written."""
+    async def go() -> Any:
+        org = app.w.a
+        status, got = await vr._call("create_package", org, vr.OWEN, payload=_wage(vr._mid()))
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        status, got = await vr._call("publish", org, vr.OWEN, pid, payload={})
+        assert status == 200, got
+        async with tenant_session(org) as db:
+            obj = await store.get_object_by_name(db, "wage", package_id=pid)
+            rows = [(await store.create_record(db, vr.OWEN, obj.id, d, package_id=pid, viewer=Viewer(vr.OWEN))).id
+                    for d in ({"amount": 600_000, "bonus": 100, "badge": "QZ9"},
+                              {"amount": 600_000, "bonus": 900, "badge": "QZ8"})]
+        out = {}
+        for rule, tries in {
+                "range": [("wage_update", {"id": rows[0], "data": {"plus": n}}) for n in (400_000, 400_001)],
+                "guard": [("wage_update", {"id": r, "data": {"state": "done"}}) for r in rows],
+                "unique": [("wage_create", {"data": {"badge": b}}) for b in ("QZ7", "QZ9")]}.items():
+            for direct in (True, False):
+                out[rule, direct] = [await vr._write_door(org, vr.OWEN, pid, a, b, query={"preview": "1"},
+                                                          direct=direct) for a, b in tries]
+        async with tenant_session(org) as db:
+            left = await store.query_records(db, package_id=pid, object_id=obj.id, viewer=Viewer(vr.OWEN, surface="app"))
+        return out, [r.data.get("plus") for r in left.records]
+    out, left = vr._run(app.w, go)
+    for rule in ("range", "guard", "unique"):
+        assert [s for s, _ in out[rule, True]] in ([200, 422], [422, 200]), out[rule, True]
+        yes, no = out[rule, False]
+        assert yes == no and yes[0] == 403 and yes[1]["code"] == "approval_required", rule
+    assert left == [None, None]
+
+
+async def _view(app: Any, org: str, who: str, op: str, *path: str, **body: Any) -> tuple[int, Any]:
+    """One real route of the saved views."""
+    pid, token, user = app.at[org].pid, bind_tenant(org), vr._user(org, who)
+    try:
+        if op == "list":
+            return 200, await views.list_views(pid, user=user, object_name=body["object"])
+        fn = {"save": views.create_view, "patch": views.update_view}[op]
+        return 200, await fn(pid, *path, request=_Body(body), user=user)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+class _Body:
+    def __init__(self, body: Any) -> None:
+        self.body = json.dumps(body).encode()
+
+    async def stream(self) -> Any:
+        yield self.body
+
+
+def _cond(field: str, value: Any, op: str = "eq") -> dict[str, Any]:
+    return {"field": field, "op": op, "value": value}
+
+
+def test_r8_a_saved_view_gives_a_name_and_no_sensitive_value_to_anyone(app) -> None:
+    """P1 of the verifier. The views routes have no proof of the app, so each answer is strict: the
+    list, the echo of a save and of a change, for the owner and for each member, in both orgs."""
+    spec = {"filter": [_cond("fee", FEE), _cond("text", "plain")], "sort": {"field": "fee", "dir": "desc"},
+            "layout": "table", "columns": ["text", "fee"]}
+    want = {**spec, "filter": [_cond("text", "plain")]}
+    for org, owner in ((app.w.a, vr.OWEN), (app.w.b, vr.ZED)):
+        status, got = vr._run(app.w, lambda o=org, m=owner: _view(
+            app, o, m, "save", object="memo", name="Fees", shared=True, spec=spec))
+        assert status == 200, got
+        assert got["view"]["spec"] == want and got["view"]["dropped"] == 1
+        vid = got["view"]["id"]
+        status, got = vr._run(app.w, lambda o=org, m=owner, v=vid: _view(app, o, m, "patch", v, name="Fees 2"))
+        assert status == 200 and got["view"]["spec"] == want
+        for who in (owner, vr.ANA) if org == app.w.a else (owner,):
+            status, got = vr._run(app.w, lambda o=org, m=who: _view(app, o, m, "list", object="memo"))
+            assert [v["spec"] for v in got["views"]] == [want] and got["views"][0]["dropped"] == 1
+            _clean(got)
+        with app.w.p.admin_engine.connect() as c:
+            kept = c.execute(text("SELECT spec::text FROM studio_saved_views WHERE id = CAST(:v AS uuid)"),
+                             {"v": vid}).scalar_one()
+        assert str(FEE) in kept  # the row stays, and the owner may read it in a later screen
+
+
+def test_r8_a_view_filters_on_a_restricted_field_for_nobody_and_on_a_personal_one_with_the_right(app) -> None:
+    org = app.w.a
+
+    def save(who: str, cond: Any, obj: str = "pay") -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, who, "save", object=obj, name=uuid.uuid4().hex,
+                                            shared=False, spec={"filter": [cond]}))
+    for who in (vr.OWEN, vr.ANA_LOW):
+        said = [save(who, _cond("iban", v)) for v in (IBAN, "x")]
+        assert said[0] == said[1] and said[0][0] == 422
+        assert said[0][1]["message"] == "Field `iban` is restricted, so no view can filter on it."
+        status, got = save(who, _cond("bonus", BONUS, "gte"))
+        assert status == 200 and got["view"]["spec"] == {"filter": []} and got["view"]["dropped"] == 1
+    # A member with the role `clerk` has no right to either field, and reads one text for each value.
+    vr._run(app.w, lambda: vr._map(app.w, app.at[org].pid, {"clerk": [vr.ANA_LOW]}))
+    for key, values in (("iban", (IBAN, "x")), ("bonus", (BONUS, 1))):
+        said = [save(vr.ANA, _cond(key, v)) for v in values]
+        assert said[0] == said[1] and said[0][0] == 422 and "hidden from you" in said[0][1]["message"]
+    assert save(vr.ANA, _cond("note", "x"))[1]["view"]["spec"] == {"filter": [_cond("note", "x")]}
+    # A change is checked as a save is, and a refusal keeps the stored view.
+    view = save(vr.OWEN, _cond("note", "x"))[1]["view"]
+    status, _ = vr._run(app.w, lambda: _view(app, org, vr.OWEN, "patch", view["id"], spec={"filter": [_cond("iban", "x")]}))
+    assert status == 422
+    got = vr._run(app.w, lambda: _view(app, org, vr.OWEN, "list", object="pay"))[1]["views"]
+    assert [v["spec"] for v in got if v["id"] == view["id"]] == [{"filter": [_cond("note", "x")]}]
+    with app.w.p.admin_engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM studio_saved_views WHERE spec::text LIKE :v"),
+                         {"v": f"%{IBAN}%"}).scalar_one() == 0
+
+
+def test_r8_a_raise_of_a_level_drops_a_stored_condition_and_costs_no_statement(app) -> None:
+    """The levels come with the row of the view. A field with a level that this code does not know
+    is sensitive, and a key that is no field of the object gives no value."""
+    org, at = app.w.a, app.at[app.w.a]
+    spec = {"filter": [_cond("text", "typed-77"), _cond("gone", "typed-88")]}
+
+    class Count:
+        def __init__(self, db: Any) -> None:
+            self.db, self.n = db, 0
+
+        async def execute(self, *a: Any) -> Any:
+            self.n += 1
+            return await self.db.execute(*a)
+
+    async def shown() -> tuple[int, Any]:
+        async with tenant_session(org) as db:
+            count = Count(db)
+            [view] = await views_store.list_views(count, vr.OWEN, package_id=at.pid, object_name="memo")
+            return count.n, views._out(view, vr.OWEN)["spec"]["filter"]
+    assert vr._run(app.w, lambda: _view(app, org, vr.OWEN, "save", object="memo", name="T", shared=False,
+                                        spec=spec))[0] == 200
+    assert vr._run(app.w, shown) == (1, [_cond("text", "typed-77")])
+    for level in ("personal", "later"):
+        with app.w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_object_fields SET spec = spec || jsonb_build_object('sensitivity', "
+                           "CAST(:l AS text)) WHERE key = 'text' AND object_id = (SELECT object_id FROM "
+                           "studio_records WHERE id = CAST(:r AS uuid))"), {"l": level, "r": at.memo})
+        assert vr._run(app.w, shown) == (1, [])
 
 
 def test_r8_the_search_finds_no_sensitive_value_and_shows_none(app) -> None:

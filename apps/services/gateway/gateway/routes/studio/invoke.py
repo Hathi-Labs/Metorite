@@ -268,8 +268,10 @@ never falls through to a live write.
   lines) in a SAVEPOINT that ALWAYS rolls back (:func:`_run_preview_write`).
   So the answer shows what the write would give, and no row of the object
   store changes. Each other session sees nothing at any time, because the
-  write never commits. The call needs no proof and no card: it opens no
-  request and spends none.
+  write never commits. The call opens no request and spends none. SHARE-2c:
+  it needs the direct proof, as a write does, because a refusal of a rule
+  tells a bit of a sensitive value. With no proof it is 403
+  ``approval_required``, and so is the preview of a logic module.
 * A class B or C action of another source (a workflow, a door op such as a
   send, an integration) runs NO executor. The answer is 200
   ``{preview, simulated: {action, uses, class}}``. No sender, no workflow
@@ -286,7 +288,7 @@ a first-party module of ``gateway/studio/logic`` and applies the writes that it
 proposes in ONE ``apply_writes`` call, all or none. It is dark behind
 ``STUDIO_LOGIC_ORGS`` (``flags.logic_allowed``): a dark org gets 403
 ``source_not_open``. The class is B (:data:`gateway.studio.logic.LOGIC_CLASS`).
-Only a DIRECT call runs it, and a preview (G4). Each other call gets 403
+Only a DIRECT call runs it, also as a preview (G4). Each other call gets 403
 ``approval_required``, and the door builds NO card, because the card of a batch
 is B4b. A viewer gets 403 ``read_only``. The module reads as the caller (C8a),
 and it has no session. One audit row for each write holds the object name, the
@@ -494,6 +496,7 @@ from acb_common.studio_access import (
     SURFACE_LOGIC,
     AccessChanged,
     Viewer,
+    holds_mark,
 )
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
@@ -1257,10 +1260,13 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     :data:`DIRECT_EXECUTORS`.
     For a *preview* (G4), each class B or C action passes: an object write
     runs and rolls back, and each other source gets a simulated result.
+    SHARE-2c: an object write and a logic module need a *direct* call too. A
+    rule over a sensitive value answers each try, so a preview with no proof
+    would tell the value, one try at a time, with no card.
     Class X and an id outside the catalog stay refused. A class A door op
     runs only with *door_ops*, the switch of B2b-2b. A logic module (B4a) runs
     only with *logic*, the switch of ``STUDIO_LOGIC_ORGS``. It is class B, and
-    it needs a *direct* call or a *preview*. It is never delegated.
+    it needs a *direct* call, also in a *preview*. It is never delegated.
     An MCP tool (B1b-1) gets :data:`SOURCE_NOT_OPEN` for each class but X.
     A preview of it is never simulated, so it sends nothing. One exception
     (I11a): a class A tool in a *preview* of a member who is no viewer, with
@@ -1280,7 +1286,7 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
             return None
         return SOURCE_NOT_OPEN
     if ref.source == "logic":
-        return _switched_refusal(logic, viewer, direct, preview)
+        return _switched_refusal(logic, viewer, direct, False)
     if ref.source == "object" and ref.op == RENDER_OP:
         return _switched_refusal(documents, viewer, direct, preview)
     if cls in ("B", "C") and viewer:
@@ -1288,7 +1294,7 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return None if mine else READ_ONLY
     if cls in ("B", "C"):
         key = (ref.source, ref.op)
-        if preview and (ref.source != "object" or key in DIRECT_EXECUTORS):
+        if preview and ref.source != "object":
             return None
         if (direct and key in DIRECT_EXECUTORS) or (delegated and key in DELEGATED_EXECUTORS):
             return None
@@ -1302,7 +1308,8 @@ def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> st
     """The refusal of a class B action behind its own switch: a logic module
     (B4a) and a render (D13c). With the switch *on* off it is
     :data:`SOURCE_NOT_OPEN`. A viewer gets :data:`READ_ONLY`. A direct call
-    and a preview pass, and each other call gets :data:`APPROVAL_REQUIRED`."""
+    and a *preview* that runs nothing (the render) pass, and each other call
+    gets :data:`APPROVAL_REQUIRED`."""
     if not on:
         return SOURCE_NOT_OPEN
     if viewer:
@@ -3313,6 +3320,26 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
+async def _ask_mark(db: Any, package: packages_store.Package, obj: Any, data: Any,
+                    lines: list[_Line]) -> _Fail | None:
+    """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
+    value, from the check of the store (``objects_store.refuse_mark``). The write
+    would fail after the approval, so no card opens. It reads the object of a line
+    only when that line holds the mark."""
+    for line in (None, *lines):
+        target, sent = (obj, data) if line is None else (None, line.data)
+        if not holds_mark(sent):
+            continue
+        if line is not None:
+            target = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
+        try:
+            objects_store.refuse_mark(() if target is None else target.fields, sent)
+        except FieldError as exc:
+            return _refused(FIELD_INVALID, _at(line, exc.message),
+                            field=exc.field if line is None else line.key)
+    return None
+
+
 def _ask_refused(exc: HTTPException) -> _Fail:
     """A refusal of ``open_request`` in the shape of the door: ``code`` and
     ``message``. A call over 32 KiB of JSON is 413 ``payload_too_large``."""
@@ -3364,6 +3391,8 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     elif isinstance(split, _Fail):
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
+    elif (marked := await _ask_mark(db, package, obj, *split)) is not None:
+        out.fail = marked
     else:
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:

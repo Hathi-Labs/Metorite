@@ -777,7 +777,8 @@ def test_r8_a_saved_view_a_pdf_and_the_runs_of_a_record_read_the_same_keys(right
             await store.query_hidden_keys(db, **at, viewer=AS_OWNER), await store.reader_hidden_keys(
                 db, package_id=pid, object_id=i["o_contact"]), gate.shown, open_gate.shown]
     clerk, member, owner, pdf, runs, open_runs = _with(right, act)
-    # A saved view holds names, so the surface decides nothing: each member may name an open field.
+    # The keys that a view may NAME: the right decides, so each member may name an open field. The
+    # VALUE of a condition follows the surface, and `test_studio_surfaces_r8.py` pins that half.
     assert clerk == PAY_SECRET and pdf == CONTACT_SECRET and member == owner == frozenset()
     assert not runs & PAY_SECRET and not open_runs & CONTACT_SECRET and "note" in runs & open_runs
 

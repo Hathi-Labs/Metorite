@@ -648,6 +648,21 @@ _LEVELS_OF_O = (
     "AND f.spec ->> 'sensitivity' IS NOT NULL)"
 )
 
+
+def field_levels_sql(package: str, name: str) -> str:
+    """SHARE-2c. The level of EACH field of one object, by key, as one column of a
+    statement that runs anyway. *package* and *name* are SQL of the caller, the
+    package id and the name of the object, and never a value of a request. Read the
+    column with :func:`field_levels`. NULL when the package holds no such object."""
+    return (
+        "(SELECT jsonb_object_agg(lf.key, COALESCE(lf.spec ->> 'sensitivity', "
+        f"'{NORMAL}')) FROM studio_object_fields lf JOIN studio_objects lo "
+        "ON lo.organization_id = lf.organization_id AND lo.id = lf.object_id "
+        f"WHERE lf.organization_id = {_BOUND_ORG} AND lo.package_id = {package} "
+        f"AND lo.name = {name})"
+    )
+
+
 #: C8a. The rules and the grants of one object of the package, and the owner
 #: of the package, in one statement, for a read. No lock. SHARE-1a: the name of
 #: the object, which finds its installed grants. SHARE-2b: the stored levels.
@@ -2940,6 +2955,12 @@ def _levels(raw: Any) -> dict[str, str]:
             if (level := stored_level(v)) is not None}
 
 
+def field_levels(raw: Any) -> dict[str, str]:
+    """SHARE-2c. The level of each field of the column :func:`field_levels_sql`. A
+    level that this code does not know is ``restricted``."""
+    return {str(k): stored_level(v) or NORMAL for k, v in (_json(raw) or {}).items()}
+
+
 async def _tainted(db: Any, pid: str, rules: Sequence[Rule], viewer: Viewer, owner: bool,
                    levels: Mapping[str, str]) -> tuple[frozenset[str], frozenset[str]]:
     """The roll-up and lookup (C19) targets of an object with *rules* that
@@ -3006,10 +3027,14 @@ async def query_hidden_keys(db: Any, *, package_id: str, object_id: str,
                             viewer: Viewer) -> frozenset[str] | None:
     """C8a, for a saved view (AF-10a). The keys of the object *object_id*
     that *viewer* may not name in a filter, a sort or a column: the keys that
-    *viewer* has no right to (``_View.no_right``). SHARE-2c: the answer holds
-    names and no value, so the surface decides nothing here. A viewer whose
+    *viewer* has no right to (``_View.no_right``). A viewer whose
     roles read no record of the object gets each key of the object. Answers
     None when the package holds no such object. The owner gets an empty set.
+
+    ⚠️ SHARE-2c: it answers for NAMES only, so the surface decides nothing here. A
+    filter of a saved view also holds a VALUE. ``views_store`` reads the levels
+    (:func:`field_levels_sql`), and ``routes/studio/views.py`` drops each condition
+    on a sensitive field, for the owner too.
 
     It reads no record. Its caller is ``routes/studio/views.py``, which drops
     each part of a saved view that names one of these keys."""
@@ -3195,6 +3220,9 @@ async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: st
                       viewer: Viewer, updated_at: datetime) -> Record | None:
     """D13c. Lock the record *record_id* of the object *object_id* for a
     write, and check that it did not change. A twin of :func:`_read_record`.
+
+    ⚠️ SHARE-2c: it returns the RAW values, with each hidden and each sensitive one.
+    No answer may hold them. Read the record with :func:`get_record` for an answer.
 
     ⚠️ **The one lock order:** the ``apps`` row ``FOR KEY SHARE``, then the
     org lock (:func:`_lock_org`), then the object row (``_SHARE_OBJECT_SQL``),
@@ -5707,13 +5735,14 @@ def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> Non
         raise FieldError(key, f"Field `{key}` is hidden from you, so a write cannot set it.")
 
 
-def _refuse_mark(held: _Held, data: Any) -> None:
+def refuse_mark(fields: Sequence[FieldSpec], data: Any) -> None:
     """SHARE-2c. A chat reads :data:`MARK` for a restricted value. A write that
     sends it back would store the mark over the value, so it is refused, for each
-    key of an object that holds a sensitive field. Another object takes the text."""
-    if not isinstance(data, Mapping) or all(f.level == NORMAL for f in held.fields):
+    key of an object that holds a sensitive field in its *fields*. Another object
+    takes the text. The door calls it before it opens a card too."""
+    if not isinstance(data, Mapping) or all(f.level == NORMAL for f in fields):
         return
-    for key in sorted(f.key for f in held.fields if holds_mark(data.get(f.key))):
+    for key in sorted(f.key for f in fields if holds_mark(data.get(f.key))):
         raise FieldError(key, f"Field `{key}` holds the mark of a restricted value, and not the "
                          "value. Leave the field out, and the record keeps its value.")
 
@@ -6129,7 +6158,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     linked = _link(batch, step)
     if step.op == "create":
         _refuse_hidden_write(held, step.data, create=True)
-        _refuse_mark(held, step.data)
+        refuse_mark(held.fields, step.data)
         _refuse_autonumber_keys(held, step.data)
         _refuse_filled_keys(held, step.data)
         if linked is not None and isinstance(step.data, Mapping):
@@ -6187,7 +6216,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         # Fix round 4 (rule 19): the test of the link comes after the row rule.
         _check_line_of(held, linked[0], linked[1], mark.after)
     _refuse_hidden_write(held, changes)
-    _refuse_mark(held, changes)
+    refuse_mark(held.fields, changes)
     _refuse_autonumber_keys(held, changes)
     _refuse_filled_keys(held, changes)
     refuse_computed_keys(held.plan, held.name, changes)
