@@ -3243,9 +3243,9 @@ _CLOSE = {"status": "done"}
 
 
 def _preview_request(pid: str, action: str, payload: Any) -> _Request:
-    """A request with ``preview=1`` and no proof, as the IDE sends it (G4)."""
+    """A request with ``preview=1`` and the direct proof (G4, SHARE-2c)."""
     return _Request(payload, path=f"/studio/apps/{pid}/actions/{action}",
-                    query={"preview": "1"})
+                    query={"preview": "1"}, headers=_headers(pid, action))
 
 
 async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:

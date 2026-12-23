@@ -405,6 +405,46 @@ def test_r8_a_change_after_the_sweep_hides_the_old_edge_at_once(world, crm) -> N
     assert _run(world, go) == []
 
 
+@pytest.mark.parametrize("level", ["personal", "restricted"])
+def test_r8_a_sensitive_relation_gives_no_edge_no_name_and_no_title(
+        world, crm, monkeypatch, level) -> None:  # noqa: F811
+    """SHARE-2c-1, for the owner too. A raise hides the edge at once, because the read gives no evidence.
+    The next sweep deletes the row. A level that this code does not know gives no row too."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        before = _edges(world, world.a), await _seen(world.a, OWEN, crm["one"])
+        doc = _manifest(base._MIDS[pid])
+        doc["roles"] = ["hr"]
+        claim = doc["objects"][0]
+        for field in claim["fields"][:2]:  # the title and the customer
+            field["sensitivity"] = level
+        claim["access"] = [{"role": "hr", "read": "all", "reveal": ["title", "customer"]}]
+        status, got = await base._call("save_draft", world.a, OWEN, pid, payload=doc)
+        assert status == 200, got
+        await _publish(world.a, OWEN, pid)
+        raised = _edges(world, world.a), await _seen(world.a, OWEN, crm["one"])
+        opened = await _opened(world.a, OWEN, rid)
+        await _sweep(world.a)
+        return rid, before, raised, opened, _edges(world, world.a)
+
+    rid, before, raised, opened, swept = _run(world, go)
+    assert before == ({(rid, "company", crm["one"])}, [(rid, "Broken pump")])
+    assert raised == (before[0], [])
+    assert [(o.record_id, o.title, o.names) for o in opened] == [(rid, "Claim", frozenset())]
+    assert swept == set()
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE studio_object_fields SET spec = spec || '{\"sensitivity\": \"later\"}' "
+                       "WHERE key = 'customer' AND object_id = (SELECT object_id FROM studio_records "
+                       "WHERE id = CAST(:r AS uuid))"), {"r": rid})
+    _run(world, lambda: _sweep(world.a))
+    assert _edges(world, world.a) == set()
+
+
 def test_r8_only_an_object_that_the_app_opens_to_search_shows(world, crm) -> None:  # noqa: F811
     """C5a: ``shell.search`` is the author's yes. A list that names another
     object, an empty list and no read action each show nothing."""
