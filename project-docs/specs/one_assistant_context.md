@@ -1026,6 +1026,7 @@ calls only.
 | The email text route `GET /email/attachments/{id}/text` (`attachment_text`), for `read_email_attachment` | 60 s | yes, inside a deadline of 55 s |
 | The reply drafter `draft_files._read_text`: the reply card, the composer and a rule draft | 10 s, 8 s and 20 s for all files | no (`ocr=False`) |
 | The Insights job `insights_job._read_file` (task 5644): a background batch | the batch, with text files only | no (`ocr=False`) |
+| The file text job `attachment_texts._read` (WS-MIQ MIQ-2, task 5656): a background job for each new mail | 200 s for a run, and a parse starts only with 60 s or more left | yes, one file at a time |
 | The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no

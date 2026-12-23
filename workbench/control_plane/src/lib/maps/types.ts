@@ -226,3 +226,50 @@ export interface RouteResult {
   at: string;
   attribution: string;
 }
+
+// ── The place lookup (STU-MAPS MAPS-3a D3 and MAPS-3b, task 6452) ──────────
+
+/** What a place is. `city` and `district` are centres, so their point is approximate. */
+export const PLACE_KINDS = ["pin", "city", "district"] as const;
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+
+/** The one shape of a place request, for the gateway, the BFF and the lane. Only this text leaves the page. */
+export interface PlaceRequest {
+  q: string;
+}
+
+/** One place of an answer (MAPS-3a D3). An unknown value is `null`. */
+export interface PlaceMatch {
+  lat: number;
+  lng: number;
+  /** The resolved name, such as "Pune, Maharashtra". */
+  label: string;
+  road: string | null;
+  area: string | null;
+  city: string | null;
+  state: string | null;
+  postcode: string | null;
+  country: string | null;
+  kind: PlaceKind;
+  provider: "table" | "sample";
+  /** The time of the lookup, ISO 8601, UTC. */
+  at: string;
+  /** True for a centre: the city or the district, not the place itself. */
+  approximate: boolean;
+  /** The credit of the source. A screen shows it beside the result. */
+  attribution: string;
+}
+
+/** The answer of a place lookup (MAPS-3a D3): the same for a screen and for the chat. */
+export interface PlaceAnswer {
+  /** At most 5 places. The table never picks one of several. */
+  matches: PlaceMatch[];
+  /** False when no place has the name and each match only starts with it. Such a match is an offer. */
+  exact: boolean;
+  /** True when the text names a state or a country. */
+  country_named: boolean;
+  /** The names that mean the same place. */
+  names: string[];
+  /** The longer names of cities that hold the name. */
+  longer: string[];
+}

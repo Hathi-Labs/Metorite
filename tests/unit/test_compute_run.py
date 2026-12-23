@@ -382,6 +382,20 @@ class TestTheOutput:
         assert "PNG-bytes" not in json.dumps(out)
         assert [p for p, _ in box["written"]] == ["outputs/a_b.csv", "outputs/chart.png"]
 
+    async def test_a_refused_file_says_why(self, box, monkeypatch) -> None:
+        """Task 6440: the reason of a refused write reaches the model, such as the refusal of
+        a hand-drawn border of India. Mutation: drop the error from the file entry -> red."""
+        import importlib
+
+        async def _refuse(path, content, *, encoding="utf-8", overwrite=False):
+            return {"error": "Not written. Call show_map."}
+
+        monkeypatch.setattr(importlib.import_module("acb_skills.write_artifact"), "write_artifact", _refuse)
+        box["result"] = _Result(files={"map.html": b"<svg></svg>"})
+        out = await cr.compute_run("pass", [])
+        (entry,) = out["files"]
+        assert entry["shown_in_chat"] is False and entry["error"] == "Not written. Call show_map."
+
     async def test_a_nonzero_exit_and_a_timeout_say_so(self, box) -> None:
         box["result"] = _Result(exit_code=None, timed_out=True)
         out = await cr.compute_run("pass", [])

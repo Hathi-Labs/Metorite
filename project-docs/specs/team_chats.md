@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c is planned. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is planned.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b to TC-8d, the words of a voice note, are not built. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c is planned. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is planned. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -75,9 +75,10 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against 
 | **D-TCH-8** | A chat that read a group message cannot be shared with another person | A shared chat shows every answer to each person in it, also one who may not read the group |
 | **D-TCH-9** | An insight is a row of its own table, with a foreign key to its message. It holds no quote and no sender. The label is the words of the model, so it can name what the message names | The delete of a message deletes the insight in the same statement. So the sweep, the remove of a group and the purge need no new code |
 | **D-TCH-10** | The My Day block reads its own route. It is no provider of the Shell feed | A feed card also reaches the WhatsApp reach loop, the stored morning brief, a second model and a Redis copy that lives 600 seconds. Each one leaves the named person |
-| **D-TCH-11** | The job that reads a group bills the member of the newest import. No member, no call | A job needs a member for its usage row. That member is an admin who sees the group already. A reader must not show on the Usage page |
-| **D-TCH-11a** | A group with no import bills the active member who linked it from Connect WhatsApp (`team_chat_wa_links.linked_by`, open link). The member of the newest import still pays first, when that member is active. No such member, no call | A live group has no import (D272), so D-TCH-11 alone reads no live group. The linker is an admin who chose the group and its readers. The linker need not be a reader: the job reads the text in the linker's name, as it does for an importer. The usage row names no group (task 6320) |
+| **D-TCH-11** | The job that reads a group bills the member of the newest import whose member is active (TC-L6). No member, no call | A job needs a member for its usage row. That member is an admin who sees the group already. A reader must not show on the Usage page |
+| **D-TCH-11a** | A group with no import bills the active member who linked it from Connect WhatsApp (`team_chat_wa_links.linked_by`, open link). The newest import whose member is active still pays first. No such member, no call | A live group has no import (D272), so D-TCH-11 alone reads no live group. The linker is an admin who chose the group and its readers. The linker need not be a reader: the job reads the text in the linker's name, as it does for an importer. The usage row names no group (task 6320) |
 | **D-TCH-12** | `search_company` gives group rows from the chat tool, and never from the registry of sources | The registry also feeds the command palette, the outside agents, the Studio apps and the names of the sources that did not answer. Each one would tell a person who is not named that the groups exist |
+| **D-TCH-14** | A voice note bills the member of D-TCH-11 and D-TCH-11a, with the feature `team_chats.voice`. No such member, no call | The same reasons as the insights. A second rule for the payer of one group would confuse the Usage page (task 6167) |
 | **D-TCH-13** | A member who reads a group gets one morning push with counts only: the messages, the groups and the open points of yesterday. The push holds no text of a message, no name and no group title. It amends "no push" of §6.3 for this push only (§7.13.4, §7.13.5) | The owner's answer to Q-TC9-1, 2026-12-14 (answer `06b3627f` on task 6319): "A morning phone notification with counts only". Counts put no words of a group outside the reader list of D271 |
 
 ---
@@ -320,7 +321,7 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 
 **What it costs.** One call goes to `tier-fast` through `acb_llm`, with no thinking. A group of 200 messages a day needs about 4 calls a day. That is about 0.5 million input tokens and 40,000 output tokens a month, about 0.25 US dollars, or about 5 credits at D19.2. An org makes 100 calls a day at most (`gateway/jobs/daily_cap.py`). So a day costs about 0.20 US dollars at most.
 
-**Who pays.** The org. The usage row names the member of the newest import (D-TCH-11), and the feature `team_chats.insights`. It names no group.
+**Who pays.** The org. The usage row names the member of the newest import whose member is active (D-TCH-11), and the feature `team_chats.insights`. It names no group.
 
 **What it does not do.** It makes no task, sends no message, writes no memory, and it scores nobody. No chat tool reads an insight. A later tool that does must call `egress.mark_team_chat_read()` first. It cannot say which member a sender is (task 5110), so each reader of the group sees the same items.
 
@@ -384,9 +385,13 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | **TC-L3** | 1 | An admin who reads a group removes the messages of one person, and a later import keeps them out (§5.1). **Built**, no page button | HIGH, migration 732 | TC-2b, TC-5a | 6163 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10, §7.10 here) | HIGH | TC-2a | 4484, 4485 |
+| **TC-L8** | 1 | Turn Team chats off for one company while it is on for everybody (`TEAM_CHATS_OFF_ORGS`, §10). **Built** | STANDARD | TC-2b | 6174 |
 | **TC-WA-0 to TC-WA-3** | 3 | Connect WhatsApp from the app, for every company (§7.12, D272) | HIGH | FO-70a | 6218, 4485 |
-| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page (§7.11) | HIGH | FO-71a | 6167 |
-| **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
+| **TC-8a** | 3 | A hole shows on the page of a group (§7.11). **Built** | STANDARD, UI | FO-71a | 6167 |
+| **TC-8b** | 3 | The gateway turns a voice note into text (§7.11) | HIGH, migration | TC-8a | 6464 |
+| **TC-8c** | 3 | The service fetches the voice notes that the gateway asks for (§7.11) | HIGH | TC-8b | 6465 |
+| **TC-8d** | 3 | The page and the chat tools say why a note has no text (§7.11) | STANDARD, UI | TC-8b | 6466 |
+| **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8a | at rung 3 |
 | **TC-9a** | 3 | A live group with no import gets insights: the linker pays (D-TCH-11a, §7.13.1). **Built** | HIGH | TC-WA-1 | 6320 |
 | **TC-9b** | 3 | The chat tool `team_chats_day`: the day of every group the member reads, in one answer (§7.13.2). **Built dark** | HIGH | TC-3b, TC-9a | 6321 |
 | **TC-9c** | 3 | The Daily brief on the page, and Summarize with Mira (§7.13.3) | STANDARD, UI | TC-9b | 6322 |
@@ -518,7 +523,7 @@ Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_te
 7. Three bad answers move the group past the batch. The job never loops.
 8. The same batch twice gives each insight once. A job that lost its lease writes nothing.
 9. A first import reads the last 30 days only, and the cursor ends at the newest `seq`.
-10. A group with no reader, and a group whose newest import has no active member, make no call.
+10. A group with no reader, and a group with no payer (D-TCH-11, D-TCH-11a), make no call.
 11. The cap of the day stops the calls. A refused payment moves no cursor.
 12. Hermetic: no session is open during the model call.
 13. Hermetic: a message that gives an order, and a message that holds the end marker of the frame, stay inside the frame.
@@ -586,15 +591,25 @@ FO-71a (task 4485) is the door of the gateway for the live SIM. `front_office_ap
 
 ### 7.11 TC-8, done when
 
-TC-8 (task 6167) makes a voice note text, and shows a hole on the page. Fence: `tests/unit/test_team_chats_voice_r8.py` and `voice_test.go` of the service. A SIM is not needed: the Go side uses the fake device, and the gateway side uses a fake transcriber. Only the real download of a voice note is LIVE.
+TC-8 (task 6167) shows a hole on the page of a group, and it makes a voice note text. It has four slices. A SIM is not needed: the Go side uses the fake device, and the gateway side uses a fake transcriber. Only the real download of a voice note is LIVE.
 
-1. The service fetches a voice note only after the gateway took its message (a signed 2xx). A group that no admin linked never has a voice note fetched.
-2. The service fetches only a voice note (PTT) of 10 minutes and 16 MB at most. It fetches no other file. The README and `listen_test.go` name this one exception to "no file is downloaded".
-3. The audio goes to the gateway on the same signed door, and it is never written to a disk. The gateway turns it into text through the one transcribe seam (`chat_transcribe.py`), and it keeps no audio.
-4. The text becomes the body of the same row, through a writer in `ingest.py`. A second try changes nothing.
-5. The text costs AI credits of the org, through the one meter path. With no credits left, the voice note stays a label, and the page says why.
-6. The page of a group shows each open hole as "Messages may be missing from X to Y". Only a reader of the group sees it (§4). A closed hole shows nothing.
-7. No log line holds a text, a name, a phone or a group id. The audio never reaches a log.
+| Slice | What | Fence |
+|---|---|---|
+| **TC-8a** (6167). **Built, no flag** | Item 6: a hole shows on the page | `tests/unit/test_team_chats_holes_r8.py`, `lib/thread.test.ts` |
+| **TC-8b** (6464) | The gateway half of a voice note | `tests/unit/test_team_chats_voice_r8.py` |
+| **TC-8c** (6465) | The service half: read `voice`, fetch, send | `voice_test.go` |
+| **TC-8d** (6466) | The page and the chat tools say why a note has no text | `lib/thread.test.ts` |
+
+1. **Who asks.** A signed ingest answer may hold `voice`, the ids whose audio the gateway wants. The service fetches only those ids, after the gateway took the message. An old service ignores the field, and an old gateway never sends it. A group that no admin linked never has a voice note fetched. With the flag off, the service downloads nothing.
+2. **What it fetches.** Only a voice note (PTT) of 10 minutes and 16 MB at most. The length in the message is a claim of the sender, so the service counts the real bytes too. It fetches no other file. The README and `listen_test.go` name this one exception to "no file is downloaded". A delete that arrives first cancels the fetch. For a note over a limit, the service sends the id and `too_long`, with no audio. It uses the path of item 3. The gateway then writes that state.
+3. **The way to the text.** The audio goes to `/internal/team-chats/voice`, a signed path of its own that takes 30 MiB at most. No disk ever holds the audio, and no session of the database is open during the call. Any answer but a signed 200 drops the audio, and it never holds the line of a device. The speech service can take 180 seconds, so the service waits 240 seconds on this path, with a client of its own. The gateway decodes the note to 16 kHz mono WAV in a confined child, in memory. The one seam to text is `acb_auth.console_resolve.transcribe_on_console`, and not the chat route `chat_transcribe.py`.
+4. **One note, one charge.** The nullable column `voice_state` on `team_channel_messages` claims the row before the call. Its values are `working`, `done`, `empty`, `no_credits`, `too_long` and `failed`. The text becomes the body of the same row, through a writer in `ingest.py`, and only while the row is still `working` and its kind is still `voice`. A delete also clears `voice_state`. So a note that its sender deletes during the call never gets words, and a test proves it. A second try changes nothing. A crash leaves the label. The link of the group is checked before the claim and again before the write.
+5. **Who pays.** The org, through the one meter path (D-TCH-14). With no credits left, the note stays a label.
+6. **A hole.** The page of a group shows each open hole as "Messages may be missing from X to Y", in its place between the messages. A hole of one minute reads "Messages may be missing at X". Holes with no message between them show as one line. When they do not touch, the line counts them: "Messages may be missing at 2 times between X and Y". Else a quiet group with two short holes reads as days of lost messages. Only a reader of the group sees it (§4). A closed hole shows nothing, and so does a hole older than the period of the group.
+7. No log line holds a text, a name, a phone or a group id. The audio and the error text of a download never reach a log.
+8. **The insights.** The words of a note get no insight when the job already passed its message. This is accepted.
+9. **The words of the page.** "Voice note. Your organization is out of AI credits.", "Voice note, too long to read" or "Voice note, could not be read".
+10. **The flag.** `TEAM_CHATS_VOICE_ORGS`, an org list, is empty by default. It also needs `team_chats_connect_allowed`. An org gets 100 notes a day at most, through `daily_cap.py`. A note over the cap stays a plain label with no state, and so does a note of a group with no payer.
 
 ### 7.12 TC-WA: Connect WhatsApp from the app, for every company (D272)
 
@@ -628,9 +643,9 @@ A remove of the group (§3) sets `removed:<channel id>`, so a later link makes a
 
 `contract/v2/` holds the schemas and the vectors. The gateway and the service each test against them. These rules bind both sides:
 
-1. **Two directions.** The service calls the gateway at `/internal/team-chats/ingest` (messages and gaps) and at `/internal/team-chats/wa-event` (a change of a device). The gateway calls the service at its control address `WA_GROUP_TRIAL_CONTROL`, default `http://127.0.0.1:8096`. The paths are `/v2/pair`, `/v2/status`, `/v2/groups`, `/v2/cancel` and `/v2/logout`. Each call is a POST.
+1. **Two directions.** The service calls the gateway at `/internal/team-chats/ingest` (messages and gaps) and at `/internal/team-chats/wa-event` (a change of a device). TC-8b adds `/internal/team-chats/voice` (the audio of one voice note, or the word that it is too long). The gateway calls the service at its control address `WA_GROUP_TRIAL_CONTROL`, default `http://127.0.0.1:8096`. The paths are `/v2/pair`, `/v2/status`, `/v2/groups`, `/v2/cancel` and `/v2/logout`. Each call is a POST.
 2. **Loopback only.** Each side refuses a peer that is not a loopback address. Caddy routes no `/internal/*` path and no port of the service.
-3. **The bodies.** `contract/v2/*.schema.json` gives each field. An ingest body is the body of version 1 with one more field, `device`, the JID of the device. A `wa-event` body holds `device`, `event` and, for `connected`, `name`. The events are `paired`, `connected`, `disconnected`, `logged_out` and `banned`. `/v2/groups` answers `{"groups":[{"id","title","size"}]}`. A request body is 1 MiB at most, and an ingest batch holds 100 messages at most. The service cuts each text to 65,536 characters before it sends, so no outside person can make a body that the schema refuses.
+3. **The bodies.** `contract/v2/*.schema.json` gives each field. An ingest body is the body of version 1 with one more field, `device`, the JID of the device. A `wa-event` body holds `device`, `event` and, for `connected`, `name`. The events are `paired`, `connected`, `disconnected`, `logged_out` and `banned`. `/v2/groups` answers `{"groups":[{"id","title","size"}]}`. A request body is 1 MiB at most, and 30 MiB for a voice note. An ingest batch holds 100 messages at most. The service cuts each text to 65,536 characters before it sends, so no outside person can make a body that the schema refuses.
 4. **The keys.** HKDF-SHA256 takes two keys of 32 bytes from `WA_GROUP_TRIAL_SECRET`, as UTF-8, with an empty salt. The info of the seal key is `metorite-wa-seal-v2`. The info of the sign key is `metorite-wa-sign-v2`.
 5. **The names.** The time is whole seconds since 1970, in decimal. The org is a lowercase UUID with dashes. Base64 is the standard alphabet with padding. A signature is `sha256=` and 64 lowercase hex digits.
 6. **Each request is sealed.** The body is AES-256-GCM under the seal key, with a random nonce of 12 bytes. The additional data is `<time>.<path>.<org>`. The envelope is the JSON `{"v":2,"n":<nonce>,"c":<sealed bytes>}`.
@@ -649,7 +664,7 @@ A remove of the group (§3) sets `removed:<channel id>`, so a later link makes a
 | The flood cap | 503 | `{}`. The service holds the line of that device |
 | A bad time, signature or envelope | 401 | No answer header |
 
-TC-8 fetches a voice note only for an id in `stored`, and never for a 200 with an empty list.
+TC-8b adds the optional field `voice` to a 200: the ids whose audio the gateway wants (§7.11 item 1). The service fetches only those ids. With no `voice`, it fetches nothing.
 
 12. **What the service answers.**
 
@@ -673,6 +688,7 @@ TC-8 fetches a voice note only for an id in `stored`, and never for a 200 with a
 | **TC-WA-1** | The door for many orgs (FO-71a, §7.10): migration 780, the two internal routes, the seal, the writers, the gaps and the control client | HIGH, migration | TC-WA-0 | `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py`, `tests/unit/test_wa_wire.py` |
 | **TC-WA-2** | The service holds many devices: one store for each org, the control address, the seal, the cap, the log lines, the move of the paired device, and the unit | HIGH | TC-WA-0 | `go test` of the service: `seal_test.go`, `control_test.go`, `devices_test.go`. Also `tests/unit/test_wa_trial_isolation.py` |
 | **TC-WA-3** | The page and its routes (§7.12.6): Connect WhatsApp, the QR, the words of the risk, the pick of groups and readers, the status and Disconnect | HIGH, UI | TC-WA-1 | `tests/unit/test_wa_connect_routes_r8.py` and the tests in `src/app/team-chats/lib/` |
+| **TC-WA-3b** | The chat tools for the list, the link and the unlink of a group (§7.12.7, task 6231) | HIGH, dark | TC-WA-3 | `tests/unit/test_whatsapp_group_tools.py`, `tests/unit/test_whatsapp_group_tools_r8.py` |
 | **Demo TC-WA** | An admin connects the company number in the app, picks one group, and a new message of that group shows in Team chats within a minute | | TC-WA-1 to TC-WA-3, the release | Owner act |
 
 TC-WA-1 and TC-WA-2 build side by side, each against the vectors.
@@ -717,23 +733,48 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 | `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
 | `POST /team-chats/whatsapp/connect` | Body `{"risk_read": true}`. Starts a pairing. 409 `pairing_by_other` when another admin pairs. 409 `exists` when a device is connected |
 | `POST /team-chats/whatsapp/cancel` | Ends the pairing of this admin |
-| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked` and the id of a group from a file with the same title |
+| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again) |
 | `POST /team-chats/whatsapp/link` | `{"group_id","title","readers":[emails],"keep_days","notice_confirmed":true,"join_channel_id"?}`. 422 with no reader or no notice |
 | `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The history stays |
 | `POST /team-chats/whatsapp/disconnect` | Logs the device out. The history stays |
 
-`acb_skills/chat_parity.py` names these routes as page-only, with no chat tool.
+`acb_skills/chat_parity.py` names the four pairing routes as page-only, with no chat tool. The list, the link and the unlink have chat tools (§7.12.7).
 
 1. An admin of an org on both flags sees **Connect WhatsApp** in Team chats. A member who is not an admin sees no button.
 2. The page shows the words of the risk first. The admin ticks that they read them, and then the QR shows. A new QR replaces the old one when it ends. On success the page shows "Connected" and the name of the number.
 3. A second admin of the same org sees "A connection is in progress", and no QR.
-4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link.
+4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link. A group that goes on from an earlier link or a file keeps its readers, so the notice names them too (task 6470).
 5. A group whose title matches a group from a file offers "Join the history from the file". The two sources then fill one record. The read shows one row for a message of both (§5, `chat_messages._first`).
 6. An admin unlinks a group. The history stays until the group is removed.
 7. The status shows Connected, Not connected, "WhatsApp logged this device out" and "WhatsApp blocked or banned this number". It shows the time of the last message and each open hole. A logged-out device says what to do: connect again.
 8. **Disconnect** logs the device out and keeps the history.
 9. A member who is not named on a group's list reads no message of it, also an admin. Only an admin sees the titles in the pick (§4).
 10. The owner approves the captures on task 6218 before the merge.
+
+#### 7.12.7 TC-WA-3b, the chat tools and done when
+
+Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-groups`, of the owner `org-admin`.
+
+| Tool | What |
+|---|---|
+| `whatsapp_groups` | The groups of the connected number, with the size and `linked`. It changes nothing |
+| `link_whatsapp_group` | Links one group for the people that the admin names, after one card |
+| `unlink_whatsapp_group` | Ends the link of one group, after one card. The history stays |
+
+1. **Dark.** The pack is hidden for an org off `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS`. `TOOL_PACKS` must also name `whatsapp-groups`, because the pack follows no parent. A sub-agent and a read-only turn hold none of the tools.
+2. **The route decides.** Each tool calls its route of §7.12.6 as the member. A member without `admin:access:manage` gets a refusal, no title and no card.
+3. **No pairing.** No tool connects, cancels or disconnects a number. No tool reads `GET /team-chats/whatsapp`, because its answer can hold a QR code.
+4. **The member's own chat only.** A room and a run with no verified member get a refusal before any request.
+5. **The list marks no chat.** It holds titles and sizes, and no message. So an admin lists the groups and links one in the same chat. The titles sit in one untrusted block.
+6. **A chat that read outside text changes no group.** A message of a team chat or a mail closes both writes for that chat. The tool says to start a new chat or to use the page.
+7. **The card is the consent.** It shows the group, each person who can read it after the link, the period and the whole notice (§8). Approve says that the admin posted the notice, and only then the tool sends `notice_confirmed`. No argument of a tool says it. A change that does not fit on one card shows no card.
+8. **The people of before.** A group with a history keeps its earlier readers and its period. The card and the notice name those readers too. The tool joins the history of a file with the same title.
+9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing. The size of the group does not count.
+10. No log line holds a title, a name, an address or a group id. The model gets a short made-up id in place of the WhatsApp id, because an old WhatsApp id starts with the phone number of a person.
+11. **The right group.** A name that fits one group exactly never opens the card of another group. A group with no name gets no card.
+12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
+
+**The flip.** Add `whatsapp-groups` to `TOOL_PACKS`. The owner approves it first (D218).
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 
@@ -759,8 +800,8 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 
 TC-9a (task 6320) applies D-TCH-11a. Fence: `tests/unit/test_team_chats_insights_r8.py`, R8, with two members and a second org.
 
-1. `insight_batch._GROUP` finds the payer in this order. First, the member of the newest import, when that member is active. Then the active member in `linked_by` of the open link of the group (`unlinked_at IS NULL`). With neither, the job does not read the group, as today.
-   - The shape: a LEFT JOIN LATERAL to the newest import and a LEFT JOIN to its active `app_user`. Then a LEFT JOIN LATERAL to the newest open link and a LEFT JOIN to its active `app_user`.
+1. `insight_batch._GROUP` finds the payer in this order. First, the member of the newest import whose member is active (TC-L6, task 6169). Then the active member in `linked_by` of the open link of the group (`unlinked_at IS NULL`). With neither, the job does not read the group, as today.
+   - The shape: a LEFT JOIN LATERAL to the newest import, for the zone. A LEFT JOIN LATERAL to the newest import joined to its active `app_user`, for the payer. Then a LEFT JOIN LATERAL to the newest open link and a LEFT JOIN to its active `app_user`.
    - The payer is `COALESCE` of the two emails, and the WHERE needs a payer. One INNER JOIN cannot give the fall-back.
 2. The zone of the batch is the zone of the newest import. A group with no import takes the zone of the org. That zone is `default_timezone` of `work_schedule.load_policy(db)`, through `shell.state.zone_of`. `brief/planner._org_zone` already reads it. Make that one function public and call it, and do not write a second copy. With no zone, it is UTC.
 3. The usage row names the payer and the feature `team_chats.insights`. It names no group (D-TCH-11).
@@ -879,7 +920,6 @@ Each idea needs its own rows and an audit before a build.
 - **TC-11.** Metorite matches a sender to a member (task 5110). Then My Day can show "you promised" and "asked you".
 - **TC-12.** A customer named in a group shows on its CRM record, for the readers of that group only.
 - **TC-L3b.** The page button for TC-L3 (§5.1).
-- **TC-WA-3b** (task 6231). The chat tools for the group list, the link and the unlink.
 
 
 ## 8. The page and the Shell manifest (R9)
@@ -922,10 +962,12 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 ## 10. Owner acts
 
 - The flip of `TEAM_CHATS_ORGS` on production, with the box named.
+- To take a company off `TEAM_CHATS_OFF_ORGS` (TC-L8, task 6174). That list closes Team chats for one company while `TEAM_CHATS_ORGS` is `*`. It wins, also for Connect WhatsApp. To add a company closes, so support does it (`docs/team_chats_runbook.md` §4).
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
 - A lawyer reads the notice before a customer uses it.
+- The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
 
 ## 11. What this changed in other specs

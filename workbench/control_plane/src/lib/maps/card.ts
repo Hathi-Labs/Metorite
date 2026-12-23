@@ -38,9 +38,14 @@
  * 10. **The districts** (MAPS-1b-ii). A map of districts says that they are those of the Census of 2011,
  *    because India split or renamed many of them later.
  *
+ * 11. **The credit of a place** (MAPS-3a, task 6251, D7). The tool marks a card that holds a point of the place
+ *    table (`places: true`). The card then shows `PLACES_CREDIT`, the words of the CRM. They are a constant here,
+ *    never text of the event. A point of a city centre is `approximate`, so it draws hollow (rule 1).
+ *
  * Fence: `card.test.ts`.
  */
 import { stageHue } from "@/app/crm/lib/board";
+import { PLACES_CREDIT } from "@/app/crm/lib/places";
 
 import { hasDistricts, validPoint } from "./geo";
 import { ROUTE_LINE_MAX, SAMPLE_ATTRIBUTION } from "./route";
@@ -116,6 +121,8 @@ export interface MapCard {
   leftOut: number;
   /** The road route, or null for a map of points and regions. */
   route: CardRoute | null;
+  /** The credit of GeoNames for a point of the place table, or null (rule 11). */
+  placesCredit: string | null;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -217,6 +224,7 @@ export function mapCardOf(value: unknown): MapCard | null {
     regionNames,
     leftOut: count(leftOut),
     route: routeOf(value.route),
+    placesCredit: value.places === true ? PLACES_CREDIT : null,
   };
 }
 

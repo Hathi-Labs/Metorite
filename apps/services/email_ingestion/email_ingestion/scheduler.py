@@ -65,7 +65,11 @@ from email_ingestion import (
     storage,
     window_policy,
 )
-from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
+from email_ingestion.auth_failure import (
+    AUTH_WAIT_LOG_ROWS,
+    SIGN_IN_FAILED_ERROR,
+    auth_wait_left,
+)
 from email_ingestion.persist import refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
@@ -2301,7 +2305,7 @@ async def _sync_cycle(
         provider.quota_mailbox = _lock_key(account_id)
 
         if not await provider.authenticate():
-            raise RuntimeError("Provider authentication failed")
+            raise RuntimeError(SIGN_IN_FAILED_ERROR)
 
         # Persist a rotated refresh token IMMEDIATELY after auth — Microsoft
         # rotates it on refresh, and if a later sync step fails before the
@@ -2605,6 +2609,18 @@ async def _run_insights_hook(hooks: Any, account_id: str) -> None:
         )
 
 
+async def _run_attachment_text_hook(hooks: Any, account_id: str) -> None:
+    """The file text hook of one cycle (WS-MIQ MIQ-2). A failure never stops
+    the cycle. The log carries the error type only, never mail text."""
+    try:
+        await run_hook(hooks.store_attachment_texts, account_id)
+    except Exception as exc:
+        logger.warning(
+            "sync.attachment_texts_failed account_id=%s error_type=%s",
+            account_id, type(exc).__name__,
+        )
+
+
 async def _wait_for_next_cycle(
     hooks: Any, account_id: str, interval_secs: int, *, backoff_secs: int,
     resume_soon: bool,
@@ -2733,6 +2749,10 @@ async def _account_sync_loop(
                 # WS-17 EM-T14b-2: the Insights job, every cycle. Its gate
                 # (EMAIL_INSIGHTS) runs before any session opens.
                 await _run_insights_hook(hooks, account_id)
+                # WS-MIQ MIQ-2: queue the file text of new mail. Its gate
+                # (EMAIL_ATTACHMENT_TEXT_ORGS and JOB_QUEUE) runs before any
+                # session opens.
+                await _run_attachment_text_hook(hooks, account_id)
                 # Send a scheduled digest if one is due (opt-in per account).
                 try:
                     await run_hook(hooks.send_digest, account_id)

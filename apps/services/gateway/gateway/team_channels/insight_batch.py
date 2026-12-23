@@ -9,10 +9,11 @@ This is a read with NO member. So only the job
 :func:`waiting` names the groups with new messages, and :func:`read_batch`
 gives the next batch of one group. A group is read only when it is active,
 when it has a reader who is an active member, and when it has a payer. The
-payer is the member of the newest import, when that member is active
-(D-TCH-11). Else it is the active member who made the open link of Connect
-WhatsApp (D-TCH-11a). With neither, the job does not read the group. The zone
-of a batch is the zone of the newest import, else the zone of the org.
+payer is the member of the newest import whose member is active (D-TCH-11). So
+the group goes on when the person who added the newest file leaves (TC-L6).
+Else it is the active member who made the open link of Connect WhatsApp
+(D-TCH-11a). With neither, the job does not read the group. The zone of a
+batch is the zone of the newest import, else the zone of the org.
 
 **The cursor.** ``seq`` counts over every group, and an import that runs holds
 numbers that nobody sees yet. But the imports of ONE group take turns on the
@@ -84,21 +85,29 @@ class Batch:
 _SEEN = "m.kind IN ('text', 'media', 'voice')"
 
 #: An active group ``c`` with a reader and a payer (D-TCH-11, D-TCH-11a).
-#: The payer is the member of the newest import (``iu``) when that member is
-#: active. Else it is the active member who made the open link (``lu``). With
-#: neither, the WHERE drops the group. Each join names the org of ``c``.
+#: The payer is the member of the newest import whose member is active (``iu``).
+#: Else it is the active member who made the open link (``lu``). With neither,
+#: the WHERE drops the group. The zone is the one of the newest import of all
+#: (``last``), whoever added it. Each join names the org of ``c``.
 _GROUP = f"""team_channels c
   LEFT JOIN LATERAL (
-       SELECT i.imported_by, i.tz
+       SELECT i.tz
          FROM team_channel_imports i
         WHERE i.organization_id = c.organization_id
           AND i.channel_id = c.id
         ORDER BY i.created_at DESC, i.id
         LIMIT 1) last ON true
-  LEFT JOIN app_user iu
-    ON iu.organization_id = c.organization_id
-   AND lower(iu.email) = last.imported_by
-   AND iu.status = 'active'
+  LEFT JOIN LATERAL (
+       SELECT u.email
+         FROM team_channel_imports p
+         JOIN app_user u
+           ON u.organization_id = p.organization_id
+          AND lower(u.email) = p.imported_by
+          AND u.status = 'active'
+        WHERE p.organization_id = c.organization_id
+          AND p.channel_id = c.id
+        ORDER BY p.created_at DESC, p.id
+        LIMIT 1) iu ON true
   LEFT JOIN LATERAL (
        SELECT l.linked_by
          FROM team_chat_wa_links l

@@ -31,6 +31,8 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.linear_text import unescape
+from acb_skills.reply_card import visible_spacing as _visible_spacing
 from email_ingestion.body_backfill import html_text
 from gateway.routes.email.quoting import (
     split_quoted_html,
@@ -81,7 +83,7 @@ def signature_text(signature: str) -> str:
 
 
 def append_signature_text(
-    signature: str, body_text: str, *, above_quote: bool = False,
+    signature: str, body_text: str, *, above_quote: bool = False, spaced: bool = False,
 ) -> str:
     """The plain-text half of :func:`build_signed_bodies`: the body with the
     signature's text inserted under the new text, above any quoted thread.
@@ -89,11 +91,12 @@ def append_signature_text(
     Idempotent — a body already carrying the signature text is returned
     unchanged — so every draft-write path can call it unconditionally and a
     reopened/re-saved draft never accumulates copies. ``above_quote`` is the
-    keyword of :func:`build_signed_bodies`."""
-    return build_signed_bodies(signature, body_text, None, above_quote=above_quote)[0]
+    keyword of :func:`build_signed_bodies`, and so is ``spaced``."""
+    return build_signed_bodies(
+        signature, body_text, None, above_quote=above_quote, spaced=spaced)[0]
 
 
-def strip_signature_text(signature: str, body_text: str) -> str:
+def strip_signature_text(signature: str, body_text: str, *, spaced: bool = False) -> str:
     """Remove the signature's plain-text block from a body (first occurrence),
     collapsing the blank run it leaves behind. Returns the body unchanged when
     there's no signature or it isn't present.
@@ -101,9 +104,11 @@ def strip_signature_text(signature: str, body_text: str) -> str:
     Used where the signature must NOT take part: the compose-assist AI sees the
     owner's words only (a signature-only body is an EMPTY draft, not text to
     improve), and edit-learning diffs what the user wrote, not the boilerplate
-    both sides carry."""
+    both sides carry. ``spaced`` is the keyword of :func:`build_signed_bodies`."""
     sig_text = signature_text(signature)
     body = body_text or ""
+    if spaced and sig_text:
+        sig_text = _spaced_form(signature, body, sig_text)
     if not sig_text or sig_text not in body:
         return body
     idx = body.find(sig_text)
@@ -128,6 +133,89 @@ def _holds_signature(signature: str, html: str) -> bool:
     return bool(sig_text) and sig_text in _squash(html_to_text(html))
 
 
+def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
+    """True when the new part of ``body_html`` holds a form of the signature
+    (task 6457). Gmail writes the text part of a draft again, with ``*`` for
+    bold and ``<...>`` for a link, so no form matches the TEXT. The HTML still
+    holds the form, by the test of :func:`sign_html`."""
+    main_html, _ = split_quoted_html(body_html or "")
+    return any(_holds_signature(form, main_html)
+               for form in dict.fromkeys((forms.full, forms.short, forms.stored))
+               if signature_html(form))
+
+
+#: What Exchange never writes when it turns a text body into HTML. Its result
+#: has a ``<font size>`` and a ``font-size`` only. The last line is the styles
+#: of Outlook: a person wrote or changed the draft there.
+_FORMATTED = re.compile(
+    r"(?i)<(?:img|table|ul|ol|b|strong|i|em|u|s|strike|h[1-6]|blockquote)\b(?=[\s>/])"
+    r"|<[a-z][^<>]*\b(?:color|face|bgcolor|background|font-weight|font-style|font-family"
+    r"|text-decoration)\s*[=:]"
+    r"|<[a-z][^<>]*\bclass\s*=\s*[\"']?(?:Mso|WordSection|elementToProof)")
+_LINK_START = re.compile(r"(?i)<a\s([^<>]*)>")
+_HREF = re.compile(r"(?i)\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"']+))")
+_LINK_END = re.compile(r"(?i)([^<]*)</a\b")
+_IMG_SRC = re.compile(r"(?i)<img\b[^<>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)")
+
+
+def _is_formatted(seen: str) -> bool:
+    """True when the HTML holds more than a text body: a format, a picture, a
+    table, or a link whose text is not its address. A server can make a link
+    of a bare address by itself, so such a link does not count."""
+    if _FORMATTED.search(seen):
+        return True
+    for link in _LINK_START.finditer(seen):
+        if (href := _HREF.search(link.group(1))) is None:
+            continue
+        shown = _LINK_END.match(seen, link.end())
+        if shown is None or _address(shown.group(1)) != _address(
+                next(filter(None, href.groups()), "")):
+            return True
+    return False
+
+
+def _address(value: str) -> str:
+    """An address of a link, or its text, with no scheme, to compare them."""
+    return re.sub(r"^(?:https?://|mailto:)", "", unescape(value).strip().lower()).rstrip("/")
+
+
+def sign_live_html(
+    signature: str, signed: tuple[str, str | None], live_html: str, *,
+    unsigned: str, above_quote: bool,
+) -> tuple[str, str | None]:
+    """The text and the HTML of a signed send of an Outlook draft, from the
+    HTML that Outlook holds now (task 6457). ``signed`` is the pair that
+    :func:`build_signed_bodies` made from ``unsigned``, the text of the draft.
+    On main that pair went out, so the links and the formatting were lost.
+
+    The TEXT decides, and the HTML follows it, so the two parts agree:
+
+    * HTML with no formatting goes as the pair. Metorite saves a draft as a
+      text, with a plain signature, and the pair carries the rich one.
+    * When the text holds the signature, the HTML goes as it is.
+    * Else the signature goes into the HTML where the pair has it: right
+      after the new text (``draft_body.live_html_cut``).
+    * When the HTML does not agree with the text, the pair goes, as on main."""
+    from gateway.routes.email.draft_body import live_html_cut, seen_html
+
+    seen = seen_html(live_html or "")
+    if not _is_formatted(seen):
+        return signed
+    # A signature with no words adds none to the text, so the text cannot tell.
+    if signature_text(signature) and signed[0] == unsigned:
+        return unsigned, live_html
+    split = _split_at_trailing_quote if above_quote else split_quoted_text
+    cut = live_html_cut(live_html, split(unsigned)[0])
+    if cut is None:
+        return signed
+    sig_html = signature_html(signature)
+    pictures = _IMG_SRC.findall(sig_html)
+    if not signature_text(signature) and pictures and all(
+            src in seen[:cut] for src in pictures):
+        return unsigned, live_html
+    return signed[0], f"{live_html[:cut]}<br><br>{sig_html}{live_html[cut:]}"
+
+
 def sign_html(signature: str, body_html: str) -> str:
     """The HTML of a draft with the signature HTML under the new text.
 
@@ -150,9 +238,110 @@ def sign_html(signature: str, body_html: str) -> str:
     return f"{main_html}<br><br>{sig_html}{quoted_html}"
 
 
+def _spaced_form(
+    signature: str, body_text: str, sig_text: str, *,
+    above_quote: bool = False, quoted_thread: bool = True,
+) -> str:
+    """The form of the signature that a live draft read holds (task 6416,
+    fix round 6): the first form that *body_text* holds. The bytes of main
+    come first, so a body that holds them signs as on main. Then the form of
+    an HTML read (``draft_body.live_html_text``, the ONE maker of a live
+    HTML text), then the form of a text read.
+
+    Last, the lines of *body_text* that hold the words of the signature with
+    other white space between them (:func:`_reflowed_forms`, task 6457).
+
+    With ``above_quote``, a form counts only where :func:`held_above_quote`
+    counts it. So a form inside the quote never hides another form that the
+    new text holds (task 6469)."""
+    from gateway.routes.email.draft_body import live_html_text
+
+    def _held(form: str) -> bool:
+        if above_quote:
+            return held_above_quote(form, body_text, quoted_thread=quoted_thread)
+        return bool(form) and form in body_text
+
+    for form in (sig_text, live_html_text(signature_html(signature)),
+                 _visible_spacing(sig_text)):
+        if _held(form):
+            return form
+    # Only in the new text, also without ``above_quote``. This search is not
+    # one of main, so it must not copy the limits of main: a signature in the
+    # quote of an earlier mail leaves a new reply with none.
+    forms = _reflowed_forms(sig_text, body_text)
+    if not forms:
+        return sig_text
+    end = _new_text_end(body_text) if quoted_thread else len(body_text)
+    return next((form for form in forms if body_text.find(form) < end), sig_text)
+
+
+#: A line that can be one of a mail header, in any language: ``Von: Ravi``.
+_HEADER_LINE = re.compile(r"\s*\*?[^\W\d_][^:\uff1a\n]{0,30}(?::(?:\*?\s|\*?$)|\uff1a)")
+#: The first line of the header that a mail client puts above a quote, by its
+#: word for "From". A list of labelled lines of the member (bank details, a
+#: meeting, a signature with ``Phone:``) starts with another word.
+_FROM_WORD = re.compile(
+    r"(?i)\s*\*?(?:from|von|de|da|van|fr\u00e5n|fra|od|l\u00e4hett\u00e4j\u00e4|felad\u00f3"
+    r"|kimden|g\u00f6nderen|\u043e\u0442|\u53d1\u4ef6\u4eba|\u5bc4\u4ef6\u8005|\u5dee\u51fa\u4eba"
+    r"|\ubcf4\ub0b8 \uc0ac\ub78c)\s*[:\uff1a]")
+#: The least such lines in a row that make a header (from, date, to, subject).
+_HEADER_LINES = 4
+
+
+def _new_text_end(body: str) -> int:
+    """Where the new text of *body* ends, for the reflowed search (task 6457).
+
+    The first of two places: the trailing quote, and the first header block.
+    :func:`~gateway.routes.email.quoting.trailing_quote_start` knows the
+    English headers only. A block is four header lines in a row, blank lines
+    aside, and the first one has the word of a mail client for "From". In a
+    language that the list does not hold, a signature in the quote counts as
+    held."""
+    end = trailing_quote_start(body, from_block_quotes=True)
+    at = start = run = 0
+    for line in body[:end].split("\n"):
+        if line.strip():
+            if _HEADER_LINE.match(line) if run else _FROM_WORD.match(line):
+                start = start if run else at
+                run += 1
+                if run == _HEADER_LINES:
+                    return start
+            else:
+                run = 0
+        at += len(line) + 1
+    return end
+
+
+#: The most forms that :func:`_reflowed_forms` gives. A body holds one form
+#: in its new text and one in each quoted mail.
+_REFLOWED_MAX = 16
+
+
+def _reflowed_forms(sig_text: str, body_text: str) -> list[str]:
+    """The parts of *body_text* that hold the words of *sig_text* in their
+    order, with any white space between them (task 6457). Outlook can put a
+    source line end between the blocks of a signature, and the live text then
+    has a blank line there.
+
+    A part is whole lines, so the words inside a sentence never count. The
+    pattern has possessive white space between literal words, so a search
+    never backtracks into it."""
+    words = sig_text.split()
+    if len(words) < 2:
+        return []
+    pattern = re.compile(
+        r"(?m)^[^\S\n]*+(" + r"\s++".join(map(re.escape, words)) + r")(?=[^\S\n]*+$)")
+    found: dict[str, None] = {}
+    for m in pattern.finditer(body_text):
+        found[m.group(1)] = None
+        if len(found) >= _REFLOWED_MAX:
+            break
+    return list(found)
+
+
 def build_signed_bodies(
     signature: str, body_text: str, body_html: str | None = None, *,
-    quoted_thread: bool = True, above_quote: bool = False,
+    quoted_thread: bool = True, above_quote: bool = False, spaced: bool = False,
 ) -> tuple[str, str | None]:
     """Append the signature to a message in both representations.
 
@@ -182,6 +371,15 @@ def build_signed_bodies(
     at that same quote. A send passes ``SignatureForms.rendered``. False keeps
     the search and the split of main, so a ``custom`` signature keeps its
     bytes (decision 3).
+
+    ``spaced`` (task 6416, fix rounds 5 and 6): the body is a live draft
+    read (``draft_body.live_draft_text``). The dedupe and the swap then look
+    for the signature in each form that such a read gives: the signature HTML
+    through ``draft_body.live_html_text`` (an HTML body), or the signature
+    text through ``reply_card.visible_spacing`` (a text body). So a draft
+    that holds the signature gets no second one. An appended signature keeps its own bytes. False keeps the
+    search of main. Only a send under ``EMAIL_DRAFT_STALE_BODY_ORGS`` passes
+    True.
     """
     sig = (signature or "").strip()
     if not sig:
@@ -190,6 +388,10 @@ def build_signed_bodies(
     sig_text = signature_text(sig)
     sig_html = signature_html(sig)
     body_text = body_text or ""
+    # The form of the signature text that the dedupe and the swap look for.
+    held_text = _spaced_form(
+        sig, body_text, sig_text, above_quote=above_quote,
+        quoted_thread=quoted_thread) if spaced else sig_text
 
     # Already signed (drafts now carry the signature in-body): leave the text
     # alone AND never add a second block. When the HTML part must be derived,
@@ -197,17 +399,17 @@ def build_signed_bodies(
     # a signed draft still goes out with the rich signature (links, formatting)
     # rather than its escaped plain-text rendering.
     if above_quote:
-        held = held_above_quote(sig_text, body_text, quoted_thread=quoted_thread)
+        held = held_above_quote(held_text, body_text, quoted_thread=quoted_thread)
     else:
-        held = bool(sig_text) and sig_text in body_text
+        held = bool(held_text) and held_text in body_text
     if held:
         if body_html and body_html.strip():
             return body_text, body_html
         # The first match. With ``above_quote``, the match that counts.
-        idx = (_held_at(sig_text, body_text, quoted_thread=quoted_thread) if above_quote
-               else body_text.find(sig_text))
+        idx = (_held_at(held_text, body_text, quoted_thread=quoted_thread) if above_quote
+               else body_text.find(held_text))
         pre = body_text[:idx].rstrip("\n")
-        post = body_text[idx + len(sig_text):].strip("\n")
+        post = body_text[idx + len(held_text):].strip("\n")
         out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
         if post:
             out_html += f"<br><br>{_text_to_html(post)}"
@@ -312,10 +514,13 @@ def _check_kind(kind: str) -> None:
         raise ValueError(f"Unknown signature kind: {str(kind)[:20]!r}")
 
 
-def _in_body(signature: str, body_text: str | None) -> bool:
+def _in_body(signature: str, body_text: str | None, *, spaced: bool = False) -> bool:
     """True when the body holds the text of the signature, by the test of
-    :func:`build_signed_bodies`. That test decides whether a send adds one."""
+    :func:`build_signed_bodies`. That test decides whether a send adds one.
+    ``spaced`` is the keyword of :func:`build_signed_bodies`."""
     sig_text = signature_text(signature)
+    if spaced:
+        sig_text = _spaced_form(signature, body_text or "", sig_text)
     return bool(sig_text) and sig_text in (body_text or "")
 
 
@@ -405,6 +610,7 @@ class SignatureForms:
 
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
+        spaced: bool = False,
     ) -> str:
         """The signature that a send of ``kind`` adds to ``body_text``.
 
@@ -426,18 +632,28 @@ class SignatureForms:
         caller passes ``rendered`` to ``build_signed_bodies`` as
         ``above_quote``, so the send signs where it found the form. Each
         other mailbox keeps the search of main. ``quoted_thread`` is the
-        keyword of ``build_signed_bodies``."""
+        keyword of ``build_signed_bodies``.
+
+        ``spaced`` (task 6469) is its keyword too: the body is a live draft
+        read, whose spacing differs from the bytes of a form. The search then
+        reads each form as the dedupe of ``build_signed_bodies`` does
+        (:func:`_spaced_form`). Else a live body that holds the compact form
+        gets the full one as a second signature. False keeps the search of
+        main."""
         signature = self.of(kind)
         if not self.rendered:
-            if _in_body(signature, body_text):
+            if _in_body(signature, body_text, spaced=spaced):
                 return signature
             for held in (self.full, self.stored):
-                if held != signature and _in_body(held, body_text):
+                if held != signature and _in_body(held, body_text, spaced=spaced):
                     return held
             return signature
         for held in dict.fromkeys((signature, self.full, self.short, self.stored)):
-            if held_above_quote(signature_text(held), body_text,
-                                quoted_thread=quoted_thread):
+            held_text = signature_text(held)
+            if spaced:
+                held_text = _spaced_form(held, body_text or "", held_text,
+                                         above_quote=True, quoted_thread=quoted_thread)
+            if held_above_quote(held_text, body_text, quoted_thread=quoted_thread):
                 return held
         return signature
 

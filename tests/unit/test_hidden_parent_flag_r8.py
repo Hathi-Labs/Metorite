@@ -1,4 +1,4 @@
-"""Task 3852, slice 1: ``parent_hidden`` and the move guard, on a real database (R8).
+"""Task 3852: ``parent_hidden``, the move guard and no id of a hidden parent, on a real database (R8).
 
 ``project_management_app.md`` §14.9 rule 4: a hidden space is never named.
 A member who sees a child space but not its parent got the parent's id from
@@ -23,6 +23,14 @@ that FORCE ROW LEVEL SECURITY binds. The world is the one of
   to the owner of that root.
 * The chat refuses before its card, through the real gateway.
 
+**Slice 2 (task 3885).** That member gets no id of the hidden parent: no
+body of the tree, the node list, the node read, a write echo, the 412 of a
+stale ``If-Match``, the status set or the lanes holds it. The controls keep
+the id where it is not hidden: for a member who sees the parent, for the
+owner of a personal root, and for a visible parent under a hidden status
+owner. A hidden grandparent that owns the lanes is masked as "a space you
+cannot see".
+
 Run (one private ladder database)::
 
     export TENANT_LADDER_DATABASE_URL=postgresql+psycopg://...
@@ -39,6 +47,18 @@ Run (one private ladder database)::
   ``test_r8_the_guard_refuses_a_move_to_the_top_level``.
 * M4. ``tree.move_node``: refuse every null move of a node with a parent.
   ``test_r8_a_member_who_sees_the_parent_moves_it_to_the_top``.
+* M5. ``tree.attach_parent_hidden``: drop the null of the id.
+  ``test_r8_slice_two_no_body_names_the_hidden_parent``.
+* M6. ``tree.attach_parent_hidden``: null every parent id.
+  ``test_r8_slice_two_a_member_who_sees_the_parent_keeps_its_id``.
+* M7. ``tree.require_node_precondition``: send the plain row.
+  ``test_r8_slice_two_no_body_names_the_hidden_parent`` (the 412).
+* M8. ``admin.describe_status_set`` or ``admin.list_statuses``: send the owner
+  as it is. ``test_r8_slice_two_a_hidden_grandparent_owner_is_masked``.
+* M10. ``admin._shown_lanes``: send each lane as it is.
+  ``test_r8_slice_two_no_body_names_the_hidden_parent`` (the preview).
+* M11. ``tree.portfolio_project_rows``: send ``parent_id`` as it is.
+  ``test_projects_summary_r8.py::...test_the_granted_project_has_a_row``.
 """
 
 from __future__ import annotations
@@ -234,3 +254,148 @@ async def test_r8_the_chat_refuses_before_its_card(live, monkeypatch) -> None:  
     assert out == G.HIDDEN_PARENT_REFUSAL
     assert asked == []
     assert str(_row(live, child).parent_project_id) == parent
+
+
+# --- Task 3885, slice 2: no id of a hidden parent --------------------------
+
+
+async def _with_if_match(wld: Any, who: str, method: str, path: str,
+                         body: dict[str, Any], if_match: str) -> Any:
+    """``_as`` with an ``If-Match`` header, for the 412 body."""
+    import json
+
+    import httpx
+    from gateway.main import app as gateway_app
+
+    headers = {"Authorization": f"Bearer {d.tw.INTERNAL}", "X-User-Email": who,
+               "Content-Type": "application/json", "If-Match": if_match}
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.request(method, path, headers=headers,
+                                        content=json.dumps(body).encode())
+    return await d.tw._in_scope(wld, go)
+
+
+def _inheriting(wld: Any, parent: str) -> str:
+    """A project under *parent* that owns no lanes, granted to OUTSIDER."""
+    pid = str(wld.seeder.one(
+        "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+        " timezone, owns_statuses, parent_project_id, lead) VALUES (:n, 'active', 'manual',"
+        " :c, CAST(:o AS uuid), 'Asia/Kolkata', false, CAST(:p AS uuid), NULL) RETURNING id",
+        n=_name(), c=LEAD, o=wld.org, p=parent))
+    d._grant(wld.seeder, pid, OUTSIDER)
+    return pid
+
+
+def _lane(wld: Any, owner: str) -> str:
+    return str(wld.seeder.one(
+        "INSERT INTO pm_task_statuses (project_id, name, color, position, category,"
+        " organization_id) VALUES (CAST(:p AS uuid), 'Todo', 'gray', 0, 'todo',"
+        " CAST(:o AS uuid)) RETURNING id", p=owner, o=wld.org))
+
+
+def _hidden(word: str) -> str:
+    from gateway.routes.projects.admin import HIDDEN_SPACE_NAME
+
+    assert HIDDEN_SPACE_NAME == word
+    return word
+
+
+async def test_r8_slice_two_no_body_names_the_hidden_parent(live) -> None:  # noqa: F811
+    parent = _private(live, _name())
+    lane = _lane(live, parent)
+    child = _child(live, parent)
+    bodies: dict[str, str] = {}
+    for what, path in (("tree", "/projects/tree"), ("nodes", "/projects/nodes"),
+                       ("node", f"/projects/nodes/{child}"),
+                       ("status set", f"/projects/nodes/{child}/status-set"),
+                       ("lanes", f"/projects/nodes/{child}/statuses")):
+        r = await _as(live, OUTSIDER, "GET", path)
+        assert r.status_code == 200, (what, r.text)
+        bodies[what] = r.text
+    patched = await _as(live, OUTSIDER, "PATCH", f"/projects/nodes/{child}",
+                        {"description": "h3885"})
+    assert patched.status_code == 200, patched.text
+    bodies["echo"] = patched.text
+    stale = await _with_if_match(live, OUTSIDER, "PATCH", f"/projects/nodes/{child}",
+                                 {"description": "h3885 b"}, '"2001-01-01T00:00:00+00:00"')
+    assert stale.status_code == 412, stale.text
+    bodies["412"] = stale.text
+    # Review P1 of PR 4794: the preview of "inherit" shows the lanes of the
+    # hidden parent. The lanes show, and the parent's id does not.
+    preview = await _as(live, OUTSIDER, "POST", f"/projects/nodes/{child}/status-set/preview",
+                        {"mode": "inherit"})
+    assert preview.status_code == 200, preview.text
+    assert [r["id"] for r in preview.json()["lanes"]] == [lane]
+    assert preview.json()["lanes"][0]["project_id"] is None
+    bodies["preview"] = preview.text
+    for what, body in bodies.items():
+        assert parent not in body, f"the {what} names the hidden parent"
+    node = (await _as(live, OUTSIDER, "GET", f"/projects/nodes/{child}")).json()
+    assert node["parent_project_id"] is None and node["parent_hidden"] is True
+    current = stale.json()["detail"]["current"]
+    assert current["parent_project_id"] is None and current["parent_hidden"] is True
+    # The child owns its lanes, so the owner shows. Inheriting would take the
+    # lanes of the hidden parent, and that one is masked.
+    info = (await _as(live, OUTSIDER, "GET", f"/projects/nodes/{child}/status-set")).json()
+    assert info["owner_id"] == child and info["owner_hidden"] is False
+    assert info["inherit_from_id"] is None and info["inherit_from_hidden"] is True
+    assert info["inherit_from_name"] == _hidden("a space you cannot see")
+
+
+async def test_r8_slice_two_a_member_who_sees_the_parent_keeps_its_id(live) -> None:  # noqa: F811
+    parent = _private(live, _name())
+    child = _child(live, parent)
+    node = (await _as(live, LEAD, "GET", f"/projects/nodes/{child}")).json()
+    assert node["parent_project_id"] == parent and node["parent_hidden"] is False
+    tree = (await _as(live, LEAD, "GET", "/projects/tree")).json()
+    assert _find(tree["rows"], child)["parent_project_id"] == parent
+    info = (await _as(live, LEAD, "GET", f"/projects/nodes/{child}/status-set")).json()
+    assert info["inherit_from_id"] == parent and info["inherit_from_hidden"] is False
+
+
+async def test_r8_slice_two_the_owner_of_a_personal_root_keeps_its_id(live) -> None:  # noqa: F811
+    """Migration 297: a team node under a personal root. Its owner sees the
+    root, and the id stays. Its lead does not, and the id goes."""
+    mine = await _as(live, OUTSIDER, "POST", "/projects/my/project")
+    assert mine.status_code == 201, mine.text
+    root = mine.json()["id"]
+    team = _child(live, root, lead=LEAD)
+    d._grant(live.seeder, team, LEAD)
+    owner_view = await _as(live, OUTSIDER, "GET", f"/projects/nodes/{team}")
+    assert owner_view.json()["parent_project_id"] == root
+    lead_view = await _as(live, LEAD, "GET", f"/projects/nodes/{team}")
+    assert lead_view.json()["parent_project_id"] is None
+    assert root not in lead_view.text
+
+
+async def test_r8_slice_two_a_hidden_grandparent_owner_is_masked(live) -> None:  # noqa: F811
+    """The lanes come from a space two levels up that the member cannot see,
+    under a parent that the member sees. The parent keeps its id. The owner
+    and the inherit target are masked, and so is each lane row."""
+    grand = _private(live, _name())
+    lane = _lane(live, grand)
+    mid = _inheriting(live, grand)
+    leaf = _inheriting(live, mid)
+    node = (await _as(live, OUTSIDER, "GET", f"/projects/nodes/{leaf}")).json()
+    assert node["parent_project_id"] == mid and node["parent_hidden"] is False
+    info_r = await _as(live, OUTSIDER, "GET", f"/projects/nodes/{leaf}/status-set")
+    assert info_r.status_code == 200, info_r.text
+    info = info_r.json()
+    assert info["owner_id"] is None and info["owner_hidden"] is True
+    assert info["owner_name"] == _hidden("a space you cannot see")
+    assert info["inherit_from_id"] is None and info["inherit_from_hidden"] is True
+    lanes_r = await _as(live, OUTSIDER, "GET", f"/projects/nodes/{leaf}/statuses")
+    assert lanes_r.status_code == 200, lanes_r.text
+    lanes = lanes_r.json()
+    assert lanes["owner_id"] is None and lanes["owner_hidden"] is True
+    assert [r["id"] for r in lanes["rows"]] == [lane]
+    assert lanes["rows"][0]["project_id"] is None
+    for body in (info_r.text, lanes_r.text):
+        assert grand not in body
+    # The control: the lead sees the space, and every id stays.
+    lead = (await _as(live, LEAD, "GET", f"/projects/nodes/{leaf}/statuses")).json()
+    assert lead["owner_id"] == grand and lead["rows"][0]["project_id"] == grand
+

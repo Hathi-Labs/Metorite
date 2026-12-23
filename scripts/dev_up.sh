@@ -23,6 +23,8 @@
 #                        --no-model turns it off. The key never goes on argv or in a log.
 #     --profile <name>   the switches of a feature for the orgs of this stack, from
 #                        scripts/dev_up/profiles/<name>.env (studio). --profile none clears.
+#     --files            a local object store (MinIO) on port 6500 + the slot, and the
+#                        Studio file upload on (STU-FILE). --no-files turns it off.
 #   bash scripts/dev_up.sh --restart gateway|web|model   one process again, fast.
 #     On Windows the gateway starts with no auto-reload (the reload hangs there),
 #     so a Python edit needs --restart gateway. DEV_UP_RELOAD=1 keeps the reload.
@@ -92,6 +94,12 @@ PG_IMAGE_PROD="pgvector/pgvector:pg17"
 # Set per mode by set_mode.
 PG_IMAGE="$PG_IMAGE_DEMO"
 REDIS_IMAGE="redis:7-alpine"
+# --files (STU-FILE slice 10, task 5778): the local object store. MinIO no longer
+# publishes its own image, so this is the community build that backup_and_restore.md
+# §6.2 uses, pinned by its digest (RELEASE.2026-08-04T00-00-00Z). The image holds mc.
+FILES_IMAGE="pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372"
+FILES_BUCKET="metorite-dev-files"
+FILES_USER="metorite-dev"
 # The folder of copies that scripts/prod_copy.sh writes (LD-8a). One folder for
 # each copy, named by its UTC time, with these five files.
 PROD_COPY_BASE="${PROD_COPY_DIR:-${HOME:-}/.metorite/prod-copy}"
@@ -321,6 +329,31 @@ gateway_env() {
   profile_env root
   model_url_env
   maps_env
+  files_env
+}
+
+# files_password: the password of the object store of THIS stack. It comes from the
+# random TOKEN of the stack, as model_master_key does, so another user or lane on a
+# shared box cannot read the files of this stack through its port.
+files_password() { printf 'files-%s' "${TOKEN#dev-}"; }
+
+# files_env: with --files, the gateway reaches the MinIO of this stack with a key
+# pair (the local mode of acb_common/object_store.py), and the Studio file upload is
+# on for every org of the stack. It sets no Supabase name, so the seam never takes
+# the Supabase sign-in. The stack holds two made-up orgs, so the line flips no box.
+# It comes last, so a switch of the flags file or a profile cannot turn the store
+# off under it. Fence: tests/unit/test_dev_up.py (TestFiles).
+files_env() {
+  [ "$FILES" = 1 ] || return 0
+  printf '%s\n' \
+    "OBJECT_STORE_ENABLED=true" \
+    "OBJECT_STORE_BACKEND=s3" \
+    "OBJECT_STORE_ENDPOINT=http://$DB_HOST:$FILES_PORT" \
+    "OBJECT_STORE_REGION=us-east-1" \
+    "OBJECT_STORE_BUCKET=$FILES_BUCKET" \
+    "OBJECT_STORE_ACCESS_KEY_ID=$FILES_USER" \
+    "OBJECT_STORE_SECRET_ACCESS_KEY=$(files_password)" \
+    "STUDIO_FILE_UPLOAD_ORGS=*"
 }
 
 # maps_env: the street map file of the stack (STU-MAPS MAPS-1a D6, task 6249).
@@ -469,6 +502,74 @@ start_model() {
   done
 }
 
+# files_run: a new MinIO container for --files. The password reaches docker by
+# NAME only (-e MINIO_ROOT_PASSWORD), so it is never on the argv of a process.
+files_run() {
+  port_busy "$FILES_PORT" && fail "port $FILES_PORT (the object store) is in use by another process"
+  say "  starting the object store (MinIO) on :$FILES_PORT"
+  MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \
+    dk run -d --name "$NAME-files" --label "metorite.dev_up=$REPO" \
+    -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
+    -p "$DB_BIND:$FILES_PORT:9000" "$FILES_IMAGE" server /data >/dev/null
+}
+
+# files_ready: 0 when the server in the container answers, within 30 s.
+files_ready() {
+  local i
+  for i in $(seq 1 30); do
+    dk exec "$NAME-files" curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# files_bucket: make the bucket with the password of THIS stack, so a container
+# that holds another password fails here (task 6463). mc reads the address and
+# the password from MC_HOST_local, which reaches docker by NAME only: no argv of
+# the host or of the container holds the password.
+files_bucket() {
+  local i
+  for i in 1 2 3; do
+    MC_HOST_local="http://$FILES_USER:$(files_password)@127.0.0.1:9000" \
+      dk exec -e MC_HOST_local "$NAME-files" mc mb --ignore-existing "local/$FILES_BUCKET" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# start_files: the MinIO of --files, and its bucket. The data stays in the
+# container until --down. A container of an older stack with the same name (a
+# worktree made again, so a new TOKEN) answers, but its password is not this
+# stack's: the gateway would get SignatureDoesNotMatch on each put. Its files
+# belong to no stack here, so it is made again, empty (task 6463, review P2 of
+# PR 4754). Fence: tests/unit/test_dev_up.py (TestFiles).
+start_files() {
+  if [ "$(dk inspect -f '{{.State.Running}}' "$NAME-files" 2>/dev/null || true)" != true ]; then
+    if dk inspect "$NAME-files" >/dev/null 2>&1; then
+      dk start "$NAME-files" >/dev/null
+    else
+      files_run
+    fi
+  fi
+  files_ready || fail "the object store in $NAME-files did not become ready. Its log: docker logs $NAME-files"
+  files_bucket && return 0
+  say "  the object store of an older stack holds another password, so it starts again, empty"
+  dk rm -f -v "$NAME-files" >/dev/null 2>&1 || true
+  files_run
+  files_ready && files_bucket && return 0
+  fail "the object store in $NAME-files does not take the password of this stack. Its log: docker logs $NAME-files"
+}
+
+# sync_files: the object store runs when FILES is 1. With --no-files it stops,
+# and its data stays until --down.
+sync_files() {
+  if [ "$FILES" = 1 ]; then
+    start_files
+  elif [ "$(dk inspect -f '{{.State.Running}}' "$NAME-files" 2>/dev/null || true)" = true ]; then
+    dk stop "$NAME-files" >/dev/null 2>&1 || true
+  fi
+}
+
 # sync_model: the router runs when MODEL is 1, and stops when it is not. A
 # router of this stack (its pid file) stops even when the state says no model,
 # so a start that failed after the router came up leaves no orphan.
@@ -480,20 +581,26 @@ sync_model() {
   fi
 }
 
-# resolve_opts: --model and --profile stay with the stack (the state file)
-# until --no-model or --profile none.
+# resolve_opts: --model, --profile and --files stay with the stack (the state
+# file) until --no-model, --profile none or --no-files.
 resolve_opts() {
   if [ -n "$MODEL_ARG" ]; then MODEL="$MODEL_ARG"; else MODEL="$(val MODEL)"; MODEL="${MODEL:-0}"; fi
   if [ -n "$PROFILE_ARG" ]; then PROFILES="$PROFILE_ARG"; else PROFILES="$(val PROFILE)"; fi
+  if [ -n "$FILES_ARG" ]; then FILES="$FILES_ARG"; else FILES="$(val FILES)"; FILES="${FILES:-0}"; fi
   [ "$PROFILES" = none ] && PROFILES=""
   check_profiles
 }
 
-save_opts() { set_state MODEL "$MODEL"; set_state PROFILE "${PROFILES:-none}"; }
+save_opts() { set_state MODEL "$MODEL"; set_state PROFILE "${PROFILES:-none}"; set_state FILES "$FILES"; }
 
 # The settings that a running process took when it started. A change of
-# --model or --profile restarts the process that it touches.
-gw_sig()  { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
+# --model, --profile or --files restarts the process that it touches. Only the
+# gateway reads the store, so the web app keeps its signature. The files part
+# shows only when it is on, so a stack from before --files does not restart.
+gw_sig() {
+  printf 'model=%s profile=%s' "$MODEL" "$PROFILES"
+  if [ "$FILES" = 1 ]; then printf ' files=1'; fi
+}
 web_sig() { printf 'model=%s profile=%s' "$MODEL" "$PROFILES"; }
 
 # The gateway. On Windows, uvicorn's reload sends CTRL_C_EVENT to the worker
@@ -556,7 +663,7 @@ cmd_restart() {
   fi
   local which="$1" t0=$SECONDS
   case "$which" in
-    gateway) sync_model; stop_one gateway "$GW_PORT"; start_gateway ;;
+    gateway) sync_model; sync_files; stop_one gateway "$GW_PORT"; start_gateway ;;
     web)     stop_one web "$WEB_PORT"; start_web ;;
     model)   [ "$MODEL" = 1 ] || fail "this stack runs no model router. Start one: bash scripts/dev_up.sh --model"
              stop_one model "$MODEL_PORT"; start_model ;;
@@ -580,9 +687,10 @@ seed_env() {
 # ── Ports and state ─────────────────────────────────────────────────────────
 # A slot from 0 to 49 comes from the worktree path. Each slot owns four ports,
 # clear of the ones this repo already uses (5432-5436, 3001-3002, 3101, 8000,
-# 8010-8011, 8080). The model router of --model takes 8450 + slot.
+# 8010-8011, 8080). The model router of --model takes 8450 + slot, and the object
+# store of --files takes 6500 + slot.
 
-ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); MODEL_PORT=$((8450 + $1)); }
+ports_for() { DB_PORT=$((6400 + $1)); REDIS_PORT=$((6450 + $1)); GW_PORT=$((8400 + $1)); WEB_PORT=$((3400 + $1)); MODEL_PORT=$((8450 + $1)); FILES_PORT=$((6500 + $1)); }
 
 # listener_pid <port>: the PID that listens on it, or nothing. awk reads ALL
 # its input: an early `exit` breaks the pipe, and under pipefail the broken
@@ -619,7 +727,8 @@ new_state() {
   while :; do
     ports_for "$slot"
     if ! port_busy "$DB_PORT" && ! port_busy "$REDIS_PORT" \
-       && ! port_busy "$GW_PORT" && ! port_busy "$WEB_PORT"; then break; fi
+       && ! port_busy "$GW_PORT" && ! port_busy "$WEB_PORT" \
+       && { [ "$FILES" != 1 ] || ! port_busy "$FILES_PORT"; }; then break; fi
     tries=$((tries + 1)); [ "$tries" -lt 50 ] || fail "no free port slot (6400-6499, 8400-8449, 3400-3449)"
     slot=$(( (slot + 1) % 50 ))
   done
@@ -1153,6 +1262,7 @@ cmd_up() {
   [ "$had_state" = 1 ] || new_state
   say "Metorite dev stack, slot $SLOT ($NAME), $DATA data"
   start_containers
+  sync_files
   if [ "$DATA" = prod ]; then
     build_prod_database
     check_as
@@ -1233,6 +1343,12 @@ cmd_up() {
     say "  Model     http://127.0.0.1:$MODEL_PORT    your key, from $(key_file)"
   fi
   [ -n "$PROFILES" ] && say "  Profile   $PROFILES"
+  if [ "$FILES" = 1 ]; then
+    # The upload also needs code first, which the studio profile turns on (task 6463).
+    local upload="The Studio file upload needs --profile studio too."
+    case ",$PROFILES," in *,studio,*) upload="Studio file upload is on." ;; esac
+    say "  Files     http://$DB_HOST:$FILES_PORT   a local MinIO, bucket $FILES_BUCKET. $upload"
+  fi
   say "  Database  postgresql://acb:acb@$DB_HOST:$DB_PORT/acb_dev   (owner. The gateway connects as acb_app.)"
   say "  Logs      bash scripts/dev_up.sh --logs gateway|web"
   say "  Stop      bash scripts/dev_up.sh --stop    (--down also removes the data)"
@@ -1270,6 +1386,8 @@ cmd_down() {
   stop_one gateway "$GW_PORT"
   stop_one model "$MODEL_PORT"
   dk rm -f "$NAME-pg" "$NAME-redis" >/dev/null 2>&1 || true
+  # -v: the volume of /data holds the stored files, and --down removes the data.
+  dk rm -f -v "$NAME-files" >/dev/null 2>&1 || true
   rm -rf "$STATE_DIR"
   say "removed the dev stack of this worktree (slot $SLOT), data included"
 }
@@ -1282,6 +1400,9 @@ cmd_status() {
   for s in pg redis; do
     say "  $s: $(dk inspect -f '{{.State.Status}}' "$NAME-$s" 2>/dev/null || echo absent)"
   done
+  if [ "$(val FILES)" = 1 ]; then
+    say "  files: $(dk inspect -f '{{.State.Status}}' "$NAME-files" 2>/dev/null || echo absent)   http://127.0.0.1:$FILES_PORT"
+  fi
   wait_http "http://127.0.0.1:$GW_PORT/health" 0 && s=up || s=down
   say "  gateway: $s   http://127.0.0.1:$GW_PORT"
   wait_http "http://127.0.0.1:$WEB_PORT/api/health" 0 && s=up || s=down
@@ -1405,7 +1526,7 @@ cmd_refresh_flags() {
 # One command, and the options of the data mode in any position.
 
 CMD=""; LOGS_WHICH=""; DATA_ARG=""; COPY_ARG=""; AS=""; DB_ONLY=0; DATA=demo; COPY=""; COPY_CHECKED=0
-PSQL_ARGS=(); MODEL_ARG=""; PROFILE_ARG=""; MODEL=0; PROFILES=""; RESTART_WHICH=""
+PSQL_ARGS=(); MODEL_ARG=""; PROFILE_ARG=""; MODEL=0; PROFILES=""; RESTART_WHICH=""; FILES_ARG=""; FILES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --data)    [ $# -ge 2 ] || fail "--data needs demo or prod"; DATA_ARG="$2"; shift 2 ;;
@@ -1414,6 +1535,8 @@ while [ $# -gt 0 ]; do
     --db-only) DB_ONLY=1; shift ;;
     --model)   MODEL_ARG=1; shift ;;
     --no-model) MODEL_ARG=0; shift ;;
+    --files)   FILES_ARG=1; shift ;;
+    --no-files) FILES_ARG=0; shift ;;
     --profile) [ $# -ge 2 ] || fail "--profile needs a name, such as studio, or none"; PROFILE_ARG="$2"; shift 2 ;;
     *)
       [ -z "$CMD" ] || fail "unknown option '$1'. Try --help."
@@ -1436,10 +1559,11 @@ case "${CMD:-up}" in
   --stop|stop)      cmd_stop ;;
   --down|down)      cmd_down ;;
   # A reset keeps the data mode of the stack, unless --data names another.
-  # A reset also keeps --model and --profile, unless the command names others.
+  # A reset also keeps --model, --profile and --files, unless the command names others.
   --reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"
                     [ -n "$MODEL_ARG" ] || MODEL_ARG="$(val MODEL)"
                     [ -n "$PROFILE_ARG" ] || PROFILE_ARG="$(val PROFILE)"
+                    [ -n "$FILES_ARG" ] || FILES_ARG="$(val FILES)"
                     cmd_down; cmd_up ;;
   --status|status)  cmd_status ;;
   --check|check)    cmd_check ;;
@@ -1449,6 +1573,6 @@ case "${CMD:-up}" in
   --restart|restart) cmd_restart "$RESTART_WHICH" ;;
   --print-env)      cmd_print_env ;;
   --refresh-flags)  cmd_refresh_flags ;;
-  -h|--help|help)   sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)   sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) fail "unknown option '$CMD'. Try --help." ;;
 esac

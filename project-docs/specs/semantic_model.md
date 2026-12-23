@@ -1301,7 +1301,7 @@ says otherwise.
 | `routes/crm/questions.py` `clear_proposals` and `after_admin_write` | Each admin write of a part clears the proposals of that part |
 | `packages/acb_skills/acb_skills/crm_tools.py` `crm_propose_rule(text, scope)` | Today's chat path for a proposal. The text holds 1 to 300 characters. `member_said` refuses words that the member did not say. `/crm/rules/propose` holds the words in tenant Redis for 24 hours (`PENDING_TTL_S`) until the member confirms. The confirm writes `crm_business_rules` (migration 283). `BODY_MAX` of `routes/crm/rules.py` is 300 |
 | `apps/services/orchestrator/orchestrator/_tool_injection.py` | `crm_propose_rule` loads only for an org on `CRM_ANSWER_FIRST_ORGS`, with `org_facts` |
-| `tests/unit/test_tool_schema_diet.py` | It pins `crm_propose_rule` to the params `scope` and `text`. The pin requires `text` |
+| `tests/unit/test_tool_schema_diet.py` | It pins `crm_propose_rule` to the params `field`, `module`, `scope` and `text`. The pin requires `text`. CRM-Q34-8 (task 3702, 2026-12-22) added `module` and `field`, which name the field of a rule |
 | `crm_sync/catalogue.py` `semantic_problem`, `semantic_ref_problem` and `_MEASURE_KEYS` | The item checks of SEM-7. A measure holds only `kind`, `key`, `label`, `module`, `aggregate`, `fields`, `filters` and `unit`. Another key fails with `keys`. `semantic_ref_problem` checks a measure, a join or a query against the catalogue. It does not check a synonym, because a synonym is not a semantic kind |
 | `routes/crm/mapping_plans.py` `check_kinds`, `_check_semantic`, `merge_kinds(semantic=True)`, `commit` and `lock_plan` | The one path of a plan write. `commit` runs `check_kinds` and `_check_semantic_refs` under the lock of `lock_plan` |
 | `routes/crm/mapping_plans.py` `POST /crm/mapping/plans/{version}/restore` | The Undo of a plan change. It approves a copy of an old version |
@@ -1340,8 +1340,9 @@ needs a structured payload, so it gets its own bucket, keyed by its content.
   module, the aggregate, the fields and the fixed filters from the last
   `crm_aggregate` call of the same run. A ContextVar of `crm_tools` holds
   that shape, as `_RUN_ASKS` holds the asks of a run.
-- **The cost.** The params stay `scope` and `text`, so the pin of
-  `test_tool_schema_diet.py` does not change. Only the docstring changes. The
+- **The cost.** The params stay `field`, `module`, `scope` and `text`, the pin
+  since CRM-Q34-8. So SEM-9 does not change the pin of
+  `test_tool_schema_diet.py`. Only the docstring changes. The
   builder rewrites it to cost 0 net tokens against `main`.
 - **The budget.** The audit says that the Studio token budget has a margin of
   about 12 tokens. This draft did not find that budget with `grep`. The
@@ -1525,8 +1526,8 @@ the flow after SEM-10 draws it.
 10. `GET /shell/waiting` lists `crm_proposal` for a CRM admin of a flag org.
     It never lists it for a member, or for another org.
 11. Before the accept, `org_facts` serves no proposed measure.
-12. The pin of `crm_propose_rule` in `test_tool_schema_diet.py` does not
-    change.
+12. SEM-9 does not change the pin of `crm_propose_rule` in
+    `test_tool_schema_diet.py`: `field`, `module`, `scope` and `text`.
 
 **The files.** Edits: `routes/crm/questions.py`, `crm_sync/questions.py`,
 `routes/shell/waiting.py`, `routes/crm/change_log.py` (the areas `measure`
@@ -4923,8 +4924,8 @@ names the mutation that must turn it red.
   **Mutations:** copy `_measure_problem` into `routes/crm/questions.py`, and
   the scan fails. Read `measure_proposals` in a third module, and the scan of
   CRM-Q32-8 fails.
-- `test_tool_schema_diet.py` (unchanged). The pin of `crm_propose_rule` keeps
-  the params `scope` and `text`. **Mutation:** add a param to the tool, and
+- `test_tool_schema_diet.py` (unchanged by SEM-9). The pin of
+  `crm_propose_rule` keeps the params `field`, `module`, `scope` and `text`. **Mutation:** add a param to the tool, and
   the pin fails.
 - `test_crm_change_history.py` (extended). It lists each new route as logged,
   PENDING or out. **Mutation:** add a write route with no entry, and the

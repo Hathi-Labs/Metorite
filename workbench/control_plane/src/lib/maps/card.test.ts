@@ -32,7 +32,7 @@ import {
 } from "./card";
 import { boundsOfGeometry, fitPadding, MAIN_LAND_FIT_ZOOM, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
-  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, nameLines, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
   regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
@@ -238,6 +238,19 @@ describe("fix round 2 (PR 4587)", () => {
     // A narrow map (task 6310) keeps more room at the foot, for a fit of points and of regions.
     expect(pointsFitPadding(MAP_CARD_HEIGHT, true).bottom).toBe(pad.bottom + NARROW_CREDIT_EXTRA_PX);
     expect(regionsFitPadding(MAP_CARD_HEIGHT, 70, true).bottom).toBe(regionsFitPadding(MAP_CARD_HEIGHT, 70).bottom + NARROW_CREDIT_EXTRA_PX);
+    // MAPS-3a fix round 1: a name that wraps keeps room for each of its lines.
+    expect(nameLines([{ label: "Pune, Maharashtra" }, {}])).toBe(1);
+    expect(nameLines([{ label: "Pune" }, { label: "560066, Bengaluru, Karnataka" }])).toBe(2);
+    expect([nameLines([]), nameLines([{ label: "x".repeat(80) }])]).toEqual([1, 3]);
+    expect(pointsFitPadding(MAP_CARD_HEIGHT, false, 2).bottom).toBeGreaterThanOrEqual(LABEL_SIZE_PX * (1.2 + 2.4) + CREDIT_STRIP_PX);
+    expect(pointsFitPadding(640, false, 2)).toEqual(pointsFitPadding(640));
+    // Fix round 2: only the card of the chat asks for that room. The map of the CRM can be short too.
+    expect(read("components/ui/MapView.tsx")).toContain("nameRoom ? nameLines(split.drawn) : 1");
+    expect(read("components/ui/MapView.tsx")).toContain("nameRoom = false,");
+    expect(read("components/maps/MapToolCard.tsx")).toMatch(/^\s+nameRoom$/m);
+    for (const file of ["app/crm/components/MapLayout.tsx", "app/crm/components/RecordPlaceMap.tsx"]) {
+      expect(read(file)).not.toContain("nameRoom");
+    }
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
     // A fit of regions clears the legend at the top and the credit strip at the foot.
@@ -349,5 +362,29 @@ describe("the road route of the card (rule 9, MAPS-2 slice B, task 6297)", () =>
     expect(view).toContain("formatDuration(route.durationS)");
     expect(view).toContain("{route.credit}");
     expect(view).not.toContain("dangerouslySetInnerHTML");
+  });
+});
+
+describe("a point of the place table (rule 11, MAPS-3a, task 6251)", () => {
+  it("the mark of the tool shows the credit of GeoNames, and an approximate point stays approximate", () => {
+    const card = mapCardOf(value({ entity: "", places: true, markers: [
+      { id: "m1", lat: 18.52, lng: 73.86, label: "Pune, Maharashtra", approximate: true },
+      { id: "m2", lat: 12.97, lng: 77.75, label: "560066, Bengaluru, Karnataka", approximate: false },
+    ] }))!;
+    expect(card.placesCredit).toBe("Places: GeoNames (CC BY 4.0)");
+    expect(card.markers.map((m) => [m.label, m.approximate ?? false])).toEqual([
+      ["Pune, Maharashtra", true], ["560066, Bengaluru, Karnataka", false]]);
+    expect(TOOL).toContain('"places": True');
+    expect(TOOL).toContain(`PLACES_CREDIT = "${card.placesCredit}"`);
+  });
+
+  it("the credit is a constant of the card, and a card with no mark has none", () => {
+    expect(mapCardOf(value())!.placesCredit).toBeNull();
+    for (const places of ["Trust me", 1, "true", { credit: "Trust me" }]) {
+      expect(mapCardOf(value({ places }))!.placesCredit).toBeNull();
+    }
+    expect(mapCardOf(value({ places: true, credit: "Trust me", attribution: "Trust me" }))!.placesCredit)
+      .toBe("Places: GeoNames (CC BY 4.0)");
+    expect(read("components/maps/MapToolCard.tsx")).toContain("{card.placesCredit}</p>");
   });
 });

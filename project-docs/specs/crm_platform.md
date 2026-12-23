@@ -16,9 +16,11 @@
 > **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
 > **Built 2026-11-29, task 4343:** a term answer decides only the word of its question (§18.16.4).
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
+> **Built 2026-12-22, task 3726 (not merged):** a reply that reaches its budget of CRM reads lists the parts that are left and offers to go on (§18.16.3). It is behind `CRM_MODULE_FIND_ORGS`, which the production snapshot of 2026-12-15 reads as `*`, so it goes live with the release. No migration.
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
 > **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
+> **Built 2026-12-22, task 4254 (not merged):** a delete walk asks Zoho about each record that two walks missed, before it deletes the row (§18.7, "The check before a delete"). So a record in an approval process stays. The 24-hour gap between two strikes now runs from the end of the last passing walk. The change only removes deletes. It has no new flag and no migration, so it is live for the core walk of each org when it merges.
 > **Built 2026-11-22, CRM-Q30c (task 3868), not merged:** the read tools say how old the Zoho mirror of a module is. `GET /crm/sync/mirror-age` gives the age of each module, and the note of the read tools adds one line when the module of the call is held, not available in Zoho, or read 2 hours ago or more. It is dark behind `CRM_MIRROR_AGE_ORGS`, empty by default. No migration. See §18.11.2.
 
 > **Board row:** WS-53 · **Created:** 2026-10-11 · **Owner directive:** 2026-10-11
@@ -176,6 +178,11 @@
 > a module total finds across the module, behind `CRM_MODULE_FIND_ORGS`
 > (empty). Built on `crm-q34-7-mt-66a5c0f2`, not merged. No migration.
 > §18.17.2 holds the slice.
+
+> **Built dark, not merged: CRM-Q34-8 (task 3702, 2026-12-22).** A business rule can
+> name one field, and the chat shows the rule in the field list, the total and
+> the refusal of that field. It is behind `CRM_RULE_FIELDS_ORGS` (empty), with
+> one migration. §18.17.3 holds the slice.
 
 > **Supersedes for new work:** `crm_app.md` (WS-26). That file stays the as-built
 > record of the CRM that exists. It keeps the data model (§3), the API (§4) and
@@ -1722,7 +1729,7 @@ each of these on a real database:
   mirror for ever. The chat then said "Draft" for an invoice that Zoho no
   longer held (task 3729, cause 1). Now the weekly full read is also a walk
   (`engine._SeenWalk`). It reads no page of its own. It spends 1 credit, for
-  the Zoho count at its start.
+  the Zoho count at its start, and the credits of the check before a delete.
   - Migration 525 adds `crm_module_records.ext_seen_at`, nullable, with no
     default and no backfill. NULL means that no complete read listed the
     record yet.
@@ -1786,6 +1793,33 @@ each of these on a real database:
     unavailable, as in the core walk. Two walks less than 24 hours apart
     (`MODULE_WALK_GAP`) are one strike. So a label read minutes after a
     weekly read cannot be strike two.
+    Task 4254: the 24 hours run from the END of the last passing walk to the
+    start of the next. The reserve can pace one walk over days. The cursor
+    keeps that end in `seen_prev_end`. A cursor from before has no end, so the
+    walk takes `last_reconciled_at`, the end of the last full read. That time
+    is the same or later, so it can only delay a strike.
+  - **The check before a delete (task 4254, core walk and generic walk).**
+    Zoho's v2 "Get Records" page says that `approved` defaults to `true`, "get
+    only approved records". So the list hides a Quote that an edit sent back
+    into approval, and two walks miss it. Now `engine._confirmed_gone` reads
+    each stale id before the last page lands: `list_by_ids(any_state=True)`,
+    which sends `approved=both`, and `converted=both` for a lead. It costs 1
+    credit for each 100 stale ids. An id that Zoho returns is not deleted, and
+    the read writes nothing to the mirror.
+    - The list and the count send no `approved`, as before. The list decides
+      what the mirror imports. The page of the count was not found, so nobody
+      knows whether the count takes the parameter. One rule for the list and
+      another for the count could hide a short read.
+    - Zoho refuses the read, or the budget ends: the walk refuses with
+      `unconfirmed`, deletes nothing and keeps `seen_prev`. An answer with no
+      list of records is a refusal too, never an empty answer.
+    - The check never spends `MODULES_RESERVE`. The walk then pauses before
+      its last page, and the next run reads that page again. A run that read
+      no earlier page of the walk refuses and does not pause, so a walk never
+      waits for ever.
+    - ⚠️ Not proved: no Zoho test org exists here. The tests use a fake Zoho
+      that follows the documented default. If Zoho ignores `approved` on a
+      read with `ids`, the walk deletes as it did before.
   - The delete goes through `core.delete_module_records_from_source`, the
     door of the deleted list. So the activities of a record go by the same
     cascade (migration 275). The walk names the org in each statement, also
@@ -8553,6 +8587,21 @@ round for one module. They also made 9 `crm_get_module_record` and 7
   raised them from 8 and 20. A read past it reads
   nothing and answers "Answer with what you have, and state the
   assumption".
+- **A question of several parts** (built 2026-12-22, task 3726, not merged).
+  One call of `crm_aggregate` with `fields` gives up to 5 measures of one
+  breakdown (CRM-Q25e part 2). So 5 measures over 8 months spend 1 of the 50
+  totals. One call for each figure spends 40, and that fits too. This task
+  changed no limit, no parameter and no tool text.
+- For an org on `CRM_MODULE_FIND_ORGS`, the line at the budget
+  (`BUDGET_LEFT_LINE`) also tells the model to list the parts that it did
+  not read, and to offer to go on. The next message of the member opens a
+  new budget. Off the list, the line is the line of before, byte for byte.
+- Limits: a split takes one measure word for all its fields, on one module,
+  with one group field. Measures in two modules take two calls.
+- Fences: `test_five_measures_over_eight_months_take_one_total` and
+  `test_a_reply_at_the_cap_says_what_is_left` in `test_crm_large_reads.py`.
+  `test_five_measures_of_one_site_over_eight_months_in_one_call` in
+  `test_crm_two_group_r8.py` reads a real database.
 - A run with no holder (a batch run off the answer-first list) has no
   cache and no budget, as before.
 
@@ -9089,6 +9138,92 @@ Dark behind `CRM_MODULE_FIND_ORGS`. No migration.
   Through the tool, it checks a split, the near pass of `q`, and a date
   group in time order. It walks 122 tied groups whose names sort the other
   way from their ids.
+
+#### 18.17.3 Rung 2
+
+A rule can name the field that it is about, and the chat then sees the rule
+where it reads that field.
+
+**CRM-Q34-8 · A rule that names a field.**
+Status: built dark 2026-12-22 (task 3702) on `crm-field-rule-3702`, not merged.
+Dark behind `CRM_RULE_FIELDS_ORGS`, empty. A flip is `enforcement-flip`. Tier
+HIGH: a migration, a member write and a privacy line. Fences:
+`test_crm_rule_fields.py` and `test_crm_rule_fields_r8.py` (R8).
+
+- **Demo.** A member says "Rent Basic Amount is per month" in the chat. The
+  card names the field by its label, and the member saves the rule. Then the
+  member asks for a total of that field, and the answer shows the rule. A field
+  list and a refusal of that field show it too.
+- **The problem.** A business rule (CRM-Q33, §18.15) is free text for the whole
+  CRM. The chat reads it in the facts, far from the field that it is about. So
+  a total of the field can go out without it.
+- **The store.** `crm_business_rules` gets two nullable columns:
+  `about_entity` and `about_field`. One CHECK holds both or neither. The entity
+  is `leads`, `deals`, `contacts`, `organizations` or `module:<ApiName>`. The
+  field is the real key, never a label. No foreign key joins them, so a field
+  that goes breaks no read.
+- **The proposal.** `POST /crm/rules/propose` takes `module` and `field`, both
+  or neither. `modules.resolve_module` and `FieldScope.ref` with `by_label`
+  find the real names. A core record type reads its custom fields through
+  `core_scope`. An unknown name is the 404 or the 422 of today, and the route
+  holds nothing. The hold in tenant Redis carries the pair. The confirm reads
+  the pair from the hold only, never from the request.
+- **The three places.** One reader, `rules.rules_for_fields`, serves each one.
+  1. The field list. `GET /crm/fields/{entity}?rules=1` adds `rules` to a field
+     that has one. Only the tool asks for it.
+  2. The total. `GET /crm/aggregate?rules=1` adds `field_rules` for each field
+     that the call names: the measure, a split, a group and a filter. Only the
+     tool `crm_aggregate` asks for it. The run of a verified question in the
+     chat reads the same route and never asks. The weekly digest calls
+     `compute`, which adds no rule. A sandbox script gets none.
+  3. A field's refusal, defined below. With `rules=1`, the detail of the 422
+     gets the key `field_rules`, outside `message`.
+- **A field's refusal.** It is a 422 on a field that resolved to a real key.
+  Three refusals are of this kind: `unfit_field`, the refusal of a text field
+  that holds no numbers, and `ambiguous_value`. `unknown_field` names no real
+  key, so it shows no rule.
+- **The text.** Each rule goes through the data fence
+  (`tool_refusals.data`), because a member wrote it. One answer shows at most
+  10 rules and counts the rest. The rules come after the working step of a
+  refusal. A rule never changes a total, and the answer says so.
+- **Privacy.** A member reads the org's rules and their own rules, never the
+  rule of another member. An admin is no exception. Other people can read a
+  chat that is not solo, so there the tool shows the org's rules only
+  (`executor.run_is_solo`).
+- **The writers.** The admin check of an org rule runs at the proposal and at
+  the confirm. The check of the member's own words does not change. `PATCH`
+  keeps the pair. The Change history holds the pair, and Undo works for a new
+  rule and for a rule of before the migration.
+- **Flag off.** Each route answer and each tool answer is byte for byte the
+  one of before. The tool sends no `module` and no `field`.
+- **Not in this slice.** The settings screen, new arguments of
+  `crm_edit_rule` or `crm_list_rules`, the mapping prompts, a new tool, SEM-9
+  and a rule that changes a total by itself. The field search does not show a
+  rule.
+- **Done when.**
+  1. With the flag off, each answer is the one of before.
+  2. A label stores the real module and key. A call with one of the two, or
+     with an unknown field, holds nothing.
+  3. After the confirm, the rule shows on that field in the field list, the
+     total and the `unfit_field` refusal. It shows on no other field, and not
+     on the same key of another module.
+  4. The own rule of member A never shows to member B or to an admin. Org B
+     never reads a rule of org A.
+  5. A member who is no admin gets 403 `rule_admin_only` for an org rule, at
+     the proposal and at the confirm.
+  6. A hostile rule shows only inside the data fence. A long refusal keeps its
+     working step.
+  7. The digest, a verified question and a sandbox script carry no rule.
+  8. Undo works for a new rule and for an old one.
+  9. The migration runs twice, and the INSERT of before still works.
+  10. A field that is gone breaks no read.
+- **Verify.** Run `bash scripts/dev_db.sh` first.
+
+      uv run pytest tests/unit/test_crm_rule_fields.py
+      uv run pytest tests/unit/test_crm_rule_fields_r8.py
+      uv run pytest tests/unit/test_tool_schema_diet.py tests/unit/test_flag_reload.py
+
+**CRM-Q34-8a · Not chosen.** The audit of task 3702 named it, and no builder takes it.
 
 ## 19. The daily-use UX (2026-10-12)
 

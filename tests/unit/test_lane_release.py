@@ -372,6 +372,16 @@ def test_an_unmerged_worktree_and_an_open_pr_stay(box):
     assert "open PR 5" in refused and "not merged at its HEAD" in refused
 
 
+def test_a_run_of_the_same_lane_on_another_machine_is_never_released(box):
+    """Two machines can hold a lane of one name. Each gives back its own runs only."""
+    box.tree("done")
+    box.runs = [{"id": "far", "task_id": "x", "agent_host": "other-box", "agent_label": LANE, "status": "in_progress"},
+                {"id": "none", "task_id": "y", "agent_label": LANE, "status": "in_progress"},
+                {"id": "near", "task_id": "z", "agent_host": "box", "agent_label": LANE, "status": "in_progress"}]
+    assert box.release().run() == lr.EXIT_FREED
+    assert [rid for rid, _ in box.released] == ["near"]
+
+
 def test_a_live_session_keeps_its_runs(box):
     box.tree("live")
     box.agents = [{"name": LANE, "sessionId": "s", "id": "a", "pid": 100, "status": "idle"}]

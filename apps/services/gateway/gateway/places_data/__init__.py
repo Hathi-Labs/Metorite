@@ -298,6 +298,56 @@ def find_city(country_code: str, name: str, state_code: str | None = None) -> Ci
     return found[0] if found else None
 
 
+@cache
+def _name_index() -> dict[str, tuple[City, ...]]:
+    """Folded name → the cities of that name in every country, the largest first.
+    A hyphen reads as a space too, so "Pimpri Chinchwad" finds "Pimpri-Chinchwad"."""
+    found: dict[str, list[City]] = {}
+    for name, ascii_name, city in _folded():
+        for key in {name, ascii_name, _spaced(name), _spaced(ascii_name)}:
+            found.setdefault(key, []).append(city)
+    return {key: tuple(sorted(group, key=lambda c: -c.population)) for key, group in found.items()}
+
+
+def _spaced(name: str) -> str:
+    return " ".join(name.replace("-", " ").split())
+
+
+def other_names(name: str) -> tuple[str, ...]:
+    """The folded names that mean the same Indian city as *name*, by
+    :data:`CITY_ALIASES`, both ways: "Bangalore" gives "bengaluru", and "Bengaluru"
+    gives "bangalore". *name* itself is not in the answer."""
+    key = _spaced(fold(name))
+    new = CITY_ALIASES.get(key, key)
+    names = [new, *(old for old, to in CITY_ALIASES.items() if to == new)]
+    return tuple(n for n in names if n != key)
+
+
+def named_cities(name: str) -> tuple[City, ...]:
+    """EVERY city that has exactly the name *name*, in every country, the largest
+    first (STU-MAPS MAPS-3a). It never picks one, as :func:`find_city` does. An old
+    name of an Indian city gives the city of the new name too (:data:`CITY_ALIASES`)."""
+    key = _spaced(fold(name))
+    found = list(_name_index().get(key, ()))
+    alias = CITY_ALIASES.get(key)
+    if alias:
+        found += [c for c in _name_index().get(alias, ()) if c.country_code == INDIA and c not in found]
+        found.sort(key=lambda c: -c.population)
+    return tuple(found)
+
+
+def longer_names(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The names of cities that hold one of *names* as whole words and more: "Mumbai" gives
+    "navi mumbai" (STU-MAPS MAPS-3a). A longer name of the same state of India is no other
+    place, so "Delhi" does not give "new delhi". A linear scan of a few milliseconds."""
+    keys = {_spaced(fold(name)) for name in names}
+    own = {state for key in keys if (state := india_state(key))}
+    return tuple(sorted(
+        other for other in _name_index()
+        if other not in keys and " " in other and any(f" {key} " in f" {other} " for key in keys)
+        and india_state(other) not in own))
+
+
 def search_cities(country_code: str | None, query: str, limit: int) -> list[City]:
     """The cities whose name starts with *query*, the largest first, at most
     *limit*. With *country_code*, the cities of that country only. With none,

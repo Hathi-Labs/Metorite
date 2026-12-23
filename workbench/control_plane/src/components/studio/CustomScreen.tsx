@@ -72,13 +72,14 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { isTestDoor } from "@/lib/studio/sampleRows";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
+import { PAGE_HOST_MOVE, type PageHostMoveDetail } from "@/lib/shell/pageHost";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint, screenViewerWords } from "@/lib/studio/screenErrors";
 
@@ -153,6 +154,11 @@ interface ScreenJob {
    * dispatcher has no route lane. A flip starts a new compile and a new frame.
    */
   mapsRoute: boolean;
+  /**
+   * STU-MAPS MAPS-3b D1 (task 6452). The `studio_maps_place` fact, with `maps` and with no need of `mapsRoute`. Off:
+   * `cc.maps.place` is absent and the dispatcher has no place lane. A flip starts a new compile and a new frame.
+   */
+  mapsPlace: boolean;
   attempt: number;
   /** Task 5761. The author check walks each view of the screen. */
   walk: boolean;
@@ -235,7 +241,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
 }
 
 export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false, pickWords }: CustomScreenProps) {
-  const [nonce] = useState(newBridgeNonce);
+  const [nonce, setNonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
   const { access } = useAccess();
@@ -262,8 +268,10 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const maps = codeFirst && mapsFact;
   const mapsRouteFact = useStudioMapsRouteOn();
   const mapsRoute = maps && mapsRouteFact;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walk: walkViews }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walkViews]);
+  const mapsPlaceFact = useStudioMapsPlaceOn();
+  const mapsPlace = maps && mapsPlaceFact;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -279,9 +287,26 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // STU-LAND review P0d of PR 4156: the longer first load and the grace of a shown tab only on the fact.
   const watch = useMemo(() => createFrameWatch({ codeFirst }), [codeFirst]);
   const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
+  // Task 5566: the frame that the shell moved with a plain move, in a browser with no `moveBefore`
+  // (`lib/shell/pageHost.ts`). The browser reloads it, so its `left` and its second `load` are the move and not an
+  // escape. The block takes a NEW nonce, so it compiles and mounts a fresh frame, and a late `left` of the moved
+  // frame names the old nonce, which the bridge refuses (PR 4764 review P1: `acceptsFrameLeft` checks the nonce, not
+  // the source). The bridge never answers the moved frame again.
+  const movedRef = useRef<HTMLIFrameElement | null>(null);
   const getFrame = useCallback(() => {
     const f = frameRef.current;
-    return f && !watch.isDead(f) ? f : null;
+    return f && !watch.isDead(f) && f !== movedRef.current ? f : null;
+  }, [watch]);
+  useEffect(() => {
+    const onMove = (e: Event) => {
+      const f = frameRef.current;
+      const host = (e as CustomEvent<PageHostMoveDetail>).detail?.host;
+      if (!f || !host || !host.contains(f) || watch.isDead(f)) return;
+      movedRef.current = f;
+      setNonce(newBridgeNonce());
+    };
+    window.addEventListener(PAGE_HOST_MOVE, onMove);
+    return () => window.removeEventListener(PAGE_HOST_MOVE, onMove);
   }, [watch]);
   const navRef = useRef(onNavigate);
   // One dispatcher for each frame, so the limits of the frame hold across renders,
@@ -328,7 +353,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       : undefined;
     // STU-MAPS MAPS-1a D4: the map lane and the credit opener, for an org with the `studio_maps` fact only.
     // STU-MAPS MAPS-2 D6: the route lane, with the `studio_maps_route` fact only. The door of the page answers it.
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute });
+    // STU-MAPS MAPS-3b D3: the place lane, with the `studio_maps_place` fact only.
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
     slot.set(d);
     return () => {
       d.dispose();
@@ -346,6 +372,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     readyRef.current = onReady;
   });
   const onFrameLoad = (frame: HTMLIFrameElement) => {
+    // Task 5566: the reload of a moved frame. A fresh frame takes its place.
+    if (frame === movedRef.current) return;
     if (watch.load(frame)) die();
     else {
       readyRef.current?.();
@@ -354,7 +382,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   };
   const onFrameLeft = () => {
     const f = frameRef.current;
-    if (f && watch.left(f)) die();
+    if (f && f !== movedRef.current && watch.left(f)) die();
   };
   const onFrameBeat = () => {
     const f = frameRef.current;
@@ -391,7 +419,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     if (frameRef.current) watch.mount(frameRef.current, Date.now());
     const timer = setInterval(() => {
       const f = frameRef.current;
-      if (!f) return;
+      if (!f || f === movedRef.current) return;
       const now = Date.now();
       watch.mount(f, now);
       if (typeof document !== "undefined" && document.hidden) {
@@ -462,7 +490,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       // MAPS-1a D3: a screen that imports the map part gets its icons too.
       const mapIcons = job.maps && result.vendors.includes("@cc/ui/maps");

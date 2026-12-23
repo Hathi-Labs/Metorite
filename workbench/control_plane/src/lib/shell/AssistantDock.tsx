@@ -78,6 +78,9 @@ import {
   type PanelForm,
 } from "@/lib/panelMotion";
 import { SidePanelFitContext } from "@/lib/sidePanelFit";
+import { GenUiPanelHostContext } from "@/lib/genUiPanel";
+import SidePanelEditor, { TIGHT_MIN_WIDTH } from "@/components/SidePanelEditor";
+import { subscribe as subscribeSidePanel, hostSignature } from "@/lib/sidePanelStore";
 import {
   MadeChats,
   NO_PICK,
@@ -1288,6 +1291,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const glassLook = useDocumentLook() === "glass";
   const dockWidth = glassLook && !floats ? st.width - GLASS_CARD_INSET : st.width;
 
+
   // ⚠️ The spacer is what the page reflows around, as it does for the
   // sidebar's fold. It keeps the side panel's width under the full view too,
   // so the page behind does not reflow on a switch, and the view transition
@@ -1300,6 +1304,46 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const columnForm = form === "full" && !phone;
   const pickerShown = columnForm ? listOpen : pickerOpen;
   const showFiles = columnForm && filesOpen && Boolean(chat.activeId);
+
+  // Task 6442: a panel view that the chat opened draws in the ONE side panel
+  // (`SidePanelEditor`), beside the chat. The dock hosts it on a desktop, and
+  // only the panel views of this chat: its file cards open the chat's own
+  // viewer. In the side form the dock grows to the left, over the page, so
+  // the page does not reflow. The phone sheet has no room, so the chat draws
+  // the view inline there (`GenUiPanelHostContext`).
+  const sideSig = useSyncExternalStore(
+    subscribeSidePanel,
+    () => hostSignature(chat.activeId),
+    () => hostSignature(chat.activeId),
+  );
+  const [sideTabs, sideOpen, sideWidth] = sideSig.split("|").map(Number);
+  const panelHost = !phone;
+  const panelTabs = panelHost && st.open ? sideTabs : 0;
+  // The room is the work area beside the sidebar (`AssistantWorkArea`), not
+  // the window: the panel must never draw over the nav, and the chat keeps
+  // CHAT_MIN_PX beside it. The full form takes off the columns it shows.
+  const [area, setArea] = useState(0);
+  useLayoutEffect(() => {
+    const el = rootRef.current?.parentElement;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => setArea(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure again only when the panel comes or goes
+  }, [panelTabs > 0]);
+  const room = area > 0 ? area : vw;
+  const CHAT_MIN_PX = 360;
+  const panelMax = form === "full"
+    ? room - (columnForm && listOpen ? 288 : 0) - (showFiles ? 256 : 0) - CHAT_MIN_PX
+    : Math.floor(room * (floats ? 0.9 : 1)) - dockWidth - 80;
+  // The collapsed rail of `SidePanelEditor` is 40 px wide.
+  // With less room than TIGHT_MIN_WIDTH, the panel folds to its rail, so
+  // the chat keeps its floor (review of #4750).
+  const panelTight = panelMax < TIGHT_MIN_WIDTH;
+  const panelDrawn = panelTabs === 0 ? 0
+    : sideOpen && !panelTight ? Math.min(sideWidth, panelMax) : 40;
   // CF-8: the phone's chrome with the flag on. The header's controls take
   // the phone's tap size, 44 px. Five of them leave the title about 140 px
   // at 390 px, and six would leave 90, so Files moves into the chat's "…"
@@ -1400,14 +1444,15 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}
-      style={form === "dock" && !phone ? { width: dockWidth } : undefined}
+      style={form === "dock" && !phone ? { width: dockWidth + panelDrawn } : undefined}
       onTransitionEnd={(e) => {
         if (e.target === e.currentTarget && (e.propertyName === "transform" || e.propertyName === "opacity")) {
           settle();
         }
       }}
     >
-      {st.open && form === "dock" && !phone ? <ResizeEdge width={st.width} /> : null}
+      {/* While a view is open, the panel's own handle owns the outer edge (task 6442). */}
+      {st.open && form === "dock" && !phone && panelDrawn === 0 ? <ResizeEdge width={st.width} /> : null}
       {/* Follow-up: the notes RecordingDock sits at this same height above the nav, and nobody has looked at the two together. */}
       {strip ? (
         <PeekStrip threadId={chat.activeId} lastPreview={active?.lastPreview} onOpen={fromPeek} onRaise={raise} />
@@ -1610,6 +1655,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             </>
           )
         ) : null}
+        {panelHost && st.open ? (
+          <SidePanelEditor hideWhenEmpty genUiOnly sessionId={chat.activeId} maxWidth={panelMax}
+            anchoredRight={form !== "full"} railLabel="Views" collapsed={panelTight} />
+        ) : null}
         <div className="flex min-w-0 flex-1 flex-col">
           <div data-assistant-chat="" className="flex min-h-0 w-full flex-1 flex-col">
             {active && !chat.briefPending(active) ? (
@@ -1618,6 +1667,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
               // turns that off). So a file card opens the chat's own viewer,
               // never a store that nothing draws (review of 2026-10-13).
               <PillNavigateContext.Provider value={beforePillNavigate}>
+              <GenUiPanelHostContext.Provider value={panelHost}>
               <SidePanelFitContext.Provider value={false}>
               <AgentChat
                 key={active.id}
@@ -1662,6 +1712,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                 offerNewRequest={moveOn && moveOfferOn && !st.build}
               />
               </SidePanelFitContext.Provider>
+              </GenUiPanelHostContext.Provider>
               </PillNavigateContext.Provider>
             ) : (
               // CF-5: while the brief ask is out, the chat waits here, so its
