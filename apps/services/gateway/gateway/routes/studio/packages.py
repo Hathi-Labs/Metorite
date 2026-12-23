@@ -1381,8 +1381,10 @@ async def get_package(
             # The installed version only: its objects, and their fields and rules (fix round 1).
             rows = await objects_store.list_objects(db, pid)
             shown = [app.project(o) for o in rows if o.name in names]
-            can = viewer.can_do(
-                app, viewer.row_viewer(user.email, app, user.organization_id), rows)
+            who = viewer.row_viewer(user.email, app, user.organization_id)
+            # With the roles flag off, ``can_do`` answers None and asks no version.
+            core = who.installed is not None and await viewer.core_app(db, app)
+            can = viewer.can_do(app, who, rows, core)
             return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)

@@ -1531,6 +1531,36 @@ def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
         "note": ["list", "get"], "slip": ["list", "get"]}
 
 
+@pytest.mark.parametrize("cores", [(True, False), (False, True)], ids=["old", "newer"])
+def test_r8_can_and_the_door_count_each_version_that_reads_core_records(cworld, cores) -> None:
+    """BRAIN-8b. The installed version reads no core record, and another version does: an
+    older one, or a newer one that the member does not have. Mutation: ``core_app``
+    without ``ever_reads_core``."""
+    w = cworld
+    first, second = cores
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app(core=first)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        before = (await _can(w, pid))["note"]["verbs"]
+        for name, body in (("save_draft", _can_manifest(w.cmid, core=second)), ("publish", {})):
+            status, got = await _call(name, w.a, OWEN, pid, payload=body)
+            assert status == 200, got
+        if first:
+            # The upgrade takes the core read out. The other case stays on version 1.
+            status, got = await _call("install_package", w.a, OWEN, pid,
+                                      payload={"scope": OPS}, grants=PUBLISHER)
+            assert status in (200, 201), got
+            await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        can = await _can(w, pid)
+        return before, can, {n: await _verbs_of_the_door(w, pid, ANA, n) for n in ("note", "slip")}
+
+    before, can, door = _run(w, go)
+    assert ("create" in before) is not first
+    assert {n: can[n]["verbs"] for n in door} == door == {
+        "note": ["list", "get"], "slip": ["list", "get"]}
+
+
 def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
         cworld, monkeypatch) -> None:
     """Flag off, or another org on it: the answer of before, key for key. The owner
