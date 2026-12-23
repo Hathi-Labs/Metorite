@@ -378,12 +378,21 @@ def folder_allowed(organization_id: str | None) -> bool:
 
 
 def mcp_publish_allowed(organization_id: str | None) -> bool:
-    """True when an outside agent may publish a Studio app of its member
-    (STU-MCP S1, ``ai_studio.md`` §6.9). Default OFF. It calls
+    """True when an outside agent may publish a Studio app of its member, and
+    overwrite its draft (STU-MCP S1 and S2, ``ai_studio.md`` §6.9). Default OFF. It calls
     ``agent_oauth.studio_publish_allowed``, the one reader of
     ``STUDIO_MCP_PUBLISH_ORGS``, which also needs :func:`folder_allowed`. The
     org comes from the session, never from request input (R5)."""
     return agent_oauth.studio_publish_allowed(organization_id)
+
+
+def data_handover_allowed(organization_id: str | None) -> bool:
+    """True when the owner of a Studio app may back up its data and read the
+    backup (STU-MCP S3a, ``ai_studio.md`` §6.9). Default OFF, for a person and
+    for an agent. It calls ``agent_oauth.studio_handover_allowed``, the one
+    reader of ``STUDIO_DATA_HANDOVER_ORGS``, which also needs
+    :func:`mcp_publish_allowed`. The org comes from the session (R5)."""
+    return agent_oauth.studio_handover_allowed(organization_id)
 
 
 def revisions_allowed(organization_id: str | None) -> bool:

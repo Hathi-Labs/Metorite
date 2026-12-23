@@ -187,14 +187,27 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-MCP S1. `studio_publish` publishes the draft that its tree_sha names,"
         " on the route of the Studio page (ai_studio.md §6.9)."
     ),
+    ("POST", "/studio/packages/{package_id}/backups"): (
+        "STU-MCP S3a. `studio_export_data` copies the records and files of an app"
+        " of the member into a backup. It changes no record (ai_studio.md §6.9)."
+    ),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"): (
+        "STU-MCP S3a. `studio_export_data` reads the state of a backup of the"
+        " member's own app (ai_studio.md §6.9)."
+    ),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"): (
+        "STU-MCP S3a. `studio_export_data` reads one page of the records of a"
+        " backup of the member's own app (ai_studio.md §6.9)."
+    ),
 }
 NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 
 #: STU-ONE-5 (§6.5 rule 11, owner answer 0b9c93d6). The tools whose scope is
 #: ``studio:write`` in place of ``projects:write``. The one exception of
 #: rule 3. A new entry needs a spec amendment.
-#: STU-MCP S1 (§6.9) adds ``studio_publish``.
-STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish"})
+#: STU-MCP S1 (§6.9) adds ``studio_publish``, and S3a ``studio_export_data``.
+STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish",
+                          "studio_export_data"})
 
 #: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
 #: writes nothing, and it is not a route of the Projects manifest.
@@ -413,6 +426,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/folder/check"),
         # STU-MCP S1: `studio_publish` (ai_studio.md §6.9).
         ("POST", "/studio/packages/{package_id}/versions"),
+        # STU-MCP S3a: `studio_export_data` (ai_studio.md §6.9).
+        ("POST", "/studio/packages/{package_id}/backups"),
         # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
         ("POST", "/projects/tasks/batch"),
     }
@@ -624,6 +639,10 @@ NON_IDEMPOTENT_WRITES: dict[str, str] = {
         "SW-27b. Each call takes a new number of the sequence, and no number"
         " comes back (agent_coordination.md SW-27)."
     ),
+    "studio_export_data": (
+        "STU-MCP S3a. A call with no backup_id makes a new backup each time"
+        " (ai_studio.md §6.9)."
+    ),
     "create_task": (
         "EA-6d. The hint is one value for every call, and a call with no"
         " idempotency_key makes a new task each time (spec §9.2)."
@@ -804,7 +823,8 @@ def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list
     from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_RELEASE, STUDIO_WRITE
 
     if tool.name in STUDIO_TOOLS:
-        need = STUDIO_RELEASE if tool.name == "studio_publish" else STUDIO_WRITE
+        need = (STUDIO_RELEASE if tool.name in ("studio_publish", "studio_export_data")
+                else STUDIO_WRITE)
         if tool.required_scope != need or not tool.studio:
             return [f"{tool.name}: a Studio folder tool needs {need}"]
         return []
@@ -949,8 +969,10 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_push", "new_name"),
     ("studio_push", "base"),
     ("studio_push", "files"),
+    ("studio_push", "replace"),
     ("studio_check", "package_id"),
     ("studio_check", "files"),
+    ("studio_check", "replace"),
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),

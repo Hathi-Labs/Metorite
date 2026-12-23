@@ -391,6 +391,7 @@ _READERS = {
     "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
+    "STUDIO_DATA_HANDOVER_ORGS": ("gateway.routes.studio.flags", "data_handover_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_FIELD_SENSITIVITY_ORGS": ("acb_common.studio_flags", "field_sensitivity_on"),
@@ -440,6 +441,8 @@ _READERS = {
 _NEEDS = {
     # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
     "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
+    # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
+    "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),

@@ -195,7 +195,7 @@ from acb_common import get_settings
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.testclient import TestClient
 from gateway.routes.studio import actions, packages
-from gateway.studio import objects_store
+from gateway.studio import data_backups, objects_store
 from gateway.studio import packages_store as store
 from sqlalchemy.exc import DBAPIError
 
@@ -252,6 +252,9 @@ class _Res:
     def scalar_one(self) -> Any:
         return self.rows[0][0]
 
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0][0] if self.rows else None
+
 
 class _StoreDb:
     """The session of a store step. It answers the four statements of
@@ -284,6 +287,11 @@ class _StoreDb:
                 raise RuntimeError("the audit insert failed")
             self.audits.append({**p, "detail": json.loads(p["detail"])})
             return _Res()
+        # STU-MCP S3a: this package has no backup. The R8 suite holds the rest.
+        if sql == data_backups._OF_PACKAGE_SQL:
+            return _Res([])
+        if sql == data_backups._COUNT_SQL:
+            return _Res([(0,)])
         raise AssertionError(f"an unexpected statement: {sql[:60]}")
 
 
@@ -1317,7 +1325,8 @@ def test_the_preview_names_counts_and_a_token_and_no_manifest(world: SimpleNames
                                "capped": True}]
     assert got["totals"] == {"objects": 1, "fields": 3, "records": 100_000,
                              "records_capped": True, "versions": 2, "installs": 1,
-                             "other_member_installs": 0, "own_entries": 0}
+                             "other_member_installs": 0, "own_entries": 0,
+                             "data_backups": 0}
     assert got["confirm"] == world.preview(pid).confirm
     assert "Secret purpose" not in r.text and "manifest" not in got
 

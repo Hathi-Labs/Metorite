@@ -1477,6 +1477,11 @@ class Tool:
     #: STU-MCP S1. A sentence that :meth:`describe` adds for an organization of
     #: ``agent_oauth.studio_publish_allowed`` only.
     publish_note: str = ""
+    #: STU-MCP S2. The same, and it needs no ``studio:release``.
+    replace_note: str = ""
+    #: STU-MCP S3a (§6.9). True for ``studio_export_data``. It shows only for an
+    #: organization of ``agent_oauth.studio_handover_allowed``.
+    studio_data: bool = False
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -1492,27 +1497,35 @@ class Tool:
         if (self.publish_note and agent_oauth.studio_publish_allowed(organization_id)
                 and (scopes is None or agent_oauth.STUDIO_RELEASE in scopes)):
             note += self.publish_note
+        if self.replace_note and agent_oauth.studio_publish_allowed(organization_id):
+            note += self.replace_note
         return {
             "name": self.name,
             "title": self.title,
             "description": session_text(image_text(self.description, organization_id) + note + (
                 write_limit_line() if self.method != "GET" else "")),
-            "inputSchema": shown_inputs(self.input_schema, images=images),
+            "inputSchema": shown_inputs(
+                self.input_schema, images=images, replace=not self.studio
+                or agent_oauth.studio_publish_allowed(organization_id)),
             "outputSchema": shown_outputs(self.output_schema, organization_id),
             "annotations": {"title": self.title, **self.annotations},
         }
 
 
-def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str, Any]:
+def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
+                 replace: bool = True) -> dict[str, Any]:
     """*schema* as ``tools/list`` shows it (SW-23). While the Check flag is
     off, the :data:`CHECK_INPUT` input is left out, at the top and in the
     items of ``updates`` (``update_tasks``). The static schema keeps it, so a
     call that still sends it gets :data:`TEXT_CHECKS_OFF` from the tool.
     CIV-14b fix round 1: with *images* false, :data:`IMAGES_INPUT` is left
-    out too, and a call that still sends it gets the refusal of the gateway."""
+    out too, and a call that still sends it gets the refusal of the gateway.
+    STU-MCP S2: *replace* false leaves :data:`REPLACE_INPUT` out."""
     hidden = set() if agent_oauth.task_checks_enabled() else {CHECK_INPUT}
     if not images:
         hidden.add(IMAGES_INPUT)
+    if not replace:
+        hidden.add(REPLACE_INPUT)
     properties = schema.get("properties")
     if not hidden or not isinstance(properties, Mapping):
         return dict(schema)
@@ -1522,6 +1535,10 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str,
         kept["updates"] = {**updates, "items": shown_inputs(updates["items"], images=images)}
     return {**schema, "properties": kept}
 
+
+#: STU-MCP S2 (§6.9). The input of ``studio_push`` and ``studio_check`` that
+#: makes the files the whole folder of an existing app.
+REPLACE_INPUT = "replace"
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -9963,6 +9980,15 @@ TEXT_STUDIO_PATH = (
 TEXT_STUDIO_CODE_OFF = (
     "This member may not save code files in Studio, so nothing was saved. Send"
     " only the JSON files, or ask an admin for the code right.")
+#: STU-MCP S2. The two texts for a call with ``replace``. There a file that the
+#: call leaves out goes, so "send only the JSON files" would remove each screen.
+TEXT_STUDIO_CODE_OFF_REPLACE = (
+    "This member may not save or remove code files in Studio, so nothing was saved."
+    " Ask an admin for the code right. To change only the JSON files, send those"
+    " files without replace.")
+TEXT_STUDIO_INVALID_REPLACE = (
+    "The folder is not valid, so nothing was saved. Call studio_check with the"
+    " same files and with replace to see each problem with its file and its line.")
 TEXT_STUDIO_LIMIT = (
     "This member holds the most Studio apps that one member can hold. Nothing was"
     " saved. Delete an app in Studio first.")
@@ -9973,6 +9999,12 @@ TEXT_STUDIO_BASE = "Send base, the tree_sha that studio_pull gave, with package_
 TEXT_STUDIO_NEW_NULL = (
     "A new draft takes the whole folder. No file may be null, and app.json is"
     " needed.")
+TEXT_STUDIO_REPLACE = (
+    "replace needs package_id, and base in a push. files is then the whole folder,"
+    " with app.json, and no file is null. Nothing was saved.")
+TEXT_STUDIO_REPLACE_OFF = (
+    "An overwrite by an agent is turned off for this organization. Nothing was"
+    " saved. Send only the changed files, without replace.")
 TEXT_STUDIO_TEXT = "A file or a path holds text that is not valid UTF-8."
 TEXT_STUDIO_KEY_REUSED = (
     "This idempotency_key was used for a different push. Send a new key.")
@@ -10010,6 +10042,30 @@ def studio_url(package_id: str) -> str:
     return f"{base}/studio/build?pkg={package_id}"
 
 
+def _studio_replace(ctx: Context, args: Mapping[str, Any]) -> bool:
+    """True when the call overwrites an app (STU-MCP S2). Then the files are
+    the whole folder. The gateway reads the same flag again."""
+    if args.get(REPLACE_INPUT) is not True:
+        return False
+    if not agent_oauth.studio_publish_allowed(ctx.caller.lookup.organization_id):
+        raise ToolError(TEXT_STUDIO_REPLACE_OFF)
+    files = args.get("files")
+    if args.get("package_id") is None or not isinstance(files, dict) or (
+            None in files.values() or "app.json" not in files):
+        raise ToolError(TEXT_STUDIO_REPLACE)
+    return True
+
+
+def _not_owner_text(detail: Any) -> str:
+    """The text of 403 ``not_app_owner`` (STU-MCP S2). It names the owner only
+    in the shape of an address."""
+    owner = detail.get("owner") if isinstance(detail, dict) else None
+    named = shaped(owner, _EMAIL_RE)
+    who = f" The owner is {named}." if isinstance(named, str) else ""
+    return ("This member can open this app and does not own it, so the draft was not read"
+            " or changed. Only the owner can change it or publish it." + who)
+
+
 def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | None]:
     """The ``files`` input. Each text must hold valid UTF-8, because the
     fingerprint and the gateway read it as UTF-8. With *whole* (a whole
@@ -10032,7 +10088,7 @@ def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | No
     return dict(files)
 
 
-def _studio_answer(answer: Answer, *, saves: bool) -> Any:
+def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
@@ -10051,12 +10107,14 @@ def _studio_answer(answer: Answer, *, saves: bool) -> Any:
             " the id in app.json. Nothing was saved.")
     if answer.status == 409 and isinstance(code, str) and code in _STUDIO_CODES:
         raise ToolError(_STUDIO_CODES[code])
+    if answer.status == 403 and code == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
-        raise ToolError(TEXT_STUDIO_CODE_OFF)
+        raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
         raise ToolError(TEXT_STUDIO_TOO_LARGE)
     if saves and answer.status == 422:
-        raise ToolError(TEXT_STUDIO_INVALID)
+        raise ToolError(TEXT_STUDIO_INVALID_REPLACE if replace else TEXT_STUDIO_INVALID)
     return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
 
 
@@ -10076,7 +10134,7 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
-    return _studio_answer(answer, saves=saves)
+    return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:
@@ -10132,10 +10190,11 @@ _STUDIO_PULL_OUTPUT: dict[str, Any] = {
 
 
 async def _studio_get(ctx: Context, template: str,
-                      path_params: Mapping[str, str] | None = None) -> Any:
+                      path_params: Mapping[str, str] | None = None,
+                      query: list[tuple[str, str]] | None = None) -> Any:
     try:
         answer = await gateway_get(ctx.key, ctx.caller.lookup, template,
-                                   path_params=path_params, query=[], session=ctx.session)
+                                   path_params=path_params, query=query or [], session=ctx.session)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
@@ -10143,6 +10202,10 @@ async def _studio_get(ctx: Context, template: str,
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     if answer.status == 409 and isinstance(detail, dict) and detail.get("code") == "path_collision":
         raise ToolError(TEXT_STUDIO_PATH)
+    if answer.status == 403 and isinstance(detail, dict) and detail.get("code") == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
+    if isinstance(detail, dict) and detail.get("code") in _BACKUP_CODES:
+        raise ToolError(_BACKUP_CODES[detail["code"]])
     return _body_of(answer, TEXT_STUDIO_NOT_FOUND)
 
 
@@ -10213,6 +10276,10 @@ _STUDIO_CHECK_INPUT: dict[str, Any] = {
             "description": "With package_id: only the changed files, path to text, and"
                            " null deletes a file. Without it: the whole folder, with"
                            " app.json."},
+        REPLACE_INPUT: {
+            "type": "boolean",
+            "description": "With package_id. true checks files as the whole folder of an"
+                           " overwrite, as studio_push with replace saves it."},
     },
     "required": ["files"],
     "additionalProperties": False,
@@ -10234,12 +10301,14 @@ async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_check``: one POST that writes nothing. The gateway joins the
     folder and runs the validator."""
     package_id = args.get("package_id")
+    replace = _studio_replace(ctx, args)
     files = _studio_files(args, whole=package_id is None)
     if package_id is None:
         body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
                                    saves=False)
     else:
-        body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE, {"files": files},
+        body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE,
+                                   {"files": files, **({REPLACE_INPUT: True} if replace else {})},
                                    path_params={"package_id": str(package_id)}, saves=False)
     if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
         raise ToolError(TEXT_BUSY)
@@ -10270,7 +10339,7 @@ STUDIO_CHECK = Tool(
     run=_studio_check,
     routes=(),
     method="POST",
-    edge_inputs=frozenset({"package_id", "files"}),
+    edge_inputs=frozenset({"package_id", "files", REPLACE_INPUT}),
     alt_writes=(("POST", STUDIO_FOLDER_CHECK_ROUTE),),
     # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
     annotations=dict(READ_ANNOTATIONS),
@@ -10282,6 +10351,10 @@ STUDIO_CHECK = Tool(
 
 #: STU-MCP S1. What a push adds while the publish flag of the organization is on.
 _PUBLISH_NOTE = " When the member asks you to publish, call studio_publish with the new tree_sha."
+#: STU-MCP S2. What a push adds under the same flag, for each scope.
+_REPLACE_NOTE = (
+    " To overwrite an app with a whole new folder, send replace true with package_id"
+    " and base. The old draft stays in the history of Studio.")
 
 _STUDIO_PUSH_INPUT: dict[str, Any] = {
     "type": "object",
@@ -10299,6 +10372,11 @@ _STUDIO_PUSH_INPUT: dict[str, Any] = {
             "description": "With package_id: only the changed files, path to text, and"
                            " null deletes a file. With new_name: the whole folder, with"
                            " app.json."},
+        REPLACE_INPUT: {
+            "type": "boolean",
+            "description": "With package_id and base. true overwrites the draft: files is"
+                           " the whole folder, and each file that it does not name goes."
+                           " The app keeps its id, its logo, its graphics and its logic/ files."},
         "idempotency_key": {
             "type": "string", "pattern": idempotency.KEY_PATTERN,
             "description": branded("8 to 128 letters, digits and . _ : -. Use a new key for"
@@ -10315,6 +10393,7 @@ _STUDIO_PUSH_OUTPUT: dict[str, Any] = {
     "properties": {
         "package_id": {"type": "string"}, "tree_sha": {"type": "string"},
         "studio_url": {"type": "string"}, "created": {"type": "boolean"},
+        "kept": {"type": "array", "items": _SHAPED_OR_NULL},
     },
     "required": ["package_id", "studio_url", "created"],
     "additionalProperties": False,
@@ -10329,7 +10408,9 @@ async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str
     if args.get("package_id") is not None:
         pid = str(args["package_id"])
         body = await _studio_write(
-            ctx, "PUT", STUDIO_TREE_ROUTE, {"base": str(args["base"]), "files": files},
+            ctx, "PUT", STUDIO_TREE_ROUTE,
+            {"base": str(args["base"]), "files": files,
+             **({REPLACE_INPUT: True} if args.get(REPLACE_INPUT) is True else {})},
             path_params={"package_id": pid}, saves=True, sent=sent)
     else:
         body = await _studio_write(
@@ -10339,7 +10420,10 @@ async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str
     sha = body.get("tree_sha") if isinstance(body, dict) else None
     if pid is None or not isinstance(sha, str):
         raise ToolError(TEXT_BUSY)
-    return {"package_id": pid, "tree_sha": sha}
+    kept = body.get("kept")
+    return {"package_id": pid, "tree_sha": sha,
+            **({"kept": [shaped(p, _STUDIO_PATH_RE) for p in kept if isinstance(p, str)]}
+               if isinstance(kept, list) else {})}
 
 
 async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -10353,6 +10437,7 @@ async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_STUDIO_BASE)
     if new and (args.get("base") is not None or not str(args["new_name"]).strip()):
         raise ToolError(TEXT_STUDIO_PICK)
+    _studio_replace(ctx, args)
     files = _studio_files(args, whole=new)
     claim = await _claim_slot(ctx, "studio_push", str(args["idempotency_key"]), args,
                               _STUDIO_KEY_TEXTS)
@@ -10387,11 +10472,13 @@ STUDIO_PUSH = Tool(
     run=_studio_push,
     routes=(),
     method="PUT",
-    edge_inputs=frozenset({"package_id", "base", "new_name", "files", "idempotency_key"}),
+    edge_inputs=frozenset({"package_id", "base", "new_name", "files", REPLACE_INPUT,
+                           "idempotency_key"}),
     alt_writes=(("POST", STUDIO_CREATE_ROUTE),),
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     publish_note=_PUBLISH_NOTE,
+    replace_note=_REPLACE_NOTE,
 )
 
 
@@ -10543,6 +10630,8 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
             _sync_problem(p) for p in found] if isinstance(found, list) else [])
     if answer.status == 409 and isinstance(code, str):
         raise ToolError(_PUBLISH_CODES.get(code, TEXT_PUBLISH_CONFLICT))
+    if answer.status == 403 and code == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
         raise ToolError(TEXT_PUBLISH_CODE_OFF if code in ("code_off", "code_paused")
                         else TEXT_PUBLISH_RIGHT)
@@ -10606,6 +10695,180 @@ STUDIO_PUBLISH = Tool(
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     studio_publish=True,
+)
+
+
+# studio_export_data (STU-MCP S3a, ai_studio.md §6.9, task 6507)
+
+STUDIO_BACKUPS_ROUTE = "/studio/packages/{package_id}/backups"
+STUDIO_BACKUP_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}"
+STUDIO_BACKUP_RECORDS_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/records"
+
+#: The most records of one page. A copy of ``data_backups.PAGE_RECORDS`` of the
+#: gateway. ``test_mcp_edge_studio_export.py`` pins the two equal.
+STUDIO_EXPORT_PAGE_MAX = 500
+
+TEXT_EXPORT_OFF = "The export of app data by an agent is turned off for this organization."
+TEXT_EXPORT_INPUTS = (
+    "Send object with backup_id. Send cursor and limit only with object.")
+#: The codes of the backup routes, each with its fixed text.
+_BACKUP_CODES: Mapping[str, str] = {
+    "no_backup": "This app has no such backup, or the backup has expired. Call"
+                 " studio_export_data with package_id only, to make a new one.",
+    "no_object": "The backup has no table of that name. The objects of the backup name each one.",
+    "backup_not_ready": "This backup is not ready. Call studio_export_data with package_id"
+                        " and backup_id until state is ready.",
+}
+
+_STUDIO_EXPORT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "A backup that this tool made. Leave it out to make a new"
+                                     " backup."},
+        "object": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                   "description": "The table to read, a name of objects. Send it with"
+                                  " backup_id, when state is ready."},
+        "cursor": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "The next_cursor of the page before."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": STUDIO_EXPORT_PAGE_MAX,
+                  "description": "The most records of the page. The default is 500. A page"
+                                 " also ends at 1 MB."},
+    },
+    "required": ["package_id"],
+    "additionalProperties": False,
+}
+
+_STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "backup_id": {"type": "string"},
+        "state": {"type": "string", "enum": ["running", "ready", "failed"]},
+        "failure": {"type": ["string", "null"],
+                    "enum": ["too_large", "timed_out", "stopped", "fault", None]},
+        "app_version": {"type": ["integer", "null"]},
+        "expires_at": {"type": ["string", "null"]},
+        "objects": {"type": "array", "items": _object({
+            "name": _SHAPED_OR_NULL,
+            "fields": {"type": "array", "items": _object({
+                "key": _SHAPED_OR_NULL, "type": _SHAPED_OR_NULL})},
+            "records": {"type": "integer"}, "files": {"type": "integer"}})},
+        "needed_bytes": {"type": ["integer", "null"]},
+        "limit_bytes": {"type": ["integer", "null"]},
+        "object": {"type": "string"},
+        "records": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "data": _UNTRUSTED_SCHEMA,
+            "created_at": {"type": ["string", "null"]},
+            "updated_at": {"type": ["string", "null"]}})},
+        "next_cursor": {"type": ["string", "null"]},
+    },
+    "required": ["backup_id"],
+    "additionalProperties": False,
+}
+
+
+def _whole(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _backup_out(body: Any) -> dict[str, Any]:
+    """The state of a backup. The name of a table or a field is plain only in
+    its own shape."""
+    bid = _id(body.get("backup_id")) if isinstance(body, dict) else None
+    state = body.get("state") if isinstance(body, dict) else None
+    if bid is None or state not in ("running", "ready", "failed"):
+        raise ToolError(TEXT_BUSY)
+    why = body.get("failure")
+    objects = body.get("objects")
+    return {
+        "backup_id": bid, "state": state,
+        "failure": why if why in ("too_large", "timed_out", "stopped", "fault")
+        else ("fault" if state == "failed" else None),
+        "app_version": _whole(body.get("app_version")),
+        "expires_at": _str_or_none(body.get("expires_at")),
+        "objects": [{
+            "name": shaped(o.get("name"), _OBJECT_NAME_RE),
+            "fields": [{"key": shaped(f.get("key"), _OBJECT_NAME_RE),
+                        "type": shaped(f.get("type"), _OBJECT_NAME_RE)}
+                       for f in o.get("fields") or [] if isinstance(f, dict)],
+            "records": _whole(o.get("records")) or 0, "files": _whole(o.get("files")) or 0}
+            for o in objects if isinstance(o, dict)] if isinstance(objects, list) else [],
+        "needed_bytes": _whole(body.get("needed_bytes")),
+        "limit_bytes": _whole(body.get("limit_bytes")),
+    }
+
+
+async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_export_data``: one request. With ``package_id`` only, a POST
+    that starts a backup. With ``backup_id``, the state of that backup. With
+    ``object`` too, one page of the records of that table.
+
+    ``data`` is the JSON text of the values as ``untrusted_text``, so a value
+    of a member never reads as an instruction and keeps its exact form."""
+    pid, bid, name = str(args["package_id"]), args.get("backup_id"), args.get("object")
+    if (name is not None and bid is None) or (
+            name is None and (args.get("cursor") is not None or args.get("limit") is not None)):
+        raise ToolError(TEXT_EXPORT_INPUTS)
+    if bid is None:
+        return _backup_out(await _studio_write(
+            ctx, "POST", STUDIO_BACKUPS_ROUTE, {}, path_params={"package_id": pid}, saves=False))
+    at = {"package_id": pid, "backup_id": str(bid)}
+    if name is None:
+        return _backup_out(await _studio_get(ctx, STUDIO_BACKUP_ROUTE, at))
+    query = [("object", str(name))]
+    query += [(k, str(args[k])) for k in ("cursor", "limit") if args.get(k) is not None]
+    body = await _studio_get(ctx, STUDIO_BACKUP_RECORDS_ROUTE, at, query)
+    rows = body.get("records") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    records = []
+    for row in rows:
+        rid = _id(row.get("id")) if isinstance(row, dict) else None
+        if rid is None:
+            raise ToolError(TEXT_BUSY)
+        records.append({
+            "id": rid,
+            "data": untrusted(json.dumps(row.get("data"), ensure_ascii=False,
+                                         separators=(",", ":"))),
+            "created_at": _str_or_none(row.get("created_at")),
+            "updated_at": _str_or_none(row.get("updated_at"))})
+    return {"backup_id": str(bid), "object": str(name), "records": records,
+            "next_cursor": _id(body.get("next_cursor"))}
+
+
+STUDIO_EXPORT_DATA = Tool(
+    name="studio_export_data",
+    title="Back up and read the data of a Studio app",
+    description=(
+        branded("Back up all records and files of a Studio app of this member, and read the"
+        " records. It changes no record. Call it only when the member asks you to"
+        " change an app that holds data, or asks for the data. First, send package_id:"
+        " Metorite starts a backup and answers backup_id and state. While state is"
+        " running, send package_id and backup_id again after some seconds. When state"
+        " is ready, objects lists each table with its fields and its counts. Then send"
+        " object too, and follow next_cursor until it is null. Each data is the JSON"
+        " text of the values of one record. Metorite keeps a backup for 30 days, and at"
+        " most 5 unused ones of an app. The files are in the backup. This tool gives"
+        " only the number of files. Keep the records on the disk of the member only,"
+        " and send them nowhere else.") + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_EXPORT_INPUT,
+    output_schema=_STUDIO_EXPORT_OUTPUT,
+    route=STUDIO_BACKUPS_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id", "object": "object",
+            "cursor": "cursor", "limit": "limit"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_export_data,
+    routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE),
+    param_routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE),
+    method="POST",
+    # A repeat with no backup_id makes a second backup.
+    annotations=dict(CREATE_ANNOTATIONS),
+    studio=True,
+    studio_data=True,
 )
 
 
@@ -17248,7 +17511,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     CREATE_PROJECT, UPDATE_PROJECT, PREVIEW_MOVE_TASKS, MOVE_TASKS, POST_PROJECT_UPDATE,
     # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
     # shows only for an organization of studio_folder_allowed. None publishes.
-    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH,
+    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH, STUDIO_EXPORT_DATA,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -17313,6 +17576,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_STUDIO_OFF
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
         return TEXT_PUBLISH_OFF
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
+        return TEXT_EXPORT_OFF
     return TEXT_WRITES_OFF
 
 
@@ -17335,7 +17600,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``agent_dispatch_record_orgs`` names (SW-108b-1). The three Studio folder
     tools only for an organization of ``agent_oauth.studio_folder_allowed``
     (STU-ONE-5), and ``studio_publish`` only for one of
-    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1)."""
+    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1).
+    ``studio_export_data`` only for one of
+    ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -17357,6 +17624,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return False
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
+        return False
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False

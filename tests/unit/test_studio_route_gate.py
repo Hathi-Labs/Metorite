@@ -211,6 +211,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),
+    # STU-MCP S3a, the backup of the data (behind STUDIO_DATA_HANDOVER_ORGS).
+    ("POST", "/studio/packages/{package_id}/backups"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
@@ -256,6 +260,7 @@ _PARAMS = {
     # D13b, the file of one record.
     "record_id": str(uuid.uuid4()),
     "file_id": str(uuid.uuid4()),
+    "backup_id": str(uuid.uuid4()),
     "proposal_id": str(uuid.uuid4()),
 }
 
@@ -309,6 +314,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return _fn
 
     from gateway.routes.studio import (
+        backups,
         code_settings,
         connections,
         files,
@@ -319,7 +325,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         views,
     )
 
-    for module in (actions, code_settings, connections, files, invoke, packages, skills,
+    for module in (actions, backups, code_settings, connections, files, invoke, packages, skills,
                    tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
@@ -459,6 +465,16 @@ def test_a_studio_holder_passes_the_gate_on_each_route(
     r = _call(_client(grants), method, path)
     assert r.status_code == 404, (method, path, r.status_code)
     assert r.json() == {"detail": "Not found"}
+    assert no_store == []
+
+
+@pytest.mark.parametrize("query", ["", "?object=x&limit=0", "?object=" + "x" * 60])
+def test_a_dark_backup_route_never_names_a_parameter(
+        monkeypatch: pytest.MonkeyPatch, no_store: list[str], query: str) -> None:
+    """STU-MCP S3a. The switch answers before the parser of the query."""
+    _open(monkeypatch, "")
+    path = "/studio/packages/{package_id}/backups/{backup_id}/records"
+    assert _client(STUDIO).get(_url(path) + query).status_code == 404
     assert no_store == []
 
 

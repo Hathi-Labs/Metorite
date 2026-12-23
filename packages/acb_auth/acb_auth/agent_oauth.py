@@ -1058,6 +1058,22 @@ def studio_publish_allowed(organization_id: object) -> bool:
                                organization_id))
 
 
+def studio_handover_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_DATA_HANDOVER_ORGS`` holds *organization_id* and
+    :func:`studio_publish_allowed` allows it (STU-MCP S3a, ``ai_studio.md``
+    §6.9). It opens the backup of the data of an app, and the read of it.
+
+    The ONE reader of the flag, for both units. The edge hides
+    ``studio_export_data`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.data_handover_allowed`` calls it, so each
+    backup route answers 404. The caller passes the organization of the
+    session or of the token row (R5). Fence:
+    ``tests/unit/test_flag_reload.py``."""
+    return (studio_publish_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_data_handover_orgs", ""),
+                               organization_id))
+
+
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
 #
 # ONE copy of each rule of the heartbeat body, for both units: the gateway
@@ -2002,6 +2018,9 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}/tree"),
+    # STU-MCP S3a (§6.9): the state of a backup, and one page of its records.
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
 })
 
 #: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
@@ -2017,6 +2036,8 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/tree/check"),
     ("POST", "/studio/folder/check"),
     ("POST", "/studio/packages/{package_id}/versions"),
+    # STU-MCP S3a (§6.9): it copies the data of the app, and changes none of it.
+    ("POST", "/studio/packages/{package_id}/backups"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -2031,12 +2052,21 @@ STUDIO_PUBLISH_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/versions"),
 })
 
+#: STU-MCP S3a. The pairs of :data:`STUDIO_ROUTES` that give the records of an
+#: app to the agent. A grant of :data:`STUDIO_WRITE` never named the data.
+STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/studio/packages/{package_id}/backups"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+})
+
 
 def studio_scope_of(pair: tuple[str, str | None]) -> str | None:
     """The scope that branch 0 asks for on *pair*: :data:`STUDIO_RELEASE` for
-    :data:`STUDIO_PUBLISH_PAIRS`, :data:`STUDIO_WRITE` for each other pair of
+    :data:`STUDIO_PUBLISH_PAIRS` and :data:`STUDIO_DATA_PAIRS`,
+    :data:`STUDIO_WRITE` for each other pair of
     :data:`STUDIO_ROUTES`, and ``None`` for a pair of no Studio tool."""
-    if pair in STUDIO_PUBLISH_PAIRS:
+    if pair in STUDIO_PUBLISH_PAIRS or pair in STUDIO_DATA_PAIRS:
         return STUDIO_RELEASE
     return STUDIO_WRITE if pair in STUDIO_ROUTES else None
 
@@ -2976,6 +3006,7 @@ __all__ = [
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
     "STUDIO_READ_PAIRS",
+    "STUDIO_DATA_PAIRS",
     "STUDIO_PUBLISH_PAIRS",
     "STUDIO_RELEASE",
     "STUDIO_ROUTES",
@@ -3059,6 +3090,7 @@ __all__ = [
     "sequence_marks_allowed",
     "studio_folder_allowed",
     "studio_folder_on",
+    "studio_handover_allowed",
     "studio_publish_allowed",
     "studio_publish_on",
     "studio_scope_of",
