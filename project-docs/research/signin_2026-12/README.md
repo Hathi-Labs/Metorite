@@ -14,9 +14,9 @@ for an operator or an admin to add them by hand.
 | Person | What they get |
 |---|---|
 | Priya, who starts a company | She signs in, names the company, and gets 5 seats. Her colleagues with the company address can join with no invite |
-| Arjun, a colleague with the company address | He signs in and he is in, as a member. Nobody invited him |
+| Arjun, a colleague with the company address | He signs in, presses Join, and he is in, as a member. Nobody invited him and nobody approves him |
 | Meera, at a partner firm | Priya invites her address. She signs in and she is in |
-| The sixth person in a company of 5 seats | One clear card: no free seat, and the admin knows |
+| The sixth person in a company of 5 seats | One clear card: no free seat, and the admin knows. The company opens when an admin adds or frees a seat |
 | A person whom an admin removed | A true line: you are no longer a member. No "I was invited" button |
 | An operator | Makes the customer once. Then touches no member |
 
@@ -69,6 +69,11 @@ The spec, §5, holds each gap with its place in the code.
 | 5 | One person opens several companies |
 | 6 | A real admin proves a domain by DNS |
 | 7 | A removed person loses each session at once, and a directory adds and removes people |
+| 8 | Each operator act has a name and a rank |
+
+The board holds the state of each rung (D118). Each task is under task 6610.
+The slices are tasks 6614 to 6622. The demos of rungs 1 to 3 are tasks 6623 to
+6625. Rungs 4 to 8 are tasks 6626 to 6630.
 
 Each slice task and each demo task sits under task 6610. Each one starts with a
 **Why** line that links this page.
