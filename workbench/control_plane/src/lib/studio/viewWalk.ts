@@ -84,12 +84,19 @@ export function rootJunk(root: { innerText?: string; textContent?: string | null
   return junkWords(text);
 }
 
-/** The line for one junk word and the views that show it. It names both causes that the round 5 review found. */
+/** The most view names that one junk line lists. The check cuts a line at 300 characters (CHECK_ERROR_CHARS). */
+export const JUNK_VIEWS_SHOWN = 3;
+
+/**
+ * The line for one junk word and the views that show it. The word and both causes come first, and the list of views
+ * last, cut to {@link JUNK_VIEWS_SHOWN} names: the check cuts a long line, and the cut must never take the causes
+ * (review of PR 4865).
+ */
 export function junkLine(views: readonly string[], word: string): string {
-  const named = views.map((v) => `"${v}"`).join(", ");
-  const head = views.length === 1 ? `View ${named} shows` : `Views ${named} show`;
-  return `${head} "${word}". A value is missing: check the prop names of each kit part and the keys of each field. `
-    + "If the word is the text of a sample row, change the sample row.";
+  const shown = views.slice(0, JUNK_VIEWS_SHOWN).map((v) => `"${v.slice(0, 24)}"`).join(", ")
+    + (views.length > JUNK_VIEWS_SHOWN ? `, and ${views.length - JUNK_VIEWS_SHOWN} more` : "");
+  return `A view shows "${word}": a value is missing. Check the prop names of the kit parts and the field keys, `
+    + `or change the sample row that holds it. ${views.length === 1 ? "View" : "Views"}: ${shown}.`;
 }
 
 /** The error lines for one view. Pure. `known` holds the findings that an earlier view reported already. */
@@ -131,9 +138,11 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
       junk.set(w, views);
     }
   };
-  // The first view has no tab to open. Its name is the selected page or tab, as the member sees it.
-  const shown = driver.tabs().filter((t) => t.selected).map((t) => t.name);
-  note(shown.length ? shown[shown.length - 1] : "the first view", first.junk);
+  // The first view has no tab to open. Its name is the innermost selected tab, which holds its page, or the page.
+  const selected = driver.tabs().filter((t) => t.selected);
+  const tabs = selected.filter((t) => !t.key.startsWith("page:"));
+  const firstName = tabs.length ? tabs[tabs.length - 1].name : selected.length ? selected[0].name : "the first view";
+  note(firstName, first.junk);
   driver.takeErrors();
   let beats = 0;
   for (;;) {

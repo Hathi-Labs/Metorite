@@ -161,8 +161,24 @@ describe("a view that shows a missing value", () => {
     expect(f.lines).toEqual([junkLine(["A", "C"], "undefined")]);
   });
   it("names both causes, a wrong prop or key and the text of a sample row", () => {
-    expect(junkLine(["Queue"], "undefined")).toContain('View "Queue" shows "undefined".');
-    expect(junkLine(["Queue", "Board"], "NaN")).toContain('Views "Queue", "Board" show "NaN".');
+    expect(junkLine(["Queue"], "undefined")).toContain('A view shows "undefined"');
+    expect(junkLine(["Queue"], "undefined")).toContain('View: "Queue".');
+    expect(junkLine(["Queue", "Board"], "NaN")).toContain('Views: "Queue", "Board".');
     expect(junkLine(["Queue"], "undefined")).toContain("change the sample row");
+  });
+  it("keeps the word and both causes inside the 300 characters that the check keeps (review of PR 4865)", () => {
+    // Mutation: list every view before the causes -> the cut drops "change the sample row".
+    const views = Array.from({ length: 15 }, (_, i) => `My claims / A long tab name number ${i}`);
+    const line = `screens/claims/index.tsx:1:1 runtime error: ${junkLine(views, "undefined")}`;
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line).toContain('"undefined"');
+    expect(line).toContain("change the sample row");
+    expect(line).toContain("and 12 more");
+  });
+  it("still writes the lines when the walk stops at its time cap", async () => {
+    // Mutation: write the junk lines only on the normal end of the loop -> red.
+    const f = fake({ groups: [["A", "B", "C", "D"]], views: { B: { junk: ["NaN"] } }, tickMs: WALK_CAP_MS });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toContain(junkLine(["B"], "NaN"));
   });
 });
