@@ -1101,6 +1101,32 @@ class TestThePeriod:
             if boxes == 1:
                 await fill(other, ("new", "old", "reminder"))
 
+    async def test_the_number_moves_the_order_to_its_own_mail(self, m):
+        """MIQ-9e. "We order for INR 9" of December, and its PO of January, in
+        one thread. The order moves to January. Two pooled mailboxes that read
+        the two mails in another order count it once."""
+        other = _mailbox(m.admin, org=m.org, owner=m.owner, label="b")
+        mails = {"plain": (datetime(2025, 12, 10, tzinfo=UTC), None),
+                 "po": (datetime(2026, 1, 9, tzinfo=UTC), "PO-1")}
+
+        async def write(box: str, name: str) -> None:
+            at, ref = mails[name]
+            aid, mid = _mail_at(m.admin, box, org=m.org, at=at).split("|")
+            with m.admin.begin() as c:
+                c.execute(text("UPDATE email_messages SET thread_id = :t WHERE id = "
+                               "CAST(:m AS uuid)"), {"t": f"t-{box[:4]}", "m": mid})
+            fact = store.Fact("purchase_order", "Order", "An order for INR 9", 0.9, ref=ref,
+                              direction="receivable", amount=Decimal(9), currency="INR")
+            async with _as_member(m.p, m.org), route._tenant_session() as db:
+                await store.write_facts(db, aid, mid, None, "fin-1", [fact])
+
+        await write(m.box, "plain")
+        assert _inr(await m.read(**Y25)) == "9.00"
+        for box, name in ((m.box, "po"), (other, "po"), (other, "plain")):
+            await write(box, name)
+            year, last, every = await m.read(**Y26), await m.read(**Y25), await m.read()
+            assert (_inr(year), _inr(last), _inr(every)) == ("9.00", None, "9.00")
+
     async def test_the_dates_combine_with_the_window_and_the_state(self, m):
         at = {"25": datetime(2025, 5, 1, tzinfo=UTC), "26": datetime(2026, 5, 1, tzinfo=UTC)}
         made = {f"{y}-{n}": m.fact(at[y], f"{y}-{n}", "1.00", **over)

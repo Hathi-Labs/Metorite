@@ -787,9 +787,9 @@ class TestSentAgainOrOrderedAgain:
         home = _mailbox(p, p.org_b, tag)
 
         def mail(day: float | None, *, thread: str | None = None, imid: str | None = "new",
-                 box: Any = home, org: str = p.org_b, after: timedelta = timedelta()) -> str:
-            mid = _message(p.admin_engine, org=org, account_id=box.aid,
-                           sender="Buyer@Acme.test")
+                 box: Any = home, org: str = p.org_b, after: timedelta = timedelta(),
+                 sender: str = "Buyer@Acme.test") -> str:
+            mid = _message(p.admin_engine, org=org, account_id=box.aid, sender=sender)
             at = None if day is None else self.DAY0 + timedelta(days=day) + after
             with p.admin_engine.begin() as c:
                 c.execute(text(
@@ -889,7 +889,7 @@ class TestSentAgainOrOrderedAgain:
             got = (await db.execute(store._GROUP_SQL, {
                 "aid": b.home.aid, "mid": reply, "att": None, "family": "fin", "num": 1,
                 "fact_type": "purchase_order", "amount": Decimal("5000.00"),
-                "currency": "INR", "sender": "buyer@acme.test",
+                "currency": "INR", "sender": "buyer@acme.test", "free": [],
                 "window": 21 * 86400})).scalar_one()
         assert got == next(r["dedupe_key"] for r in b.rows() if str(r["message_id"]) == a)
 
@@ -994,14 +994,88 @@ class TestSentAgainOrOrderedAgain:
                        "direction": "receivable", "due_on": number.due_on}
         assert row["confidence"] == pytest.approx(0.3)
 
-    async def test_the_number_of_one_mail_takes_no_fact_of_another_mail(self, b):
-        """In two mails they stay two, in both orders and in one thread."""
-        numbered, plain = b.mail(0, thread="t-1"), b.mail(1, thread="t-1")
-        await b.write(numbered, self.order("PO-77"), att=b.pdf(numbered))
+    @pytest.mark.parametrize("version", ["fin-1", "fin-2"])
+    @pytest.mark.parametrize("again", [1, -1], ids=["same-order", "other-order"])
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
+    @pytest.mark.parametrize("source", ["pdf", "body"])
+    async def test_a_number_takes_the_plain_fact_of_its_thread(
+        self, b, source, number_first, again, version,
+    ):
+        """The normal chase: PO-77 is in the PDF, and a reply 60 days later
+        repeats the amount alone. The other order is "we order for INR 5,000",
+        and then the PO. A body and a body join too. A second read of each mail
+        makes no row and brings none back."""
+        days = (0, 60) if number_first else (60, 0)
+        number, plain = (b.mail(d, thread="t-1") for d in days)
+        att = b.pdf(number) if source == "pdf" else None
+        steps = [(number, self.order("PO-77", title="PO"), att), (plain, self.order(), None)]
+        steps = steps if number_first else steps[::-1]
+        for mid, fact, src in steps:
+            await b.write(mid, fact, att=src)
+        (row,) = b.rows()
+        assert (row["ref"], row["title"], str(row["message_id"])) == ("PO-77", "PO", number)
+        assert row["dedupe_key"] == "purchase_order|po-77|5000.00|inr|acme.test"
+        for mid, fact, src in steps[::again]:
+            await b.write(mid, fact, att=src, version=version)
+            assert [r["id"] for r in b.rows()] == [row["id"]]
+
+    @pytest.mark.parametrize("number_first", [True, False])
+    @pytest.mark.parametrize(("one", "two"), [
+        ("t-1", "t-2"), ("t-1", None), (None, None), ("", ""),
+    ], ids=["other", "one-empty", "null", "empty"])
+    async def test_a_number_takes_nothing_from_another_thread(self, b, one, two, number_first):
+        """Two rows, also one day apart. An empty thread id is no thread."""
+        steps = [(b.mail(0, thread=one), self.order("PO-77")),
+                 (b.mail(1, thread=two), self.order())]
+        for mid, fact in (steps if number_first else steps[::-1]):
+            await b.write(mid, fact)
+        assert sorted(r["ref"] or "" for r in b.rows()) == ["", "PO-77"]
+
+    @pytest.mark.parametrize("number_first", [True, False])
+    @pytest.mark.parametrize(("number_from", "plain_from", "want"), [
+        ("buyer@acme.test", "boss@acme.test", 1),
+        ("buyer@acme.test", "me@ours.test", 2),
+        ("ravi@gmail.com", "ravi@gmail.com", 1),
+        ("ravi@gmail.com", "priya@gmail.com", 2),
+    ], ids=["colleague", "other-side", "freemail-same", "freemail-other"])
+    async def test_which_senders_a_number_takes(
+        self, b, number_from, plain_from, want, number_first,
+    ):
+        steps = [(b.mail(0, thread="t-1", sender=number_from), self.order("PO-77")),
+                 (b.mail(1, thread="t-1", sender=plain_from), self.order())]
+        for mid, fact in (steps if number_first else steps[::-1]):
+            await b.write(mid, fact)
+        assert len(b.rows()) == want
+
+    @pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (0, 2, 1), (1, 2, 0)])
+    async def test_two_numbers_of_one_thread_stay_two(self, b, order):
+        """PO-77, PO-78 and a reminder with no number: no third row."""
+        mails = [(b.mail(n, thread="t-1"), self.order(ref))
+                 for n, ref in enumerate(("PO-77", "PO-78", None))]
+        for _read in (1, 2):
+            for n in order:
+                await b.write(*mails[n])
+            assert sorted(r["ref"] or "" for r in b.rows()) == ["PO-77", "PO-78"]
+
+    @pytest.mark.parametrize("state", ["done", "dismissed"])
+    async def test_a_number_of_the_thread_drops_no_mark(self, b, state):
+        """The marked fact stays, and no new version drops it."""
+        plain, number = b.mail(0, thread="t-1"), b.mail(5, thread="t-1")
         await b.write(plain)
-        later = b.mail(2, thread="t-1")
-        await b.write(later, self.order("PO-78"), att=b.pdf(later))
-        assert sorted(r["ref"] or "" for r in b.rows()) == ["", "PO-77", "PO-78"]
+        b.mark(plain, state)
+        assert (await b.write(number, self.order("PO-77"))).deleted == 0
+        await b.write(plain, version="fin-2")
+        assert {r["ref"]: r["state"] for r in b.rows()} == {None: state, "PO-77": "open"}
+
+    async def test_a_mail_that_gives_both_keeps_both_after_an_older_fact(self, b):
+        """The facts with a number go first. Else the plain one joins the fact
+        of December, the number removes it, and a second read makes a row."""
+        old, both = b.mail(0, thread="t-1"), b.mail(5, thread="t-1")
+        await b.write(old)
+        for _read in (1, 2):
+            await b.write(both, self.order(), self.order("PO-77"))
+            assert [str(r["message_id"]) for r in b.rows()] == [both, both]
+        assert (await b.write(old)).kept == 1
 
     async def test_the_number_takes_only_an_equal_open_fact(self, b):
         """Another amount, currency or type stays. A mark of the member too."""

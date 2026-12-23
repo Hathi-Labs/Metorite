@@ -8,7 +8,7 @@
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
-> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it. **Built, not merged, MIQ-9e** (task 6500, 2026-12-23): two equal orders with no number, more than 21 days apart, are two facts, and a body and its file count once (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it. **Built, not merged, MIQ-9e** (task 6500, 2026-12-23): two equal orders with no number, more than 21 days apart, are two facts, and a number takes the equal facts with none of its mail and its thread (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -387,9 +387,25 @@ A mail with no date is in no period. The answer gives the count of those facts a
 
 With no match, the fact is a new order, and it opens a new group. The key of that group ends with a hash of the Message-ID. With no Message-ID it ends with the UTC date of the mail, and with no date with the id of the mail. A row of before keeps its key, and it still takes its reminders.
 
-**A body and its file (F1).** In ONE mail, a fact with a number takes the equal fact of another source that has none. The sources are the body and each file. Equal is then the type, the amount and the currency. The order of the two writes does not matter. A row with no number that the member marked as done or dismissed stays.
+**A number takes the fact with none.** An order with its number in a PDF, and a chase that repeats the amount alone, is one order. So a fact with a number takes each equal fact with none in these two cases:
+
+- **One mail (F1).** The two facts come from two sources: the body and a file, or two files.
+- **One real thread.** The two facts come from two mails. The source does not matter, so a body and a body join, because a chase is body text. An empty thread id is no thread.
+
+This step goes before steps 1 to 4 above. One row stays, and the order of the two writes does not matter. "We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO.
+
+These cases stay apart:
+
+- Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
+- One source of one mail that gives the fact with and without a number.
+- Two mails in two threads, also inside 21 days.
+- A fact with no number that the member marked as done or dismissed. No later mail and no new version removes it.
+
+**Which replies join.** The sender rule is the one of the key of a fact with a number: the domain of the sender. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
 
 The row that stays is the whole fact with the number: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number. A number from a scan keeps "check this", also when the body was clear. The counts `kept` and `deleted` of the write log show the join.
+
+⚠️ The date moves too. When the PO of January takes the fact of December, the order counts in January. A period of December then no longer holds it.
 
 **The window does not slide.** A fact that joins a group leaves no trace. So the code can compare a mail only with the mail of the stored row. Take three equal facts on day 0, 15 and 30, each in its own thread:
 
@@ -422,8 +438,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 5. The two orders in two pooled mailboxes, with the same Message-IDs, count as 2 in All inboxes.
 6. The order of the writes does not change points 1 and 5. The table above holds for three facts.
 7. A row with an old key takes its reminder and keeps its key. An order after 30 days gets its own row.
-8. A body with no number and a file with a number are 1 row in one mail, and it keeps its number. In two mails they are 2 rows.
-9. Two equal facts of one source, with and without a number, stay 2 rows.
+8. A body with no number and a file with a number are 1 row in one mail, and it keeps its number. The same holds for two mails of one thread, in each order. In two threads they are 2 rows.
+9. Two equal facts of one source of one mail, with and without a number, stay 2 rows.
 10. A mail with no date gives 1 row.
 11. A fact of another mailbox, or of another organization, never matches.
 12. Each fact with a number has the key of before.
@@ -431,8 +447,12 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 **Wrong counts that stay.**
 
 - Too high: a reminder with no number in a new thread, more than 21 days after the first mail of its group.
-- ⚠️ Too high: the first mail holds the number in its PDF, and a later reminder or reply gives the amount with no number. The reminder is then a second fact, also in the same thread. The total was the same before MIQ-9e, because the body of the first mail then counted too.
+- Too high: a reminder with no number in ANOTHER thread than the fact with the number, also inside 21 days.
+- Too high: a reply from the other side of the thread that repeats the amount alone, when the job reads it. Its domain is another one.
+- Too high: a number that comes again in a second thread keeps its row in the first thread. A chase with no number in the second thread is then a second fact.
 - Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
+- Too high or right, by the order of the writes: a reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.
+- Too low: a new order with no number in the thread of an old order with a number and the same amount.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
 
@@ -555,7 +575,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
 | MIQ-9c | 2 | `since` and `until` on `GET /email/insights` and `query_insights`: the facts of a period, by the date of the mail (§6.2) | HIGH (a money total over private mail) | **Built dark 2026-12-23.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_mail_counterpart_link_r8.py` | The total of one year holds that year only, by currency. The last hour of the year counts in the zone of the member. A fact counts in one period at most. With no dates, the route answer is the one of today | MIQ-9b | 6479 |
-| MIQ-9e | 2 | Two equal facts with no number: ordered again, or sent again (§6.2, D-EM-77). One group for one mail, one thread, or 21 days | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_route.py` | Equal orders 30 days apart are two facts, and a reminder counts once. A second read makes no second row. Two mailboxes with the same two mails count two. A body and a file of one mail count once | MIQ-9c | 6500 |
+| MIQ-9e | 2 | Two equal facts with no number: ordered again, or sent again (§6.2, D-EM-77). One group for one mail, one thread, or 21 days | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_route.py` | Equal orders 30 days apart are two facts, and a reminder counts once. A second read makes no second row. Two mailboxes with the same two mails count two. A body and a file of one mail count once. A chase with no number joins the number of its thread | MIQ-9c | 6500 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
