@@ -1426,10 +1426,9 @@ and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
-A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
-MIQ-1 gain (R-MIQ-1). It also waits for task 6595 (a wrong total from a scan)
-and for task 6500. Until task 6500 lands, a body with no number and a scan with
-a number count twice.
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1, the
+MIQ-1 gain (R-MIQ-1), task 6595 (a wrong total from a scan) and the RELEASE of
+task 6500.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
@@ -1644,6 +1643,14 @@ gateway route answer 404 before any read. Its one reader is
 `acb_auth.agent_oauth.foreman_map_allowed`, and a reload applies a change on
 the gateway. The edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
 On, the token of a machine reads the titles of tasks, so the flip is owner-only
+(`enforcement-flip`).
+
+`FORGE_CLI_ORGS` puts the coding CLIs of each machine and their versions on
+`GET /agent-machines`, `list_agent_machines` and the Machines panel
+(`metorite_forge.md` §20.5, CLI-3a). Off, the default, the read and the panel
+are as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.forge_cli_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
@@ -2358,6 +2365,11 @@ then create, change and delete records of the app. `*` lists every org, and the
 default is empty. Empty means that each member who does not own the app only
 reads it, and that both roles routes answer 404.
 
+SHARE-1f (task 6600) adds two things for such a member. The member can upload a
+file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
+holds the org too. The package read names what the member may do on each object
+(`package.can`).
+
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
 the flag, the stored maps stay and give no role. A reload applies a change, and
@@ -2574,6 +2586,8 @@ may write the object sends the bytes to
 default is empty. Empty means the route answers 404 with no session and no read
 of the body. Its one reader is
 `gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+A member who does not own the app needs a role that writes the object, so
+`STUDIO_APP_ROLES_ORGS` must hold the org for that member.
 
 The route also needs `STUDIO_ORGS` and the object store. With
 `OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
