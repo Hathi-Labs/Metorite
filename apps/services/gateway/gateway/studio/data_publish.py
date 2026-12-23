@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common.studio_access import Viewer
-from acb_common.studio_fields import autonumber_fields, is_blank
+from acb_common.studio_fields import autonumber_fields
 from acb_common.studio_rules import LOOKUP
 from sqlalchemy import text
 
@@ -170,8 +170,8 @@ class _Work:
     file_keys: dict[str, frozenset[str]]
     #: The keys that a changed record takes from the backup.
     keep: dict[str, frozenset[str]]
-    #: The sensitive keys of each table of the backup, by name.
-    secret: dict[str, frozenset[str]]
+    #: What no migration may touch, from the definitions only (SHARE-2).
+    guard: objects_store.MoveGuard
     problems: list[dict[str, Any]] = field(default_factory=list)
     removed: dict[str, dict[str, Any]] = field(default_factory=dict)
     records: list[Moved] = field(default_factory=list)
@@ -180,15 +180,28 @@ class _Work:
 
     def leaves(self, table: str, rid: str, old: Mapping[str, Any]) -> None:
         """One record leaves *table*. The agent cannot see a sensitive value, so
-        it cannot take one away."""
-        held = next((k for k in self.secret.get(table, ()) if not is_blank(old.get(k))), None)
-        if held is not None:
-            _drop(self.problems, table, rid, held, data_migrate.SENSITIVE_STAYS.format(key=held))
+        no record of such a table goes, with a value in it or with none."""
+        if table in self.guard.stay:
+            _drop(self.problems, table, rid, None, data_migrate.SENSITIVE_STAYS.format(name=table))
         self.removed.setdefault(table, {})[rid] = dict(old)
+
+    def refused(self, table: str, rid: str, data: Mapping[str, Any],
+                old: Mapping[str, Any]) -> bool:
+        """True when the staged *data* sets a sensitive key, or changes a pinned one.
+        A level or a rule can come after the import, so the publish asks again."""
+        for key in sorted(self.guard.secret.get(table, frozenset()) & set(data)):
+            _drop(self.problems, table, rid, key, data_migrate.SENSITIVE.format(key=key))
+            return True
+        pinned = self.guard.pinned.get(table, frozenset()) & self.keys[table] - self.keep[table]
+        for key in sorted(pinned):
+            if data.get(key) != old.get(key):
+                _drop(self.problems, table, rid, key, data_migrate.PINNED.format(key=key))
+                return True
+        return False
 
 
 def _work(objects: Sequence[Any], live: Sequence[objects_store.StudioObject],
-          secret: Mapping[str, Sequence[str]]) -> _Work:
+          guard: objects_store.MoveGuard) -> _Work:
     tables = {o.name: o for o in live}
     keys, files, keep = {}, {}, {}
     for entry in objects:
@@ -198,8 +211,7 @@ def _work(objects: Sequence[Any], live: Sequence[objects_store.StudioObject],
         files[name] = frozenset(f.key for f in fields if f.type == "file")
         looked = {str(r.get("target")) for r in entry.get("rules") or [] if r.get("kind") == LOOKUP}
         keep[name] = frozenset({f.key for f in autonumber_fields(fields)} | looked)
-    return _Work(tables, keys, files, keep,
-                 {o.name: frozenset(secret.get(o.id, ())) for o in live})
+    return _Work(tables, keys, files, keep, guard)
 
 
 def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
@@ -207,7 +219,7 @@ def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
     """Work out what one record of the backup becomes."""
     old = dict(body["data"])
     made = {k: body[k] for k in ("created_by", "updated_by", "created_at", "updated_at")}
-    secret = work.secret.get(table, frozenset())
+    secret = work.guard.secret.get(table, frozenset())
     if work.tables[table].append_only:
         if staged is not None:
             _drop(work.problems, table, rid, None, APPEND_ONLY.format(name=table))
@@ -229,19 +241,12 @@ def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
         data = {k: v for k, v in old.items() if k in keys}
     else:
         data = dict(staged[1])
-        named = next((k for k in sorted(data) if k in secret
-                      or k in work.secret.get(target, ())), None)
-        if named is not None:
-            _drop(work.problems, target, rid, named, data_migrate.SENSITIVE.format(key=named))
+        if work.refused(target, rid, data, old if target == table else {}):
             return
     if target != table:
         work.leaves(table, rid, old)
         work.records.append(Moved(target, rid, data, None, staged=True, **{
             **made, "updated_by": None, "updated_at": None}))
-        return
-    gone = next((k for k in sorted(secret) if k not in keys and not is_blank(old.get(k))), None)
-    if gone is not None:
-        _drop(work.problems, table, rid, gone, data_migrate.SENSITIVE_FIELD_GONE.format(key=gone))
         return
     if staged is not None:
         data.update({k: old[k] for k in secret | work.keep[table] if k in old and k in keys})
@@ -296,7 +301,14 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
     await _check_now(db, backup, live_version)
     live = await objects_store.list_objects(db, backup.package_id)
     names = {o.id: o.name for o in live}
-    work = _work(objects, live, await data_backups.sensitive_keys(db, backup))
+    copied = await data_backups.sensitive_keys(db, backup)
+    guard = objects_store.move_guard(live, objects, {
+        names[oid]: keys for oid, keys in copied.items() if oid in names})
+    if guard.problems:
+        raise objects_store.MoveRefused([
+            {"object": table, "id": None, "field": key, "message": message}
+            for table, key, message in guard.problems], len(guard.problems))
+    work = _work(objects, live, guard)
     staged: dict[str, tuple[str, Any]] = {}
     fresh: list[tuple[str, str, Any]] = []
     for rid, name, is_new, data in (await db.execute(
@@ -334,9 +346,7 @@ def _new_record(work: _Work, rid: str, name: str, data: Any) -> None:
         _drop(work.problems, name, rid, None, NO_TABLE.format(name=name))
     elif name in work.tables and work.tables[name].append_only:
         _drop(work.problems, name, rid, None, APPEND_ONLY.format(name=name))
-    elif (named := next((k for k in sorted(data) if k in work.secret.get(name, ())), None)):
-        _drop(work.problems, name, rid, named, data_migrate.SENSITIVE.format(key=named))
-    else:
+    elif not work.refused(name, rid, data, {}):
         work.records.append(Moved(name, rid, dict(data), None, staged=True))
 
 

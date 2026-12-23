@@ -110,7 +110,7 @@ def _ok(got: Any) -> dict[str, Any]:
 
 def _no(got: Any, code: str, status: int = 409) -> dict[str, Any]:
     assert isinstance(got, HTTPException), got
-    assert (got.status_code, got.detail["code"]) == (status, code), got.detail
+    assert (got.status_code, got.detail.get("code")) == (status, code), got.detail
     return got.detail
 
 
@@ -368,7 +368,7 @@ def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811
         o = _object(d, "invoice")
         o["fields"][0]["hot"] = True
         o["fields"].append({"key": "n", "type": "number"})
-        o["rules"] = [{"name": "one_title", "kind": "unique", "keys": ["title"]}]
+        o["rules"] = [{"name": "one_title", "kind": "unique", "fields": ["title"]}]
 
     async def go() -> Any:
         await _record(world.a, OWEN, world.pid, "invoice", {"title": "One"})
@@ -389,32 +389,77 @@ def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811
 def test_r8_a_sensitive_value_is_never_lost_or_shown(world) -> None:  # noqa: F811
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
-        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
+        add = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
             {"key": "n", "type": "number"}))
-        # The import names `title` before it turns sensitive.
-        _ok(await _import(world, bid, sha, [{"id": world.r1, "data": {"title": "x", "n": 1}}]))
+        # The import names `title`, and it removes record 2, before `title` turns sensitive.
+        _ok(await _import(world, bid, add, [{"id": world.r1, "data": {"title": "x", "n": 1}},
+                                            {"id": world.r2, "data": None}]))
         await asyncio.to_thread(_level, world, "title", "restricted")
         mark = _state(world)
-        named = _no(await _publish(world, sha, bid), "records_do_not_fit")
-        assert _state(world) == mark
-        _ok(await _import(world, bid, sha, [{"id": world.r1, "data": {"n": 1}}], start_over=True,
+        named = _no(await _publish(world, add, bid), "records_do_not_fit")
+        _ok(await _import(world, bid, add, [{"id": world.r1, "data": {"n": 1}}], start_over=True,
                           key="import-2"))
-        gone = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
-        lost = _no(await _publish(world, gone, bid), "records_do_not_fit")
-        assert _state(world) == mark
+        answers = []
+        # A right guess, a wrong guess and a removed field get one kind of answer.
+        for field in ({"key": "title", "type": "select", "options": ["One", "Two"]},
+                      {"key": "title", "type": "select", "options": ["a", "b"]}, None):
+            sha = await _draft(world, lambda d, f=field: _object(d, "invoice").update(
+                fields=[*([f] if f else []), *[x for x in _object(d, "invoice")["fields"]
+                                               if x["key"] != "title"]]))
+            answers.append(_no(await _publish(world, sha, bid), "records_do_not_fit"))
+            assert _state(world) == mark
         sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].insert(
-            0, {"key": "title", "type": "long_text"}))
-        return named, lost, await _publish(world, sha, bid)
+            0, {"key": "title", "type": "text"}))
+        return named, answers, _ok(await _publish(world, sha, bid))
 
-    named, lost, got = _run(world, go)
-    assert [p["field"] for p in named["problems"]] == ["title"]
-    assert {p["field"] for p in lost["problems"]} == {"title"}
-    _ok(got)
-    # The value stays, and the changed field keeps its level.
+    named, answers, got = _run(world, go)
+    assert {(p["id"], p["field"]) for p in named["problems"]} == {
+        (world.r1, "title"), (world.r2, None)}
+    assert answers[0] == answers[1] == answers[2]
+    [p] = answers[0]["problems"]
+    assert (p["object"], p["id"], p["field"]) == ("invoice", None, "title")
+    assert got["migrated"]["invoice"] == {"kept": 1, "changed": 1, "added": 0, "removed": 0}
+    # The value stays, and the field keeps its level.
     assert _data(world) == {world.r1: {"title": "One", "n": 1}, world.r2: {"title": "Two"}}
     assert _admin(world, "SELECT spec->>'sensitivity' FROM studio_object_fields WHERE key = "
                          "'title' AND object_id = CAST(:o AS uuid)", o=world.inv) == [("restricted",)]
-    assert "One" not in json.dumps([named, lost, got])
+    assert "One" not in json.dumps([named, answers, got])
+
+
+def test_r8_a_key_beside_a_hidden_one_keeps_its_value(world) -> None:  # noqa: F811
+    """A formula reads `hours` and `pay`. `pay` turns sensitive after the import, so
+    the staged `hours` could test it. A child of a roll-up follows the same rule."""
+    def first(d: Any) -> None:
+        d["objects"].append({"name": "job", "fields": [
+            {"key": "pay", "type": "number"}, {"key": "hours", "type": "number"},
+            {"key": "sum", "type": "number"}, {"key": "x", "type": "text"}], "rules": [
+            {"name": "s", "kind": "formula", "target": "sum", "rounding": "half_up",
+             "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "hours"}]}}]})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        rid = await _record(world.a, OWEN, world.pid, "job", {"pay": 7, "hours": 2, "x": "a"})
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "job")["fields"].append(
+            {"key": "y", "type": "text"}))
+        _ok(await _import(world, bid, sha, [
+            {"id": rid, "data": {"pay": 7, "hours": 3, "y": "b"}}], "job"))
+        await asyncio.to_thread(_level, world, "pay", "personal", "job")
+        await asyncio.to_thread(_level, world, "sum", "personal", "job")
+        mark = _state(world)
+        no = _no(await _publish(world, sha, bid), "records_do_not_fit")
+        assert _state(world) == mark
+        out = []
+        for i, data in enumerate(({"hours": 3}, {"y": "b"})):
+            out.append(await _import(world, bid, sha, [{"id": rid, "data": data}], "job",
+                                     start_over=True, key=f"import-{i + 2}"))
+        return rid, no, out, _ok(await _publish(world, sha, bid))
+
+    rid, no, (refused, kept), _ = _run(world, go)
+    assert [p["field"] for p in no["problems"]] == ["pay"]
+    assert refused.detail["problems"][0]["field"] == "hours"
+    _ok(kept)
+    assert _data(world, "job") == {rid: {"pay": 7, "hours": 2, "sum": 9, "y": "b"}}
 
 
 def test_r8_an_append_only_table_keeps_its_rows(world) -> None:  # noqa: F811
