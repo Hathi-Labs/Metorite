@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader,
-  CardTitle, DataTable, EmptyState, Progress, Skeleton, StatTile, useMe,
+  CardTitle, DataTable, EmptyState, Progress, Skeleton, StatTile, useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -32,13 +32,6 @@ async function readAll(door: StudioDataDoor, action: string): Promise<Row[]> {
  * toast or a dialog of the frame can draw out of sight: each result, each form and each detail stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   return /declined/i.test(message ?? "")
@@ -67,10 +60,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [openLeave, setOpenLeave] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, busy);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lost = useRef<LostWrites>(new Map());
   // The number of the last request form and of the last person form that opened. Both can be open at once, and a press of
@@ -80,7 +71,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const run = (action: string, args: Record<string, unknown>) => {
     const request = action.startsWith("object:leave.");
     return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? REQUEST_KEYS : ["name", "email", "team"],
-      (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
+      (request ? leaves : people ?? []).map((r) => r.id));
   };
   // The data of a request whose answer was lost. When the list shows it, it is no clash with itself, so "Send request" can look for it.
   const [lostRequest, setLostRequest] = useState<Record<string, unknown> | null>(null);
@@ -100,16 +91,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!busy || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [busy, door]);
-
   const load = useCallback(async () => {
     try {
       const [p, l] = await Promise.all([readAll(door, "object:teammate.list"), readAll(door, "object:leave.list")]);
@@ -238,7 +219,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(true)}>Hide the sample</Button>
-          <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
+          <Button variant="secondary" size="sm" icon="UserPlus" disabled={busy} onClick={startPerson}>Add a person</Button>
         </div>
       </div>
     </Alert>
@@ -262,7 +243,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       action={
         <div className="flex flex-wrap justify-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the sample team</Button>
-          <Button variant="primary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
+          <Button variant="primary" size="sm" icon="UserPlus" disabled={busy} onClick={startPerson}>Add a person</Button>
         </div>
       } />
   ) : null;
@@ -278,11 +259,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {left <= 1 ? (
         <Alert icon="Info">
           <div className="min-w-0">
-            <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+            <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
             <AlertDescription>
               {left <= 0
                 ? "Reload the page to make more changes. A reload drops a form that is not sent, so note it first."
-                : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+                : "After the next one, reload the page to go on."}
             </AlertDescription>
           </div>
         </Alert>
@@ -398,7 +379,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ) : (
             <EmptyState icon="CalendarCheck" title={`Nobody is away in ${monthTitle(month.year, month.month)}`}
               description="Leave that is approved, or that waits for a decision, shows here."
-              action={<Button variant="secondary" size="sm" icon="Plus" onClick={openRequest}>Request leave</Button>} />
+              action={<Button variant="secondary" size="sm" icon="Plus" disabled={busy} onClick={openRequest}>Request leave</Button>} />
           )}
 
           {monthClashes.length ? (
@@ -534,7 +515,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[64rem]:hidden" aria-label="Balances">
             {balances.map((row) => (
               <li key={row.id}>
-                <button type="button" disabled={isSample(row.id)} onClick={() => { const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}
+                <button type="button" disabled={busy || isSample(row.id)} onClick={() => { const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}
                   className="flex w-full flex-col gap-2 px-3 py-3 text-left enabled:hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                   <span className="flex w-full items-start justify-between gap-3">
                     <span className="flex min-w-0 flex-col">
@@ -559,7 +540,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             pageSize={15}
             filterable
             searchPlaceholder="Search people"
-            onRowClick={(row) => { const p = allPeople.find((x) => x.id === row.id); if (p && !isSample(p.id)) setEditing(p); }}
+            onRowClick={(row) => { const p = allPeople.find((x) => x.id === row.id); if (p && !busy && !isSample(p.id)) setEditing(p); }}
             columns={[
               {
                 key: "name", header: "Person",
@@ -615,9 +596,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         actions={
           <>
             {page === "balances" && allPeople.length ? (
-              <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
+              <Button variant="secondary" size="sm" icon="UserPlus" disabled={busy} onClick={startPerson}>Add a person</Button>
             ) : null}
-            <Button variant="primary" size="sm" icon="Plus" disabled={!allPeople.length} onClick={openRequest}>Request leave</Button>
+            <Button variant="primary" size="sm" icon="Plus" disabled={busy || !allPeople.length} onClick={openRequest}>Request leave</Button>
           </>
         }
       >

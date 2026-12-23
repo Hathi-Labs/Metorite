@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, useMe,
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -60,13 +60,6 @@ type Open = { mode: "edit" | "view"; form: TicketForm; before?: TicketForm; v: n
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   if (/declined/i.test(message ?? "")) {
@@ -107,14 +100,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // True when the store holds more tickets than one read takes.
   const [capped, setCapped] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, busy);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lost = useRef<LostWrites>(new Map());
-  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)),
-    () => { if (!door.sample) setChanges((n) => n + 1); });
+  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
   const [priority, setPriority] = useState(ANY);
@@ -150,16 +140,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!busy || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [busy, door]);
-
   const real = useMemo(() => (records ?? []).map((r) => ticketRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const sampleSet = useMemo(() => samples ?? sampleForms(now, me), [samples, now, me]);
@@ -465,11 +445,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const budgetView = left <= 1 ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any text that is not saved, so copy it first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>

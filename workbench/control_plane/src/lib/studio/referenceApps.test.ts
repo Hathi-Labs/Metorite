@@ -41,7 +41,7 @@ const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 interface LostFile {
   sendOnce: (
     door: StudioDataDoor, lost: Map<string, unknown>, at: string, plan: { action: string; args: Record<string, unknown> },
-    keys: readonly string[], known: Iterable<string>, count: () => void,
+    keys: readonly string[], known: Iterable<string>,
   ) => Promise<ActionResult & { edited?: boolean }>;
   LOOK_FAILED: string;
 }
@@ -167,7 +167,7 @@ describe("one save makes one record (task 6499)", () => {
 
   it("a lost answer of a create that was stored is a success with its id", async () => {
     const w = world({ lose: [1] });
-    expect(await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" } });
+    expect(await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, [])).toEqual({ ok: true, data: { id: "r1" } });
     expect(w.reads).toEqual([{ action: "object:claim.list", args: { filter: [{ field: "number", op: "eq", value: "EXP-7" }], limit: 100, offset: 0 } }]);
     expect(w.rows).toHaveLength(1);
   });
@@ -177,21 +177,20 @@ describe("one save makes one record (task 6499)", () => {
       let offline = true;
       const w = world({ lose: [1], readFails: () => offline });
       const lost = new Map<string, unknown>();
-      let counted = 0;
-      expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => { counted += 1; })).unsure).toBe(true);
+      expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [])).unsure).toBe(true);
       // The look fails too, so the page cannot know. It sends nothing.
-      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [], () => { counted += 1; })).toEqual({ ok: false, unsure: true, message: LOOK_FAILED });
+      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [])).toEqual({ ok: false, unsure: true, message: LOOK_FAILED });
       offline = false;
-      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [], () => { counted += 1; })).toEqual({ ok: true, data: { id: "r1" }, edited });
-      expect([w.rows.length, w.sends(), counted]).toEqual([1, 1, 1]);
+      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [])).toEqual({ ok: true, data: { id: "r1" }, edited });
+      expect([w.rows.length, w.sends()]).toEqual([1, 1]);
     }
   });
 
   it("a create that never arrived goes again, and makes one record", async () => {
     const w = world({ drop: [1] });
     const lost = new Map<string, unknown>();
-    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).unsure).toBe(true);
-    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).ok).toBe(true);
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [])).unsure).toBe(true);
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [])).ok).toBe(true);
     expect(w.rows).toHaveLength(1);
     expect(lost.size).toBe(0);
   });
@@ -199,7 +198,7 @@ describe("one save makes one record (task 6499)", () => {
   it("a record that the page held before, or another title, is not the lost one", async () => {
     const rows = [{ id: "old", ...CLAIM }, { id: "other", number: "EXP-7", title: "Hotel" }] as unknown as Row[];
     const w = world({ drop: [1], rows });
-    expect((await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, ["old"], () => undefined)).unsure).toBe(true);
+    expect((await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, ["old"])).unsure).toBe(true);
   });
 
   // The review of task 6499. Mutations: drop the test of `at` in `sendOnce`; drop the author from the keys of an app.
@@ -207,10 +206,10 @@ describe("one save makes one record (task 6499)", () => {
     let offline = true;
     const w = world({ lose: [1], readFails: () => offline });
     const lost = new Map<string, unknown>();
-    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).unsure).toBe(true);
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [])).unsure).toBe(true);
     offline = false;
     const other = { number: "EXP-8", title: "Hotel" };
-    expect(await sendOnce(w.door, lost, "new-2", create(other), KEYS, [], () => undefined)).toEqual({ ok: true, data: { record: { id: "r2" } } });
+    expect(await sendOnce(w.door, lost, "new-2", create(other), KEYS, [])).toEqual({ ok: true, data: { record: { id: "r2" } } });
     expect(w.rows.map((r) => (r as Record<string, unknown>).title)).toEqual(["Taxi", "Hotel"]);
   });
 
@@ -219,10 +218,10 @@ describe("one save makes one record (task 6499)", () => {
     let offline = true;
     const w = world({ lose: [1], drop: [2], readFails: () => offline });
     const lost = new Map<string, unknown>();
-    await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, [], () => undefined);
-    await sendOnce(w.door, lost, "a", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, [], () => undefined);
+    await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, []);
+    await sendOnce(w.door, lost, "a", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, []);
     offline = false;
-    expect(await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" }, edited: false });
+    expect(await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, [])).toEqual({ ok: true, data: { id: "r1" }, edited: false });
     expect(w.sends()).toBe(2);
   });
 
@@ -231,16 +230,16 @@ describe("one save makes one record (task 6499)", () => {
       let offline = true;
       const w = world({ lose: [1], readFails: () => offline });
       const lost = new Map<string, unknown>();
-      await sendOnce(w.door, lost, at, create(CLAIM), KEYS, [], () => undefined);
+      await sendOnce(w.door, lost, at, create(CLAIM), KEYS, []);
       offline = false;
-      expect(await sendOnce(w.door, lost, at, create({ ...CLAIM, number: "EXP-9" }), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" }, edited });
+      expect(await sendOnce(w.door, lost, at, create({ ...CLAIM, number: "EXP-9" }), KEYS, [])).toEqual({ ok: true, data: { id: "r1" }, edited });
     }
   });
 
   it("a record of another member with the same number is not the lost one, and each app names the author", async () => {
     const w = world({ drop: [1], rows: [{ id: "b", ...CLAIM, claimant_email: "b@example.com" }] as unknown as Row[] });
     const mine = create({ ...CLAIM, claimant_email: "a@example.com" });
-    expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [], () => undefined)).unsure).toBe(true);
+    expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [])).unsure).toBe(true);
     for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"]]) {
       const files = APPS.find((a) => a.name === app)!.files;
       const send = Object.entries(files).find(([p]) => /\/index\.tsx$/.test(p))![1].split("sendOnce(door,")[1].slice(0, 400);
@@ -251,10 +250,10 @@ describe("one save makes one record (task 6499)", () => {
   it("a lost update stays unsure, and a refusal keeps its words and reads nothing", async () => {
     const w = world({ lose: [1] });
     const lost = new Map<string, unknown>();
-    expect((await sendOnce(w.door, lost, "new-1", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, [], () => undefined)).unsure).toBe(true);
+    expect((await sendOnce(w.door, lost, "new-1", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, [])).unsure).toBe(true);
     expect(lost.get("new-1")).toMatchObject({ data: null });
     const no = { ...w.door, run: async () => ({ ok: false, message: "The member declined this change." }) };
-    expect(await sendOnce(no, new Map(), "new-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: false, message: "The member declined this change." });
+    expect(await sendOnce(no, new Map(), "new-1", create(CLAIM), KEYS, [])).toEqual({ ok: false, message: "The member declined this change." });
     expect(w.reads).toEqual([]);
   });
 });

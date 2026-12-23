@@ -550,6 +550,30 @@ describe("the door of the frame writes through cc.door.run (STU-L1c D2)", () => 
   });
 });
 
+describe("the changes of a page (task 6459)", () => {
+  // Mutation: give each frame door `changes` -> the second and the third check fail.
+  it("the frame door asks the page, only on a code-first org and only when the SDK can", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const fact = await import("./frameFact");
+    const on = vi.spyOn(fact, "codeFirstFrame").mockReturnValue(true);
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const base = { read: async () => [], run: async () => ({ ok: true }) };
+    g.window = { cc: { door: { ...base, changes: async () => ({ left: 3, card: true, more: "x" }) } } };
+    try {
+      expect(await frameDoor().changes?.()).toEqual({ left: 3, card: true });
+      on.mockReturnValue(false);
+      expect(frameDoor().changes).toBeUndefined();
+      on.mockReturnValue(true);
+      g.window = { cc: { door: base } };
+      expect(frameDoor().changes).toBeUndefined();
+    } finally {
+      g.window = before;
+      on.mockRestore();
+    }
+  });
+});
+
 describe("the fixture screen uses the kit only", () => {
   it("imports react and @cc/ui/blocks, and nothing else", () => {
     expect(specifiers(FIXTURE).sort()).toEqual(["@cc/ui/blocks", "react"]);

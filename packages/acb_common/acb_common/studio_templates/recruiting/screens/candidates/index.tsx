@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, KanbanBoard, Skeleton, StatTile, useMe,
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, KanbanBoard, Skeleton, StatTile, useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -85,13 +85,6 @@ const nameOf = (s: Shown): string => (s.kind === "candidate" ? s.form.name : s.f
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   if (/declined/i.test(message ?? "")) {
@@ -136,8 +129,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   // True only while one write waits for its card. `busy` is also true while the page reads before and after it.
   const [waiting, setWaiting] = useState(false);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
   // A file that the page picks or uploads now. The save waits for it, so a record never goes without its file.
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -145,8 +136,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pickRun = useRef(0);
   // The number of the last open. A record that loads after the member went on has an older number, and it does not open.
   const openRun = useRef(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, waiting);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lostSave = useRef<LostWrites>(new Map());
   const run = async (plan: Plan, at: number) => {
@@ -155,7 +146,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       return await sendOnce(door, lostSave.current, String(plan.args.id ?? `new-${at}`), plan,
         candidate ? ["name", "email", "opening", "added_by_email"] : ["title", "team", "location"],
-        ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
+        ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)));
     } finally {
       setWaiting(false);
     }
@@ -199,16 +190,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!waiting || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [waiting, door]);
-
   const real = useMemo(() => (records?.candidates ?? []).map(candidateRowOf), [records]);
   const realOpenings = useMemo(() => (records?.openings ?? []).map(openingRowOf), [records]);
   // The samples show only while the app holds no candidate and no opening.
@@ -623,11 +604,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const budgetView = left <= 1 ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any text and any file that is not saved, so copy the text first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>

@@ -415,6 +415,17 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_no_reference_app_counts_the_changes_of_its_page(tid: str) -> None:
+    """Task 6459. The page holds the count, because a clicked save and an approval card have two limits. An app asks."""
+    files = reg.get_template_files(tid)
+    for path, text in files.items():
+        assert "CHANGES_PER_PAGE" not in text, f"{tid}/{path}: use useChangesLeft of the kit"
+        assert not re.search(r"sent its \d+ changes|sends \d+ at most", text), f"{tid}/{path}: a limit in words"
+    screens = [t for p, t in files.items() if re.fullmatch(r"screens/[^/]+/index\.tsx", p)]
+    assert all("useChangesLeft(door, " in t for t in screens), tid
+
+
 def test_the_back_field_of_each_lines_relation_is_hot() -> None:
     """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
     seen = set()

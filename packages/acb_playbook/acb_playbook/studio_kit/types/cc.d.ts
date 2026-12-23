@@ -148,6 +148,7 @@ export interface ScreenSdk {
     door: {
         read(source: StudioSource): Promise<unknown>;
         run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+        changes?(): Promise<unknown>;
         pickFile?(req: PickRequest): Promise<unknown>;
         file?(ref: FileRef): Promise<unknown>;
         download?(ref: FileRef): Promise<unknown>;

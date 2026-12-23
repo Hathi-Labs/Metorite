@@ -118,6 +118,7 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   moneyMinor: () => <Probe run={() => [b.moneyMinor({ minor: 125000, currency: "INR" }), b.moneyMinor(1250), b.moneyMinor(undefined)]} />,
   sumMoney: () => <Probe run={() => [b.sumMoney([{ minor: 100, currency: "INR" }, { minor: 50, currency: "INR" }]), b.sumMoney([])]} />,
   useMe: () => <Probe run={() => [b.useMe()]} />,
+  useChangesLeft: () => <Probe run={() => [b.useChangesLeft({ scope: "t", read: async () => [], run: async () => ({ ok: true }) }, false)]} />,
   formatNumber: () => <Probe run={() => [b.formatNumber(1234567), b.formatNumber(42)]} />,
   // Dialog and Sheet.
   Dialog: () => (

@@ -37,7 +37,7 @@ import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
 import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
-import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import type { ActionResult, PageChanges, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
@@ -50,6 +50,8 @@ interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** Task 6459. Old pages have none. */
+    changes?(): Promise<unknown>;
     /** STU-FILE Q6. Old pages have none. */
     pickFile?(req: PickRequest): Promise<unknown>;
     file?(ref: FileRef): Promise<unknown>;
@@ -222,6 +224,18 @@ function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
   };
 }
 
+/** Task 6459. The changes that the page can still send, only when the SDK of the frame can ask for them. */
+function changesMethod(): Pick<StudioDataDoor, "changes"> {
+  const changes = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door?.changes;
+  if (!changes) return {};
+  return {
+    changes: async (): Promise<PageChanges> => {
+      const a = ((await changes()) ?? {}) as Record<string, unknown>;
+      return { left: typeof a.left === "number" ? a.left : 0, card: a.card === true };
+    },
+  };
+}
+
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
   const on = codeFirstFrame();
@@ -260,6 +274,7 @@ export function frameDoor(): StudioDataDoor {
         return on && (err as { reason?: unknown } | null)?.reason === UNSURE_SENTENCE ? { ok: false, unsure: true, message } : { ok: false, message };
       }
     },
+    ...(on ? changesMethod() : {}),
     ...files,
   };
 }

@@ -142,6 +142,12 @@ export interface ActionResult {
   unsure?: boolean;
 }
 
+/** Task 6459. What the page can still send. `card` is true while an approval card waits for the member. */
+export interface PageChanges {
+  left: number;
+  card: boolean;
+}
+
 /**
  * The address of the image of one stored file, or null (STU-D19a). The Gallery reads it.
  * ⚠️ Only the sample door (`sampleDoor.ts`) has one, and it gives images that ship in this
@@ -187,6 +193,8 @@ export interface StudioDataDoor {
    * when the member cancels. No byte goes from the frame to the parent.
    */
   pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** Task 6459. The door of a screen frame only: ask the parent how many changes this page can still send. Read it with `useChangesLeft`. */
+  changes?(): Promise<PageChanges>;
   /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
   download?(ref: FileRef): Promise<boolean>;
   /**

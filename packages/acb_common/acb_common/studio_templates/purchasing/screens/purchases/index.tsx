@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
-  useMe,
+  useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -49,13 +49,6 @@ type Notice = { tone: "success" | "error"; title: string; text?: string };
 
 type Vendor = { name: string; quotes: number; won: number; wonValue: number; sample: boolean };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   return /declined/i.test(message ?? "")
@@ -82,16 +75,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [samples, setSamples] = useState<RequestForm[] | null>(null);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, busy);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lost = useRef<LostWrites>(new Map());
   // The number of the last form or record that the member opened, so a lost write never counts for another one.
   const formRun = useRef(0);
-  const run = (plan: Plan) => sendOnce(door, lost.current, String(plan.args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), plan, ["number", "title", "requester_email"], (records ?? []).map((r) => String(r.id)),
-    () => { if (!door.sample) setChanges((n) => n + 1); });
+  const run = (plan: Plan) => sendOnce(door, lost.current, String(plan.args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), plan, ["number", "title", "requester_email"], (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
@@ -120,16 +110,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!busy || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [busy, door]);
-
   const real = useMemo(() => (records ?? []).map((r) => requestRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const sampleSet = useMemo(() => samples ?? sampleForms(today), [samples, today]);
@@ -154,6 +134,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── open, save, decide and leave ───────────────────────────────────────────
   const openRequest = async (row: RequestRow) => {
+    // The end of a save shows its own record, so no other one opens until then.
+    if (busy) {
+      setNotice({ tone: "error", title: "A change is still on its way", text: "Open the request when the change ends." });
+      return;
+    }
     formRun.current += 1;
     setTried(null);
     setNotice(null);
@@ -359,7 +344,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // ── the header of the app: the page, or the open request and its actions ────
   const editable = !!open && isEditable(open.form.status);
   const actions = !open ? (
-    <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New request</Button>
+    <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New request</Button>
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
@@ -384,11 +369,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const budgetView = left <= 1 ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any edit that is not saved, so note it first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>
@@ -548,7 +533,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the samples</Button>
-                <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New request</Button>
+                <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New request</Button>
               </div>
             }
           />
@@ -589,7 +574,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         failed ? null : (
           <EmptyState icon="Inbox" title="Nothing waits for approval"
             description="A request shows here when somebody sends it for approval. The one needed soonest comes first."
-            action={<Button variant="secondary" size="sm" icon="Plus" onClick={startNew}>New request</Button>} />
+            action={<Button variant="secondary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New request</Button>} />
         )
       ) : (
         <>
@@ -636,7 +621,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         failed ? null : (
           <EmptyState icon="Store" title="No vendors yet"
             description="A vendor shows here after its first quote, with how often it won and for how much."
-            action={<Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New request</Button>} />
+            action={<Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New request</Button>} />
         )
       ) : (
         <>

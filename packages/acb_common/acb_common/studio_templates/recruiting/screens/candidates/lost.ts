@@ -55,10 +55,10 @@ export async function findLost(door: StudioDataDoor, lost: Lost, keys: readonly 
   return found ? String(found.id) : null;
 }
 
-/** Send one write of the form or the record `at`. An answer with `unsure` holds the words for the member. `known` gives the ids that the page held before it, and `count` counts a change that goes out. */
+/** Send one write of the form or the record `at`. An answer with `unsure` holds the words for the member. `known` gives the ids that the page held before it. */
 export async function sendOnce(
   door: StudioDataDoor, lost: LostWrites, at: string, plan: { action: string; args: Record<string, unknown> },
-  keys: readonly string[], known: Iterable<string>, count: () => void,
+  keys: readonly string[], known: Iterable<string>,
 ): Promise<Sent> {
   const create = /\.create$/.test(plan.action);
   const data = create ? ((plan.args.data ?? {}) as Record<string, unknown>) : null;
@@ -77,7 +77,6 @@ export async function sendOnce(
     }
   }
   const held = first?.data ? first.known : new Set(known);
-  count();
   const res = await door.run(plan.action, plan.args);
   if (!res.unsure) {
     if (res.ok) lost.delete(at);
