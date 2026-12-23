@@ -64,6 +64,15 @@ import {
 } from "./lib/api";
 import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
 import { type MembersRead, canShare } from "./lib/projectMembers";
+import {
+  BROWSE_LABEL,
+  NO_PROJECT_BODY,
+  NO_PROJECT_TITLE,
+  SCOPE_TABS,
+  type ProjectScope,
+  joinable,
+  sidebarRoots,
+} from "./lib/myProjects";
 import { clearReady, markReadyOnOpen } from "./lib/agentReady";
 import {
   appliedMessage,
@@ -75,6 +84,7 @@ import { NewFromTemplateDialog } from "./components/NewFromTemplateDialog";
 import { SaveAsTemplateDialog } from "./components/SaveAsTemplateDialog";
 import { FieldManager } from "./components/FieldManager";
 import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
+import BrowseProjects from "./components/BrowseProjects";
 import { MembersDialog } from "./components/MembersDialog";
 import { ShareButton } from "./components/ShareButton";
 import { useProjectMembers } from "./components/useProjectMembers";
@@ -557,12 +567,21 @@ function ProjectNav({
   questionsOn = false,
   personal = NO_ROOTS,
   home = null,
+  scope = null,
+  onScope,
+  onBrowse,
 }: {
   /**
    * AH-6 (§4.6.9b): the Dashboard entry, first in the nav, while the Home is
    * on for the org. `selected` is true on `/projects/home`. Null draws none.
    */
   home?: { selected: boolean; onOpen: () => void } | null;
+  /** WS-64 PJM-3 — "My projects | All projects", or null for a person without the choice. */
+  scope?: ProjectScope | null;
+  onScope?: (scope: ProjectScope) => void;
+  /** PJM-3 — opens Browse projects. Absent while projects have no members. */
+  onBrowse?: () => void;
+  /** The team rows to draw (`lib/myProjects.ts::sidebarRoots`). */
   roots: ProjectRow[];
   /** WS-64 OP-3 — the caller's own tree, drawn under "Personal". Empty with the flag off. */
   personal?: ProjectRow[];
@@ -947,7 +966,16 @@ function ProjectNav({
           <Icon name="Plus" className="h-4 w-4" />
         </button>
       </div>
-
+      {scope && onScope ? (
+        <div className="px-2 pb-1.5" data-testid="project-scope">
+          <Tabs
+            tabs={SCOPE_TABS}
+            activeTab={scope}
+            onTabChange={(id) => onScope(id as ProjectScope)}
+            variant="segmented"
+          />
+        </div>
+      ) : null}
       <ProjectTree
         roots={split.active}
         selectedId={app ? null : selectedId}
@@ -1004,6 +1032,20 @@ function ProjectNav({
             : undefined
         }
       />
+
+      {/* PJM-3 — the way to the open projects that I am not in. It raises a
+          dialog, so it closes the phone's drawer. */}
+      {onBrowse ? (
+        <RailRow
+          label={BROWSE_LABEL}
+          selected={false}
+          onSelect={() => {
+            onPicked?.();
+            onBrowse();
+          }}
+          icon={<Icon name="Compass" className="h-4 w-4 shrink-0" />}
+        />
+      ) : null}
 
       {/* Archived — its own section, closed until asked for. No section when
           nothing is filed. The rows are the same tree rows, so Unarchive and
@@ -1132,6 +1174,11 @@ function ProjectsWorkspace() {
   const membersOn = Boolean(tree.data?.members_on);
   /** The project whose Members dialog is open. */
   const [sharing, setSharing] = useState<ProjectRow | null>(null);
+  /** WS-64 PJM-3 — is Browse projects open? */
+  const [browsing, setBrowsing] = useState(false);
+  /** PJM-3 — a press on the switch, drawn before the server keeps it. */
+  const [scopeNow, setScopeNow] = useState<ProjectScope | null>(null);
+  const scope = tree.data?.scope ? (scopeNow ?? tree.data.scope) : null;
   const [grants, setGrants] = useState<GrantRow[]>([]);
   const [selected, setSelected] = useState<ProjectRow | null>(null);
   const [statuses, setStatuses] = useState<StatusRow[]>([]);
@@ -2255,6 +2302,24 @@ function ProjectsWorkspace() {
     const projectIds = (movingTasks ?? []).map((id) => byId.get(id) ?? "");
     return moveDestinationRoots(projectIds, roots, personal);
   }, [movingTasks, tasks, roots, personal]);
+  // WS-64 PJM-3: only the sidebar draws less. Each lookup below reads the full
+  // tree, so a link to a project that I am not in still opens.
+  const navRoots = useMemo(
+    () => sidebarRoots(spaceRoots, { members_on: membersOn, scope: scope ?? undefined }),
+    [spaceRoots, membersOn, scope]
+  );
+  const openToJoin = useMemo(() => (membersOn ? joinable(roots) : []), [membersOn, roots]);
+  const pickScope = useCallback(
+    (next: ProjectScope) => {
+      setScopeNow(next);
+      projectsApi.setScope(next).catch((e: unknown) => {
+        setScopeNow(null);
+        toast.error(e instanceof Error ? e.message : "Couldn't keep this choice");
+      });
+    },
+    [toast]
+  );
+  const openBrowse = membersOn ? () => setBrowsing(true) : undefined;
   const visibleRoots = useMemo(() => lookupRoots(spaceRoots, personal), [spaceRoots, personal]);
 
   // Which LEVEL the selection occupies, derived from the tree rather than
@@ -2469,8 +2534,12 @@ function ProjectsWorkspace() {
   // that is not on screen (`lib/homeSelection.ts`).
   useEffect(() => {
     const next = defaultSelection(visibleRoots, selected, showHome);
-    if (next !== undefined) setSelected(next);
-  }, [visibleRoots, selected, showHome]);
+    if (next === undefined) return;
+    // PJM-3: the page opens on a project of the sidebar, never on one that I
+    // am not in. With none, it says so (`NO_PROJECT_TITLE`).
+    const first = next && membersOn ? defaultSelection(navRoots, null, false) ?? null : next;
+    if (first !== selected) setSelected(first);
+  }, [visibleRoots, navRoots, membersOn, selected, showHome]);
 
   // The drawer holds a SNAPSHOT — AppShell keeps injected content in its own
   // state, so a sheet handed over once keeps rendering the props it was built
@@ -2505,7 +2574,10 @@ function ProjectsWorkspace() {
         )}
         {sheet === "tree" ? (
           <ProjectNav
-            roots={spaceRoots}
+            roots={navRoots}
+            scope={scope}
+            onScope={pickScope}
+            onBrowse={openBrowse}
             personal={personal}
             home={homeEntry}
             selectedId={showHome ? null : selected?.id ?? null}
@@ -2560,7 +2632,7 @@ function ProjectsWorkspace() {
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -4002,6 +4074,7 @@ function ProjectsWorkspace() {
     Boolean(pickingUnder) ||
     Boolean(workStyleFor) ||
     Boolean(sharing) ||
+    browsing ||
     Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
@@ -5888,7 +5961,15 @@ function ProjectsWorkspace() {
       {/* The Agents canvas fills the pane, so its host is a flex column with a definite height. Other canvases stay block. */}
       <div className="min-h-0 flex-1 overflow-auto">
         <LayoutBoundary key={canvasKey} layout={canvasLabel}>
-          {!selected ? (
+          {!selected && membersOn && tree.data ? (
+            <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-10 text-center">
+              <h2 className="text-base font-semibold text-foreground">{NO_PROJECT_TITLE}</h2>
+              <p className="text-sm text-muted-foreground">{NO_PROJECT_BODY}</p>
+              <Button size="sm" icon="Compass" onClick={() => setBrowsing(true)}>
+                {BROWSE_LABEL}
+              </Button>
+            </div>
+          ) : !selected ? (
             renderState(
               "empty",
               "Nothing here yet. Projects appear once a space is granted to you."
@@ -6428,10 +6509,28 @@ function ProjectsWorkspace() {
         <MembersDialog
           key={`members:${sharing.id}`}
           project={sharing}
+          me={me}
           read={members.read}
           onClose={() => setSharing(null)}
           onRead={members.put}
           onChanged={() => setTreeKey((k) => k + 1)}
+        />
+      ) : null}
+
+      {browsing ? (
+        <BrowseProjects
+          rows={openToJoin}
+          onClose={() => setBrowsing(false)}
+          onOpen={(node) => {
+            setBrowsing(false);
+            setApp(null);
+            setSelected(node);
+          }}
+          onJoin={async (node) => {
+            await projectsApi.grantAccess(node.id, me);
+            await tree.refresh();
+            toast.success(`You joined “${node.name}”`);
+          }}
         />
       ) : null}
 
@@ -6810,7 +6909,10 @@ function ProjectsWorkspace() {
         {railOpen ? (
           <nav ref={navRef} className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2">
             <ProjectNav
-              roots={spaceRoots}
+              roots={navRoots}
+              scope={scope}
+              onScope={pickScope}
+              onBrowse={openBrowse}
               personal={personal}
               home={homeEntry}
               selectedId={showHome ? null : selected?.id ?? null}

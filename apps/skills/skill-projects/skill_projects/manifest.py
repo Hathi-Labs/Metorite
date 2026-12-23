@@ -1814,6 +1814,8 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.
+    "projectsApi.setScope": _x_reason("PUT", "/projects/my/scope"),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."

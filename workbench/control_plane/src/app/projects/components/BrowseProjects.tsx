@@ -1,0 +1,140 @@
+"use client";
+
+/**
+ * Projects · Browse projects: the open projects that I am not in, each with
+ * Join (WS-64 PJM-3, D-OP-18).
+ *
+ * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rule 9. Join is my own
+ * grant through the one grant route, and the server decides
+ * (`authority.assert_may_add_grant`). A refusal shows in the words of the
+ * server. A press on the name opens the project without a join, because the
+ * reader can see it already.
+ *
+ * `BrowseView` draws one state from props and calls nothing, so a test draws
+ * each state. Drawn from the house primitives (`DESIGN_SYSTEM.md`).
+ */
+
+import { useState } from "react";
+
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+import Input from "@/components/ui/Input";
+import Modal from "@/components/ui/Modal";
+
+import type { ProjectRow } from "../lib/api";
+import {
+  BROWSE_LABEL,
+  type JoinableProject,
+  NOTHING_TO_JOIN,
+  joinHint,
+  matching,
+} from "../lib/myProjects";
+import { nodeKind } from "../lib/tree";
+
+export function BrowseView({
+  rows,
+  joiningId,
+  error,
+  onOpen,
+  onJoin,
+}: {
+  rows: readonly JoinableProject[];
+  joiningId: string | null;
+  error: string | null;
+  onOpen: (node: ProjectRow) => void;
+  onJoin: (node: ProjectRow) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const shown = matching(rows, query);
+  return (
+    <div className="space-y-3 p-3">
+      <p className="text-xs text-muted-foreground">
+        These projects are open to everyone. Join one to keep it in your sidebar.
+      </p>
+      {rows.length > 0 ? (
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Find a project"
+          aria-label="Find a project"
+        />
+      ) : null}
+      {error ? (
+        <p
+          role="alert"
+          className="rounded border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      ) : null}
+      {shown.length === 0 ? (
+        <p className="py-2 text-sm text-muted-foreground">
+          {rows.length === 0 ? NOTHING_TO_JOIN : "No open project has that name."}
+        </p>
+      ) : (
+        <ul className="max-h-[50vh] overflow-y-auto">
+          {shown.map((row) => (
+            <li key={row.node.id} className="flex min-h-11 items-center gap-2.5 py-1">
+              <Icon
+                name={nodeKind(row.node) === "folder" ? "Folder" : "FolderKanban"}
+                className="h-4 w-4 shrink-0 text-muted-foreground"
+              />
+              <button
+                type="button"
+                onClick={() => onOpen(row.node)}
+                className="min-w-0 flex-1 rounded text-left tech-transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="block truncate text-sm">{row.node.name}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {joinHint(row)}
+                </span>
+              </button>
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={`Join ${row.node.name}`}
+                disabled={joiningId !== null}
+                onClick={() => onJoin(row.node)}
+              >
+                {joiningId === row.node.id ? "Joining…" : "Join"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export default function BrowseProjects({
+  rows,
+  onJoin,
+  onOpen,
+  onClose,
+}: {
+  rows: readonly JoinableProject[];
+  /** Writes the member's own grant, then reads the tree again. */
+  onJoin: (node: ProjectRow) => Promise<void>;
+  onOpen: (node: ProjectRow) => void;
+  onClose: () => void;
+}) {
+  const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Modal open onClose={onClose} title={BROWSE_LABEL} icon="Compass" size="md">
+      <BrowseView
+        rows={rows}
+        joiningId={joiningId}
+        error={error}
+        onOpen={onOpen}
+        onJoin={(node) => {
+          setJoiningId(node.id);
+          setError(null);
+          onJoin(node)
+            .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+            .finally(() => setJoiningId(null));
+        }}
+      />
+    </Modal>
+  );
+}

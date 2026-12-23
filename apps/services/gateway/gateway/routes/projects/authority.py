@@ -311,6 +311,24 @@ WITH RECURSIVE named AS (
 SELECT id, bool_or(is_admin) AS is_admin FROM named GROUP BY id
 """
 
+#: Each project that an ``org`` grant opens, on it or above it (PJM-3). It is
+#: ``core._VISIBLE_PROJECTS_SQL`` with the ``org`` arm only, and it never
+#: enters a personal tree or a sealed one. ``UNION`` ends the walk on a cycle.
+OPEN_PROJECTS_SQL = """
+WITH RECURSIVE open AS (
+    SELECT g.project_id AS id
+    FROM pm_project_grants g JOIN pm_projects gp ON gp.id = g.project_id
+    WHERE g.organization_id = CAST(:org AS uuid) AND g.subject = 'org'
+      AND gp.organization_id = CAST(:org AS uuid)
+      AND gp.sealed_at IS NULL AND gp.personal_owner IS NULL
+    UNION
+    SELECT p.id FROM pm_projects p JOIN open o ON p.parent_project_id = o.id
+    WHERE p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL AND p.personal_owner IS NULL
+)
+SELECT id FROM open
+"""
+
 #: The active people of the organization who are a project admin of one
 #: project, on it or above it. ``granted`` is true for a person with the role
 #: ``admin``, or a member of a group with that role. It is false for a person
@@ -379,6 +397,14 @@ async def project_reach(db: Any, user: Any) -> ProjectReach:
     )).fetchall()
     admin = led | {str(r.id) for r in rows if r.is_admin}
     return ProjectReach(admin=admin, member=admin | {str(r.id) for r in rows})
+
+
+async def open_projects(db: Any, user: Any) -> frozenset[str]:
+    """The ids of the projects that are open to everyone in the company."""
+    rows = (await db.execute(
+        text(OPEN_PROJECTS_SQL), {"org": str(user.organization_id)},
+    )).fetchall()
+    return frozenset(str(r.id) for r in rows)
 
 
 async def project_admins(
@@ -734,6 +760,37 @@ async def personal_tree_owner(db: Any, project: Any) -> str:
     return await _tree_owner(db, str(pid)) or ""
 
 
+def _own_email_grant(user: Any, subject: Any) -> bool:
+    """Is *subject* the caller's own address, written by the caller?
+
+    ``False`` with the flag off, so Join and Leave do not exist there. A signed
+    agent never joins or leaves for its member (rule 9).
+    """
+    me = _me(user)
+    return (
+        bool(me) and members_on(user) and getattr(user, "agent", None) is None
+        and str(subject or "").strip().lower() == me
+    )
+
+
+async def assert_may_add_grant(
+    db: Any, user: Any, project: Any, subject: str, role: Any,
+) -> None:
+    """403 or return, for a new grant to *subject* on *project*.
+
+    It is :func:`assert_may_write_grant`, with one more way in: **Join**
+    (WS-64 PJM-3, rule 9). A person may add their own address as a member
+    where an ``org`` grant opens the project. They can see it already, so the
+    grant opens nothing new. It never makes a project admin, and it never
+    enters a personal tree, because :func:`open_projects` holds none.
+    """
+    if _own_email_grant(user, subject) and role in (None, "member") and (
+        str(_field(project, "id")) in await open_projects(db, user)
+    ):
+        return
+    await assert_may_write_grant(db, user, project)
+
+
 async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str) -> None:
     """403 or return, for a revoke of the grant to *subject* on *project*.
 
@@ -745,7 +802,10 @@ async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str
     """
     owner = await personal_tree_owner(db, project)
     if not owner:
-        await assert_may_write_grant(db, user, project)
+        # PJM-3 (rule 9): Leave. The removal of one's own access takes nothing
+        # from another person. ``assert_admin_remains`` keeps rule 8.
+        if not _own_email_grant(user, subject):
+            await assert_may_write_grant(db, user, project)
         return
     if str(subject or "").strip().lower() == owner:
         raise HTTPException(status_code=403, detail=PERSONAL_GRANT_REFUSED)

@@ -144,6 +144,8 @@ async def _project_members(
         out.append("Everyone in the company can also see it, through a project above it.")
     else:
         out.append("Only the members can see it.")
+    if (everyone or got.get("open_above")) and "my_role" in got and not got["my_role"]:
+        out.append("This member is not in it. grant_access with subject me joins it.")
     if got.get("may_write") is False:
         who = ", ".join(data(a.get("name") or a.get("address")) for a in got.get("admins") or [])
         out.append(f"This member cannot change the list. The project admins are: {who or 'nobody'}.")

@@ -40,6 +40,8 @@ export interface MembersRead {
   personal?: boolean;
   company?: string;
   rows?: ProjectMember[];
+  /** PJM-3 — my own role, or null when I only see the project. */
+  my_role?: MemberRole | null;
   open_here?: string | null;
   open_above?: MemberSource | null;
   may_write?: boolean;
@@ -74,6 +76,14 @@ export function memberHint(m: ProjectMember): string {
  */
 export const canChange = (read: MembersRead, m: ProjectMember): boolean =>
   Boolean(read.may_write) && m.grant_id !== null && !m.lead;
+
+/** Can the reader leave with this row? It is their own grant on this project. */
+export const canLeave = (m: ProjectMember): boolean =>
+  m.you && m.kind === "person" && m.grant_id !== null;
+
+/** Can the reader join? The project is open to everyone, and they are not in it. */
+export const canJoin = (read: MembersRead): boolean =>
+  read.my_role === null && Boolean(read.open_here || read.open_above);
 
 export interface MemberSection {
   key: string;
@@ -158,7 +168,7 @@ export const readOnlyNote = (read: MembersRead): string =>
 /** The confirm of a removal. Only the removal of your own access asks. */
 export function leaveCopy(projectName: string): { title: string; body: string } {
   return {
-    title: `Remove yourself from ${projectName}?`,
-    body: "You may lose sight of this project. A project admin can add you again.",
+    title: `Leave ${projectName}?`,
+    body: "It goes out of your sidebar. If it is not open to everyone, only a project admin can add you again.",
   };
 }

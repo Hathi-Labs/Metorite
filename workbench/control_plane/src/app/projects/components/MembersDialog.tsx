@@ -33,6 +33,8 @@ import {
   ROLE_OPTIONS,
   audienceOf,
   canChange,
+  canJoin,
+  canLeave,
   everyoneLabel,
   leaveCopy,
   memberHint,
@@ -112,7 +114,11 @@ function MemberRow({
       ) : (
         <span className="shrink-0 text-xs text-muted-foreground">{roleLabel(member.role)}</span>
       )}
-      {editable ? (
+      {canLeave(member) ? (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onRemove(member)}>
+          Leave
+        </Button>
+      ) : editable ? (
         <Button
           variant="ghost"
           size="icon-sm"
@@ -139,6 +145,7 @@ export function MembersView({
   onAdd,
   onRole,
   onRemove,
+  onJoin,
 }: {
   read: MembersRead;
   busy: boolean;
@@ -148,6 +155,7 @@ export function MembersView({
   onAdd: (subject: string, role: MemberRole) => void;
   onRole: (m: ProjectMember, role: MemberRole) => void;
   onRemove: (m: ProjectMember) => void;
+  onJoin: () => void;
 }) {
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [role, setRole] = useState<MemberRole>("member");
@@ -182,6 +190,17 @@ export function MembersView({
         </div>
         {above ? <p className={NOTE}>{above}</p> : null}
       </div>
+
+      {canJoin(read) ? (
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+            You can see this project, and you are not in it.
+          </span>
+          <Button size="sm" disabled={busy} onClick={onJoin}>
+            Join
+          </Button>
+        </div>
+      ) : null}
 
       {read.may_write ? (
         <div className="flex flex-wrap items-start gap-2">
@@ -266,12 +285,15 @@ export function MembersView({
 
 export function MembersDialog({
   project,
+  me,
   read,
   onClose,
   onRead,
   onChanged,
 }: {
   project: { id: string; name: string };
+  /** The address of the reader, for Join. */
+  me: string;
   read: MembersRead;
   onClose: () => void;
   /** The members after a write, so the Share button shows them too. */
@@ -328,7 +350,8 @@ export function MembersDialog({
           onRole={(m, role) =>
             void act(() => projectsApi.grantAccess(project.id, m.subject, role))
           }
-          onRemove={(m) => (m.you ? setLeaving(m) : remove(m))}
+          onRemove={(m) => (canLeave(m) ? setLeaving(m) : remove(m))}
+          onJoin={() => void act(() => projectsApi.grantAccess(project.id, me))}
         />
       </Modal>
       {leaving ? (
@@ -336,7 +359,7 @@ export function MembersDialog({
           open
           title={leaveCopy(project.name).title}
           body={leaveCopy(project.name).body}
-          confirmLabel="Remove me"
+          confirmLabel="Leave"
           onCancel={() => setLeaving(null)}
           onConfirm={() => {
             const m = leaving;
