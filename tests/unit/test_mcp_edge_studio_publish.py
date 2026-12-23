@@ -136,6 +136,8 @@ async def test_the_problems_of_a_refusal_are_untrusted_text(edge):  # noqa: F811
     out = _structured(await _tool("studio_publish", ARGS))
     assert (out["published"], out["reason"]) == (False, "objects_out_of_sync")
     assert "data/visit.json" in json.dumps(out["problems"][0]["file"])
+    assert [out["problems"][0][k] for k in ("object", "field", "kind")] == [
+        "visit", "site", "field_removed"]
     assert out["problems"][0]["message"] == {"untrusted_text": said}
 
 

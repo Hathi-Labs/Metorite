@@ -10432,6 +10432,13 @@ _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+#: A problem of a publish. A check problem, with the table, the field and the
+#: kind that ``objects_out_of_sync`` names. Each is null for a 422.
+_PUBLISH_PROBLEM_SCHEMA = _object({
+    **_STUDIO_PROBLEM_SCHEMA["properties"],
+    "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL, "kind": _SHAPED_OR_NULL,
+})
+
 _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "published": {"type": "boolean"},
     "created": {"type": "boolean"},
@@ -10439,7 +10446,7 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "version": {"type": ["integer", "null"]},
     "studio_url": {"type": "string"},
     "reason": {"type": ["string", "null"], "enum": ["not_valid", "objects_out_of_sync", None]},
-    "problems": {"type": "array", "items": _STUDIO_PROBLEM_SCHEMA},
+    "problems": {"type": "array", "items": _PUBLISH_PROBLEM_SCHEMA},
     "unchecked_screens": {"type": "array", "items": _SHAPED_OR_NULL},
     "installs_behind": {"type": "array", "items": _object({
         "scope": _SHAPED_OR_NULL, "version": {"type": ["integer", "null"]}})},
@@ -10460,9 +10467,18 @@ def _publish_refused(pid: str, reason: str, problems: list[Any]) -> dict[str, An
     no tool error, so the agent reads each problem as ``studio_check`` gives it."""
     return {"published": False, "created": False, "package_id": pid, "version": None,
             "studio_url": studio_url(pid), "reason": reason,
-            "problems": [p for p in (_problem_out(x) for x in problems) if p],
+            "problems": [p for p in (_publish_problem(x) for x in problems) if p],
             "unchecked_screens": [], "installs_behind": [], "shared_people": 0,
             "objects_created": [], "fields_added": []}
+
+
+def _publish_problem(problem: Any) -> dict[str, Any] | None:
+    """One problem in the shape of :data:`_PUBLISH_PROBLEM_SCHEMA`."""
+    out = _problem_out(problem)
+    if out is None:
+        return None
+    return {**out, **{k: shaped(problem.get(k), _OBJECT_NAME_RE)
+                      for k in ("object", "field", "kind")}}
 
 
 def _sync_problem(problem: Any) -> dict[str, Any] | None:
@@ -10472,7 +10488,8 @@ def _sync_problem(problem: Any) -> dict[str, Any] | None:
         return None
     name = problem.get("object")
     return {"file": f"data/{name}.json" if isinstance(name, str) else None,
-            "line": None, "path": None, "message": problem.get("message")}
+            "line": None, "path": None, "message": problem.get("message"),
+            "object": name, "field": problem.get("field"), "kind": problem.get("kind")}
 
 
 async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
