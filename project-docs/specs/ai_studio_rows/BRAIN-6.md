@@ -34,7 +34,9 @@ Task: 6539
 
 ## Before the flip
 
-`STUDIO_FIELD_SENSITIVITY_ORGS` must be on first, and it waits for SHARE-2c-2. An app that is live now can hold a personal field with no `sensitivity`. The default shows that field to each member who reads the record. So its author must set the level, or publish `"shell": {"search": []}`.
+`STUDIO_FIELD_SENSITIVITY_ORGS` must be on first, and it waits for SHARE-2c-2. An app that is live now can hold a personal field with no `sensitivity`. The default shows that field to each member who reads the record. So its author must publish the level of the field. The level is stored with the field and not with the version, so it also binds each install of an older version.
+
+An empty `shell.search` list is no protection for such a field. The search reads the manifest of the installed version, so the list works only for the installs that take the new version.
 
 ## Done when
 

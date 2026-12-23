@@ -644,8 +644,9 @@ async def _ask_one(
             source = REGISTRY[key]
             ask = pool(per_app) if since is not None and not source.dated else per_app
             span = min(SOURCE_TIMEOUT_S, left)
+            timed = {"budget_s": span} if source.timed else {}
             hits = await asyncio.wait_for(
-                source.find(user, words, ask, hybrid=hybrid, budget_s=span, **options),
+                source.find(user, words, ask, hybrid=hybrid, **timed, **options),
                 span,
             )
         except HTTPException:

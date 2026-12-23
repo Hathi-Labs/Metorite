@@ -2776,6 +2776,11 @@ The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 `STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
+`sensitivity` of each personal field. A level also binds the installs of an
+older version. An empty `shell.search` list works only for the installs that
+take the new version.
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the
