@@ -33,6 +33,7 @@ from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
     assert_admin_remains,
+    assert_may_add_grant,
     assert_may_archive_project,
     assert_may_change_lead,
     assert_may_convert_node,
@@ -40,7 +41,6 @@ from gateway.routes.projects.authority import (
     assert_may_move_project,
     assert_may_name_lead,
     assert_may_revoke_grant,
-    assert_may_write_grant,
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
@@ -49,6 +49,7 @@ from gateway.routes.projects.authority import (
     lock_grants,
     members_on,
     project_admins,
+    project_reach,
 )
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -108,6 +109,7 @@ from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
 from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
+from gateway.routes.projects.scope import tree_facts
 from gateway.routes.projects.tasks import _narrow_agent_body
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.updates import latest_update, updates_allowed
@@ -741,12 +743,19 @@ async def get_tree(
         await attach_parent_hidden(
             db, vis, [*nodes.values(), *personal.values()], known=nodes,
         )
+        # WS-64 PJM-3 (D-OP-18) — which of these projects the caller is in.
+        facts = (
+            await tree_facts(db, user, await project_reach(db, user), nodes)
+            if members_on(user) else {}
+        )
 
     roots = _nest(nodes)
     _attach_progress(roots, counts)
     personal_roots = _nest(personal)
     _attach_progress(personal_roots, counts)
-    return {"rows": roots, "total": len(nodes), "personal": personal_roots}
+    # WS-64 PJM-2 and PJM-3: `members_on`, and `scope` for a person who can see
+    # each project. Empty with the flag off.
+    return {"rows": roots, "total": len(nodes), "personal": personal_roots, **facts}
 
 
 #: The categories that close a task WITHOUT delivering it.
@@ -2611,7 +2620,8 @@ async def create_grant(
         await lock_grants(db, user, project_id)
         # WS-64 OP-8 (D-OP-11). A lead or a Projects admin, nobody else.
         # OP-6b fix round 1: never on a personal tree, for anyone.
-        await assert_may_write_grant(db, user, node)
+        # PJM-3: or a person who joins an open project.
+        await assert_may_add_grant(db, user, node, subject, payload.role)
         # OP-6b fix round 1: a group that does not exist lets nobody in.
         await assert_grant_group_exists(
             db, getattr(node, "organization_id", None), subject,

@@ -12,7 +12,7 @@
  * from the run, and the rest of the file holds the facts of each.
  */
 
-import type { AgentConnection } from "@/app/integrations/lib/agents";
+import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
 import type { AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
@@ -71,6 +71,62 @@ export function placesOf(rows: readonly AgentConnection[] | null | undefined): B
   });
 }
 
+/**
+ * CLD-3b (`metorite_forge.md` §19.4). A Claude cloud place. It has no
+ * connection, so it is a type of its own with no `id`. Then the compiler
+ * refuses a code path that sends its id as a `connection_id`.
+ */
+export interface CloudPlace {
+  cloudPlaceId: string;
+  id?: undefined;
+  name: string;
+  detail: string | null;
+  starts: "when_open";
+  startsText: string;
+  group: "cloud";
+}
+
+/** One row of the picker: a connection that starts, or a hand-off to claude.ai. */
+export type PickPlace = BlockPlace | CloudPlace;
+
+export function isCloudPlace(place: PickPlace): place is CloudPlace {
+  return "cloudPlaceId" in place;
+}
+
+/** The key of a row in the picker, and never an id to send. */
+export function pickKey(place: PickPlace): string {
+  return isCloudPlace(place) ? `cloud:${place.cloudPlaceId}` : place.id;
+}
+
+/**
+ * The rows of the picker (§19.2). `cloud` is `undefined` while the server sends
+ * no `cloud_places` key, and then this is `placesOf` and nothing more.
+ *
+ * With a Claude cloud place, a connection of the kind `claude_cloud` stays out:
+ * it is the same claude.ai, and a member would read two rows for one place. It
+ * goes from the picker only, so a session on it keeps its name on the card.
+ */
+export function pickerPlaces(
+  rows: readonly AgentConnection[] | null | undefined,
+  cloud: readonly CloudPlaceRow[] | undefined,
+): PickPlace[] {
+  const claude = (cloud ?? []).filter((row) => row.kind === CLAUDE_CLOUD);
+  if (claude.length === 0) return placesOf(rows);
+  return [
+    ...placesOf((rows ?? []).filter((row) => row.place?.kind !== CLAUDE_CLOUD)),
+    ...claude.map(
+      (row): CloudPlace => ({
+        cloudPlaceId: row.cloud_place_id,
+        name: row.name,
+        detail: row.detail,
+        starts: "when_open",
+        startsText: row.starts_text,
+        group: "cloud",
+      }),
+    ),
+  ];
+}
+
 /** CLD-1: the groups of the picker, in the order of the screen (§19.1). */
 const GROUPS = ["computers", "machines", "cloud"] as const;
 
@@ -82,11 +138,11 @@ export type PlaceGroup = (typeof GROUPS)[number];
  * list reads as before. A group that this page does not know reads as a
  * computer.
  */
-export function placeGroups(
-  places: readonly BlockPlace[],
-): { group: PlaceGroup | null; places: BlockPlace[] }[] {
+export function placeGroups<P extends PickPlace>(
+  places: readonly P[],
+): { group: PlaceGroup | null; places: P[] }[] {
   if (!places.some((p) => p.group)) return [{ group: null, places: [...places] }];
-  const groupOf = (p: BlockPlace): PlaceGroup =>
+  const groupOf = (p: P): PlaceGroup =>
     GROUPS.includes(p.group as PlaceGroup) ? (p.group as PlaceGroup) : "computers";
   return GROUPS.map((group) => ({ group, places: places.filter((p) => groupOf(p) === group) })).filter(
     (section) => section.places.length > 0,
@@ -96,13 +152,17 @@ export function placeGroups(
 /**
  * The first choice: the last place of this member on this project if it is
  * still offered, else the first place that starts now, else the first one.
+ * CLD-3b: a cloud place is the first choice only when there is no connection.
  */
-export function chooseStart(
-  places: readonly BlockPlace[],
-  lastId?: string | null,
-): BlockPlace | null {
-  const last = lastId ? places.find((p) => p.id === lastId) : undefined;
-  return last ?? places.find((p) => p.starts === "now") ?? places[0] ?? null;
+export function chooseStart<P extends PickPlace>(places: readonly P[], lastKey?: string | null): P | null {
+  const last = lastKey ? places.find((p) => pickKey(p) === lastKey) : undefined;
+  return (
+    last ??
+    places.find((p) => p.starts === "now") ??
+    places.find((p) => !isCloudPlace(p)) ??
+    places[0] ??
+    null
+  );
 }
 
 /* ── The last machine of a member, for each project ─────────────────────── */

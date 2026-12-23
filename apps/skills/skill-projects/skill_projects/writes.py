@@ -5431,6 +5431,7 @@ def status_edit_refusal(
     *,
     guard_shared: bool = False,
     change_shared: bool = False,
+    switch: bool = False,
 ) -> str:
     """The server's "no" before a status card, or ``""`` to go on.
 
@@ -5444,11 +5445,19 @@ def status_edit_refusal(
     and its ``edit_refusal`` is the write's own 403 words. So a member is not
     shown a card that the write will refuse, and the words are the server's.
 
+    WS-64 PJM-2: ``switch`` asks about the switch of this project's own set.
+    ``may_switch`` answers it, because a member of a sub-project may take a
+    set of its own while the lanes above belong to a space. A read with no
+    ``may_switch`` answers with ``may_edit``, as before.
+
     ⚠️ Only an explicit ``False`` stops the tool. A read that does not carry
     the flag (an older gateway) lets the tool go on to the card, and the
     write then decides. Fence: ``tests/unit/test_projects_agent_grants.py``.
     """
-    if status_set.get("may_edit") is not False:
+    may = status_set.get("may_edit")
+    if switch:
+        may = status_set.get("may_switch", may)
+    if may is not False:
         if (
             guard_shared
             and not change_shared

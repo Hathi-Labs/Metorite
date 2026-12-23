@@ -2286,14 +2286,19 @@ async def _sync_cycle(
                 ),
                 {"id": account_id},
             )
-            sync_log_id = (await db.execute(
+            sync_log = (await db.execute(
                 text(
                     """INSERT INTO email_sync_log (account_id, started_at, status)
                        VALUES (:id, now(), 'running')
-                       RETURNING id"""
+                       RETURNING id, started_at"""
                 ),
                 {"id": account_id},
-            )).fetchone().id
+            )).fetchone()
+            sync_log_id = sync_log.id
+            # The start of this read, by the clock of the database, before any
+            # fetch. The label learner compares it with the end of a label
+            # push of the member (task 6501).
+            read_from = getattr(sync_log, "started_at", None)
 
         provider_name = row.provider
 
@@ -2440,7 +2445,8 @@ async def _sync_cycle(
         # failure never fails the sync. The hook opens its own session.
         try:
             await run_label_learn_hook(
-                hooks.learn_label_changes, account_id, label_changes)
+                hooks.learn_label_changes, account_id, label_changes,
+                read_from)
         except Exception as exc:  # noqa: BLE001
             logger.warning("sync.label_learn_failed account=%s err=%s",
                            account_id, str(exc)[:160])

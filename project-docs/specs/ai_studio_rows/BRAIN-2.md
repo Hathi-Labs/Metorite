@@ -15,7 +15,7 @@ Rung: 1 of the group. After BRAIN-1.
 1. **The aggregate mode.** Two new arguments, `measures` and `group_by`. Each is JSON in the grammar of `acb_common.studio_query`. The tool posts them with the filter to the declared action `object:<name>.aggregate`, as the member. The sort and the offset do nothing.
 2. **The door is the only reader.** The row rules (C8a) and the hidden keys bind in `aggregate_records`. The tool adds up nothing.
 3. **A refusal of the door goes to Mira as it is.** It covers a field that is not hot, too many groups and a sum of two currencies.
-4. **An app with no aggregate action.** For a plain count with no group, the tool asks the list action with `limit` 1 and gives its `total`. When the list gives only `total_at_least`, the answer says "at least". A sum or a group gets a refusal that says what is missing. BRAIN-2b closes this gap at the door.
+4. **An app with no aggregate action.** For a plain count with no group, the tool asks the list action with `limit` 1 and gives its `total`. When the list gives only `total_at_least`, the answer says "at least". A sum or a group gets a refusal that says what is missing. BRAIN-2b replaces this point: the door sums a declared list.
 5. **The action lookup.** The two modes find the action in the whole list of the manifest, as `_named_action` does. `_declared_actions` stops at 60.
 6. **Money.** The store holds money in minor units, and so does a filter. So ₹10,000 is 1000000 in a filter, and the description of the tool says so.
    - A sum shows in major units as text with its currency code, for example `INR 12,500.00`.

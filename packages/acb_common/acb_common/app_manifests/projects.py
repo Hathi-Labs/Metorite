@@ -458,6 +458,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C",
               off_door=LATER),
         Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A", off_door=GRANT),
+        # WS-64 PJM-2: the members and their roles, with the projects above.
+        Route("GET", "/projects/nodes/{project_id}/members", "project_access", "A",
+              off_door=GRANT),
         # RX-1: who can see a project, for the card of a held chat.
         Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A",
               off_door=GRANT),
@@ -529,13 +532,15 @@ PROJECTS_DOOR = App(
               title="Close an active cycle, with a choice for each task that is not done.",
               plain=PLAIN),
         # ── tasks.py ─────────────────────────────────────────────────────────
-        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True,
+              studio_op="list_tasks", studio_title="List the project tasks that you can see"),
         # MCP-G19a (task 1957): the count read. The chat tool is task 2223.
         Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
         # MCP-G21 (task 2216): the members a task can go to. The chat tool waits.
         Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED,
               sandbox=True),
-        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True,
+              studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
         Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
@@ -667,6 +672,8 @@ PROJECTS_DOOR = App(
         # `my_work` never reads it, and the route answers no row for a person.
         Route("GET", "/projects/agent-work/landing", "land_your_pr", "A", off_door=TYPED),
         Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER, sandbox=True),
+        # WS-64 PJM-3: "My projects | All projects" of the sidebar. A view state.
+        Route("PUT", "/projects/my/scope", "", "X", reason=_SCREEN),
         Route("POST", "/projects/my/project", "", "X", reason=_MY_PROJECT),
         Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER,
               sandbox_write=True),
