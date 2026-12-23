@@ -308,6 +308,7 @@ describe("the districts of India (MAPS-1b-ii)", () => {
     const halo = layers.find((l) => l.id === LAYERS.districtsHalo)!;
     expect(halo.paint).toMatchObject({ "line-width": TINY_LAND_HALO });
     expect("filter" in halo && halo.filter).toEqual(ISLAND_DISTRICTS);
+    expect(JSON.stringify(ISLAND_DISTRICTS)).toContain('["IN-LD","IN-AN"]');
     const edge = layers.find((l) => l.id === LAYERS.districtsEdge)!;
     expect("filter" in edge).toBe(false);
     const dark = districtLayers({ ...palette(), regionEdge: null }, 50).map((l) => l.id);

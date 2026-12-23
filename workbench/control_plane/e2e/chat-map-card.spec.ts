@@ -387,7 +387,7 @@ test("the space that the chat keeps while the card loads is the height of a card
   onlyOurHost(served);
 });
 
-for (const [kind, islands] of [["lakshadweep", true], ["kerala", false]] as const) {
+for (const [kind, islands] of [["lakshadweep", true], ["andaman", true], ["kerala", false]] as const) {
   test(`only an island district draws the halo (${kind}, task 6494)`, async ({ page }) => {
     // The layer filter reads the district key. A filter that MapLibre rejects draws nothing.
     const served = await open(page, `kind=${kind}`);
