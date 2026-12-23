@@ -279,7 +279,7 @@ export function TagManager({
                     <OwnerHiddenBadge row={t} />
                     <span
                       className={
-                        orgWide(t) || ownerHidden(t) ? "flex-1 max-sm:basis-full" : "flex-1"
+                        orgWide(t) || ownerHidden(t) ? "flex-1 max-sm:-my-1 max-sm:basis-full" : "flex-1"
                       }
                     />
                     {/* The number this screen is opened for: which of two
