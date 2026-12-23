@@ -93,6 +93,7 @@ from skill_projects.writes import (
     MAX_BATCH,
     OVERLAY_ARGUMENTS,
     REPORT_CHANGE_REFUSED,
+    AssignRefused,
     _assignee_rows,
     _clears,
     _confirm,
@@ -1225,11 +1226,30 @@ def _bulk_changes(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _bulk_joins(tasks: list[dict[str, Any]], who: list[str]) -> dict[str, str]:
-    """Who a bulk assign adds, over each project of the selection (PJM-4)."""
+    """Who a bulk assign adds, over each project of the selection (PJM-4).
+
+    The server answers for each task, so a project that refuses is one line of
+    the card. The tool refuses only when each project of the selection does. A
+    person who holds a task already is not new on it.
+    """
+    homes: dict[str, set[str]] = {}
+    for task in tasks if who else ():
+        held = {str(a).strip().lower() for a in task.get("assignees") or []}
+        homes.setdefault(str(task.get("project_id") or ""), set()).update(
+            a for a in who if a.lower() not in held)
     joins: list[str] = []
-    for home in dict.fromkeys(str(t.get("project_id") or "") for t in tasks) if who else ():
-        joins += (await _join_rows(home, who)).values()
-    return {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+    refused: list[AssignRefused] = []
+    for home, new in homes.items():
+        try:
+            joins += (await _join_rows(home, sorted(new))).values()
+        except AssignRefused as exc:
+            refused.append(exc)
+    if refused and len(refused) == len(homes):
+        raise refused[0]
+    rows = {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+    if refused:
+        rows["will fail"] = f"{_plural(len(refused), 'project')}: {refused[0].reason}"
+    return rows
 
 
 @_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)

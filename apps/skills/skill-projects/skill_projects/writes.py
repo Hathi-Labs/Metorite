@@ -739,6 +739,10 @@ JOINS_KEY = "joins the project"
 class AssignRefused(AgentAssigneeRefused):
     """The member may not add this person to the project (PJM-4, rule 10)."""
 
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} Nothing was changed.")
+        self.reason = reason
+
 
 async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
     """The card row for the people whom this assign adds to the project.
@@ -751,12 +755,18 @@ async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
     if not people or not project_id:
         return {}
     pid = uuid_of(str(project_id), "project_id")
-    view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
+    try:
+        view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
+    except GatewayRefusal as exc:
+        # A person can hold a task in a project that they do not see. The
+        # write decides then, as before.
+        if exc.status == 404:
+            return {}
+        raise
     joins = ", ".join(str(a) for a in view.get("joins") or [])
     if joins and view.get("may_add") is False:
         raise AssignRefused(" ".join(filter(None, (
-            f"Not in this project: {joins}.", str(view.get("refused") or ""),
-            "Nothing was changed."))))
+            f"Not in this project: {joins}.", str(view.get("refused") or "")))))
     return {JOINS_KEY: data(joins)} if joins else {}
 
 

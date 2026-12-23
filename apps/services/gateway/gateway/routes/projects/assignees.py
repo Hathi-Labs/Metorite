@@ -35,8 +35,8 @@ from datetime import date, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, Query
-from gateway.routes.projects.authority import AssignScope, assign_scope
+from fastapi import Depends, HTTPException, Query
+from gateway.routes.projects.authority import AssignScope, assign_scope, members_on
 from gateway.routes.projects.core import (
     _tenant_session,
     load_visible_project,
@@ -187,6 +187,25 @@ async def person_reach(
         return ReachResponse(not_reachable=await not_reachable(db, wanted))
 
 
+async def _picker_scope(db: Any, user: UserContext, project_id: str) -> AssignScope | None:
+    """The rule 10 answer for the picker, or ``None`` when it does not apply.
+
+    Flag off, the project is not read. A project that the caller does not see
+    says nothing about its members, and the answer does not tell it from no
+    project (R5). The write decides.
+    """
+    if not members_on(user):
+        return None
+    try:
+        project = await load_visible_project(
+            db, await resolve_visibility(db, user), project_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return None
+    return await assign_scope(db, user, project.id)
+
+
 @router.get("/assignees", response_model=PickerResponse)
 async def suggest_assignees(
     q: str = "",
@@ -201,7 +220,8 @@ async def suggest_assignees(
     one ending soon.
 
     ``project_id`` (optional, PJM-4) is the project of the task. It must be
-    visible to the caller, else 404. In a members-only project the members come
+    seen by the caller, or the rows come back as with no project. A person can
+    hold a task in a project that they do not see. In a members-only project the members come
     first, and each person says whether they are one.
     """
     from gateway.routes.people.absences import away_today
@@ -232,9 +252,7 @@ async def suggest_assignees(
             params["q"] = f"%{needle}%"
         scope: AssignScope | None = None
         if project_id is not None:
-            project = await load_visible_project(
-                db, await resolve_visibility(db, user), project_id)
-            scope = await assign_scope(db, user, project.id)
+            scope = await _picker_scope(db, user, project_id)
         order = "name"
         if scope is not None:
             # In the SQL, because the list is short: a member after row 8

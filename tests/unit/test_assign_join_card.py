@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
 import skill_projects
-from skill_projects import forms, writes
+from skill_projects import forms, guarded, writes
 
 from tests.unit._projects_agent_fakes import approve, fake_gateway
 from tests.unit.test_projects_agent_writes import UUID, responder
@@ -96,3 +96,40 @@ async def test_an_agent_and_a_name_are_not_asked_about(monkeypatch) -> None:
     calls = fake_gateway(monkeypatch, _server(True))
     assert await writes._join_rows(UUID, ["agent:x", "Bob"]) == {}
     assert calls == []
+
+
+@pytest.mark.parametrize("door", ["assign", "bulk"])
+async def test_a_project_that_the_member_does_not_see(monkeypatch, door) -> None:
+    """They hold the task and not the project. The write decides, as before."""
+    def server(call: dict) -> Any:
+        if call["path"].endswith("/audience"):
+            raise writes.GatewayRefusal("no", status=404)
+        return copy.deepcopy(responder(call))
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, server)
+    await DOORS[door]()
+    assert asked and "joins the project" not in str(asked[-1])
+    assert any(c["method"] != "GET" for c in calls)
+
+
+async def test_a_bulk_card_names_the_project_that_refuses(monkeypatch) -> None:
+    """One project of two refuses, so the card shows and the rest can go."""
+    async def rows(home: str, who: list[str]) -> dict[str, str]:
+        if home == "closed":
+            raise writes.AssignRefused(SAID)
+        return {writes.JOINS_KEY: ",".join(who)} if who else {}
+    monkeypatch.setattr(guarded, "_join_rows", rows)
+    both = [{"project_id": "closed"}, {"project_id": "mine"}]
+    got = await guarded._bulk_joins(both, [NEW])
+    assert got == {writes.JOINS_KEY: NEW, "will fail": f"1 project: {SAID}"}
+    with pytest.raises(writes.AssignRefused, match="Nothing was changed"):
+        await guarded._bulk_joins(both[:1], [NEW])
+    # A holder of the task is not new on it.
+    assert await guarded._bulk_joins(
+        [{"project_id": "mine", "assignees": [NEW.upper()]}], [NEW]) == {}
+
+
+async def test_the_my_tasks_delegate_says_who_joined() -> None:
+    core = pytest.importorskip("skill_my_tasks.core")
+    assert NEW in core._joined_line({"members_added": [{"subject": NEW}]})
+    assert core._joined_line({}) == core._joined_line(None) == ""

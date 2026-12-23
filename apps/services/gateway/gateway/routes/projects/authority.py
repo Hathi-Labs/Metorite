@@ -458,7 +458,10 @@ async def project_admins(
 #: a person by name, with a login or not, and each active person of a group.
 #: The lead is in it (rule 3). ``org`` is not: :data:`OPEN_PROJECTS_SQL` has it.
 PROJECT_PEOPLE_SQL = f"""
-WITH RECURSIVE {MEMBERS_UP_SQL}, named AS (
+WITH RECURSIVE {MEMBERS_UP_SQL}, own_groups AS (
+    SELECT id, 'group:' || slug AS subject FROM org_group
+    WHERE organization_id = CAST(:org AS uuid)
+), named AS (
     SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
     WHERE g.organization_id = CAST(:org AS uuid) AND g.subject <> 'org'
 )
@@ -469,8 +472,7 @@ WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned
 UNION
 SELECT lower(gu.email)
 FROM named n
-JOIN org_group og ON 'group:' || og.slug = n.subject
-                 AND og.organization_id = CAST(:org AS uuid)
+JOIN own_groups og ON og.subject = n.subject
 JOIN org_group_member ogm ON ogm.group_id = og.id
 JOIN app_user gu ON gu.id = ogm.user_id
 WHERE gu.status = 'active' AND gu.organization_id = CAST(:org AS uuid)
@@ -557,7 +559,9 @@ async def admit_assignees(
     subjects = [validate_grant_subject(who) for who in joiners]
     if not write:
         return []
-    await lock_grants(db, user, project_id)
+    # No `lock_grants` here. The insert only adds a `member`, so it can never
+    # take the last admin (rule 8). The doors hold the project FOR SHARE, and a
+    # lock upgrade would deadlock with a create of a task that waits on them.
     written: list[dict[str, str]] = []
     for subject in subjects:
         row = (await db.execute(
@@ -578,6 +582,33 @@ async def admit_assignees(
             project_id=str(project_id), body=f"Granted to {subject} with a task",
         )
     return written
+
+
+#: The 409 of an Undo that would take a membership in use. (PJM-4.)
+GRANT_IN_USE = "This person has other work or a role in the project now."
+
+#: Does one person hold a task, not archived, in one project or beneath it?
+HOLDS_TASKS_SQL = """
+WITH RECURSIVE down AS (
+    SELECT id FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+    UNION
+    SELECT c.id FROM pm_projects c JOIN down d ON c.parent_project_id = d.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+)
+SELECT 1 FROM pm_task_assignees a
+JOIN pm_tasks t ON t.id = a.task_id AND t.organization_id = CAST(:org AS uuid)
+JOIN down ON down.id = t.project_id
+WHERE lower(a.assignee) = lower(:who) AND t.archived_at IS NULL
+LIMIT 1
+"""
+
+
+async def holds_tasks(db: Any, user: Any, project_id: Any, who: str) -> bool:
+    """Is *who* on a task of *project_id*, or of a project beneath it?"""
+    return (await db.execute(text(HOLDS_TASKS_SQL), {
+        "pid": str(project_id), "org": str(user.organization_id), "who": who,
+    })).fetchone() is not None
 
 
 async def grant_lead(db: Any, user: Any, project: Any) -> None:

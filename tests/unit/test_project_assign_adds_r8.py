@@ -21,6 +21,12 @@ with no ``org`` grant, so a person with no grant is not in the project.
   ``test_a_member_assigns_a_member``.
 * A8. ``assignees.py``: the order is ``name`` only.
   ``test_a_member_is_not_lost_behind_the_cap``.
+* A10. ``tree.py`` ``delete_grant``: no ``holds_tasks`` test, or no role test.
+  ``test_undo_keeps_a_membership_in_use``.
+* A11. ``assignees.py`` ``_picker_scope``: a hidden project raises.
+  ``test_members_come_first_and_the_rest_say_so``.
+* A12. ``personal.py``: no ``members_added`` in the answer of organize.
+  ``test_the_delegate_decision_names_who_joined``.
 """
 
 from __future__ import annotations
@@ -181,6 +187,38 @@ class TestTheAssign:
         assert r.json()["failed"], r.text
         assert OUT not in m._rows(on, t.sub) and not _held(on, task)
 
+    async def test_undo_keeps_a_membership_in_use(self, on):
+        t = _closed(on)
+        one, two = m._task(on, t, t.sub), m._task(on, t, t.sub)
+        [grant] = (await _put(on, m.PADMIN, one, OUT)).json()["members_added"]
+        path = f"/nodes/{t.sub}/grants/{grant['grant_id']}?only_if_unused=true"
+
+        async def undo(want: int) -> None:
+            r = await m._as(on, m.PADMIN, "DELETE", path)
+            assert r.status_code == want, r.text
+            assert (OUT in m._rows(on, t.sub)) is (want != 200)
+        # They hold a second task by now, so the undo of the first keeps them.
+        await _put(on, m.PADMIN, two, OUT)
+        await _put(on, m.PADMIN, one)
+        await undo(409)
+        # They became a project admin since.
+        await _put(on, m.PADMIN, two)
+        for role, want in (("admin", 409), ("member", 200)):
+            r = await m._as(on, m.PADMIN, "POST", f"/nodes/{t.sub}/grants",
+                            {"subject": OUT, "role": role})
+            assert r.status_code == 200, r.text
+            await undo(want)
+
+    async def test_the_delegate_decision_names_who_joined(self, on):
+        t, src = _closed(on), _closed(on)
+        task = m._task(on, src, src.sub)
+        await _put(on, m.PADMIN, task, m.PADMIN)
+        r = await m._as(on, m.PADMIN, "POST", f"/my/tasks/{task}/organize", {
+            "kind": "delegate", "project_id": t.sub, "next_action": "do it",
+            "assignee": {"name": "Out", "email": OUT}})
+        assert r.status_code == 200, r.text
+        assert [a["subject"] for a in r.json()["members_added"]] == [OUT]
+
     async def test_a_signed_agent_adds_nobody(self, on):
         t, a = _closed(on), m._a()
         user = SimpleNamespace(email=m.PADMIN, organization_id=on.org, agent=object(),
@@ -220,8 +258,10 @@ class TestThePicker:
             view = (await m._as(on, who, "GET", path)).json()
             assert (view["joins"], view["may_add"]) == ([OUT], may)
             assert view["refused"] == ("" if may else m._a().ASSIGN_ADD_REFUSED)
-        hidden = await m._as(on, OUT, "GET", f"/assignees?project_id={t.sub}")
-        assert hidden.status_code == 404
+        # A project that they do not see says nothing, and still lists people.
+        got = await pick(OUT, t.sub)
+        assert got["may_add"] is None and got["people"]
+        assert {p["member"] for p in got["people"]} == {None}
 
     async def test_a_member_is_not_lost_behind_the_cap(self, on):
         t = _closed(on)

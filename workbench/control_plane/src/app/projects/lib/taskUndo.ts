@@ -80,7 +80,11 @@ export interface EditIo {
   ) => Promise<{ updated_at?: string | null } | unknown>;
   setAssignees: (id: string, assignees: string[], ifMatch: string | null) => Promise<unknown>;
   /** PJM-4: take back one membership that an assign made. */
-  removeMember: (projectId: string, grantId: string) => Promise<unknown>;
+  removeMember: (
+    projectId: string,
+    grantId: string,
+    opts?: { onlyIfUnused?: boolean },
+  ) => Promise<unknown>;
   read: (id: string) => Promise<{ assignees?: string[] | null; updated_at?: string | null }>;
   /** Where each write notes the version it got, and each undo reads it. */
   versions: VersionLedger;
@@ -243,15 +247,21 @@ export const MEMBER_STAYS =
 /**
  * Take back the memberships that an assign made (PJM-4). One that is gone
  * already (404) is no failure. True when none is left.
+ *
+ * The server keeps one that is in use by now: the person holds another task of
+ * the project, or became an admin (409). `restored` is for the people whom the
+ * Undo itself put back on a task. They held it with no membership before, so
+ * the check does not run.
  */
 export async function removeAdded(
   io: Pick<EditIo, "removeMember">,
   added: readonly MemberAdded[],
+  restored = false,
 ): Promise<boolean> {
   let clean = true;
   for (const one of added) {
     try {
-      await io.removeMember(one.project_id, one.grant_id);
+      await io.removeMember(one.project_id, one.grant_id, { onlyIfUnused: !restored });
     } catch (err) {
       if ((err as { status?: number } | null)?.status !== 404) clean = false;
     }
@@ -313,8 +323,12 @@ export function recordAssigneesEdit(
     label: edit.label,
     // The assign first, so nobody holds a task of a project they left.
     revert: async () => {
-      if (!(await swap(edit.next, edit.before))) return false;
-      if (!(await removeAdded(io, added))) hooks.notify(MEMBER_STAYS);
+      const back = await swap(edit.next, edit.before);
+      if (!back) return false;
+      // Undo of a removal: the server made the person a member to put them
+      // back. They were none before, so that membership goes again.
+      const clean = await removeAdded(io, back, true);
+      if (!(await removeAdded(io, added)) || !clean) hooks.notify(MEMBER_STAYS);
       added = [];
       return true;
     },
@@ -334,63 +348,92 @@ export interface BulkAssigned {
   members_added?: readonly MemberAdded[];
 }
 
-/** The tasks that one person got from a bulk assign. */
+type BulkKey = "assignees_add" | "assignees_remove";
+
+/** The tasks that one person got from a bulk assign, or lost to it. */
 export interface BulkGroup {
+  key: BulkKey;
   who: string;
   taskIds: string[];
 }
 
+const OPPOSITE: Record<BulkKey, BulkKey> = {
+  assignees_add: "assignees_remove",
+  assignees_remove: "assignees_add",
+};
+
 /**
- * Who got which task (PJM-4). A task that the person held before is not in it,
- * so Undo takes no one off a task that they already had.
+ * Who got which task, and who lost which (PJM-4). A task that the person held
+ * before is not in the first, and one that they did not hold is not in the
+ * second. So Undo changes nobody that the act did not change.
  */
 export function bulkAssignGroups(
-  people: readonly string[],
+  request: { assignees_add?: readonly string[]; assignees_remove?: readonly string[] },
   before: readonly { id: string; assignees?: string[] | null }[],
   results: readonly BulkAssigned[],
 ): BulkGroup[] {
   const held = new Map(before.map((t) => [t.id, new Set(assigneeSet(t.assignees ?? []))]));
-  return assigneeSet(people)
-    .map((who) => ({
+  const groups = (key: BulkKey, hadIt: boolean) =>
+    assigneeSet(request[key] ?? []).map((who) => ({
+      key,
       who,
       taskIds: results
-        .filter((r) => r.changed.includes("assignees") && held.get(r.task_id)?.has(who) === false)
+        .filter((r) => r.changed.includes("assignees") && held.get(r.task_id)?.has(who) === hadIt)
         .map((r) => r.task_id),
-    }))
-    .filter((g) => g.taskIds.length > 0);
+    }));
+  return [...groups("assignees_add", false), ...groups("assignees_remove", true)].filter(
+    (g) => g.taskIds.length > 0,
+  );
 }
 
+/** What Undo says when a task of a bulk assign did not go back. */
+export const bulkUndoMissed = (n: number) =>
+  `${n} ${n === 1 ? "task" : "tasks"} did not go back. Check the assignees.`;
+
 /**
- * Undo of a bulk assign that made members (PJM-4, rule 10). It takes the people
- * off the tasks that they got, then takes back the memberships.
+ * Undo of a bulk assign that made members (PJM-4, rule 10). It puts the
+ * assignees of each task back, then takes back the memberships.
  */
 export function recordBulkAssign(
   io: Pick<EditIo, "removeMember"> & {
     bulk: (
       taskIds: string[],
-      key: "assignees_add" | "assignees_remove",
+      key: BulkKey,
       who: string,
-    ) => Promise<{ results: readonly BulkAssigned[] }>;
+    ) => Promise<{
+      results: readonly BulkAssigned[];
+      skipped?: readonly { reason: string }[];
+      failed?: readonly unknown[];
+    }>;
   },
   hooks: EditHooks,
   edit: { groups: readonly BulkGroup[]; added: readonly MemberAdded[]; label: string },
 ): UndoEntry {
   let added = edit.added;
+  const run = async (back: boolean) => {
+    const made: MemberAdded[] = [];
+    let missed = 0;
+    for (const g of edit.groups) {
+      const got = await io.bulk(g.taskIds, back ? OPPOSITE[g.key] : g.key, g.who);
+      for (const r of got.results) made.push(...(r.members_added ?? []));
+      // `unchanged` is a task that is already as wanted, so it is no miss.
+      missed +=
+        (got.failed?.length ?? 0) +
+        (got.skipped ?? []).filter((s) => s.reason !== "unchanged").length;
+    }
+    if (missed) hooks.notify(bulkUndoMissed(missed));
+    return made;
+  };
   return register(hooks, {
     label: edit.label,
     revert: async () => {
-      for (const g of edit.groups) await io.bulk(g.taskIds, "assignees_remove", g.who);
-      if (!(await removeAdded(io, added))) hooks.notify(MEMBER_STAYS);
+      const clean = await removeAdded(io, await run(true), true);
+      if (!(await removeAdded(io, added)) || !clean) hooks.notify(MEMBER_STAYS);
       added = [];
       return true;
     },
     reapply: async () => {
-      const made: MemberAdded[] = [];
-      for (const g of edit.groups) {
-        const got = await io.bulk(g.taskIds, "assignees_add", g.who);
-        for (const r of got.results) made.push(...(r.members_added ?? []));
-      }
-      added = made;
+      added = await run(false);
       return true;
     },
   });

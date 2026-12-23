@@ -2715,8 +2715,12 @@ export const projectsApi = {
     }),
 
   /** WS-64 PJM-2 — remove one grant. */
-  revokeAccess: (projectId: string, grantId: string) =>
-    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}`, {
+  revokeAccess: (projectId: string, grantId: string, opts?: { onlyIfUnused?: boolean }) =>
+    // `only_if_unused` is for the Undo of an assign (PJM-4): 409 when the
+    // person got another task or the admin role since.
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}${
+      opts?.onlyIfUnused ? "?only_if_unused=true" : ""
+    }`, {
       method: "DELETE",
     }),
 

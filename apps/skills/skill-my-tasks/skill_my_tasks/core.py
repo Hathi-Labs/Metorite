@@ -2217,13 +2217,13 @@ async def my_tasks_delegate(
         }
         if due_at:
             body["due_at"] = due_at
-        await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
+        answer = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     else:
         # `lens.ts::lensDelegateItem`: the assignee (shared), the deadline
         # (shared), then my overlay. `delegated_at` is not optional — a chase
         # with no age cannot be scanned (migration 188's CHECK).
-        await _request("PUT", f"{_TASKS}/{item_id}/assignees",
-                       json={"assignees": [who]})
+        answer = await _request("PUT", f"{_TASKS}/{item_id}/assignees",
+                                json={"assignees": [who]})
         if due_at:
             await _patch_task(item_id, {"due_at": due_at})
         overlay: dict[str, Any] = {
@@ -2240,7 +2240,15 @@ async def my_tasks_delegate(
     # The delegation is committed. A status miss is reported, not raised.
     tail = await _status_tail(item, status, mine)
     return (f"Delegated to {assignee_name} — tracked as waiting-for → "
-            f"{_fmt_item(item, mine)}{tail}")
+            f"{_fmt_item(item, mine)}{tail}{_joined_line(answer)}")
+
+
+def _joined_line(answer: Any) -> str:
+    """Who the assign added to the project (WS-64 PJM-4), or nothing."""
+    added = answer.get("members_added") if isinstance(answer, dict) else None
+    who = ", ".join(dict.fromkeys(str(a.get("subject")) for a in added or []))
+    return (f"\nThis added {who} to the project. Tell the member. "
+            "They remove a person in Share.") if who else ""
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)

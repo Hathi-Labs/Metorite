@@ -3421,10 +3421,7 @@ function ProjectsWorkspace() {
       // set ("these fifty: status, then owner, then tag"), and clearing after
       // each would make the second pass a re-selection.
       if (selected) await loadProject(selected);
-      taskUndo.bulkAssigned(
-        request.assignees_add ?? [], before, outcome.results,
-        () => refreshRef.current(),
-      );
+      taskUndo.bulkAssigned(request, before, outcome.results, () => refreshRef.current());
     } catch (err) {
       setBulkNotice(String((err as Error).message));
     } finally {

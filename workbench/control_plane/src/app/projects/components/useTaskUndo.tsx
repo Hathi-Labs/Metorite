@@ -13,7 +13,8 @@ import { useUndo } from "@/components/UndoProvider";
 import type { UndoEntry } from "@/lib/undo";
 
 import { type TaskRow, projectsApi } from "../lib/api";
-import { type MemberAdded, assignedReceipt } from "../lib/assignees";
+import { ASSIGN_ADD_REFUSED, type MemberAdded, assignedReceipt } from "../lib/assignees";
+import type { BulkRequest } from "../lib/selection";
 import {
   type BulkAssigned,
   type EditIo,
@@ -27,7 +28,7 @@ import {
 export const taskEditIo: EditIo = {
   patch: (id, payload, ifMatch) => projectsApi.patchTask(id, payload, { ifMatch }),
   setAssignees: (id, list, ifMatch) => projectsApi.setAssignees(id, list, { ifMatch }),
-  removeMember: (projectId, grantId) => projectsApi.revokeAccess(projectId, grantId),
+  removeMember: (projectId, grantId, opts) => projectsApi.revokeAccess(projectId, grantId, opts),
   read: (id) => projectsApi.task(id),
   versions: taskVersions,
 };
@@ -109,9 +110,11 @@ export function useTaskUndo() {
     /**
      * A bulk assign landed. Only one that added a person to the project gets
      * an Undo (PJM-4). `before` is the selection as it was before the write.
+     * The toast says so when the same act changed more than the assignees,
+     * because Undo takes back the assignees alone.
      */
     bulkAssigned(
-      people: readonly string[],
+      request: BulkRequest,
       before: readonly TaskRow[],
       results: readonly BulkAssigned[],
       after: () => Promise<void> | void,
@@ -125,24 +128,38 @@ export function useTaskUndo() {
         },
         hooksFor(after),
         {
-          groups: bulkAssignGroups(people, before, results),
+          groups: bulkAssignGroups(request, before, results),
           added,
           label: "assigned the selected tasks",
         },
       );
-      offer("bulk-assign", assignedReceipt(added), entry);
+      const more = request.patch || request.tags_add || request.tags_remove;
+      offer(
+        "bulk-assign",
+        assignedReceipt(added) + (more ? ". Undo takes back the assignees only" : ""),
+        entry,
+      );
     },
     /**
      * The assignees of a task that a quick add just made. It is silent, as
      * before, unless the assign added a person to the project (PJM-4). Then
-     * the member is told, and Undo takes back both.
+     * the member is told, and Undo takes back both. A refusal of rule 10 says
+     * so, because the task is made and it has no assignee.
      */
     async assignNew(
       task: { id: string; title: string },
       assignees: string[],
       after: () => Promise<void> | void,
     ) {
-      const saved = await projectsApi.setAssignees(task.id, assignees);
+      let saved: Awaited<ReturnType<typeof projectsApi.setAssignees>>;
+      try {
+        saved = await projectsApi.setAssignees(task.id, assignees);
+      } catch (err) {
+        const message = String((err as Error).message);
+        if (!message.includes(ASSIGN_ADD_REFUSED)) throw err;
+        toast.show({ variant: "error", title: `The task has no assignee. ${message}` });
+        return;
+      }
       if (saved.members_added?.length) {
         this.assigneesEdited(task.id, [], saved.assignees ?? assignees, {
           label: `changed assignees of ${task.title}`,

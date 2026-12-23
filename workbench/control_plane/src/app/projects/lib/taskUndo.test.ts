@@ -34,6 +34,7 @@ import {
   type EditIo,
   MEMBER_STAYS,
   bulkAssignGroups,
+  bulkUndoMissed,
   recordBulkAssign,
 } from "./taskUndo";
 
@@ -614,7 +615,7 @@ describe("PJM-4: Undo of an assign that added a member", () => {
 
   it("takes a bulk assign back only from the tasks that the person got", async () => {
     const groups = bulkAssignGroups(
-      ["B@x.io"],
+      { assignees_add: ["B@x.io"] },
       [{ id: "t1", assignees: [] }, { id: "t2", assignees: ["b@x.io"] }, { id: "t3", assignees: [] }],
       [
         { task_id: "t1", changed: ["assignees"] },
@@ -622,7 +623,7 @@ describe("PJM-4: Undo of an assign that added a member", () => {
         { task_id: "t3", changed: ["status"] },
       ],
     );
-    expect(groups).toEqual([{ who: "b@x.io", taskIds: ["t1"] }]);
+    expect(groups).toEqual([{ key: "assignees_add", who: "b@x.io", taskIds: ["t1"] }]);
     const r = board();
     const bulk = vi.fn(async () => ({ results: [] }));
     const entry = recordBulkAssign(
@@ -632,5 +633,60 @@ describe("PJM-4: Undo of an assign that added a member", () => {
     await entry.undo();
     expect(bulk).toHaveBeenCalledWith(["t1"], "assignees_remove", "b@x.io");
     expect(r.acts).toEqual(["drop g1"]);
+  });
+
+  it("asks the server to keep a membership that is in use by now", async () => {
+    const r = board();
+    await recordAssigneesEdit(r.io, r.hooks, edit).undo();
+    expect(r.io.removeMember).toHaveBeenCalledWith("p1", "g1", { onlyIfUnused: true });
+  });
+
+  it("leaves no new member behind when it undoes a removal", async () => {
+    const acts: unknown[] = [];
+    const r = rig({
+      read: vi.fn(async () => ({ assignees: [], updated_at: "r" })),
+      setAssignees: vi.fn(async (_id: string, list: string[]) => ({
+        assignees: list, members_added: [grant("g9")],
+      })),
+      removeMember: vi.fn(async (...a: unknown[]) => void acts.push(a)),
+    });
+    await recordAssigneesEdit(r.io, r.hooks, {
+      id: "t1", before: ["b@x.io"], next: [], label: "x",
+    }).undo();
+    // They hold the task again, so the "in use" check must not run.
+    expect(acts).toEqual([["p1", "g9", { onlyIfUnused: false }]]);
+  });
+
+  it("puts back a person whom the same bulk act removed", async () => {
+    const groups = bulkAssignGroups(
+      { assignees_add: ["b@x.io"], assignees_remove: ["a@x.io"] },
+      [{ id: "t1", assignees: ["a@x.io"] }, { id: "t2", assignees: [] }],
+      [{ task_id: "t1", changed: ["assignees"] }, { task_id: "t2", changed: ["assignees"] }],
+    );
+    const r = board();
+    const bulk = vi.fn(async (_ids: string[], key: string) => ({
+      results: key === "assignees_add"
+        ? [{ task_id: "t1", changed: ["assignees"], members_added: [grant("g7")] }] : [],
+    }));
+    await recordBulkAssign(
+      { removeMember: r.io.removeMember, bulk }, r.hooks, { groups, added: [grant("g1")], label: "x" },
+    ).undo();
+    expect(bulk.mock.calls).toEqual([
+      [["t1", "t2"], "assignees_remove", "b@x.io"],
+      [["t1"], "assignees_add", "a@x.io"],
+    ]);
+    expect(r.acts).toEqual(["drop g7", "drop g1"]);
+    expect(r.notify).not.toHaveBeenCalled();
+  });
+
+  it("says how many tasks of a bulk undo did not go back", async () => {
+    const r = board();
+    const bulk = vi.fn(async () => ({
+      results: [], failed: [{}], skipped: [{ reason: "unchanged" }, { reason: "not_found" }],
+    }));
+    await recordBulkAssign({ removeMember: r.io.removeMember, bulk }, r.hooks, {
+      groups: [{ key: "assignees_add", who: "b@x.io", taskIds: ["t1"] }], added: [], label: "x",
+    }).undo();
+    expect(r.notify).toHaveBeenCalledWith(bulkUndoMissed(2));
   });
 });
