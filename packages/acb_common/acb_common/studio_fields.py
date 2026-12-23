@@ -1448,8 +1448,13 @@ def title_key_of(fields: Sequence[FieldSpec]) -> str | None:
 def record_title(fields: Sequence[FieldSpec], data: Mapping[str, Any]) -> str | None:
     """REL-R1. The words that name a record: the trimmed text of its title
     field, cut at :data:`MAX_TITLE_CHARS`. None when the field holds no text,
-    and then the caller falls back to the id, as ``recordTitle`` does."""
+    and then the caller falls back to the id, as ``recordTitle`` does.
+
+    SHARE-2b: a sensitive field gives no title, also to a viewer who may read
+    it. No other field takes its place, so the id names the record."""
     key = title_key_of(fields)
+    if any(f.key == key and f.level != NORMAL for f in fields):
+        return None
     value = data.get(key) if key is not None else None
     if isinstance(value, str) and value.strip():
         return value.strip()[:MAX_TITLE_CHARS]
