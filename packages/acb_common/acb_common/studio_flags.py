@@ -39,7 +39,8 @@ list: :func:`app_index_on`. The orchestrator, the route and
 
 ``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
 the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
-``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
+``acb_skills.studio_tools`` reads it, and so does the action door of the gateway
+(BRAIN-2b). Default OFF, and off means that a call
 with a new argument reads nothing.
 """
 
