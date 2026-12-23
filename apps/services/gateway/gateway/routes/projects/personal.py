@@ -2941,8 +2941,8 @@ async def _record_thread_done(db: Any, task: Any, email: str) -> None:
     sees the task, and only the mailbox owner may read the ids (D-EM-4). No
     subject and no text of the mail goes in either.
 
-    A failed line must not roll the tick back. The write runs in a savepoint, and an error is logged and
-    dropped. The one timeline writer is ``record_activity``."""
+    A failed line must not roll the tick back. The write runs in a savepoint,
+    and an error is logged and dropped. The one timeline writer is ``record_activity``."""
     via = ACTOR_VIA.get("")
     body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
     try:
@@ -2995,10 +2995,11 @@ async def complete_for_member(
     (`POST /projects/tasks/{id}/complete`), organize do-now
     (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
     when a thread is already Done. The hop writes the status row only, and it
-    runs in a savepoint. So the close stands when that write fails. When the hop marks the thread Done, the
-    task timeline gets one `system` line (`_record_thread_done`, MCP task
-    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
-    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    runs in a savepoint. So the close stands when that write fails. When the
+    hop marks the thread Done, the task timeline gets one `system` line
+    (`_record_thread_done`, MCP task 1095). ⚠️ `PATCH /projects/tasks/{id}`
+    does not call the hop, so a status move leaves the thread alone (owner
+    choice A, 2026-11-11). Fence:
     `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
@@ -3238,10 +3239,11 @@ async def _organize(
 
     Returns the EFFECTIVE disposition written, and the email thread that a
     do-now marked Done, or None. The caller hands that one on after its commit
-    (:func:`complete_for_member`). The order below is the order
-    the guards must see things in: the move first, so the assign guard judges
-    the DESTINATION; then the shared deadline; then my overlay; then the
-    children, which inherit the project the move chose.
+    (:func:`complete_for_member`).
+
+    The order below is the order the guards must see things in: the move first,
+    so the assign guard judges the DESTINATION; then the shared deadline; then
+    my overlay; then the children, which inherit the project the move chose.
     """
     task_id = str(task.id)
     disposition = _validate_decision(payload)
