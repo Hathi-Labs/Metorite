@@ -96,8 +96,9 @@ class WhatsAppAccountModel(BaseModel):
     quality_rating: str | None = None
     last_synced_at: str | None = None
     is_default: bool = False
-    # 'cloud' (Meta Cloud API) or 'whatsmeow' (the QR-paired personal bridge).
-    # The dialer needs it: voice calling only exists on the bridge transport.
+    # 'cloud' or 'cloud_api', the Meta Cloud API. An old row can still say
+    # 'whatsmeow', a retired personal number (FO-70d). It reads, and it never
+    # sends.
     provider: str = "cloud"
     # WS-20 WA-C3 (spec §12.4.1 P11). The coexistence history import. The
     # state is None for an account that is not coexistence. The deadline is
@@ -175,10 +176,12 @@ def _instantiate_provider(name: str, creds: dict[str, Any]):
 
 
 async def _provider_for_account(db: Any, account_id: str):
-    """Load + decrypt creds and build the account's provider (cloud_api OR the
-    whatsmeow bridge, per the ``provider`` column).
+    """Load + decrypt creds and build the account's provider, per the
+    ``provider`` column.
 
-    Returns ``(provider, store, row)`` or raises 404. Unscoped (no user filter) —
+    Returns ``(provider, store, row)`` or raises 404. A row of a retired
+    provider (FO-70d) gets a 409 in plain words, and nothing decrypts its
+    credentials. Unscoped (no user filter) —
     the callers are the send path (already user-scoped upstream) and background
     webhook tasks (no request user).
     """
@@ -190,6 +193,9 @@ async def _provider_for_account(db: Any, account_id: str):
     )).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="WhatsApp account not found")
+    from whatsapp_ingestion.providers.factory import retired_reason
+    if (reason := retired_reason(getattr(row, "provider", None))) is not None:
+        raise HTTPException(status_code=409, detail=reason)
     from acb_llm.key_store import get_key_store
     store = get_key_store()
     creds = json.loads(store.decrypt(row.credentials_encrypted))
