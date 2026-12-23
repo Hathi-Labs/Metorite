@@ -3386,8 +3386,9 @@ async def _upsert_local_draft(
 
     ``kind`` is ``new``, ``reply`` or ``forward``, and it has no default, so
     each caller names it (SG-5b, §23.3.6 decision 4). None keeps the stored
-    kind. No code reads the column yet. Fence:
-    ``tests/unit/test_email_draft_kind_r8.py``."""
+    kind. No code reads the column yet. Fences:
+    ``tests/unit/test_email_draft_kind_r8.py`` and
+    ``tests/unit/test_email_draft_kind_calls.py``."""
     if kind is not None and kind not in SIGNATURE_KINDS:
         raise ValueError(f"unknown draft kind: {kind!r}")
     to_list = (to_addresses if to_addresses is not None

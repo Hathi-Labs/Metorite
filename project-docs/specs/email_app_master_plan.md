@@ -25228,7 +25228,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - **Known limit.** Gmail gives a draft a new message id at each edit. So a Metorite draft that the
   member edits in Gmail web comes back as a new row with NULL. Part 2 reads NULL as `new`, so it
   must say what such a reply gets. The inline reply sets the kind again when it saves that draft.
-- Fence: `tests/unit/test_email_draft_kind_r8.py` (R8, and two source scans).
+- Fence: `tests/unit/test_email_draft_kind_r8.py` (R8) and `tests/unit/test_email_draft_kind_calls.py` (the scan of the callers).
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -25243,7 +25243,7 @@ person who flips it names the flag and the box in the same message.
 | The draft write and the send resolve with the same `kind`, and a reply carries one signature | `tests/unit/test_email_signature_resolver.py` (SG-2, SG-5) |
 | A form in the quote never counts as held. A held form above the quote is kept once. A `custom` form keeps the search of main | `tests/unit/test_email_signature_resolver.py` (SG-5a) |
 | The three seals use one form, so a chat-card send of a compact reply answers 200 | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_held_text_seal.py` (SG-5a) |
-| Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_draft_kind_r8.py` (SG-5b part 1, R8) |
+| Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_draft_kind_r8.py` (SG-5b part 1, R8) and `tests/unit/test_email_draft_kind_calls.py` (the first sentence) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
@@ -25269,7 +25269,8 @@ uv run pytest tests/unit/test_email_signature_render.py tests/unit/test_email_si
   tests/unit/test_email_signature_settings_r8.py tests/unit/test_tenant_coverage.py
 uv run pytest tests/unit/test_held_text_seal.py tests/unit/test_email_reply_draft_upsert.py \
   tests/unit/test_email_reply_draft_save.py tests/unit/test_email_send_later.py \
-  tests/unit/test_email_forward.py tests/unit/test_email_drafts_keep_html.py          # SG-5a, SG-5b
+  tests/unit/test_email_forward.py tests/unit/test_email_drafts_keep_html.py \
+  tests/unit/test_email_draft_kind_calls.py          # SG-5a, SG-5b
 uv run pytest tests/unit/test_email_draft_kind_r8.py tests/unit/test_email_reply_draft_upsert_r8.py \
   tests/unit/test_email_upsert_guard.py tests/unit/test_migration_prefixes.py        # SG-5b, R8
 uv run ruff check apps/services/gateway
