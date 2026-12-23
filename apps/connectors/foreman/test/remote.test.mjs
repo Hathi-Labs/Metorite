@@ -56,15 +56,15 @@ world('remoteControl on: the job starts in the background, and the watcher repor
   const [call, more] = reports(f);
   assert.equal(more, undefined);
   assert.equal(call.args.run_id, r.id);
-  assert.match(call.args.session, /^[0-9a-f]{8}$/);
-  assert.equal(call.args.url, `https://claude.ai/code/session_01Abcdefgh${call.args.session}`);
+  assert.match(call.args.session_id, /^[0-9a-f]{8}$/);
+  assert.equal(call.args.url, `https://claude.ai/code/session_01Abcdefgh${call.args.session_id}`);
   assert.equal(call.args.account, 's***@example.invalid');
   assert.ok(!JSON.stringify(call.args).includes('secret@'), 'the full address stays on the machine');
   assert.equal(asks(f).length, 1);
   // `foreman stop` closes the session that stays open after its turn.
   assert.deepEqual(stops(f), []);
   assert.equal(f.run(['stop', asks(f)[0].id]).code, 0);
-  assert.deepEqual(stops(f), [call.args.session]);
+  assert.deepEqual(stops(f), [call.args.session_id]);
 });
 
 world('a folder that Claude Code does not trust: the job falls back to the headless start', BG, async (f) => {

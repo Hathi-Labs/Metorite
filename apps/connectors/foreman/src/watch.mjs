@@ -460,7 +460,7 @@ async function titleOf(reader, taskId) {
   const fallback = `task ${taskId.slice(0, 8)}`;
   try {
     const { task } = await reader.read('get_task', { task_id: taskId });
-    const title = task && typeof task.title === 'object' && task.title ? task.title.untrusted_text : task?.title;
+    const title = plain(task?.title);
     return sessionName(task?.task_number, title, fallback);
   } catch { return fallback; }
 }

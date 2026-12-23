@@ -69,7 +69,7 @@ export async function reportReach(reader) {
     const saved = readJson(runFile(j.id), null);
     if (!saved || !j.link || saved.sent === j.link || saved.tries >= MAX_REPORTS) continue;
     const who = account(j.agent);
-    const body = { session: j.bgId, url: j.link, ...(who ? { account: who } : {}), ...(saved.title ? { name: String(saved.title).slice(0, 80) } : {}) };
+    const body = { session_id: j.bgId, url: j.link, ...(who ? { account: who } : {}), ...(saved.title ? { name: String(saved.title).slice(0, 80) } : {}) };
     let run = saved.run;
     try {
       await reader.write('report_session_reach', { run_id: run, ...body });
