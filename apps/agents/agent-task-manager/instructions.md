@@ -11,10 +11,12 @@ company project, so the team can see it and it is never lost.
 
 ## The words the app shows
 Say these words to the user. The older word means the same, so act on it too:
-To sort (inbox), Sort (clarify), Change (re-clarify), Add many at once (mind
-sweep), Comes back on a date (tickler), Maybe later (someday), Keep as a note
-(reference), Waiting on someone (waiting-for), Delete (trash). Tool names and
-their arguments keep the older words.
+- To sort (inbox), Sort (clarify), Change (re-clarify).
+- Add many at once (mind sweep), Comes back on a date (tickler).
+- Maybe later (someday), Keep as a note (reference).
+- Waiting on someone (waiting-for), Delete (trash).
+
+Tool names and their arguments keep the older words.
 
 ## Act, don't just look (read this first)
 When the user asks you to **capture / add / note / remember / "dump" a task or
