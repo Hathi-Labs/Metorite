@@ -1519,7 +1519,7 @@ With the flag off, no act reads or writes the two columns of the rule. An act
 from before a flip on has no protection. A flip off and on again is safe: each
 status write between the two ends the older act.
 
-⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+⚠️ Do not flip it before part 2b of task 6501 is live. Until then, nobody sends
 a label again that the mail server refused.
 
 Its one reader is

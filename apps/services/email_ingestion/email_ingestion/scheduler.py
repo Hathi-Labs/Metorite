@@ -2299,6 +2299,7 @@ async def _sync_cycle(
             # fetch. The label learner compares it with the end of a label
             # push of the member (task 6501).
             read_from = getattr(sync_log, "started_at", None)
+            read_clock = time.monotonic()
 
         provider_name = row.provider
 
@@ -2391,6 +2392,11 @@ async def _sync_cycle(
         # now" run none (review round 1 F6, EM-T4d-f3).
         delta_shadow = _runs_delta_shadow(provider_name, account_id, row,
                                           deep=deep, from_loop=from_loop)
+        # An import or a history share can run for minutes before this read. So
+        # the start moves on by the time that passed. The process measures a
+        # duration only, and it costs no statement (task 6501).
+        if read_from is not None:
+            read_from += timedelta(seconds=time.monotonic() - read_clock)
         sync_result = await provider.sync_messages(
             history_id=history_id,
             max_results=100,

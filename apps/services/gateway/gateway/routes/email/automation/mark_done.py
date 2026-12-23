@@ -471,7 +471,9 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     labels of a newer write, of the member or of a writer (D2a, F3).
 
     A push that no message refused is stored on the status row that it read
-    BEFORE the labels (``stale_labels.mark_pushed``, task 6501). Each label
+    BEFORE the labels (``stale_labels.mark_pushed``, task 6501). A label that an
+    open act replaced is a stale one here, and it does not go out
+    (``stale_labels.settle_open``). Each label
     that no message wears is gone, because the push names every one.
     """
     sent: dict[str, frozenset[str]] | None = None
@@ -479,9 +481,13 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
             # No read with the flag of task 6501 off.
-            stamp = (await _stamp(db, account_id, thread_id)
-                     if stale_labels.stale_label_on() else None)
+            hide: frozenset[str] = frozenset()
+            if stale_labels.stale_label_on():
+                stamp, hide = await stale_labels.settle_open(
+                    db, account_id, thread_id)
             state = await _mirror_state(db, account_id, thread_id)
+        if hide:
+            state = {pmid: labels - hide for pmid, labels in state.items()}
         if state == sent:
             break
         refused = await _push_state(provider, state)
@@ -490,14 +496,6 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
         await stale_labels.mark_pushed(
             account_id, thread_id, stamp,
             set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
-
-
-async def _stamp(db: Any, account_id: str, thread_id: str) -> Any:
-    """``classified_at`` of the status row, or None."""
-    return (await db.execute(text(
-        "SELECT classified_at FROM email_thread_status "
-        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid"
-    ), {"aid": account_id, "tid": thread_id})).scalar()
 
 
 # ── The writers: ask the hold again after the I/O ────────────────────────────

@@ -70,7 +70,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, part 1, §6.6).** BUILT, NOT MERGED, on branch `mt-630d7371-sync-keeps-fix`. Migration 814, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). Part 2, which sends a refused label again, is not built, and the flag waits for it. Fence: `tests/unit/test_email_mark_done_r8.py`, section 9 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** Part 1 merged (PR 4876). Part 2a, the repairs of its open cases, is BUILT, NOT MERGED, on branch `mt-630d7371-part2`. Migration 814, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). Part 2b, which sends a refused label again, is not built, and the flag waits for it. Fence: `tests/unit/test_email_mark_done_r8.py`, section 9 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -700,7 +700,7 @@ of another surface alone (D10).
   there is no ask, so the way is open until the write of the learner. Or the label
   that comes back is not in the list of the act (the limits below, "Two acts").
 
-**A read that is older than the push (task 6501).** 🔨 Part 1 BUILT, NOT MERGED.
+**A read that is older than the push (task 6501).** Part 1 merged. 🔨 Part 2a BUILT, NOT MERGED.
 Dark behind `EMAIL_STALE_LABEL_ORGS`. Migration 814 adds two nullable columns to
 `email_thread_status`. `automation/stale_labels.py` owns them.
 
@@ -709,17 +709,28 @@ the mail server later. A sync that read the mail before that brings the old labe
 back. The learner read it as a change in the mail client, and it undid the act.
 The hold protects a Done by hand only, and the window of 10 minutes a move back.
 
-- `labels_before` holds the conversation labels that the act replaced. The Fix, a
+- `labels_before` holds the labels that the act replaced. An act also takes the
+  cleanup labels off its thread, so they are in the list. The Fix, a
   dismiss, a Done, a reopen, a move back and the tick of a task write it. When an
   earlier push did not finish, its labels stay in the list. The label of the new
   status is never in it.
 - `labels_pushed_at` starts as the `classified_at` of the act. Equal means that the
-  push did not finish. A label job writes the end of the push, a later time, only
-  when three things are true. No message refused. The act is still the last write.
-  Each label of `labels_before` is gone.
-- Each status write sets a new `classified_at`, so it ends the two columns and does
-  not name them. That holds for a rule, the learner, older code and a time with the
-  flag off. A held row keeps its `classified_at`, so it keeps the act.
+  push did not finish: the act is open. A label job writes the end of the push, a
+  later time, only when three things are true. No message refused. The act is still
+  the last write. Each conversation label of `labels_before` is gone.
+- A label job that sends a difference knows no message that refused an EARLIER act.
+  So an act on top of an open one stays open, although its calls succeed. Only
+  `converge` ends it, because it sends each message each conversation label.
+- Each status write sets a new `classified_at`, the start of its transaction. So a
+  write that began after the act ends the two columns, and does not name them. That
+  holds for a rule, the learner, older code and a time with the flag off. A write
+  that began BEFORE the act has an older time. The columns then judge only a sync
+  that started before that act or the end of its push.
+- An automated write that keeps a Done carries an open act: it moves
+  `labels_pushed_at` along in the same statement. A whole act ends there. A held row
+  keeps its `classified_at`, so it keeps the act.
+- `converge` puts the label of an open act back on the local rows before it sends
+  them. When another writer holds a row, it sends no label that the act replaced.
 - **With the flag off, nothing here is read, written or locked.** Each act sends the
   statements of before. The flag adds the two columns to the ONE status statement
   of the act. ⚠️ A second UPDATE of the row in one transaction checks the foreign
@@ -732,18 +743,23 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 **The verdict.** A conversation label that came back is stale only when two things
 are true. It is in `labels_before` of the last status write. And the push did not
 finish, or it ended after the start of the sync.
-The start is `email_sync_log.started_at`. Each time comes from the database clock.
+The start is `email_sync_log.started_at`, plus the time that an import or a history
+share took before the read. The process measures that duration only. Each time comes
+from the database clock.
 
-A third conversation label always wins. So does the old label in a
-sync that starts after the push. A stale label teaches nothing, and the local labels go right again. The
+A third conversation label always wins. So does the old label in a sync that starts
+after the push. A stale label teaches nothing, and the local labels go right again.
+A cleanup label that the act did not replace still teaches, and it stays. The
 verdict sends nothing to the mail server.
 
-Limits of part 1:
+Limits that stay:
 
 - ⚠️ When the push never came, the mail server keeps the old label. The status and
   the app are right. The old label can then not be set again from the mail client,
-  until the next act or a third label. A restart, or a flip off, between a whole push
-  and its mark has the same end. **So the flag waits for part 2**, which pushes again.
+  until a third label, or a later status of a rule. A restart, or a flip off, between
+  a whole push and its mark has the same end. So has an act on top of an open one,
+  and a rule that keeps the Done while the push still runs.
+  **So the flag waits for part 2b**, which pushes again.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
   sweep reads it again. Gmail does so only after another change of that mail.
@@ -751,15 +767,15 @@ Limits of part 1:
   take the new label off in the app, until the next read. The status stays.
 - Two acts can come after the start of one sync. When the first push ended, the
   second act starts a new list. The first old label then counts as a third one.
-- The verdict reads conversation labels only. A late read that brings back only a
-  cleanup label, such as Newsletter, still teaches a pattern. The other way round,
-  a member adds Newsletter in the mail client beside a stale label. The verdict
-  then drops the whole mail, so that Newsletter teaches nothing. Part 2 owns it.
-- A reopen after a stale read can send the old label itself. Its job (`converge`)
-  sends the labels that the app holds then. The status ends NEEDS_REPLY, and the
-  mail server ends "Done". Part 2 owns it.
+- A whole act ends when a rule writes the status and keeps the Done. A sync that
+  read the mail before the push can then still undo the Done. The other choice hides
+  a label that the member set after the push.
+- `converge` sends no cleanup label. The mail server keeps a Newsletter that a Done
+  took off in the app, and the next sync learns it as a new one. Main does that too.
+- A label that a RULE could not remove at the mail server is on no list of an act.
 - The label in the app can be wrong for the moment between the write of the sync and
-  the verdict. It stays wrong when another writer holds the rows for 1.7 s.
+  the verdict. It stays wrong when another writer holds the rows for 1.7 s,
+  or when the repairs of one sync took 5 s already. Its status stands in both cases.
 
 **Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
 the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of

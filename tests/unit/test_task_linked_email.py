@@ -350,7 +350,7 @@ class TestTheTickWritesTheTimelineLine:
     async def test_the_tick_hands_back_the_marked_thread(self, tick):
         task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
         _moved, marked = await pm_personal.complete_for_member(object(), task, OWNER)
-        assert marked == (ACCOUNT, THREAD, "stamp")
+        assert marked == (ACCOUNT, THREAD, "stamp", None)
         tick.hop["returns"] = None
         _moved, marked = await pm_personal.complete_for_member(object(), task, OWNER)
         assert marked is None
