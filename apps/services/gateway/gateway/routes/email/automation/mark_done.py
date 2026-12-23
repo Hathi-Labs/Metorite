@@ -694,8 +694,8 @@ TASK_DONE_REASON = "Task completed"
 
 #: The reasons of a write that starts a label job of its own: each write of a
 #: member, and the close of a task. ``label_settle`` leaves the labels of a member
-#: to that job. After the close of a task it puts "Done" back, because the job
-#: of the close commits its labels before the status.
+#: to that job. After the close of a task it sets "Done" itself too, because the
+#: label step of a tick is best effort (task 6520).
 STATUS_REASONS_WITH_LABELS = frozenset(
     (*_MEMBER_WRITE_REASONS, TASK_DONE_REASON))
 

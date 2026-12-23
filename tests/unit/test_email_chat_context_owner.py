@@ -37,6 +37,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import db as common_db
+from fastapi import BackgroundTasks
 from gateway.routes.tasks import email_link
 from sqlalchemy import text
 
@@ -133,14 +134,16 @@ class TestTheTaskCloseWritesOnlyAnOwnedMailbox:
 
     @pytest.fixture()
     def reconciles(self, monkeypatch):
+        """The label steps that a close starts. The route queues the answer of
+        the hop after its commit (task 6520), so the close below does too."""
         calls: list = []
 
-        async def _spy(account_id, thread_id, label):
-            calls.append((account_id, thread_id, label))
+        async def _spy(account_id, thread_id, _written_at):
+            calls.append((account_id, thread_id))
 
         from gateway.routes.email import automation
 
-        monkeypatch.setattr(automation, "_reconcile_labels_bg", _spy)
+        monkeypatch.setattr(automation, "settle_closed_task", _spy)
         return calls
 
     async def test_a_non_owner_close_leaves_the_thread_alone(
@@ -160,8 +163,11 @@ class TestTheTaskCloseWritesOnlyAnOwnedMailbox:
                 tenant_engine_scope(app_dsn),
                 common_db.tenant_session(p.org_b) as db,
             ):
-                await email_link.propagate_task_done_to_thread(
+                marked = await email_link.propagate_task_done_to_thread(
                     db, task, closer_email=member_b)
+            jobs = BackgroundTasks()
+            email_link.queue_label_step(jobs, marked)
+            await jobs()
             assert _thread_status(p.admin_engine, acc_a, thread) == "NEEDS_REPLY", (
                 "a member closed a task and wrote the thread status of a "
                 "mailbox they do not own"
@@ -175,9 +181,11 @@ class TestTheTaskCloseWritesOnlyAnOwnedMailbox:
                 tenant_engine_scope(app_dsn),
                 common_db.tenant_session(p.org_b) as db,
             ):
-                await email_link.propagate_task_done_to_thread(
+                marked = await email_link.propagate_task_done_to_thread(
                     db, task, closer_email=member_a.upper())
+            email_link.queue_label_step(jobs, marked)
+            await jobs()
             assert _thread_status(p.admin_engine, acc_a, thread) == "DONE"
-            assert reconciles == [(acc_a, thread, "Done")]
+            assert reconciles == [(acc_a, thread)]
         finally:
             _purge(p.admin_engine, [acc_a])
