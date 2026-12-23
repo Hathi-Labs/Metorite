@@ -1,0 +1,88 @@
+{
+  "studio": 1,
+  "id": "shipments",
+  "name": "Shipment tracker",
+  "purpose": "Book each shipment, move it from stage to stage, and see which ones are late, stuck or due today.",
+  "team": "logistics",
+  "objects": [
+    {
+      "name": "shipment",
+      "label": "Shipment",
+      "fields": [
+        {"key": "reference", "type": "text", "label": "Reference", "required": true, "hot": true},
+        {"key": "customer", "type": "text", "label": "Customer"},
+        {"key": "carrier", "type": "text", "label": "Carrier"},
+        {"key": "tracking", "type": "text", "label": "Tracking number", "hot": true},
+        {"key": "origin", "type": "text", "label": "From"},
+        {"key": "destination", "type": "text", "label": "To"},
+        {"key": "packages", "type": "number", "label": "Packages", "required": true},
+        {"key": "weight", "type": "number", "label": "Weight in kg"},
+        {"key": "due", "type": "date", "label": "Due on", "hot": true},
+        {"key": "stage", "type": "select", "label": "Stage", "required": true, "hot": true, "options": ["booked", "picked up", "in transit", "customs", "out for delivery", "delivered"]},
+        {"key": "last_place", "type": "text", "label": "Last place"},
+        {"key": "problem", "type": "text", "label": "Open problem"},
+        {"key": "problem_at", "type": "datetime", "label": "Problem since"},
+        {"key": "receiver", "type": "text", "label": "Received by"},
+        {"key": "delivered_at", "type": "datetime", "label": "Delivered at", "hot": true},
+        {"key": "proof", "type": "file", "label": "Proof of delivery", "many": true},
+        {"key": "files", "type": "file", "label": "Documents", "many": true},
+        {"key": "notes", "type": "longText", "label": "Notes"},
+        {"key": "last_event_at", "type": "datetime", "label": "Last change"},
+        {"key": "event_count", "type": "number", "label": "Lines of the history"},
+        {"key": "added_by", "type": "text", "label": "Booked by"},
+        {"key": "added_by_email", "type": "email", "label": "Email of the member who booked it"},
+        {"key": "work", "type": "text", "label": "Work left: open or done", "hot": true},
+        {"key": "receiver_missing", "type": "number", "label": "Delivered with no receiver"},
+        {"key": "events", "type": "relation", "label": "History", "to": "shipment_event", "lines": "shipment"}
+      ],
+      "rules": [
+        {"name": "one_shipment_per_reference", "kind": "unique", "fields": ["reference"], "message": "Another shipment has this reference already. Open that shipment, or use another reference."},
+        {"name": "at_least_one_package", "kind": "range", "field": "packages", "min": 1, "message": "A shipment holds 1 package or more."},
+        {"name": "find_missing_receiver", "kind": "formula", "target": "receiver_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [{"fn": "eq", "args": [{"ref": "stage"}, {"text": "delivered"}]}, {"fn": "is_empty", "args": [{"ref": "receiver"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "delivered_has_a_receiver", "kind": "range", "field": "receiver_missing", "max": 0, "message": "A delivered shipment needs the name of the person who received it."},
+        {"name": "find_work_left", "kind": "formula", "target": "work", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [{"fn": "eq", "args": [{"ref": "stage"}, {"text": "delivered"}]}, {"fn": "is_empty", "args": [{"ref": "problem"}]}]},
+          {"text": "done"}, {"text": "open"}]}}
+      ]
+    },
+    {
+      "name": "shipment_event",
+      "label": "Line of the history",
+      "fields": [
+        {"key": "shipment", "type": "relation", "label": "Shipment", "to": "shipment", "hot": true},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["booked", "moved", "problem", "solved", "delivered", "opened again"]},
+        {"key": "stage", "type": "select", "label": "Stage after it", "options": ["booked", "picked up", "in transit", "customs", "out for delivery", "delivered"]},
+        {"key": "happened_at", "type": "datetime", "label": "Happened at"},
+        {"key": "place", "type": "text", "label": "Place"},
+        {"key": "receiver", "type": "text", "label": "Received by"},
+        {"key": "note", "type": "text", "label": "Note"},
+        {"key": "author", "type": "text", "label": "Written by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who wrote it"},
+        {"key": "saved_at", "type": "datetime", "label": "Written at"},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "slot", "type": "text", "label": "Place in the history", "hot": true}
+      ],
+      "rules": [
+        {"name": "one_change_at_a_time", "kind": "unique", "fields": ["slot"], "message": "Somebody else changed this shipment at the same time."}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_shipments", "uses": "object:shipment.list"},
+    {"id": "shipment_get", "uses": "object:shipment.get"},
+    {"id": "shipment_create", "uses": "object:shipment.create"},
+    {"id": "shipment_update", "uses": "object:shipment.update"},
+    {"id": "count_shipments", "uses": "object:shipment.aggregate"},
+    {"id": "find_events", "uses": "object:shipment_event.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "shipments"}
+  ],
+  "skill": {
+    "description": "Use for shipments: find a shipment by its reference, customer, carrier or tracking number, and see its stage, its due date, its last place and its open problem.",
+    "instructions": "Find shipments only. A shipment is late when its due date is before today and its stage is not delivered. It has an open problem when the field problem holds words. To book or edit a shipment, to move it on, to report or solve a problem, or to mark it delivered, tell the member to open the Shipment tracker app. Never change a shipment for the member, and never say that a message went to a customer or a carrier: the app sends nothing.",
+    "actions": ["find_shipments"]
+  }
+}
