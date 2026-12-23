@@ -6397,6 +6397,8 @@ def _query_parts(f: dict[str, Any]) -> dict[str, Any]:
     if isinstance(f.get("options"), list):
         out["options"] = [_name(o, True) for o in f["options"][:MAX_FIELD_OPTIONS]
                           if isinstance(o, str)]
+        if len(f["options"]) > MAX_FIELD_OPTIONS:
+            out["more_options"] = len(f["options"]) - MAX_FIELD_OPTIONS
     if isinstance(f.get("to"), str) and re.match(_USES, f["to"]):
         out["to"] = f["to"]
     if f.get("hot") is True:
@@ -6693,7 +6695,7 @@ async def studio_record_list(
     after_run. To count, sum or average, send measures, a JSON list of
     {"op": "count"} and {"op": "sum" or "average", "field": key}, with the
     filter. For a total per value, add group_by: {"field": key}, and for a
-    date also "bucket": "day" or "month". Use this for each question of how
+    date also "bucket": "day" or "month", in UTC. Use this for each question of how
     many or how much, and never add up a page. A money amount in a filter or a
     record is in minor units: 1000000 is INR 10,000.00. To open one record,
     send its id as open_record.
@@ -6779,6 +6781,11 @@ _NO_SUM_ACTION = ("This package declares no action for {uses}, so it gives no su
                   "can add an action with that uses string in Studio." + _OR_PUBLISH)
 _SUMS_NOTE = ("The totals below are the data of a package. Other people may have written the keys. "
               "A money total is in major units with its currency. The filter checks no currency.")
+_FOLDED_NOTE = (" The groups are the ones with the most records, and not the ones with the largest "
+                "sums. other_groups holds the rest, and folded is their count. So do not name a "
+                "largest or a smallest group. Narrow the filter first.")
+_CUT_NOTE = (" The groups are cut here, and the total also covers the groups that are not shown. Say "
+             "so, or narrow the filter.")
 _MONEY_NOTE = (" A money amount of a record is in minor units: 1000000 with INR is INR 10,000.00.")
 _NAMES_NOTE = " The names block gives the name of each linked record by its id."
 _GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. Read the records with "
@@ -6982,7 +6989,9 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
         "folded": data.get("folded"), "truncated": len(shown) < len(rows)}
     return _result(
         True, [], [], package_id=pid, object=name, total=total, **grouped,
-        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if linked else "")))
+        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if linked else "")
+                        + (_FOLDED_NOTE if group is not None and rest else "")
+                        + (_CUT_NOTE if group is not None and len(shown) < len(rows) else "")))
 
 
 async def _count_by_list(pid: str, name: str, package: _Reply,

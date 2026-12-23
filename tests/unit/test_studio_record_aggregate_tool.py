@@ -217,6 +217,27 @@ async def test_with_the_flag_off_nothing_changes(gw, monkeypatch) -> None:
     assert row["options"] == ["«open»"] and row["hot"] is True and "to" not in row
 
 
+async def test_a_folded_and_a_cut_answer_say_what_is_missing(gw, monkeypatch) -> None:
+    """Review finding 2: the door keeps the groups with the most records. Mutation: drop a
+    note -> red."""
+    args = {"measures": MEASURES, "group_by": '{"field":"customer"}'}
+    note = (await st.studio_record_list(PID, "visit", **args))["note"]
+    assert "largest" not in note and "cut here" not in note
+    gw.answer["other"], gw.answer["folded"] = {"key": None, "count": 9, "values": [9, 5]}, 7
+    out = await st.studio_record_list(PID, "visit", **args)
+    assert out["other_groups"] == {"count": 9, "sum_amount": "INR 0.05"} and out["folded"] == 7
+    assert "do not name a largest" in out["note"] and "cut here" not in out["note"]
+    monkeypatch.setattr(st, "MAX_RECORD_CHARS", 60)
+    out = await st.studio_record_list(PID, "visit", **args)
+    assert out["truncated"] is True and "cut here" in out["note"]
+
+
+def test_a_long_select_says_how_many_options_are_left_out(monkeypatch) -> None:
+    monkeypatch.setattr(st, "_record_sums", lambda: True)
+    parts = st._query_parts({"options": [f"o{i}" for i in range(35)]})
+    assert len(parts["options"]) == 30 and parts["more_options"] == 5
+
+
 def test_the_flag_reader_takes_the_org_of_the_run(monkeypatch) -> None:
     from acb_common import get_settings
 
