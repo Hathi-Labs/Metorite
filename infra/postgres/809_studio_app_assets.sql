@@ -1,5 +1,5 @@
 -- ============================================================================
--- 805_studio_app_assets.sql -- the graphics of a Studio app (WS-STU STU-ART,
+-- 809_studio_app_assets.sql -- the graphics of a Studio app (WS-STU STU-ART,
 -- task 6523).
 --
 -- What: one new table. `studio_app_assets` holds one row for each distinct

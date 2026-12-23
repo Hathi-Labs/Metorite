@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/ai_studio.md`` §14 Group ART. Code:
 ``gateway/routes/studio/art.py``, ``gateway/studio/assets_store.py``, the
 ``assets`` rules of ``packages_store.py`` and the migration that adds
-``studio_app_assets`` (805), found by its CONTENT (R1).
+``studio_app_assets`` (809), found by its CONTENT (R1).
 
 The people and the route helpers come from ``test_studio_publish_files_r8.py``.
 Each statement runs on a phase-4 promoted scratch database as the

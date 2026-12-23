@@ -1,6 +1,6 @@
 """The one store of the graphics of a Studio app (WS-STU STU-ART, task 6523).
 
-Migration: the file that adds ``studio_app_assets`` (805, R1).
+Migration: the file that adds ``studio_app_assets`` (809, R1).
 
 **One module names the table.** This is the one module that runs SQL on
 ``studio_app_assets``.
