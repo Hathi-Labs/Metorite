@@ -945,8 +945,8 @@ async def seal_of(
     """The seal of a draft's text NOW (``drafting.draft_text_seal``): the
     subject, the stored text and the live text at the provider. 404 for no
     draft, 502 for a provider that gives no text. A seam, so a test passes a
-    fake. The form of the signature comes from ``drafting.draft_form``, as at
-    ``/drafts/send`` and ``GET /drafts/seal`` (WS-17 SG-5a, decision 9).
+    fake. The seal drops ``drafting.held_form``, as at ``/drafts/send`` and
+    ``GET /drafts/seal`` (WS-17 SG-5a, decision 9).
 
     Task 6416: under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the text is the live
     text (``drafting._live_draft_row``), in place of the stored one, as the
@@ -958,8 +958,8 @@ async def seal_of(
         DraftTextRefused,
         _account_forms,
         _live_draft_row,
-        draft_form,
         draft_text_seal,
+        held_form,
     )
     from gateway.routes.email.core import provider_session
     from gateway.routes.email.draft_body import draft_stale_body_on
@@ -973,7 +973,7 @@ async def seal_of(
         async with provider_session(db, owner, account_id=account_id) as sess:
             row, live = await _live_draft_row(
                 sess.provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
-            signature = draft_form(forms, row.body_text, spaced=draft_stale_body_on())
+            signature = held_form(forms, row.body_text, spaced=draft_stale_body_on())
             if shown is not None:
                 shown["text"] = str(row.body_text or "")
                 if live is not None:  # the text is the live read
