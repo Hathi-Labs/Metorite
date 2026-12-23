@@ -360,6 +360,6 @@ describe("the panel of an MCP server (INT-SHAPE)", () => {
   it("hides the scope that means every agent, and shows a narrow one", () => {
     const mcp = (scope: string) => row({ kind: "mcp", detail: { name: "x", transport: "http-sse", agent_scope: scope } });
     expect(detailRows(mcp("*")).map((f) => f.label)).toEqual(["Name"]);
-    expect(detailRows(mcp("planner")).map((f) => f.label)).toEqual(["Name", "Agent scope"]);
+    expect(detailRows(mcp("planner")).map((f) => f.label)).toEqual(["Name", "Limited to"]);
   });
 });

@@ -745,7 +745,7 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
       key === "connector_kind"
         ? { label: KIND_FACT_LABEL, value: kindLabel(String(value)) }
         : {
-            label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
+            label: key === "agent_scope" ? "Limited to" : key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
             value: String(value),
           },
     );

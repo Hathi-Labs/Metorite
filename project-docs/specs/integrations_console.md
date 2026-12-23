@@ -2692,7 +2692,7 @@ pills that holds one choice.
 
 **No screen asks for agent names.** The Add form of an MCP server sends the scope
 `*`. "Who can use" limits a server to people and groups. A server that holds an
-older, narrow scope still shows it in its panel.
+older, narrow scope still shows it in its panel, as "Limited to".
 
 **A state and its button agree.** A connected card offers "Open" or "Manage", and
 never "Connect". A row that needs a new sign-in shows Reconnect on the row.

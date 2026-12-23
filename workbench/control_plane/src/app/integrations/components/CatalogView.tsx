@@ -220,7 +220,7 @@ export function ProviderCard({
         <div className="mt-auto flex flex-col gap-2">
           {card.mcp ? <McpWay card={card} rows={rows} tested={tested} actions={actions} /> : null}
           {card.api ? <ApiWayBlock card={card} rows={rows} actions={actions} /> : null}
-          {[card.app ? appLink(card.app, connected) : null, card.key_row ? keyLink(card.key_row, connected) : null].map((link) =>
+          {[card.app ? appLink(card.app, connected) : null, card.key_row ? keyLink(card.key_row, state !== null) : null].map((link) =>
             link ? (
               <div key={link.href}>
                 <Button variant="secondary" size="sm" icon="ArrowRight" onClick={() => actions.onGo(link.href)}>

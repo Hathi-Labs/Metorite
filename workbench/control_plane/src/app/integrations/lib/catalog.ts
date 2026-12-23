@@ -360,6 +360,10 @@ export function cardState(
   for (const c of [card.api, card.app]) {
     if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
   }
+  if (card.key_row) {
+    const service = card.key_row.id.replace(/_/g, "-");
+    states.push(...rows.filter((r) => r.kind === "api_key" && r.provider === service && r.status !== "disconnected").map(appRowState));
+  }
   if (card.guide) {
     const mine = rows.filter((r) => isLinkRow(r) && r.status !== "disconnected" && guideKindOf(r) === card.guide);
     states.push(...mine.map(appRowState));

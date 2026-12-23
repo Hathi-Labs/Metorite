@@ -271,7 +271,7 @@ describe("MOB-12 fix round 2: a page reports what it cannot answer", () => {
   });
 
   it("Integrations hides Views for a member with one view or none, once access has loaded", () => {
-    expect(page("integrations/page.tsx")).toContain('!accessLoading && views.length <= 1 ? ["integrations-views"]');
+    expect(page("integrations/page.tsx")).toContain('!railWaits && views.length <= 1 ? ["integrations-views"]');
   });
 
   it("a member who is not an admin sees no Organisation tab", () => {
@@ -284,6 +284,6 @@ describe("MOB-12 fix round 2: a page reports what it cannot answer", () => {
 
   it("on a phone the Knowledge and Integrations titles are text, not a second Spaces or Views button", () => {
     expect(page("knowledge/layout.tsx")).toContain('const title = "Knowledge";');
-    expect(page("integrations/page.tsx")).toContain('title={isMobile ? current.label : "Integrations"}');
+    expect(page("integrations/page.tsx")).toContain('title={isMobile && !railWaits ? current.label : "Integrations"}');
   });
 });

@@ -119,6 +119,7 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
+  shellWaits = false,
   guideOn = false,
   onLinkReconnect,
   onAddOffice,
@@ -128,6 +129,8 @@ export default function ConnectionsView({
   onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
+  /** INT-SHAPE: the shell read did not answer yet, so `catalog` is not known. */
+  shellWaits?: boolean;
   /** LCJ-5: the connect guide is on (`connect_guide` and `link_connectors`). */
   guideOn?: boolean;
   /** LCJ-5: "Connect again" of a link row. The page opens the guide dialog on the code step. */
@@ -191,8 +194,10 @@ export default function ConnectionsView({
       setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
     }
     invalidateConnections();
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
-  }, [searchParams, router, toast, loadedRows, catalog]);
+    // INT-SHAPE: name the view always. `catalog` reads false until the shell read
+    // answers, and the bare address would then become Browse and drop the panel.
+    router.replace(viewHref("connections", {}, true), { scroll: false });
+  }, [searchParams, router, toast, loadedRows]);
 
   // INT-UX: the server that a catalog card names, once per address, and only
   // when the list holds it. CSY-12: the bell row of a server that stopped
@@ -202,6 +207,8 @@ export default function ConnectionsView({
   useEffect(() => {
     const target = serverToOpen(searchParams, loadedRows, catalog, canManage);
     if (!target) return;
+    // The shell read says if the catalog is on. A sign-in waits for it, so a slow read does not drop the ask.
+    if (shellWaits && searchParams.get("signin") === "1") return;
     const key = searchParams.toString();
     if (opened.current === key) return;
     opened.current = key;
@@ -210,10 +217,10 @@ export default function ConnectionsView({
     if (signIn) {
       void askConnect(name, searchParams.get("own") === "1");
     }
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
+    router.replace(viewHref("connections", {}, true), { scroll: false });
     // `askConnect` changes on each render. The key holds the one ask.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, router, loadedRows, catalog, canManage]);
+  }, [searchParams, router, loadedRows, catalog, canManage, shellWaits]);
 
   // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
   // "Connect an API" starts. Salesforce has a form, so its dialog opens.

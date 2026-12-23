@@ -71,7 +71,7 @@ Salesforce can take 30 minutes to start a new app.
    `api.salesforce.com`. Click **Test**. It says how many tools the server has.
 
 The connection acts as the Salesforce user who signed in. The agents of every
-member in your organization can use it. Access rules and the agent scope can
+member in your organization can use it. "Who can use" can
 narrow that.
 
 **Write access.** By default, each tool runs with no approval card. So every

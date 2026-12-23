@@ -324,6 +324,7 @@ function IntegrationsPageInner() {
           ) : view === "connections" ? (
             canRead ? (
               <ConnectionsView
+                shellWaits={railWaits}
                 canManage={canManage}
                 catalog={catalog}
                 guideOn={guideOn}

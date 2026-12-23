@@ -117,6 +117,11 @@ describe("the state of a card (C7)", () => {
   it("reads a server that never signed in as added, not as a reconnect", () => {
     const never = mcp("salesforce", { status: "needs_reconnect", last_error: "needs_signin", can_connect: true });
     expect(cardState(card("Salesforce"), [never])).toBe("added");
+    // INT-SHAPE: a key card reads its key row, and then offers "Manage key".
+    const key = { ...never, id: "key:google-maps", kind: "api_key" as const, provider: "google-maps", status: "configured" as const };
+    expect(cardState(card("Google Maps"), [key])).toBe("added");
+    expect(cardState(card("Google Maps"), [{ ...key, provider: "apify" }])).toBeNull();
+    expect(keyLink(card("Google Maps").key_row!, true).label).toBe("Manage key");
     expect(serverState(never)).toBe("added");
     expect(waitsForSignin(never)).toBe(true);
     const expired = mcp("notion", { status: "needs_reconnect", acts_as: "a@x.test", can_connect: true });
