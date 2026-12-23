@@ -819,13 +819,15 @@ class TestEveryTeamInOnePass:
         seen = (await _ok(live, AB, path)).json()
         assert facts(dunlin(seen)) == ("project", 2, crossed.space, False, None, False)
         assert crossed.space not in {s["id"] for s in _team_row(seen, "team-a")["spaces"]}
+        # The default task list leaves out the tasks of an archived project, so
+        # the count goes to 0 with it.
         _file(live, crossed)
         hidden = await _ok(live, A, path)
-        assert facts(dunlin(hidden.json())) == ("project", 2, None, True, None, True)
+        assert facts(dunlin(hidden.json())) == ("project", 0, None, True, None, True)
         assert crossed.space not in hidden.text
         seen = (await _ok(live, AB, path)).json()
         assert facts(dunlin(seen)) == (
-            "project", 2, crossed.space, False, crossed.space, False)
+            "project", 0, crossed.space, False, crossed.space, False)
 
     async def test_the_other_team_draws_the_same_project_under_its_space(
             self, live, crossed):
