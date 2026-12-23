@@ -21,6 +21,7 @@ from typing import Any
 
 from acb_auth import UserContext, require_permission
 from fastapi import Depends, HTTPException
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
@@ -526,6 +527,8 @@ async def remove_group_member(
                 status_code=404,
                 detail=f"'{email}' is not a member of '{slug}'.",
             )
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("group_member_removed", group=slug, email=member["email"],

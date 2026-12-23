@@ -41,6 +41,18 @@ from fastapi import HTTPException
 
 from tests.unit._admin_fakes import ORG, _FakeDB, _Rows, bind_admin_db
 
+
+@pytest.fixture(autouse=True)
+def _no_run_as_consent(monkeypatch):
+    """SHARE-4: the fake database here holds no package install. The end of a
+    run-as consent has its own suite (``test_studio_run_as_access_r8.py``)."""
+    from gateway.routes.admin import _run_as
+
+    async def none(db, *, member, actor_email):
+        return 0
+
+    monkeypatch.setattr(_run_as, "end_lost_run_as", none)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FULL_ADMIN = UserContext(

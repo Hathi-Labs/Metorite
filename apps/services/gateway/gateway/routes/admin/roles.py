@@ -26,6 +26,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
@@ -265,6 +266,9 @@ async def update_role(
                     ),
                     {"rid": role["id"], "perm": perm},
                 )
+            # SHARE-4: the run-as consent ends when the access ends.
+            # The write touches each holder of the role, so it names no member.
+            await _run_as.end_lost_run_as(db, member=None, actor_email=admin.email)
         permissions = await _permissions_for(db, role["id"])
         role = await get_role(db, org_id, slug)
 
