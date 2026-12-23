@@ -29,6 +29,10 @@ The one that answers no ends the consent. The name in ``run_as`` stays, so the
 needs row asks the member again. The function has no flag: it only takes a
 right away, and an org with no consent gets no write.
 
+**The roles in an app (WS-STU SHARE-1d).** :func:`drop_app_roles` is a second
+helper, and not a part of the first one. Only a writer that removes a member or
+a group calls it. A suspend, a role edit and a group change keep the map.
+
 Fences: ``tests/unit/test_studio_run_as_access.py`` (the list of the writers)
 and ``tests/unit/test_studio_run_as_access_r8.py`` (a real database, two orgs).
 """
@@ -42,6 +46,9 @@ from sqlalchemy import text
 
 #: The ``reason`` of the audit row of a consent that ended.
 ACCESS_ENDED = "access_ended"
+
+#: The ``reason`` of the audit row of a map that lost a subject (SHARE-1d).
+SUBJECT_REMOVED = "subject_removed"
 
 _MEMBER_SQL = (
     "SELECT CAST(id AS text), status FROM app_user WHERE lower(email) = :email "
@@ -103,3 +110,29 @@ async def end_lost_run_as(db: Any, *, member: str | None, actor_email: str | Non
                     "scope": one.scope_subject, "install_id": one.install_id,
                     "run_as": one.was, "consent": False, "reason": ACCESS_ENDED})
     return len(lost)
+
+
+async def drop_app_roles(db: Any, *, subject: str, actor_email: str | None) -> int:
+    """Take *subject* out of each app role map of the bound org (SHARE-1d).
+    Answers the number of installs that changed.
+
+    *db* is the session of a writer that removes a member (*subject* is the
+    address) or a group (``group:<slug>``). ⚠️ A writer of a member row calls
+    :func:`end_lost_run_as` or the purge clear before that write, so the org
+    lock comes ahead of the member row. Each changed install gets one
+    ``app_audit`` row in the transaction, with the shape of the roles route. It
+    holds counts, and never the subject or the address of a private scope."""
+    from gateway.package_host import store as host_store
+    from gateway.routes.admin.members import run_as_purger
+    from gateway.routes.apps._common import record_app_audit_in
+
+    cleared = await host_store.clear_role_subject(db, subject)
+    by = run_as_purger(actor_email)
+    for one in cleared:
+        scope = "private" if one.scope_kind == "private" else one.scope_subject
+        await record_app_audit_in(
+            db, app_id=one.app_id, user_email=by, kind="action", app_version=one.version,
+            detail={"op": "package.roles", "scope_kind": one.scope_kind, "scope": scope,
+                    "install_id": one.install_id, "was": one.was, "roles": one.roles,
+                    "reason": SUBJECT_REMOVED})
+    return len(cleared)

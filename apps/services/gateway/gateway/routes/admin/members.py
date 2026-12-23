@@ -429,6 +429,9 @@ async def update_member(
             # WS-63 PZ-9: a removal by PATCH forgets the profile, as the
             # DELETE door does. A suspension keeps it (§7 point 6).
             if patch.status == "removed":
+                # SHARE-1d: a removal takes the app roles. A suspension keeps them.
+                await _run_as.drop_app_roles(
+                    db, subject=member["email"], actor_email=admin.email)
                 await forget_member_profile(db, member["email"])
             # D63 (H-49) — the personal tree follows the member's standing.
             #
@@ -602,6 +605,8 @@ async def remove_member_rows(
     )
     # SHARE-4: the run-as consent ends when the access ends.
     await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
+    # SHARE-1d: the leaver holds no role in an app any more.
+    await _run_as.drop_app_roles(db, subject=member["email"], actor_email=actor_email)
     # WS-63 PZ-9 (personalization.md §7 point 6): access ended, so the
     # assistant forgets the member at once. The settings row stays.
     await forget_member_profile(db, member["email"])
@@ -1469,7 +1474,8 @@ async def purge_member_rows(
     WS-STU B6b: after invariant 1, each install of the org whose ``run_as``
     names the member is cleared (:func:`purge_package_run_as`). Its org lock
     of ``package_install`` comes AFTER the lock of the first statement, so
-    the order of the two locks is the same in each purge.
+    the order of the two locks is the same in each purge. WS-STU SHARE-1d: the
+    member then leaves each ``role_map`` (:func:`_run_as.drop_app_roles`).
     """
     from gateway.routes.admin.integration_access import scrub_member_rules
 
@@ -1481,6 +1487,8 @@ async def purge_member_rows(
     # WS-STU B6b: no install of this org runs as the leaver any more. It comes
     # after the scrub, so the org rule lock stays the first lock.
     await purge_package_run_as(db, addr, actor_email)
+    # SHARE-1d: no role map of this org names the leaver, under the same lock.
+    await _run_as.drop_app_roles(db, subject=addr, actor_email=actor_email)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row

@@ -447,12 +447,15 @@ def test_the_unshare_reads_under_the_same_locks_then_deletes_once() -> None:
     db = _FakeDb()
     assert _unshare(db, email=" Ben@X.test ", sharer="ANA@x.test") is False
     order = ["SELECT CAST(CAST(NULLIF", "SELECT pg_advisory_xact_lock(",
-             store._INSTALL_FOR_UPDATE_SQL, promotion._UNSHARE_PERSON_SQL]
+             store._INSTALL_FOR_UPDATE_SQL, promotion._UNSHARE_PERSON_SQL,
+             # SHARE-1d: the same lock again, then the role map of this install.
+             "SELECT CAST(CAST(NULLIF", "SELECT pg_advisory_xact_lock(", store._ROLES_OF_SQL]
     assert len(db.calls) == len(order)
     for (sql, _), head in zip(db.calls, order, strict=True):
         assert sql.startswith(head), (head, sql)
     assert db.calls[1][1] == {"key": f"package_install:{ORG}"}
     assert db.calls[3][1] == {"install": INSTALL, "person": BEN, "sharer": ANA}
+    assert db.calls[6][1] == {"install": INSTALL, "subject": BEN}
     assert _writes(db) == [promotion._UNSHARE_PERSON_SQL]
 
 

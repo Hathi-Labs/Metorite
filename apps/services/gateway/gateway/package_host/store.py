@@ -82,8 +82,13 @@ of the old map. :func:`read_role_map` reads it with no lock. NULL gives no
 role. A key is a role that the INSTALLED version declares, or the reserved
 role ``+editor``. A subject passes ``normalize_grant_subject`` (D12), and a
 group must exist in the bound org (``org_groups``, the group list of the grant
-routes). The store does not check that an address is a member: a role gives
-nothing to a person who does not see the install.
+routes). An address must be a member of the bound org who is not removed
+(SHARE-1d). A suspended member stays valid.
+
+**A subject that goes loses its roles (WS-STU SHARE-1d).**
+:func:`clear_role_subject` takes one subject out of each ``role_map`` of the
+bound org, or of one install. ``routes/admin/_run_as.drop_app_roles`` calls it
+for a member and for a group, and ``promotion.unshare_person`` for one person.
 
 **The consent ends with the access (WS-STU SHARE-4).** A member who loses the
 access and comes back must consent again. :func:`consented_runs` lists the
@@ -1890,8 +1895,8 @@ _SET_ROLE_MAP_SQL = (
 
 class RoleMapRefused(InstallError):
     """A role map that the store does not take (422). The codes: ``bad_role_map``,
-    ``unknown_role``, ``unknown_group`` and ``no_version``. No message names an
-    address."""
+    ``unknown_role``, ``unknown_group``, ``not_a_member`` and ``no_version``. No
+    message names an address."""
 
 
 @dataclass(frozen=True)
@@ -1980,6 +1985,37 @@ async def _check_map_groups(db: Any, role_map: Mapping[str, tuple[str, ...]]) ->
             "unknown_group", f"Your organization has no group {missing[0]!r}.")
 
 
+async def _check_map_people(db: Any, raw: Any, role_map: Mapping[str, tuple[str, ...]]) -> None:
+    """Refuse an address with no member row in the bound org, or with the status
+    ``removed`` (SHARE-1d). A suspended member stays valid.
+
+    The caller holds the org lock. So a removal that committed first is in this
+    read, and a removal that comes later waits, then clears the map. The read is
+    ``routes/admin/_common.find_member``, the one member lookup. The refusal
+    names the place in *raw*, the map as the caller sent it, and no address."""
+    from gateway.routes.admin._common import find_member
+
+    named = sorted({s for subjects in role_map.values() for s in subjects
+                    if _kind_of(s) == "private"})
+    if not named:
+        return
+    bound = (await db.execute(text(_ORG_SQL))).first()
+    org = bound[0] if bound is not None else None
+    if not org:
+        raise TenantUnbound("a member read needs a session bound to a tenant")
+    gone = set()
+    for who in named:
+        row = await find_member(db, org, who)
+        if row is None or row["status"] == "removed":
+            gone.add(who)
+    for i, (_role, subjects) in enumerate(sorted(raw.items()), start=1):
+        for place, subject in enumerate(subjects, start=1):
+            if normalize_grant_subject(str(subject)) in gone:
+                raise RoleMapRefused(
+                    "not_a_member",
+                    f"Subject {place} of role {i} is no member of your organization.")
+
+
 async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[RoleMap, dict[str, int]]:
     """Set the role map of the install *install_id*, and answer the new map and
     the count of the subjects of each old role (SHARE-1a).
@@ -1988,7 +2024,8 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
     None or ``{}`` clears the map. The function checks the shape before the
     first statement. Then it takes the org lock and the row lock, and checks
     each role against the version that the install runs. A draft install has no
-    version, so it takes no map. An id that no install of the bound org has
+    version, so it takes no map. Under the same lock it refuses an unknown group
+    and an address that is no member (SHARE-1d). An id that no install of the bound org has
     raises :class:`InstallNotFound`. Each refusal writes nothing.
 
     The store does not check who calls. The route owns that check."""
@@ -2008,11 +2045,82 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
                 "unknown_role", f"Role {place} of the map is no role of the installed version. "
                 f"Use one of: {', '.join(roles)}.")
     await _check_map_groups(db, clean)
+    await _check_map_people(db, role_map, clean)
     await db.execute(text(_SET_ROLE_MAP_SQL), {
         "install": install,
         "map": json.dumps({r: list(s) for r, s in clean.items()}) if clean else None})
     was = {role: len(subjects) for role, subjects in _stored_map(row[0]).items()}
     return RoleMap(install, None if row[1] is None else int(row[1]), roles, clean), was
+
+
+#: WS-STU SHARE-1d. The installs of the bound org whose map names ``:subject``
+#: in a role, or the one install ``:install``. ``@>`` finds a text in an array.
+_ROLES_OF_SQL = (
+    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version, role_map "
+    f"FROM package_install WHERE organization_id = {_BOUND_ORG} "
+    "AND (CAST(:install AS uuid) IS NULL OR id = CAST(:install AS uuid)) "
+    "AND role_map IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_each(role_map) AS r "
+    "WHERE r.value @> to_jsonb(CAST(:subject AS text))) ORDER BY id FOR UPDATE"
+)
+
+
+@dataclass(frozen=True)
+class RolesCleared:
+    """One install whose map lost a subject (SHARE-1d): what its audit row names.
+    ``was`` and ``roles`` hold the count of the subjects of each role, and no
+    address."""
+
+    install_id: str
+    app_id: str
+    scope_kind: str
+    scope_subject: str
+    version: int | None
+    was: dict[str, int]
+    roles: dict[str, int]
+
+
+async def clear_role_subject(db: Any, subject: str, *,
+                             install_id: str | None = None) -> list[RolesCleared]:
+    """Take *subject* out of each role map of the bound org (SHARE-1d), or out of
+    the map of the one install *install_id*. Answers the installs that changed.
+
+    *db* is the session of the writer that removes the member, the group or the
+    share, opened with ``tenant_session(org)``. *subject* is an address or
+    ``group:<slug>``, and it matches in the folded form that
+    :func:`clean_role_map` stores. A role with no subject left leaves the map,
+    and an empty map is NULL.
+
+    ⚠️ The function takes the org lock BEFORE its first read, as
+    :func:`clear_run_as_of` does and for the same reason. A ``PUT`` of a map
+    that holds the lock commits first, and this read then sees its map. A
+    caller that also writes a member row must hold the lock before that write
+    (``_run_as.end_lost_run_as``).
+
+    A value that is no address and no group is in no map as a person, so it
+    clears nothing and takes no lock. ``org`` is such a value too."""
+    install = None if install_id is None else _install_id(install_id)
+    try:
+        who = normalize_grant_subject(subject)
+    except ValueError:
+        return []
+    if _kind_of(who) == "org":
+        return []
+    await _lock_org(db, "a role subject clear")
+    rows = (await db.execute(text(_ROLES_OF_SQL), {"subject": who, "install": install})).all()
+    cleared: list[RolesCleared] = []
+    for r in rows:
+        old = _stored_map(r[5])
+        new = {role: left for role, subjects in old.items()
+               if (left := tuple(s for s in subjects if s != who))}
+        await db.execute(text(_SET_ROLE_MAP_SQL), {
+            "install": str(r[0]),
+            "map": json.dumps({role: list(s) for role, s in new.items()}) if new else None})
+        cleared.append(RolesCleared(
+            install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
+            scope_subject=str(r[3]), version=None if r[4] is None else int(r[4]),
+            was={role: len(s) for role, s in old.items()},
+            roles={role: len(s) for role, s in new.items()}))
+    return cleared
 
 
 async def read_role_map(db: Any, *, install_id: str) -> RoleMap | None:

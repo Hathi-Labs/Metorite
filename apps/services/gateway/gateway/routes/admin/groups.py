@@ -382,6 +382,9 @@ async def delete_group(
         # ACC-1 (integrations_console.md §3.9.2): nobody deletes a group that
         # a rule of who can use an integration names.
         await assert_group_rule_gate(db, org_id, slug, admin, deleting=True)
+        # SHARE-1d: a new group with this slug gets no old app role. The org
+        # lock comes after the lock of the org row and before the group row.
+        await _run_as.drop_app_roles(db, subject=f"group:{slug}", actor_email=admin.email)
         await db.execute(
             text("DELETE FROM org_group "
                  "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),

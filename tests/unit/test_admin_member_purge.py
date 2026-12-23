@@ -1748,6 +1748,37 @@ _RUN_AS_CLEARED_IN_PLACE = {
 }
 
 
+#: WS-STU SHARE-1d. The tables with a ``role_map`` column, and the function of
+#: the purge that takes the leaver out of it. The map is JSON, so no rule on a
+#: person column sees its addresses.
+_ROLE_MAP_CLEARED_IN_PLACE = {
+    "package_install": "_run_as.drop_app_roles (store.clear_role_subject)",
+}
+
+
+async def test_every_role_map_column_loses_the_leaver_in_the_purge(db: _FakeDB) -> None:
+    """Mutation: drop the call of ``drop_app_roles`` from ``purge_member_rows``,
+    and this test and the R8 purge case of ``test_studio_package_install_r8.py``
+    go red."""
+    from gateway.package_host import store
+    from gateway.routes.admin import _run_as, members
+
+    from tests.unit._schema_cascade import columns_of, tables
+
+    assert {t for t in tables() if "role_map" in columns_of(t)} == set(_ROLE_MAP_CLEARED_IN_PLACE)
+    # The scrub, invariant 1 and the run_as clear come first, so the locks keep
+    # their order. The deletes come after.
+    body = inspect.getsource(members.purge_member_rows)
+    assert (body.index("await purge_package_run_as(")
+            < body.index("await _run_as.drop_app_roles(db, subject=addr,")
+            < body.index("for rows in _PURGE_DELETES:"))
+    assert "clear_role_subject(" in inspect.getsource(_run_as.drop_app_roles)
+    assert "_SET_ROLE_MAP_SQL" in inspect.getsource(store.clear_role_subject)
+    _second_owner(db)
+    await members.purge_member("Priya@Fracktal.in", admin=OWNER)
+    assert db.role_reads == [PRIYA]
+
+
 def test_every_run_as_column_is_cleared_by_the_purge() -> None:
     """A ``run_as`` column names the member that a run with no viewer runs as
     (B6a). The schema-wide rule above sees the table on a list, but a keep
@@ -1795,7 +1826,8 @@ async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB
     _second_owner(db)
     await purge_member("Priya@Fracktal.in", admin=OWNER)
     assert [who for _s, who in db.run_as_reads] == [PRIYA]
-    assert db.install_locks == [f"package_install:{ORG}"]
+    # SHARE-1d: the clear of the roles takes the same lock again.
+    assert db.install_locks == [f"package_install:{ORG}"] * 2
     owner_check = next(i for i, s in enumerate(db.statements) if "r.slug = 'owner'" in s)
     lock = next(i for i, s in enumerate(db.statements) if "pg_advisory_xact_lock" in s)
     read = next(i for i, s in enumerate(db.statements) if "run_as = :member" in s)
