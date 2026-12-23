@@ -14399,7 +14399,9 @@ def _rev_by(row: dict[str, Any]) -> str:
     kind = row.get("author_kind")
     if kind == "mira":
         return "Mira"
-    return "the system" if kind == "system" else _member_text(row.get("author"), 120)
+    if kind == "member":
+        return _member_text(row.get("author"), 120)
+    return "the system"
 
 
 def _rev_row(row: dict[str, Any]) -> dict[str, Any]:
