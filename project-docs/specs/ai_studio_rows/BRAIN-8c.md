@@ -87,7 +87,7 @@ The R8 suites need a database (`scripts/dev_db.sh`). Without one they skip, and 
 The flip is the act of the owner. Do these steps for one organization first.
 
 1. Tell the owner the accepted risk above, in the words of that section.
-2. Check that `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and `APP_REQUESTS_ORGS` hold the organization.
+2. Check that `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and `APP_REQUESTS_ORGS` hold the organization. Check that `AGENT_ACCESS_ENABLED` is on. Without it, the page cannot read the request, so no card shows.
 3. Set `STUDIO_CORE_WRITES_ORGS` to that organization. A reload applies it with no restart.
 4. Move one test deal and add one test task through the card. Read the two audit rows.
 5. To stop, take the organization out of the flag. A request that is open then runs nothing.

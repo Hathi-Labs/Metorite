@@ -338,7 +338,7 @@ def test_the_page_holds_the_same_two_writes():
     listed = re.search(r"CORE_WRITES: readonly string\[\] = \[(.*?)\];", src, re.DOTALL)
     assert listed is not None
     assert sorted(re.findall(r'"([^"]+)"', listed.group(1))) == sorted(
-        f"{app.id}.{op}" for app in m.STUDIO_WRITE_APPS for op in base.studio_write_view(app))
+        f"{app.id}.{op}" for app in m.STUDIO_WRITE_APPS for op in m.door_ops(app))
 
 
 def test_the_install_card_says_what_the_app_changes():

@@ -562,6 +562,10 @@ async def test_only_a_200_in_the_shape_of_the_door_is_saved_on_a_resend(gw, answ
 def _door_codes() -> set[str]:
     """Each code that the door answers to a delegated write."""
     spend = {code for _status, code, _text in invoke.SPEND_REFUSALS.values()}
+    # BRAIN-8c: only the spend of a core write leaves the state `unknown`, and
+    # each write tool names an object write. Each sentence of WRITE_REFUSALS says
+    # that nothing was saved, and that is not known for this code.
+    spend -= {invoke.RESULT_UNKNOWN}
     ask = {app_requests.PAYLOAD_TOO_LARGE, app_requests.SECRET_IN_PAYLOAD,
            app_requests.TOO_MANY_REQUESTS, app_requests.BAD_ARGS, invoke.ASK_REFUSED}
     door = {invoke.APPROVAL_REQUIRED, invoke.STORE_BUSY, invoke.BAD_INPUT,
@@ -577,9 +581,10 @@ def test_each_refusal_code_of_the_door_has_a_sentence() -> None:
     may name it (``test_no_person_present.py``)."""
     assert _door_codes() <= set(st.WRITE_REFUSALS), _door_codes() - set(st.WRITE_REFUSALS)
     assert invoke.NO_PERSON not in st.WRITE_REFUSALS
+    assert invoke.RESULT_UNKNOWN not in st.WRITE_REFUSALS
     assert {c for _s, c, _t in invoke.SPEND_REFUSALS.values()} == {
         "request_not_found", "request_declined", "request_awaiting", "request_spent",
-        "request_expired", "request_mismatch", "request_closed"}
+        "request_expired", "request_mismatch", "request_closed", "result_unknown"}
 
 
 @pytest.mark.parametrize("code", sorted(st.WRITE_REFUSALS))
