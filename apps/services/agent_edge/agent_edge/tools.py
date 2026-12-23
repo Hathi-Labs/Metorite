@@ -1459,6 +1459,10 @@ class Tool:
     #: organization of ``agent_oauth.dispatch_record_allowed``
     #: (:func:`offered`), and the gateway route reads the same flag.
     dispatch_record: bool = False
+    #: FORGE-STEER. True for ``report_session_reach``. It shows only for an
+    #: organization of ``agent_oauth.forge_steer_allowed`` (:func:`offered`),
+    #: and the gateway route reads the same flag.
+    session_reach: bool = False
     #: STU-ONE-5 (``ai_studio.md`` §6.5 rule 6). True for ``studio_pull``,
     #: ``studio_check`` and ``studio_push``. Each shows only for an
     #: organization of ``agent_oauth.studio_folder_allowed`` (:func:`offered`),
@@ -14820,6 +14824,100 @@ REPORT_JOB = Tool(
 )
 
 
+# ── report_session_reach (FORGE-STEER, metorite_forge.md §11.9) ─────────────
+
+#: FORGE-STEER. How to reach the live session of one run.
+RUN_REACH_ROUTE = "/projects/agent-runs/{run_id}/reach"
+#: Copies of the gateway's patterns, held equal by a pin test.
+REACH_SESSION_PATTERN = r"^[0-9a-f]{8}$"
+REACH_URL_PATTERN = r"^https://claude\.ai/code(/session_[A-Za-z0-9]{8,64})?$"
+REACH_KEYS: tuple[str, ...] = ("session", "url", "account", "name")
+#: Copies of the gateway's fixed details, read to choose a text.
+REACH_NOT_YOUR_RUN_DETAIL = "That run is not a run of this connection."
+REACH_ENDED_DETAIL = "This run has ended, so it holds no live session."
+REACH_NOTHING_DETAIL = "Send at least one of session, url, account and name."
+TEXT_REACH_NOT_FOUND = (
+    "No open run holds a task with that run_id, or this is off for your"
+    " organization. Send the run_id of an open run of this connection.")
+TEXT_REACH_NOT_YOUR_RUN = (
+    "That run belongs to another member or connection. Report only the session of"
+    " a run of this connection.")
+TEXT_REACH_ENDED = "That run has ended, so it holds no live session."
+TEXT_REACH_NOTHING = "Send at least one of session, url, account and name."
+_REACH_DETAILS: Mapping[tuple[int, str], str] = {
+    (403, REACH_NOT_YOUR_RUN_DETAIL): TEXT_REACH_NOT_YOUR_RUN,
+    (409, REACH_ENDED_DETAIL): TEXT_REACH_ENDED,
+    (422, REACH_NOTHING_DETAIL): TEXT_REACH_NOTHING,
+}
+TEXT_SESSION_REACH_OFF = "Session reach is turned off in this organization."
+
+_REACH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {**_RUN_ID_INPUT,
+                   "description": "The open run that the session works for."},
+        "session_id": {"type": "string", "pattern": REACH_SESSION_PATTERN, "description": (
+            "The id of the background session, as `claude attach` takes it.")},
+        "url": {"type": "string", "maxLength": 200, "pattern": REACH_URL_PATTERN,
+                "description": (
+                    "The Remote Control link of the session, such as"
+                    " https://claude.ai/code/session_... Never a token.")},
+        "account": {"type": "string", "maxLength": SWITCH_ACCOUNT_MAX,
+                    "pattern": _SWITCH_ACCOUNT_PATTERN, "description": (
+                        "The masked Claude account that runs the session, such as"
+                        " a***@example.com. Never a full address or a token.")},
+        "name": {**_LABEL_INPUT, "description": (
+            "The name of the session in the Claude app. It is display data only.")},
+    },
+    "required": ["run_id"],
+    "additionalProperties": False,
+}
+_REACH_OUTPUT: dict[str, Any] = _object({"saved": {"type": "boolean"}})
+
+
+async def _report_session_reach(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST how to reach a session (FORGE-STEER). The body holds the keys of
+    :data:`REACH_KEYS` only. The gateway takes the member, the connection, the
+    machine and the organization from the signed context."""
+    _refuse_nul(args, ("name",))
+    # The tool input is `session_id`: `session` is the MCP session handle of
+    # the edge (:data:`SESSION_INPUT`). The body of the gateway says `session`.
+    given = {**args, "session": args.get("session_id")}
+    payload = {key: str(given[key]) for key in REACH_KEYS if given.get(key) is not None}
+    _, body = await _write(
+        ctx, "POST", RUN_REACH_ROUTE, TEXT_REACH_NOT_FOUND,
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
+        details=_REACH_DETAILS)
+    return {"saved": isinstance(body, dict) and body.get("saved") is True}
+
+
+REPORT_SESSION_REACH = Tool(
+    name="report_session_reach",
+    title="Report how to reach a session",
+    description=(
+        "Say how a person reaches the live session of an open run: the id for"
+        " `claude attach`, the Remote Control link, the masked Claude account and"
+        " the name of the session. The program that started the session calls"
+        " it, once or when a value changes. Only the run's own member sees the"
+        " values. They are display data: they give no access, no claim and no"
+        " hold. The run must be of this connection and open. It works only where"
+        " it is on for the organization, and elsewhere it answers not found."
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_REACH_INPUT,
+    output_schema=_REACH_OUTPUT,
+    route=RUN_REACH_ROUTE,
+    params={"run_id": "run_id", "session_id": "session", "url": "url",
+            "account": "account", "name": "name"},
+    not_found=TEXT_REACH_NOT_FOUND,
+    run=_report_session_reach,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    runs=True,
+    session_reach=True,
+)
+
+
 # ── dispatch_task (WS-MCP SW-108b-1, agent_coordination.md §3.12.10) ────────
 
 #: SW-108b-1. The dispatch records of one run. Each call writes one record:
@@ -16819,6 +16917,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-108b-1: an orchestrator records a task that it gives out.
     # On the runs flag, and only for an org of AGENT_DISPATCH_RECORD_ORGS.
     DISPATCH_TASK,
+    # FORGE-STEER: the program that started a session says how to reach it. On
+    # the runs flag, and only for an org of FORGE_STEER_ORGS.
+    REPORT_SESSION_REACH,
     DELETE_TASK,
     # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
     # box:runner, and only for an organization of AGENT_BOX_HEALTH_ORGS.
@@ -16856,6 +16957,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_BOX_HEALTH_OFF
     if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return TEXT_DISPATCH_RECORD_OFF
+    if tool.session_reach and not agent_oauth.forge_steer_allowed(organization_id):
+        return TEXT_SESSION_REACH_OFF
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return TEXT_STUDIO_OFF
     return TEXT_WRITES_OFF
@@ -16895,6 +16998,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
         return False
     if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
+        return False
+    if tool.session_reach and not agent_oauth.forge_steer_allowed(organization_id):
         return False
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return False
@@ -17230,6 +17335,7 @@ __all__ = [
     "DISPATCH_RECORD_TEXTS",
     "DISPATCH_ROW_KEYS",
     "DISPATCH_TASK",
+    "REPORT_SESSION_REACH",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",

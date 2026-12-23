@@ -1770,6 +1770,22 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 - **The page.** The Workflows pill, the Workflows section and the Module Studio tab of `/studio` keep reading `workflows` (`lib/studio/library.ts`). The page gate of `/studio` needs `feature:studio`, so each viewer of the pill holds it already. The editor `/studio/workflows/:id` has the same page gate. So J1-3 changes no page, and a write needs only the `workflows` that the pill checks.
 - **Finding, kept as it is: the hook token on a read.** `GET /workflows/{id}` (`crud.get_workflow`) returns `hook_token`, `hook_url` and `hook_path` to each holder of `feature:workflows`. The token starts the published workflow from outside, with no session. By rule 1 that is use, not authoring. But a reader who cannot write still holds a credential. A later slice can show the token only to a writer or a publisher. J1-3 records the finding and changes nothing.
 
+### Group SHARE — Team use of a shared app (epic task 6530)
+
+Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c build C8b. SHARE-2 is the reach half of C9. SHARE-3 is the Studio half of epic 5694. This is Rung 2 (demo task 2893). The demo: two members add and edit records in one shared app, and each sees only what their role allows.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
+| **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
+| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
+| **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
+
 ### Groups K, L and M — Templates, code, pinned answers
 
 | Id | Status | Tier | Gate | Row |
@@ -1819,7 +1835,7 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 
 **STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
 
-- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. The same migration adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **The bounds of a generate** (PR 4187 review).
@@ -1834,6 +1850,37 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 - **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. Regenerate, and an upload over a logo, ask first in `ConfirmDialog`, because the old logo cannot come back. Regenerate also names its cost. While a write runs, a spinner and its verb show beside the logo. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
+
+### Group ART — Graphics of an app (task 6523)
+
+The owner (2026-12-23): "We should also have the ability to create app icons, graphics, etc., using the image tier." STU-ART builds on the STU-LOGO seam: the same Router call, the same daily cap, the same audit and one image path. Each rung ends in a demo. Rung 1 is ART-1 to ART-3: Mira gives a new app its own icons. Rung 2 is ART-4: the member changes them in the IDE. Rung 3 is ART-5 and ART-6.
+
+**The model.** A graphic is a named asset of one app. The bytes are immutable, and the manifest holds the names.
+
+| Part | Rule |
+|---|---|
+| Store | `studio_app_assets`, one row for each distinct image of a package: package, `stamp` (64 hex, the SHA-256 of the stored bytes), `kind`, `mime` (`image/webp`), the bytes, width, height, `source`, maker, time. FORCE RLS, composite foreign key to `apps`. A row is never updated. |
+| Names | The optional manifest key `assets`: `{ "<name>": { "stamp": "<64 hex>", "kind": "<kind>" } }`. A name matches `[a-z][a-z0-9_]{0,39}`. At most 40 names. It never holds a URL. Only the graphics routes, a revert and a rollback change the map. A save of the manifest or of the folder keeps the stored map and ignores its own, because the `based_on` hash cannot see a graphic made after the read. |
+| Checks | A new package names no picture. A release to the app store and a template install refuse the key, because neither carries the bytes. |
+| Kinds | `icon` 256x256, `illustration` 768x768, `banner` 1024x341, `cover` 1024x1024. Each one is a centre crop of the one 1024 px picture that the model returns, so nothing is scaled up. Each stored image is at most 600 KB. |
+| Caps | At most 40 names and 120 stored images for each package. At the cap, the route first deletes the images that the draft, no version and none of the newest 10 draft revisions names. If none is free, it refuses. Both caps are checked BEFORE the billed call. An upload checks the cap again under the row lock, and it is refused while a picture of the app is being made. |
+| Versions | `manifest_hash` leaves `assets` out, as it leaves `logo` out, so a picture voids no plan card. The three places that compare by hash to decide "did anything change" (the revision writer, revert and the folder save) also compare `assets`. A revert and a rollback copy the map of the old version, so the old pictures come back. A name whose picture was deleted leaves the map. An old version with no map keeps the current map. |
+| Who reads which map | The owner reads the draft map. An installed viewer reads the map of the LIVE version. |
+| Consent | `assets` asks for no new consent, because a picture opens no access. |
+| Money | One picture is one generate of the logo seam: the same `app_audit` op, so the cap of 20 each day counts logos and graphics together. One generate of a package runs at a time, and the lock is shared with the logo. The 15 s cooldown is for each package and name. |
+| Prompt | The image call takes text only. So the prompt names the main colours of the app logo, read from the stored 256 px PNG, and the house style of the kind. |
+| Flag | `STUDIO_ART_ORGS`, empty by default. It also needs `STUDIO_ORGS`. Off, each asset route answers 404, a save that changes the key is refused, and the run drops the pack `studio-art`. |
+
+**Not in this group.** A price in words or numbers: the price of a picture is Console data, and the tenant plane does not read it. So each act says that it uses one picture of AI credits.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
+| **ART-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
+| **ART-3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
+| **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
+| **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
+| **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
 
 ### Group CF-EX — The reference apps (task 5554)
 
@@ -2403,7 +2450,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. C8b adds the role map of an install. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 

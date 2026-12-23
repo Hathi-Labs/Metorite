@@ -1028,12 +1028,18 @@ class _FakeDB:
         if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"):
             self.install_locks.append(str(p.get("key") or ""))
             return _Rows([])
-        # WS-STU B6b: a purge reads the installs whose `run_as` names the
-        # member. The fake records the read and answers no install, so no
+        # WS-STU B6b and SHARE-1d: a purge or a removal reads the installs whose
+        # `run_as` or `role_map` names the member. The fake records the read and answers no install, so no
         # clear runs here. The clear, its lock and its audit rows are proven
         # on a real Postgres in `test_studio_run_as_r8.py` (R8).
-        if "FROM package_install" in s and "run_as = :member" in s:
-            self.run_as_reads.append((s, str(p.get("member") or "")))
+        if "FROM package_install" in s and "run_as = :subject" in s:
+            self.run_as_reads.append((s, str(p.get("subject") or "")))
+            return _Rows([])
+
+        # SHARE-4: a writer of access reads the installs that hold a consent.
+        # The fake holds none, so no consent ends. `test_studio_run_as_access_r8.py`
+        # proves the end on a real Postgres (R8).
+        if "FROM package_install" in s and "run_as_consented_at IS NOT NULL" in s:
             return _Rows([])
 
         raise AssertionError(f"unhandled SQL in fake: {s}")

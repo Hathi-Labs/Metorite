@@ -56,8 +56,8 @@ export interface BlockStateCopy {
 }
 
 export interface BlockStateWords {
-  /** What the block holds, in the plural and in lower case: "visits". */
-  noun: string;
+  /** What the block holds, in the plural and in lower case: "visits". "items" when it is left out. */
+  noun?: string;
   /** The singular of the create act: "visit". Omit it when the viewer cannot create. */
   create?: string;
   /** Who to ask for access: "an admin of the app". */
@@ -84,7 +84,9 @@ export function blockStateCopy(
   kind: Exclude<BlockStateKind, "loading">,
   words: BlockStateWords,
 ): BlockStateCopy {
-  const { noun, create, askWho, allClear } = words;
+  const { create, askWho, allClear } = words;
+  // A screen can leave out the noun. The copy then says "items" and never "undefined" (task 6603).
+  const noun = nounOf(words.noun);
   switch (kind) {
     case "empty":
       if (allClear) return { icon: "CircleCheck", message: "All clear.", hint: `No ${noun} wait here.` };
@@ -155,7 +157,13 @@ export function pluralOf(label: string): string {
   return `${w}s`;
 }
 
+/** The noun of a block, or "items" when the screen gave none (round 5 printed "No undefined yet."). */
+export function nounOf(noun: string | null | undefined): string {
+  const w = typeof noun === "string" ? noun.trim() : "";
+  return w || "items";
+}
+
 /** The label that a screen reader hears for a loading block. */
-export function blockLoadingLabel(noun: string): string {
-  return `Loading ${noun}`;
+export function blockLoadingLabel(noun: string | null | undefined): string {
+  return `Loading ${nounOf(noun)}`;
 }

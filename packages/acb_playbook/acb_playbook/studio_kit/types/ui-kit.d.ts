@@ -81,7 +81,7 @@ export interface BlockStateInput {
 }
 
 export interface BlockStateWords {
-    noun: string;
+    noun?: string;
     create?: string;
     askWho?: string;
     retryable?: boolean;
@@ -923,13 +923,14 @@ export interface StepperProps {
     className?: string;
 }
 
-export declare function StudioBlockState(props: StudioBlockStateProps): React.ReactElement | null;
+export declare function StudioBlockState(raw: StudioBlockStateProps): React.ReactElement | null;
 
-export interface StudioBlockStateProps extends BlockStateInput, BlockStateWords {
+export interface StudioBlockStateProps extends Partial<BlockStateInput>, BlockStateWords {
     shape?: BlockShape;
     onCreate?: () => void;
     onClearFilters?: () => void;
     onRetry?: () => void;
+    children?: ReactNode;
 }
 
 export declare function StudioBoard(props: StudioBoardProps): React.ReactElement | null;

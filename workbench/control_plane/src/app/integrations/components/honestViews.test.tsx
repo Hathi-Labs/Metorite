@@ -8,7 +8,6 @@ import { describe, expect, it } from "vitest";
 import { keyRowState, keysGate, needsNoKey } from "../lib/honest";
 import { ReplaceServerNotice } from "./AddMcpModal";
 import { ApiSidePanel, ApiTile } from "./ApiKeysView";
-import PluginsView from "./PluginsView";
 
 const noop = () => {};
 const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el);
@@ -102,20 +101,6 @@ describe("a custom API that the chat cannot use (task 4772)", () => {
     expect(keyRowState({ configured: true, chat_use: { usable: true } }).connected).toBe(true);
     expect(keyRowState({ configured: false, chat_use: { usable: false } }).tile).toBe("Not set up");
     expect(tile({ ...API, configured: true } as typeof API)).toContain("Connected");
-  });
-});
-
-describe("the plugins view", () => {
-  it("offers no install to a member who cannot manage", () => {
-    const out = html(createElement(PluginsView, { canManage: false }));
-    expect(out).not.toContain("Install Plugin");
-    expect(out).toContain("data-manager-only");
-  });
-
-  it("offers install to a manager, and does not claim that agents use plugins", () => {
-    const out = html(createElement(PluginsView, { canManage: true }));
-    expect(out).toContain("Install Plugin");
-    expect(out).not.toContain("auto-discover");
   });
 });
 

@@ -18,6 +18,8 @@ on the VM, with no SSH, behind ONE switch: the metadata key ``aroh-wa-link``
    Else a signed 404 of the gateway would make the service drop a message.
 4. The real shared script, on a temp root: the files, their modes, the
    drop-in, the build stamp, and a failed drop-in copy that keeps the old one.
+5. Team chats off for one org stays off after a render (task 6472), Aroh pins
+   the Go image by digest (task 6404), and the cap fits the unit (task 6406).
 
 ``tests/unit/test_wa_trial_isolation.py`` keeps the TR10 rule: ``wa_link.sh``
 is the one Aroh script that enables or starts the unit.
@@ -818,7 +820,8 @@ def _render_tail() -> str:
 
 
 def _render(
-    tmp: Path, switch: str, wa_link: str, parity: str = "on", armed: bool = True
+    tmp: Path, switch: str, wa_link: str, parity: str = "on", armed: bool = True, off_orgs: str = "",
+    bc_orgs: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """The real parity loop and WA block, the real table, the real parity
     guard and the real render of the app env, with a fake wa_link.sh in a
@@ -851,8 +854,9 @@ def _render(
         'as_acb() { "$@"; }\n'
         'md_key() { case "$1" in instance/attributes/aroh-wa-link) printf \'%s\' "$WA_SWITCH" ;; '
         "instance/attributes/aroh-metorite-parity) printf '%s' \"$PARITY\" ;; "
+        "instance/attributes/aroh-team-chats-off-orgs) printf '%s' \"$OFF_ORGS\" ;; "
+        "instance/attributes/aroh-bc-connector-orgs) printf '%s' \"$BC_ORGS\" ;; "
         "*) printf '' ;; esac; }\n"
-        "org_ids() { printf ''; }\n"
         "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
@@ -877,7 +881,8 @@ def _render(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env={**os.environ, "WA_SWITCH": switch, "PARITY": parity, "WA_MARK": str(tmp / "called")},
+        env={**os.environ, "WA_SWITCH": switch, "PARITY": parity, "OFF_ORGS": off_orgs, "BC_ORGS": bc_orgs,
+             "WA_MARK": str(tmp / "called")},
         timeout=60,
     )
     return r, out
@@ -917,6 +922,160 @@ def test_a_closed_connect_flag_renders_no_secret(tmp_path: Path, parity: str, ar
 
 
 ORG_A = "11111111-2222-3333-4444-555555555555"
+ORG_B = "99999999-2222-3333-4444-555555555555"
+
+
+# ── Team chats off for one org stays off (task 6472) ───────────────────────
+
+
+def _team_chats_env(out: Path) -> dict[str, str]:
+    lines = [ln for ln in _read(out / ".env").splitlines() if ln.startswith("TEAM_CHATS_")]
+    names = [ln.partition("=")[0] for ln in lines]
+    assert len(names) == len(set(names)), names
+    return dict(ln.split("=", 1) for ln in lines)
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("listed", "off"),
+    [("none", set()), ("", set()), (ORG_A, {ORG_A}), (f"{ORG_A};{ORG_B}", {ORG_A, ORG_B})],
+)
+def test_an_org_that_support_took_off_stays_off_after_a_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: str, off: set[str]
+):
+    """The render writes a new env each time, with the ``*`` of the parity
+    overlay. The gateway then still closes the orgs of the metadata key."""
+    from acb_common import get_settings
+    from gateway.team_channels import flags
+
+    r, out = _render(tmp_path, "on", _GOOD, off_orgs=listed)
+    assert r.returncode == 0, r.stderr
+    env = _team_chats_env(out)
+    assert env["TEAM_CHATS_ORGS"] == env["TEAM_CHATS_CONNECT_ORGS"] == "*"
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    try:
+        for org in (ORG_A, ORG_B):
+            assert flags.team_chats_allowed(org) is (org not in off)
+            assert flags.team_chats_connect_allowed(org) is (org not in off)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+@needs_bash4
+@pytest.mark.parametrize("value", ["*", "not-an-org", f"{ORG_A};*"])
+def test_a_bad_off_list_stops_the_render_and_writes_no_env(tmp_path: Path, value: str):
+    r, out = _render(tmp_path, "on", _GOOD, off_orgs=value)
+    assert r.returncode != 0
+    assert "aroh-team-chats-off-orgs holds" in r.stderr
+    assert not (out / ".env").exists()
+
+
+def _infra_plan(tmp: Path, conf: str, line: str = "") -> subprocess.CompletedProcess[str]:
+    """``infra.sh plan`` on a copy of deploy/gcp whose CONF ends with LINE."""
+    gcp = tmp / "infra"
+    shutil.copytree(GCP, gcp)
+    with (gcp / conf).open("a", encoding="utf-8", newline="\n") as f:
+        f.write(f"\n{line}\n")
+    bindir = tmp / "infra-bin"
+    bindir.mkdir()
+    _exe(bindir / "gcloud", "#!/usr/bin/env bash\nexit 1\n")
+    env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf}
+    return subprocess.run([BASH or "bash", str(gcp / "infra.sh"), "plan"], capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=60)  # fmt: skip
+
+
+@needs_bash4
+@pytest.mark.parametrize("conf", ["gcp.conf", "gcp.prod.conf"])
+def test_infra_always_writes_the_off_list(tmp_path: Path, conf: str):
+    r = _infra_plan(tmp_path, conf)
+    assert r.returncode == 0, r.stderr
+    assert "aroh-team-chats-off-orgs=none" in r.stdout
+
+
+@needs_bash4
+def test_infra_writes_each_org_of_the_off_list(tmp_path: Path):
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_TEAM_CHATS_OFF_ORGS='{ORG_A};{ORG_B}'")
+    assert r.returncode == 0, r.stderr
+    assert f"aroh-team-chats-off-orgs={ORG_A};{ORG_B}" in r.stdout.replace("\\", "")
+
+
+@needs_bash4
+@pytest.mark.parametrize("value", ["*", "not-an-org", f"{ORG_A};*", f"{ORG_A},{ORG_B}"])
+def test_infra_refuses_a_bad_off_list(tmp_path: Path, value: str):
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_TEAM_CHATS_OFF_ORGS='{value}'")
+    assert r.returncode != 0
+    assert "AROH_TEAM_CHATS_OFF_ORGS holds" in r.stderr or "holds a comma" in r.stderr
+
+
+# ── The Business Central connector, one org at a time (task 6632) ──────────
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("listed", "on"),
+    [("none", set()), ("", set()), (ORG_A, {ORG_A}), (f"{ORG_A};{ORG_B}", {ORG_A, ORG_B})],
+)
+def test_only_a_listed_org_pairs_business_central_after_a_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: str, on: set[str]
+):
+    from acb_auth import connector_pairing as cp
+    from acb_common import get_settings
+
+    r, out = _render(tmp_path, "on", _GOOD, bc_orgs=listed)
+    assert r.returncode == 0, r.stderr
+    env = dict(ln.split("=", 1) for ln in _read(out / ".env").splitlines()
+               if ln.startswith(("BC_CONNECTOR_ORGS=", "LINK_CONNECTOR_ORGS=")))
+    assert env["LINK_CONNECTOR_ORGS"] == "*"
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    try:
+        for org in (ORG_A, ORG_B):
+            assert cp.bc_connector_allowed(org) is (org in on)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+@needs_bash4
+@pytest.mark.parametrize("value", ["*", "not-an-org", f"{ORG_A};*"])
+def test_a_bad_bc_list_stops_the_render_and_infra(tmp_path: Path, value: str):
+    r, out = _render(tmp_path, "on", _GOOD, bc_orgs=value)
+    assert r.returncode != 0
+    assert "aroh-bc-connector-orgs holds" in r.stderr
+    assert not (out / ".env").exists()
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_BC_CONNECTOR_ORGS='{value}'")
+    assert r.returncode != 0
+    assert "AROH_BC_CONNECTOR_ORGS holds" in r.stderr
+
+
+@needs_bash4
+@pytest.mark.parametrize(("line", "want"), [("", "none"), (ORG_A, ORG_A), (f"{ORG_A};{ORG_B}", f"{ORG_A};{ORG_B}")])
+def test_infra_always_writes_the_bc_list(tmp_path: Path, line: str, want: str):
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_BC_CONNECTOR_ORGS='{line}'")
+    assert r.returncode == 0, r.stderr
+    assert f"aroh-bc-connector-orgs={want}" in r.stdout.replace("\\", "")
+
+
+def test_no_overlay_writes_the_bc_list():
+    """An overlay line wins over the template, so it would open another org."""
+    from scripts import aroh_parity_snapshot as snapshot
+
+    assert snapshot.classify("BC_CONNECTOR_ORGS", "*")[0] == "skip"
+    for overlay in (GCP / "parity").glob("*.env"):
+        assert "BC_CONNECTOR_ORGS" not in _code(_read(overlay)), overlay.name
+
+
+def test_the_parity_snapshot_never_writes_the_off_list():
+    """An overlay line wins over the template, so it would open an org again."""
+    from scripts import aroh_parity_snapshot as snapshot
+
+    assert snapshot.classify("TEAM_CHATS_OFF_ORGS", "*")[0] == "skip"
+    for overlay in (GCP / "parity").glob("*.env"):
+        assert "TEAM_CHATS_OFF_ORGS" not in _code(_read(overlay)), overlay.name
 
 
 @needs_bash4
@@ -1089,7 +1248,7 @@ def test_the_real_install_writes_the_files_the_unit_and_the_dropin(tmp_path: Pat
     assert _read(binary) == "binary-1\n" and _mode(binary) == 0o755
     tree = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD:apps/services/wa_group_trial"],
                           capture_output=True, text=True, check=True).stdout  # fmt: skip
-    image = re.search(r'^go_image="([^"]+)"$', _read(SHARED), re.M)
+    image = _DEFAULT_IMAGE.search(_read(SHARED))
     assert image and _read(binary.parent / "source.tree") == f"{tree.strip()} {image.group(1)}\n"
     assert not (binary.parent / "wa_group_trial.new").exists()
     assert not (binary.parent / "source.tree.new").exists()
@@ -1204,7 +1363,7 @@ def test_a_new_go_image_builds_again(tmp_path: Path):
     assert _shared(env, "install").returncode == 0
     bumped = tmp_path / "wa_group_trial.sh"
     text = _read(SHARED)
-    assert text.count('go_image="golang:') == 1
+    assert text.count('go_image="${WA_GO_IMAGE:-golang:') == 1
     bumped.write_text(
         re.sub(r'go_image="[^"]+"', 'go_image="golang:9.9.9"', text), encoding="utf-8"
     )
@@ -1214,6 +1373,70 @@ def test_a_new_go_image_builds_again(tmp_path: Path):
     binary = root / "usr/local/lib/acb-wa-group-trial/wa_group_trial"
     assert _read(binary) == "binary-2\n"
     assert _read(binary.parent / "source.tree").endswith(" golang:9.9.9\n")
+
+
+# ── The Go image by digest (task 6404) ─────────────────────────────────────
+
+_DEFAULT_IMAGE = re.compile(r'^go_image="\$\{WA_GO_IMAGE:-(golang:[0-9.]+)\}"$', re.M)
+_PINNED_IMAGE = re.compile(r'^WA_GO_IMAGE="(golang:[0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}"$', re.M)
+
+
+def test_aroh_pins_the_go_image_by_digest_and_metorite_keeps_its_tag():
+    """A tag can move, so a tag alone fails here. Both hosts name one Go
+    version, and the Go job of pr-check tests that version."""
+    wa_link = _code(_read(WA_LINK))
+    pinned = _PINNED_IMAGE.findall(wa_link)
+    assert len(pinned) == 1, "wa_link.sh must name one Go image, with its sha256 digest"
+    assert len(re.findall(r"golang:", wa_link)) == 1
+    # One line sets it, and one line passes it. A later line could cut the digest.
+    assert len(re.findall(r"\bWA_GO_IMAGE=", wa_link)) == 2
+    shared = wa_link[wa_link.index("shared() {") :]
+    assert 'WA_GO_IMAGE="$WA_GO_IMAGE"' in shared[: shared.index("\n}")]
+    assert _DEFAULT_IMAGE.findall(_code(_read(SHARED))) == pinned
+    assert f"-w /src {pinned[0]} " in _read(ROOT / ".github/workflows/pr-check.yml")
+    assert "WA_GO_IMAGE" not in _read(ROOT / "scripts" / "vps_apply.sh")
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_the_build_uses_the_image_that_the_host_gives(tmp_path: Path):
+    root, env = _shared_box(tmp_path)
+    image = f"golang:1.2.3@sha256:{'d' * 64}"
+    r = _shared(env, "install", WA_GO_IMAGE=image)
+    assert r.returncode == 0, r.stderr
+    assert f" {image} go build " in _read(tmp_path / "calls.log")
+    stamp = root / "usr/local/lib/acb-wa-group-trial/source.tree"
+    assert _read(stamp).endswith(f" {image}\n")
+
+
+# ── The cap of numbers (task 6406) ─────────────────────────────────────────
+
+
+def test_the_unit_holds_the_memory_of_the_cap_and_the_runbook_names_both():
+    """The default cap needs 20 MB for each number under GOMEMLIMIT. A higher
+    default with the same unit fails here."""
+    config = _read(ROOT / "apps/services/wa_group_trial/config.go")
+    cap = int(re.search(r"defaultMaxDevices = (\d+)", config).group(1))
+    unit = _code(_read(HOSTINGER / f"{UNIT_NAME}.service"))
+    # The unit can raise the cap (runbook §6c). Its own memory must follow.
+    raised = re.search(r"^Environment=WA_GROUP_TRIAL_MAX_DEVICES=(\d+)$", unit, re.M)
+    cap = int(raised.group(1)) if raised else cap
+    wall = int(re.search(r"^MemoryMax=(\d+)M$", unit, re.M).group(1))
+    limit = int(re.search(r"^Environment=GOMEMLIMIT=(\d+)MiB$", unit, re.M).group(1))
+    assert cap * 20 <= limit < wall
+    # One place holds the cap and its memory. The Aroh drop-in sets neither.
+    dropin = _code(_read(ROOT / "deploy/gcp/units" / f"{UNIT_NAME}.service.d/60-aroh-wa-link.conf"))
+    assert not re.search(r"MAX_DEVICES|MemoryMax|GOMEMLIMIT", dropin)
+    runbook = _read(ROOT / "docs" / "team_chats_runbook.md")
+    section = runbook[runbook.index("## 6c. ") : runbook.index("## 7. ")]
+    assert f"holds {cap} numbers at most" in section
+    assert f"`MemoryMax` is {wall} MB, for {cap} numbers" in section
+    assert "WA_GROUP_TRIAL_MAX_DEVICES" in section
+    # The words that the admin reads at the cap.
+    words = _read(ROOT / "workbench/control_plane/src/app/team-chats/lib/words.ts")
+    said = re.search(r'^  full: "([^"]+)",$', words, re.M).group(1)
+    assert f'"{said}"' in section
 
 
 @pytest.mark.skipif(
