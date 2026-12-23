@@ -3477,6 +3477,19 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
     ])
 
 
+#: What a total can miss, beside each period (MIQ-9c, review round 1). The job
+#: (``insights_job._BATCH_SQL``) reads the mail of the last 24 hours, and then
+#: the backlog with the OLDEST first. So the mail that waits is often of this
+#: year, and the text never says "older mail". It gives no count, because the
+#: route does not know how much mail waits.
+_INSIGHT_COVER = (
+    "These facts cover only mail that Insights has read. Mail of this period can still "
+    "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
+    "Equal facts with no number (one type, amount, currency and sender) count once, so "
+    "two equal orders can show as one.",
+)
+
+
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
     """The lines that say which mail the totals cover (MIQ-9c).
 
@@ -3484,13 +3497,13 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
     know the dates gives a total of all dates, and the text then says so."""
     period = data.get("period")
     if not isinstance(period, dict):
-        return ["Period: mail of all dates."]
+        return ["Period: mail of all dates.", *_INSIGHT_COVER]
     since, until, zone = (_one_line(period.get(k) or "") for k in ("since", "until", "zone"))
     if since and until:
         days = f"mail of {since} to {until}"
     else:
         days = f"mail from {since} on" if since else f"mail up to {until}"
-    lines = [f"Period: {days} ({zone})."]
+    lines = [f"Period: {days} ({zone}).", *_INSIGHT_COVER]
     if data.get("undated"):
         lines.append(
             f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
@@ -3615,8 +3628,8 @@ async def query_insights(
     until: str = "",
 ) -> str:
     """Read the stored FACTS from mail. Use it first for invoices, purchase
-    orders or payments. If it has no data, use query_inbox, and do not call it
-    again.
+    orders or payments. If it says it has no data, use query_inbox, and do not
+    call it again.
       domain: finance | projects | sales | company. Only finance holds facts
         today. Another domain is empty, which is not "none": use query_inbox.
       fact_type: invoice, payment_request, purchase_order,
@@ -3629,7 +3642,7 @@ async def query_insights(
       account_id: one mailbox. Leave it out in All inboxes.
       limit: 1 to 500
     The database gives a total for each currency and direction. Never add
-    amounts yourself. email_id is the source mail, and the quote is its text.
+    amounts yourself. email_id is the source mail, the quote its text.
     "customer" is the CRM company of the thread. With none, do not guess a CRM
     customer.
     """

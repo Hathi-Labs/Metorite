@@ -370,7 +370,9 @@ With the flag on for the org, `GET /email/insights` changes in two ways:
 
 **The period (MIQ-9c).** `since` and `until` filter by the date of the mail that holds the fact, `email_messages.received_at`. They have the form `YYYY-MM-DD`, and `until` includes its day. One of them alone leaves the other end open. A fact has no document date of its own. The due date and the time of the import never stand in for the mail date.
 
-The days are days of the member. The zone is the one of the "Now" line of the chat: `resolve_zone` of `user_settings.timezone` and then `people.timezone`. A member with no zone reads Asia/Kolkata. A failed read of the zone is an error, and never a total in a default zone. The answer names the period and the zone. `window` still filters by the due date, in UTC.
+The days are days of the member. The zone is the one of the "Now" line of the chat: `resolve_zone` of `user_settings.timezone` and then `people.timezone`. A member with no zone reads Asia/Kolkata. The route and the line use the same two columns and the same rule, for a member with an `app_user` row. Without that row, the line skips `people.timezone`, and the route still reads it.
+
+A failed read of the zone is an error, and never a total in a default zone. The answer names the period and the zone. `window` still filters by the due date, in UTC.
 
 ⚠️ **Fold first, then filter.** The read folds the mailboxes as it does with no dates. Then it keeps the surviving row when the date of its own mail is in the period. The search for the customers never reads the dates. So a fact counts in one period at most.
 
@@ -379,8 +381,8 @@ A mail with no date is in no period. The answer gives the count of those facts a
 **Limits of a period.**
 
 - A fact that comes again in a later mail keeps the mail that the job read first, so that mail gives its year.
-- ⚠️ Two equal facts with no number are ONE fact. The key is then the type, the amount, the currency and the sender. So a customer who orders the same amount in two years with no order number has one order, in one year only. Task 6500 holds the repair.
-- A total covers only mail that the job read.
+- ⚠️ Two equal facts with no number are ONE fact. The key is then the type, the amount, the currency and the sender. So a customer who orders the same amount in two years with no order number has one order, in one year only. The answer says that equal facts with no number count once. Task 6500 holds the repair.
+- ⚠️ A total covers only mail that the job read. The job reads the mail of the last 24 hours first, with the newest first. Then it reads the backlog, with the OLDEST first. So on a large mailbox the mail of this year can wait the longest. Each answer of `query_insights` with a period line says that mail can still wait, and that a total can be too low. The route does not count the mail that waits.
 - A mailbox that somebody copied to another server can hold the date of the copy.
 
 With no dates, the route gives the answer of before, byte for byte, and it runs no other statement.

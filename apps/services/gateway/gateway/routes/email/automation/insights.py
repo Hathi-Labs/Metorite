@@ -258,7 +258,13 @@ def _mail_days(since: str | None, until: str | None) -> tuple[date | None, date 
 async def _member_zone(email: str) -> str:
     """The zone of the "Now" line of the chat for this member. ⚠️ Not
     ``chat_brief._member_zone``: that one hides a failed read behind the
-    default zone, and a total of money must not."""
+    default zone, and a total of money must not.
+
+    For a member with an ``app_user`` row, the two read the same columns by
+    the same rule: ``user_settings.timezone``, then ``people.timezone``. The
+    "Now" line finds ``people`` through ``app_user``
+    (``assistant_profile.ADDRESS_SQL``). So without that row it skips
+    ``people.timezone``, and this read still takes it."""
     from gateway.routes.chat_brief import _ZONES_SQL
 
     async with _tenant_session() as db:

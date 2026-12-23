@@ -365,7 +365,7 @@ class TestTheTool:
         assert gw.calls[0][1]["until"] == "2026-12-31"
         lines = out.splitlines()
         assert lines[1] == "Period: mail of 2026-01-01 to 2026-12-31 (Asia/Kolkata)."
-        assert lines[2].startswith("Totals from the database")
+        assert lines[4].startswith("Totals from the database")
         for word in ("no date", "Only open", "One sale"):
             assert word not in out
 
@@ -390,9 +390,27 @@ class TestTheTool:
                                     "zone": "Asia/Kolkata"}, undated=3, **over)
         out = (await agents.query_insights("finance", since="2026-01-01")).splitlines()
         at = out.index("Period: mail of 2026-01-01 to 2026-12-31 (Asia/Kolkata).")
-        assert out[at + 1].startswith("Facts whose mail has no date: 3. No period holds them")
-        assert out[at + 2].startswith("Only open facts count here.")
-        assert out[at + 3].startswith("One sale can count as an order, an invoice")
+        self._says_what_it_covers(out, at + 1)
+        assert out[at + 3].startswith("Facts whose mail has no date: 3. No period holds them")
+        assert out[at + 4].startswith("Only open facts count here.")
+        assert out[at + 5].startswith("One sale can count as an order, an invoice")
+        # With no dates: the same two lines, and none of the three of a period.
+        gw.answer = _answer(**over)
+        out = (await agents.query_insights("finance")).splitlines()
+        at = out.index("Period: mail of all dates.")
+        self._says_what_it_covers(out, at + 1)
+        assert not [x for x in out if x.startswith(("Facts whose", "Only open", "One sale"))]
+
+    @staticmethod
+    def _says_what_it_covers(out: list[str], at: int) -> None:
+        """Review round 1. The job reads the backlog with the oldest first, so
+        the mail that waits is often the NEWER part."""
+        assert out[at].startswith("These facts cover only mail that Insights has read.")
+        assert "Mail of this period can still wait" in out[at]
+        assert "a total can be too low" in out[at] and out[at].endswith("Say so.")
+        assert "older" not in out[at].lower()
+        assert out[at + 1].startswith("Equal facts with no number")
+        assert "count once" in out[at + 1]
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):
