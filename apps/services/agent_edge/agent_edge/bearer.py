@@ -58,6 +58,9 @@ class Caller:
 
     lookup: TokenLookup
     scopes: frozenset[str]
+    #: STU-MCP S0. True on the read-only door, where a new sign-in adds no
+    #: write tool. Only :func:`read_only` sets it.
+    read_only_door: bool = False
 
 
 class BearerRefused(Exception):
@@ -113,7 +116,8 @@ def read_only(caller: Caller) -> Caller:
     the door with no second scope rule. The rule is
     ``agent_oauth.read_only``, and it only removes a scope.
     """
-    return Caller(lookup=caller.lookup, scopes=agent_oauth.read_only(caller.scopes))
+    return Caller(lookup=caller.lookup, scopes=agent_oauth.read_only(caller.scopes),
+                  read_only_door=True)
 
 
 def covers(scopes: frozenset[str], required: str | None) -> bool:

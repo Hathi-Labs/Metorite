@@ -1731,6 +1731,13 @@ reads no edge, and the answer is the one of FIND-3. It acts only with
 `gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
 in the list spends nothing, so the flip is `enforcement-flip`.
 
+`GRAPH_STUDIO_ORGS` puts the Studio records of each listed org into the graph
+(`knowledge_graph.md` §4.1, BRAIN-7). The nightly sweep writes one edge of ids
+for each relation field that names a core record. Company search opens such a
+record as the member. Its one reader is `gateway.kb_entities.graph.studio_allowed`.
+The sweep also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next
+sweep and at the next search. The owner approves the flip.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
@@ -2350,6 +2357,15 @@ member with Studio asks it once.
 The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
 `PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
 a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_ART_ORGS` opens the graphics of a Studio app (`ai_studio.md` §14,
+Group ART, task 6523). For each listed org, the owner makes, uploads and deletes
+icons, illustrations, banners and covers. Each new picture costs one picture,
+and counts against the daily cap of the logo. `*` lists every org, and the
+default is empty. Empty means that each asset route answers 404.
+Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
+`STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CHAT_RENDER_ORGS` lets Mira make the PDF of one Studio record from the
 chat (`ai_studio_rows/BRAIN-3.md`). The member approves one card first. The door

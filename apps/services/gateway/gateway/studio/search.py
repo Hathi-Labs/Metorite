@@ -115,13 +115,19 @@ class Found:
     updated_at: datetime | None
 
 
-def _names(manifest: Any) -> list[str]:
-    """The object names of ``shell.search`` of *manifest*. Fails closed."""
+def search_objects(manifest: Any) -> list[str]:
+    """Each object name of ``shell.search`` of *manifest*, the author's yes to
+    a find. Fails closed. The graph asks it too (BRAIN-7), with no cut."""
     shell = manifest.get("shell") if isinstance(manifest, dict) else None
     named = shell.get("search") if isinstance(shell, dict) else None
     if not isinstance(named, list):
         return []
-    return [n for n in named if isinstance(n, str)][:MAX_OBJECTS]
+    return [n for n in named if isinstance(n, str)]
+
+
+def _names(manifest: Any) -> list[str]:
+    """The names of :func:`search_objects` that one search reads."""
+    return search_objects(manifest)[:MAX_OBJECTS]
 
 
 def _flat(value: Any) -> str:
