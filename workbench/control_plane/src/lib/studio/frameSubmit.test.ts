@@ -1,0 +1,70 @@
+/**
+ * Task 6604 fence, the decisions of the form submit of a screen frame. The browser proof, with the
+ * real sandbox, is `e2e/studio-screen-form.spec.ts`. Mutations are named in the cases.
+ */
+import { describe, expect, it } from "vitest";
+
+import { type ControlLike, type FormLike, isSubmitControl, submitOfClick, submitOfEnter } from "@/lib/studio/frameSubmit";
+
+const form = (over: Partial<FormLike> & { buttons?: boolean } = {}): FormLike => ({
+  noValidate: over.noValidate ?? false,
+  querySelector: () => (over.buttons ? {} : null),
+});
+const button = (over: Partial<ControlLike> = {}): ControlLike => ({ tagName: "BUTTON", type: "submit", form: form(), ...over });
+const input = (over: Partial<ControlLike> = {}): ControlLike => ({ tagName: "INPUT", type: "text", form: form(), ...over });
+const enter = { key: "Enter", defaultPrevented: false };
+
+describe("which control submits its form", () => {
+  it("a button submits by default, a button of type button or reset does not", () => {
+    expect(isSubmitControl(button())).toBe(true);
+    expect(isSubmitControl(button({ type: "" }))).toBe(true);
+    expect(isSubmitControl(button({ type: "button" }))).toBe(false);
+    expect(isSubmitControl(button({ type: "reset" }))).toBe(false);
+  });
+  it("an input of type submit or image submits, a text input does not", () => {
+    expect(isSubmitControl(input({ type: "submit" }))).toBe(true);
+    expect(isSubmitControl(input({ type: "image" }))).toBe(true);
+    expect(isSubmitControl(input())).toBe(false);
+    expect(isSubmitControl({ tagName: "A" })).toBe(false);
+    expect(isSubmitControl(null)).toBe(false);
+  });
+});
+
+describe("a click", () => {
+  it("on a submit button of a form sends the submit, after the field check", () => {
+    const plan = submitOfClick(button(), false);
+    expect(plan?.validate).toBe(true);
+  });
+  it("leaves alone a click that the screen cancelled itself (mutation: ignore defaultPrevented -> a second save)", () => {
+    expect(submitOfClick(button(), true)).toBeNull();
+  });
+  it("leaves alone a disabled button, a button outside a form, and a plain button", () => {
+    expect(submitOfClick(button({ disabled: true }), false)).toBeNull();
+    expect(submitOfClick(button({ form: null }), false)).toBeNull();
+    expect(submitOfClick(button({ type: "button" }), false)).toBeNull();
+  });
+  it("skips the field check for novalidate on the form or formnovalidate on the button", () => {
+    expect(submitOfClick(button({ form: form({ noValidate: true }) }), false)?.validate).toBe(false);
+    expect(submitOfClick(button({ hasAttribute: (n) => n === "formnovalidate" }), false)?.validate).toBe(false);
+  });
+});
+
+describe("Enter", () => {
+  it("in a one-line field of a form with no submit button sends the submit", () => {
+    expect(submitOfEnter(enter, input())).not.toBeNull();
+    expect(submitOfEnter(enter, input({ type: "email" }))).not.toBeNull();
+  });
+  it("leaves a form with a submit button to the browser, which clicks the button (mutation: drop the check -> two submits)", () => {
+    expect(submitOfEnter(enter, input({ form: form({ buttons: true }) }))).toBeNull();
+  });
+  it("does nothing in a textarea, a checkbox, a composed key, a modified key, or after the screen cancelled it", () => {
+    expect(submitOfEnter(enter, { tagName: "TEXTAREA", form: form() })).toBeNull();
+    expect(submitOfEnter(enter, input({ type: "checkbox" }))).toBeNull();
+    expect(submitOfEnter({ ...enter, isComposing: true }, input())).toBeNull();
+    expect(submitOfEnter({ ...enter, keyCode: 229 }, input())).toBeNull();
+    expect(submitOfEnter({ ...enter, shiftKey: true }, input())).toBeNull();
+    expect(submitOfEnter({ ...enter, defaultPrevented: true }, input())).toBeNull();
+    expect(submitOfEnter({ key: "a", defaultPrevented: false }, input())).toBeNull();
+    expect(submitOfEnter(enter, input({ form: null }))).toBeNull();
+  });
+});
