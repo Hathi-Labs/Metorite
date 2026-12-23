@@ -58,6 +58,20 @@ from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa
 
 pytestmark = _DB_GATE
 
+
+@pytest.fixture(autouse=True)
+def connection(monkeypatch) -> dict[str, bool]:
+    """The connection of the test agent has no row. `test_mcp_edge_authority.py` owns
+    the read, and this file owns that the job asks."""
+    live = {"live": True, "asked": False}
+
+    async def read(org: str, cid: str) -> Any:
+        live["asked"] = True
+        return object() if live["live"] else None
+    monkeypatch.setattr(packages, "read_live_connection", read)
+    return live
+
+
 #: Each live table of an app, and the versions and the installs.
 _ALL = {
     "objects": "SELECT to_jsonb(o) FROM studio_objects o WHERE o.package_id = P ORDER BY o.id",
@@ -600,6 +614,57 @@ def test_r8_two_calls_run_one_job_and_a_stopped_one_starts_again(world, monkeypa
         2, "running", 3)
 
 
+def test_r8_a_field_that_goes_checks_no_old_data(world) -> None:  # noqa: F811
+    """Two old records hold one `mail`, and the `unique` rule came after them. A draft
+    that only drops `fax` sends no record, so no old rule reads them."""
+    def first(d: Any) -> None:
+        d["objects"].append({"name": "contact", "fields": [
+            {"key": "mail", "type": "text", "hot": True}, {"key": "fax", "type": "text"}]})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        for _ in range(2):
+            await _record(world.a, OWEN, world.pid, "contact", {"mail": "a@b.test", "fax": "1"})
+        rule = {"name": "one_mail", "kind": "unique", "fields": ["mail"]}
+        _ok(await _publish(world, await _draft(
+            world, lambda d: _object(d, "contact").update(rules=[rule])), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "contact")["fields"].pop())
+        return _ok(await _publish(world, sha, bid))
+
+    assert _run(world, go)["state"] == "done"
+    assert [r[0] for r in _admin(world, "SELECT data FROM studio_records r JOIN studio_objects o "
+                                 "ON o.id = r.object_id WHERE o.name = 'contact'")] == [
+        {"mail": "a@b.test"}] * 2
+
+
+def test_r8_a_job_that_lost_its_row_changes_nothing(world) -> None:  # noqa: F811
+    """The first job stopped its beats for 180 seconds, and a second call took the row."""
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        async with tenant_session(world.a) as db:
+            first = await data_publish.claim(db, bid, "t1")
+            assert first and await data_publish.claim(db, bid, "t2") is None
+        async with tenant_session(world.a) as db:
+            await db.execute(text("UPDATE studio_data_backups SET "
+                                  "migrate_seen_at = now() - interval '181 seconds'"))
+        async with tenant_session(world.a) as db:
+            second = await data_publish.claim(db, bid, "t2")
+            assert second and second != first
+        with pytest.raises(data_backups.Lost):
+            async with data_publish.turn(world.a, bid, first):
+                pass
+        async with tenant_session(world.a) as db:
+            await data_publish.fail(db, bid, first, {"status": 409})
+            with pytest.raises(data_publish.Refused):
+                await data_publish.use(db, bid, first, {})
+            assert await data_publish.state(db, bid) == ("running", "t2", None, False)
+        async with data_publish.turn(world.a, bid, second):
+            pass
+
+    _run(world, go)
+
+
 def test_r8_a_process_runs_one_migration_at_a_time(world, monkeypatch) -> None:  # noqa: F811
     """The job in the queue says that it is alive, and it runs when the place is free."""
     async def go() -> Any:
@@ -620,6 +685,22 @@ def test_r8_a_process_runs_one_migration_at_a_time(world, monkeypatch) -> None: 
 
     first, last = _run(world, go)
     assert (first["state"], last["state"]) == ("running", "done")
+
+
+def test_r8_a_revoke_stops_a_job_that_waits(world, monkeypatch, connection) -> None:  # noqa: F811
+    async def go() -> Any:
+        monkeypatch.setattr(packages, "MOVE_WAIT_SECONDS", 0.3)
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
+        mark = _state(world)
+        async with data_publish.gate():
+            assert (await _publish(world, sha, bid, wait=False))["state"] == "running"
+            assert not connection["asked"]
+            connection["live"] = False
+        no = await _publish(world, sha, bid)
+        assert (no.status_code, _state(world)) == (404, mark)
+
+    _run(world, go)
 
 
 def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypatch) -> None:  # noqa: F811
@@ -656,4 +737,4 @@ def test_r8_the_migration_file_is_additive(world) -> None:  # noqa: F811
     rows = _admin(world, "SELECT column_name, is_nullable FROM information_schema.columns WHERE "
                          "table_name = 'studio_data_backups' AND column_name LIKE 'migrate_%'")
     assert {tuple(r) for r in rows} == {(f"migrate_{c}", "YES") for c in (
-        "tree", "state", "seen_at", "result")}
+        "tree", "job", "state", "seen_at", "result")}

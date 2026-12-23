@@ -64,6 +64,7 @@ TWO_RECORDS = "Field `{key}` names a file that another record or field names too
 
 _CLAIM_SQL = (
     "UPDATE studio_data_backups SET migrate_tree = :tree, migrate_state = 'running', "
+    "migrate_job = CAST(:job AS uuid), "
     "migrate_seen_at = now(), migrate_result = NULL "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND state = 'ready' "
     "AND used_at IS NULL AND expires_at > now() AND (migrate_state IS DISTINCT FROM 'running' "
@@ -77,13 +78,13 @@ _STATE_SQL = (
 _BEAT_SQL = (
     "UPDATE studio_data_backups SET migrate_seen_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) "
-    "AND migrate_state = 'running' AND used_at IS NULL"
+    "AND migrate_job = CAST(:job AS uuid) AND migrate_state = 'running' AND used_at IS NULL"
 )
 _FAIL_SQL = (
     "UPDATE studio_data_backups SET migrate_state = 'failed', "
     "migrate_result = CAST(:result AS jsonb) "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) "
-    "AND migrate_state = 'running' AND used_at IS NULL"
+    "AND migrate_job = CAST(:job AS uuid) AND migrate_state = 'running' AND used_at IS NULL"
 )
 #: The refusal goes out once, and the next call starts a new job.
 _TAKE_FAILURE_SQL = (
@@ -94,7 +95,8 @@ _TAKE_FAILURE_SQL = (
 _USED_SQL = (
     "UPDATE studio_data_backups SET used_at = now(), migrate_state = 'done', "
     "migrate_result = CAST(:result AS jsonb), expires_at = now() + make_interval(days => :days) "
-    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND used_at IS NULL"
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND used_at IS NULL "
+    "AND migrate_job = CAST(:job AS uuid) AND migrate_state = 'running'"
 )
 _LOCK_SQL = (
     f"SELECT used_at FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
@@ -162,19 +164,24 @@ def timed_out(exc: Exception) -> bool:
     return "57014" in (getattr(orig, "sqlstate", None), getattr(orig, "pgcode", None))
 
 
-async def claim(db: Any, backup_id: str, tree: str) -> bool:
-    """Let this call run the job of the backup. False while another one runs, or
-    after the backup was used. The caller commits before it starts the job."""
-    return (await db.execute(text(_CLAIM_SQL), {
-        "bid": backup_id, "tree": tree, "stale": STALE_SECONDS})).first() is not None
+async def claim(db: Any, backup_id: str, tree: str) -> str | None:
+    """Let this call run the job of the backup, and answer the id of the job. None
+    while another one runs, or after the backup was used. The caller commits
+    before it starts the job. Each later write of the job names its id, so a job
+    that lost the row to a new claim changes nothing."""
+    job = str(uuid.uuid4())
+    row = (await db.execute(text(_CLAIM_SQL), {
+        "bid": backup_id, "tree": tree, "job": job, "stale": STALE_SECONDS})).first()
+    return None if row is None else job
 
 
 _GATES: dict[int, asyncio.Semaphore] = {}
 
 
-async def _beat(organization_id: str, backup_id: str) -> None:
+async def _beat(organization_id: str, backup_id: str, job: str) -> None:
     async with tenant_session(organization_id) as db:
-        if not (await db.execute(text(_BEAT_SQL), {"bid": backup_id})).rowcount:
+        if not (await db.execute(text(_BEAT_SQL), {
+                "bid": backup_id, "job": job})).rowcount:
             raise data_backups.Lost
 
 
@@ -188,12 +195,12 @@ def gate() -> asyncio.Semaphore:
 
 
 @contextlib.asynccontextmanager
-async def turn(organization_id: str, backup_id: str) -> AsyncIterator[None]:
+async def turn(organization_id: str, backup_id: str, job: str) -> AsyncIterator[None]:
     """One of the :data:`MAX_JOBS` places. Raises ``data_backups.Lost`` when the job
     ended while it waited."""
     async with data_backups.queued(
-            gate(), lambda: _beat(organization_id, backup_id), backup_id):
-        await _beat(organization_id, backup_id)
+            gate(), lambda: _beat(organization_id, backup_id, job), backup_id):
+        await _beat(organization_id, backup_id, job)
         yield
 
 
@@ -209,8 +216,9 @@ async def take_failure(db: Any, backup_id: str, tree: str) -> Any:
     return None if row is None else row[0]
 
 
-async def fail(db: Any, backup_id: str, result: Mapping[str, Any]) -> None:
-    await db.execute(text(_FAIL_SQL), {"bid": backup_id, "result": json.dumps(result)})
+async def fail(db: Any, backup_id: str, job: str, result: Mapping[str, Any]) -> None:
+    await db.execute(text(_FAIL_SQL), {
+        "job": job, "bid": backup_id, "result": json.dumps(result)})
 
 
 def _drop(problems: list[dict[str, Any]], table: str, rid: str, key: str | None,
@@ -474,11 +482,11 @@ def _counts(plan: Plan) -> dict[str, dict[str, int]]:
     return dict(sorted(out.items()))
 
 
-async def use(db: Any, backup_id: str, answer: Mapping[str, Any]) -> None:
+async def use(db: Any, backup_id: str, job: str, answer: Mapping[str, Any]) -> None:
     """Close the backup, in the transaction of the publish, with its *answer*. Its
     days start again, because it alone holds the records that went."""
     if not (await db.execute(text(_USED_SQL), {
-            "bid": backup_id, "result": json.dumps(answer),
+            "bid": backup_id, "job": job, "result": json.dumps(answer),
             "days": data_backups.BACKUP_DAYS})).rowcount:
         raise Refused("backup_used", "A migration used this backup. Make a new one.")
 

@@ -499,9 +499,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.agent_tokens import read_live_connection
 from acb_common import get_logger
 from acb_common import studio_templates as templates
-from acb_common.db import mark_background, release_background
+from acb_common.db import BackgroundSlotTimeout, mark_background, release_background
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_fields import NORMAL
@@ -2362,6 +2363,8 @@ class Migration:
     go with their records, and the end of the time of the job."""
 
     backup_id: str
+    #: The claim of this job (``data_publish.claim``).
+    job: str
     remove_objects: tuple[str, ...]
     deadline: float
     #: The screens that no browser compiled (:func:`_tree_checks`), for the answer.
@@ -2410,7 +2413,7 @@ async def _end_move(db: Any, user: UserContext, migration: Migration | None, pla
     answer["stale_views"] = await views_store.stale_views(
         db, user.email, package_id=plan.backup.package_id, tables=keys)
     done = jsonable_encoder({**answer, "unchecked_screens": list(migration.unchecked)})
-    await data_publish.use(db, migration.backup_id, done)
+    await data_publish.use(db, migration.backup_id, migration.job, done)
     await data_publish.audit(db, user.email, plan, done, via=via or None)
     return done
 
@@ -2539,10 +2542,10 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
             raise failed
     unchecked = await _tree_checks(user, pid, tree)
     async with _tenant_session() as db:
-        mine = await data_publish.claim(db, backup_id, tree)
-    if mine:
+        job = await data_publish.claim(db, backup_id, tree)
+    if job is not None:
         task = asyncio.get_running_loop().create_task(
-            _move_job(user, pid, tree, notes, origin, backup_id, remove, unchecked),
+            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked),
             name="studio-data-migrate")
         _MOVES.add(task)
         task.add_done_callback(_MOVES.discard)
@@ -2573,20 +2576,34 @@ async def _take_failure(backup_id: str, tree: str) -> HTTPException | None:
     return HTTPException(status_code=int(found["status"]), detail=found["detail"])
 
 
+async def _still_allowed(user: UserContext) -> None:
+    """The job can wait in a queue, so it asks for the flag and the connection of
+    the agent again. A revoke then stops a job that did not start."""
+    live = user.agent is None or await read_live_connection(
+        str(user.organization_id), user.agent.connection_id) is not None
+    if not live or not flags.data_migrate_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
 async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: str,
-                    backup_id: str, remove: tuple[str, ...], unchecked: list[str]) -> None:
+                    backup_id: str, job: str, remove: tuple[str, ...],
+                    unchecked: list[str]) -> None:
     """The job. It runs in the context of the request, so the bound org is the
     org of the caller. It never raises, but for a cancel: a refusal goes on the
     row of the backup, and the next call reads it."""
     seconds = data_publish.MIGRATE_TIMEOUT_MS / 1000
     slow = HTTPException(status_code=409, detail={
         "code": "too_slow", "message": MOVE_SLOW.format(seconds=int(seconds))})
+    busy = HTTPException(status_code=503, detail={
+        "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
+        "Try again."})
     token = mark_background()
     try:
-        async with (data_publish.turn(str(user.organization_id), backup_id),
+        async with (data_publish.turn(str(user.organization_id), backup_id, job),
                     asyncio.timeout(seconds)):
+            await _still_allowed(user)
             await _publish_draft(user, pid, notes, None, origin, tree=tree, migration=Migration(
-                backup_id, remove, time.monotonic() + seconds, tuple(unchecked)))
+                backup_id, job, remove, time.monotonic() + seconds, tuple(unchecked)))
         return
     except data_backups.Lost:
         return  # another call took the job, or the backup went
@@ -2598,6 +2615,8 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
         failed = HTTPException(status_code=409, detail={
             "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
             "problem_count": exc.count})
+    except BackgroundSlotTimeout:
+        failed = busy
     except (TimeoutError, QueryError):
         failed = slow
     except objects_store.ObjectStoreError as exc:
@@ -2605,13 +2624,11 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
             "code": "not_published", "message": str(exc)})
     except Exception as exc:
         _log.warning("studio.data_migrate.failed", backup=backup_id, error=type(exc).__name__)
-        failed = slow if data_publish.timed_out(exc) else HTTPException(status_code=503, detail={
-            "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
-            "Try again."})
+        failed = slow if data_publish.timed_out(exc) else busy
     finally:
         release_background(token)
     async with _tenant_session() as db:
-        await data_publish.fail(db, backup_id, {
+        await data_publish.fail(db, backup_id, job, {
             "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
 
 

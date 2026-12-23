@@ -8310,22 +8310,24 @@ async def _check_move_rules(db: Any, batch: _Batch, records: Sequence[Moved],
                             removed: Mapping[str, Mapping[str, Any]],
                             old_rules: Mapping[str, Collection[str]], problems: _Problems,
                             deadline: float) -> None:
-    """The constraints. A rule reads each record that changed, came or went, and a
-    rule that is new or changed reads each record of its table. A floor of 0 reads
+    """The constraints. A rule reads each staged record, each one that goes, and each
+    other one where a key that it reads changed. So a field that goes checks no
+    old data. A rule that is new or changed reads each record. A floor of 0 reads
     only a group whose sum goes down, as a record write does. A ``state_machine``
     reads none, because a migration is no move of the record."""
     async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
         for oid, held in batch.objects.items():
             mine = [r for r in records if r.table == held.name and not r.fixed]
-            changed = [(r, r.before, r.data) for r in mine if r.staged or r.data != r.before]
-            changed += [(Moved(held.name, rid, {}), old, None)
-                        for rid, old in removed.get(held.name, {}).items()]
+            gone = [(Moved(held.name, rid, {}), old, None)
+                    for rid, old in removed.get(held.name, {}).items()]
             for rule in held.rules:
                 if rule.kind in (TIMER, STATE_MACHINE):
                     continue
                 fresh = _rule_form(rule) not in old_rules.get(held.name, ())
-                await _check_move_rule(timed, batch, oid, rule, changed if not fresh else [
-                    (r, r.before, r.data) for r in mine], fresh, problems)
+                reads = rule_reads(rule)
+                work = [(r, r.before, r.data) for r in mine if fresh or r.staged or any(
+                    (r.before or {}).get(k) != r.data.get(k) for k in reads)]
+                await _check_move_rule(timed, batch, oid, rule, [*work, *gone], fresh, problems)
 
 
 async def _check_move_rule(timed: _Timed, batch: _Batch, oid: str, rule: Rule,
@@ -8378,7 +8380,8 @@ async def _check_move_batch(db: Any, batch: _Batch, records: Sequence[Moved],
         for i, rec in enumerate(over):
             oid = batch.names[rec.table]
             batch.marks[(oid, rec.id)] = _Mark(
-                oid, i, None if rec.table in new_trees else rec.before, rec.data)
+                oid, i, None if over is trees and rec.table in new_trees else rec.before,
+                rec.data)
         try:
             await check(db, batch, deadline)
         except (FieldError, RuleViolation) as exc:
