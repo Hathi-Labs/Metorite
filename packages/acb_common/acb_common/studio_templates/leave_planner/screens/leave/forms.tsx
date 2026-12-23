@@ -29,11 +29,13 @@ export function RequestForm(props: {
   leaves: LeaveRow[];
   today: string;
   sending: boolean;
+  /** False when the page can send no more changes. */
+  canWrite: boolean;
   initial?: Partial<RequestDraft>;
   onClose: () => void;
   onSend: (draft: RequestDraft) => void;
 }) {
-  const { open, people, leaves, today, sending, onClose, onSend } = props;
+  const { open, people, leaves, today, sending, canWrite, onClose, onSend } = props;
   const blank = (): RequestDraft => ({ person: people[0]?.id ?? "", kind: "annual", startsOn: today, endsOn: today, reason: "", ...props.initial });
   const [draft, setDraft] = useState<RequestDraft>(blank);
   const [tried, setTried] = useState(false);
@@ -71,6 +73,8 @@ export function RequestForm(props: {
         <CardDescription>The request waits for a decision on the Requests page. Nothing is booked until it is approved.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {/* The end of the write closes this form, so a text that is typed then is lost. */}
+        <fieldset disabled={sending} className="m-0 min-w-0 border-0 p-0">
         <div className="grid gap-3 @[36rem]:grid-cols-2">
           <div className="flex flex-col gap-1.5 @[36rem]:col-span-2">
             <Label htmlFor="r-person">Person</Label>
@@ -105,6 +109,7 @@ export function RequestForm(props: {
               onChange={(e) => set("reason", e.target.value)} />
           </div>
         </div>
+        </fieldset>
 
         <div role="status" className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3 text-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -133,7 +138,7 @@ export function RequestForm(props: {
       </CardContent>
       <CardFooter className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" icon="Send" loading={sending} onClick={send}>Send request</Button>
+        <Button variant="primary" icon="Send" loading={sending} disabled={!canWrite} onClick={send}>Send request</Button>
       </CardFooter>
     </Card>
   );
@@ -152,10 +157,12 @@ export function PersonForm(props: {
   person: PersonRow | null;
   teams: string[];
   saving: boolean;
+  /** False when the page can send no more changes. */
+  canWrite: boolean;
   onClose: () => void;
   onSave: (draft: PersonDraft) => void;
 }) {
-  const { open, person, teams, saving, onClose, onSave } = props;
+  const { open, person, teams, saving, canWrite, onClose, onSave } = props;
   const blank = (): PersonDraft => ({
     name: person?.name ?? "", team: person?.team ?? "", email: person?.email ?? "",
     allowance: String(person?.allowance ?? (person ? "" : DEFAULT_ALLOWANCE)),
@@ -186,6 +193,8 @@ export function PersonForm(props: {
         <CardDescription>People of one team who are away on the same day show as a clash.</CardDescription>
       </CardHeader>
       <CardContent>
+        {/* The end of the write closes this form, so a text that is typed then is lost. */}
+        <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
         <div className="grid gap-3 @[36rem]:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="p-name">Name</Label>
@@ -212,10 +221,11 @@ export function PersonForm(props: {
             )}
           </div>
         </div>
+        </fieldset>
       </CardContent>
       <CardFooter className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" loading={saving} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
+        <Button variant="primary" loading={saving} disabled={!canWrite} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
           {person ? "Save changes" : "Add person"}
         </Button>
       </CardFooter>
