@@ -8,7 +8,7 @@ cases are in ``test_studio_record_aggregate_tool_r8.py``.
 Mutations that turn a case red:
 
 * A1. ``_total_values``: give the value of the door with no ``money_text``.
-* A2. ``_record_totals``: count a page when no aggregate action exists.
+* A2. ``_record_totals``: drop the fall back to the list action.
 * A3. ``_record_mode``: drop the check of the flag, or of two modes.
 * A4. ``_plain_action``: stop at ``MAX_PACKAGE_ACTIONS``.
 """
@@ -110,29 +110,30 @@ async def test_two_group_keys_give_one_row_for_each_pair_and_an_id_has_a_note(gw
     assert "id of a linked record" in out["note"]
 
 
-async def test_an_app_with_no_aggregate_counts_by_the_list_and_refuses_a_sum(gw) -> None:
-    """Mutation A2 -> red."""
+async def test_an_app_with_no_aggregate_sends_the_sum_to_its_list(gw, monkeypatch) -> None:
+    """BRAIN-2b. Mutation A2 -> red."""
+    sent: list[Any] = []
+
+    async def send(method: str, path: str, body: Any, **_k: Any) -> Any:
+        sent.append((path.rsplit("/", 1)[-1], body))
+        return st._Reply(200, {**gw.answer, "groups": [{"key": RID, "count": 2, "values": [2, 5]}],
+                               "names": {RID: "Acme", "x": "No"}})
+
     gw.actions = list(ACTIONS)
-    out = await st.studio_record_list(PID, "visit", measures='[{"op":"count"}]')
-    assert out["total"] == {"count": 2}
-    assert gw.bodies == [("find", {"limit": 1, "offset": 0})]
-    gw.bodies.clear()
-    for args in ({"measures": MEASURES}, {"group_by": '{"field":"customer"}'}):
-        out = await st.studio_record_list(PID, "visit", **args)
-        assert out["ok"] is False and "object:visit.aggregate" in out["errors"][0]["message"]
-    assert gw.bodies == []
-
-
-async def test_a_large_object_gives_a_count_that_says_at_least(gw, monkeypatch) -> None:
-    gw.actions = list(ACTIONS)
-
-    async def send(*_a: Any, **_k: Any) -> Any:
-        return st._Reply(200, {"records": [], "total": None, "total_at_least": 10001})
-
     monkeypatch.setattr(st, "_get", lambda path: _reply(gw))
     monkeypatch.setattr(st, "_send", send)
-    out = await st.studio_record_list(PID, "visit", measures='[{"op":"count"}]')
-    assert out["total"] == {"count_at_least": 10001} and "at least" in out["note"]
+    out = await st.studio_record_list(PID, "visit", measures=MEASURES,
+                                      group_by='{"field":"customer"}')
+    assert sent == [("find", {"measures": json.loads(MEASURES),
+                              "group_by": {"field": "customer"}})]
+    assert _framed(out["names"]) == {RID: "Acme"} and "names block" in out["note"]
+
+
+async def test_an_app_with_no_list_and_no_aggregate_gives_one_sentence(gw) -> None:
+    gw.actions = [{"id": "peek", "uses": "object:visit.get"}]
+    out = await st.studio_record_list(PID, "visit", measures=MEASURES)
+    assert out["ok"] is False and "object:visit.list" in out["errors"][0]["message"]
+    assert gw.bodies == []
 
 
 async def _reply(gw: SumGateway) -> Any:
