@@ -59,8 +59,9 @@ interface ComposePanelProps {
   defaultCc?: string;
   /** Seeds the editable body (e.g. text carried over from a popped-out reply). */
   replyToBody?: string;
-  /** `replyToBody` is the text of a draft on the server, or a send that came
-   *  back. The composer adds no signature to it (WS-17 SG-5b). */
+  /** `replyToBody` is a reply that the server holds, or a sent reply that
+   *  came back. The server signs it as a reply, so the composer shows that
+   *  form (WS-17 SG-5b, `openingBody`). */
   keptBody?: boolean;
   /** A pop-out hands over an edit that the inline reply did not save. The
    *  composer opens dirty, so its own save keeps it (EM-G3c-2 review round 1). */
@@ -136,6 +137,9 @@ export function ComposePanel({
   const staleDraftsRef = useRef<string[]>([]);
   // The From of NOW, for a save that started before a change of From.
   const liveFromRef = useRef(fromId);
+  // The signature seed of this open. A change of From takes over a seed that
+  // did not land ("moving"), so the old mailbox never signs after the new one.
+  const seedRef = useRef<"pending" | "moving" | "done">("done");
   useEffect(() => {
     liveFromRef.current = fromId;
   }, [fromId]);
@@ -206,12 +210,23 @@ export function ComposePanel({
     setBody(replyToBody || "");
     // Seed the signature into the body (idempotent — a popped-out reply or an
     // undo-send reopen may already carry it, in any form). Async: never
-    // clobber typing. A stored draft keeps its own text (`openingBody`), and
-    // it reads the forms again: the signature can change during a session.
-    void getSignatureForms(defaultFromId || accountId, Boolean(keptBody)).then((forms) => {
+    // clobber typing. A stored reply reads the forms again, because the
+    // signature can change during a session (`openingBody`).
+    sessionRef.current += 1;
+    const opened = sessionRef.current;
+    const from = defaultFromId || accountId;
+    // The From of this open. The effect that follows `fromId` runs only after
+    // the next render, and the read or the hand-over can settle before it.
+    liveFromRef.current = from;
+    seedRef.current = "pending";
+    void getSignatureForms(from, Boolean(keptBody)).then((forms) => {
+      // The two checks of the hand-over below. A late read of an ended
+      // session, or of the mailbox before a change of From, signs nothing.
+      if (sessionRef.current !== opened || liveFromRef.current !== from) return;
+      if (seedRef.current !== "pending") return;
+      seedRef.current = "done";
       setBody((prev) => openingBody(prev, forms, Boolean(keptBody)));
     });
-    sessionRef.current += 1;
     draftIdRef.current = null;
     draftHasFileRef.current = false;
     // A pop-out opens the composer at once, and it hands over the draft of
@@ -219,11 +234,6 @@ export function ComposePanel({
     // The hand-over goes at the head of the chain, so each save, send and
     // discard waits for it, and then updates that draft.
     if (handOver) {
-      const opened = sessionRef.current;
-      const from = defaultFromId || accountId;
-      // The From of this open. The effect that follows `fromId` runs only
-      // after the next render, and the hand-over can settle before it.
-      liveFromRef.current = from;
       // The chain applies the hand-over in its order, so each save before it
       // settled first, and no older save writes over the record of this one.
       autosave.after(handOver, ({ draftId, draftHasFile }) => {
@@ -463,9 +473,15 @@ export function ComposePanel({
     // save or a hand-over that settles in that wait then counts its draft as
     // stale (EM-G3c-3 review round 1).
     liveFromRef.current = next;
+    const session = sessionRef.current;
+    if (seedRef.current === "pending") seedRef.current = "moving";
     const [oldForms, newForms] = await Promise.all([
       getSignatureForms(fromId), getSignatureForms(next),
     ]);
+    // The composer opened again, or the From changed again, in the wait.
+    if (sessionRef.current !== session || liveFromRef.current !== next) return;
+    const unseeded = seedRef.current === "moving";
+    seedRef.current = "done";
     if (draftIdRef.current) {
       // A save that settled in the wait can have put this draft on the list.
       if (!staleDraftsRef.current.includes(draftIdRef.current)) staleDraftsRef.current.push(draftIdRef.current);
@@ -475,7 +491,11 @@ export function ComposePanel({
     draftHasFileRef.current = false;
     dirty.current = true;
     // From another mailbox a reply goes as new mail, so it takes that form.
-    setBody((prev) => moveSignature(prev, oldForms, newForms));
+    // A text that the seed did not reach yet takes it here.
+    setBody((prev) => {
+      const moved = moveSignature(prev, oldForms, newForms);
+      return unseeded ? openingBody(moved, newForms, false) : moved;
+    });
     setFromPick({ base: accountId, id: next });
   };
 

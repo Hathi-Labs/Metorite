@@ -7,7 +7,8 @@
  * Mutations caught: `openingBody` knows the form of new mail only, or signs a
  * kept body; `heldSignature` takes the first form and not the longest; the
  * read drops `signature_texts_held`, or a fresh read trusts the cache;
- * `moveSignature` signs no reply of `none`; the pane or the store does not
+ * `moveSignature` signs no reply of `none`; a form counts inside a sentence,
+ * or the first match counts; the pane or the store does not
  * name a kept body, or the pane names a forward as one.
  */
 import { readFileSync } from "node:fs";
@@ -65,9 +66,9 @@ describe("the read of the forms", () => {
     api.getAssistantSettings.mockResolvedValueOnce({ signature: "", signature_text: FULL });
     expect((await getSignatureForms("a-fresh", true)).new).toBe(FULL);
     expect((await getSignatureForms("a-fresh")).new).toBe(FULL);
-    // A failed fresh read never falls back to the old text.
+    // A failed read keeps the forms that the session knows.
     api.getAssistantSettings.mockRejectedValueOnce(new Error("down"));
-    expect(await getSignatureForms("a-fresh", true)).toEqual(NO_FORMS);
+    expect((await getSignatureForms("a-fresh", true)).new).toBe(FULL);
   });
 
   it("gives no form on a failure, and reads again", async () => {
@@ -98,7 +99,41 @@ describe("the form that a body holds", () => {
     for (const form of [FULL, held]) expect(stripSignature(form, f).trim()).toBe("");
     expect(stripSignature(signed(held), f)).toBe("Hi Ravi.");
   });
+});
 
+describe("a compact form that is only a name", () => {
+  const NAME = "Ravi Kumar";
+  const CARD = `${NAME}\nravi@example.com`;
+  const f: SignatureForms = { new: CARD, reply: NAME, forward: NAME, held: [CARD, NAME] };
+  const home = one("-- Ravi, Home");
+  const TEXT = `${NAME} will call you at five.\nAsk for ${NAME}`;
+  const QUOTE = `On Mon, Lee wrote:\nHi\n${NAME}`;
+
+  it("is no signature inside a sentence, for each rule", () => {
+    expect(heldSignature(TEXT, f)).toBe("");
+    expect(stripSignature(TEXT, f)).toBe(TEXT);
+    expect(moveSignature(TEXT, f, home)).toBe(TEXT);
+    expect(openingBody(TEXT, f, true)).toBe(`${TEXT}\n\n${NAME}`);
+    expect(openingBody(TEXT, one(NAME), true)).toBe(`${TEXT}\n\n${NAME}`);
+  });
+
+  it("counts the last match on whole lines, so the words of the member stay", () => {
+    const body = `${NAME}\nis the person to ask. ${NAME} knows.\n\n${NAME} `;
+    expect(moveSignature(body, f, home))
+      .toBe(`${NAME}\nis the person to ask. ${NAME} knows.\n\n${home.new} `);
+    expect(stripSignature(body, f)).toBe(`${NAME}\nis the person to ask. ${NAME} knows.`);
+  });
+
+  it("counts the last match above the quote, and not the one in it", () => {
+    expect(moveSignature(`Hi.\n\n${NAME}\n\n${QUOTE}`, f, home))
+      .toBe(`Hi.\n\n${home.new}\n\n${QUOTE}`);
+    expect(openingBody(`Hi.\n\n${QUOTE}`, f, true)).toBe(`Hi.\n\n${NAME}\n\n${QUOTE}`);
+  });
+
+  it("finds a signature that starts with the line of a quote", () => {
+    const ruled = one("_____\nRavi Kumar");
+    expect(moveSignature(`Hi.\n\n${ruled.new}`, ruled, home)).toBe(`Hi.\n\n${home.new}`);
+  });
 });
 
 describe("a change of From makes a reply new mail", () => {
@@ -119,6 +154,12 @@ describe("a change of From makes a reply new mail", () => {
       expect(moveSignature("Hi Ravi.", from, home)).toBe("Hi Ravi.");
     }
     expect(moveSignature("Hi Ravi.", forms(""), one(""))).toBe("Hi Ravi.");
+    // The member took the signature out of a reply that carries one.
+    expect(moveSignature("Hi Ravi.", forms(SHORT), home)).toBe("Hi Ravi.");
+  });
+
+  it("takes the old signature out when the new mailbox has none", () => {
+    expect(moveSignature(signed(FULL), one(FULL), one(""))).toBe("Hi Ravi.");
   });
 });
 
@@ -136,9 +177,12 @@ describe("the text that the composer opens with", () => {
     for (const kept of [true, false]) {
       expect(openingBody(signed(SHORT), forms(FULL), kept)).toBe(signed(SHORT));
     }
-    // An unsigned stored draft of that mailbox gets its form from the server.
-    expect(openingBody("Hi Ravi.", forms(FULL), true)).toBe("Hi Ravi.");
   });
+
+  it.each(MODES)("shows the form that the server adds to an unsigned stored reply, in %s",
+    (_m, f, held) => {
+      expect(openingBody("Hi Ravi.", f, true)).toBe(signed(held));
+    });
 
   it.each(MODES)("seeds a fresh mail with the full form, in %s", (_m, f) => {
     expect(openingBody("", f, false)).toBe(FULL);
@@ -171,18 +215,17 @@ describe("the wiring", () => {
   it("names a kept body in the pop-out and in a send that comes back", () => {
     expect(detail).toContain(
       'keptBody: draftIdRef.current !== null && replyMode !== "forward" && sameConversation,');
-    expect(read("lib/emailStore.ts")).toMatch(/replyToBody: main,[\s\S]{0,80}keptBody: true,/);
+    expect(read("lib/emailStore.ts")).toContain("keptBody: Boolean(p.replyToMessageId),");
     expect(read("page.tsx")).toContain("keptBody={composeDefaults?.keptBody}");
   });
 
   it("reads the forms again for a kept body", () => {
-    expect(compose).toContain("getSignatureForms(defaultFromId || accountId, Boolean(keptBody))");
+    expect(compose).toContain("getSignatureForms(from, Boolean(keptBody))");
   });
 
   it("moves the signature on a change of From", () => {
     for (const src of [compose, detail]) {
       expect(src).toContain("moveSignature(prev, oldForms, newForms)");
-      expect(src).not.toContain("swapSignature(");
     }
   });
 });

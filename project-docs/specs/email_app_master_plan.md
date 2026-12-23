@@ -25442,28 +25442,33 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - "Draft with AI" still asks for the `new` form. It now takes the form that the text of the
   composer holds, so a compact draft gets one signature and not two.
 - **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
-  call. `heldSignature` gives the form that a text holds, and the longest one wins.
+  call. `heldSignature` gives the form that a text holds, and the longest one wins. A form counts
+  only on whole lines, and the last one above the quote counts. So a name inside a sentence stays.
+  The server still counts such a name (task 6608).
 - **Each form in any mode.** The settings answer names each form that a stored draft can hold, in
   any `reply_mode` (`signature_texts_held`, from `SignatureForms.held`). `for_body` searches the
   same forms for a layout mailbox. So the composer knows a compact draft after the mode changed.
-- **The full composer adds no second form to a stored reply** (`openingBody`). A text that holds
-  a known form opens as it is. In a mailbox with a layout, a stored reply with no form opens as it
-  is too, and the server signs it by its kind. A mailbox with no layout opens as on main, so its
-  unsigned draft shows the one form. The save names the draft and no kind, so the row keeps its
-  kind.
-- A stored reply is a reply in the same conversation, or a send that comes back. A saved forward
-  and a reply from another mailbox are `new` at the server, so the composer shows that form.
-- The pop-out of a stored reply reads the forms again. It does not trust the copy of the session.
+- **The full composer shows what the server will send** (`openingBody`). A text that holds a known
+  form opens as it is. A stored reply with none gets the reply form of the mode now, above the
+  quote, and that form is empty in `none` mode. A mailbox with one form opens as on main. The save
+  names the draft and no kind, so the row keeps its kind.
+- A stored reply is a reply in the same conversation, or a sent reply that comes back. A saved
+  forward, a reply from another mailbox and new mail are `new` at the server, so the composer
+  shows that form.
+- The pop-out of a stored reply reads the forms again. A failed read keeps the forms that the
+  session knows. A read that ends after a change of From, or after the window opened again, signs
+  nothing.
 - A change of From swaps the form that the text holds for the `new` form of the new mailbox
-  (decision 8). A reply with none, in `none` mode, gets that form above the quote, because the
-  server adds it (`moveSignature`). The label "Draft" or "Improve" ignores whichever form the text
-  holds.
+  (decision 8). A text with none gets that form in two cases (`moveSignature`). The reply form of
+  the old mailbox is empty, or the first read did not end yet. The label "Draft" or "Improve"
+  ignores whichever form the text holds.
 - **The people of a rule draft.** Outlook puts the Reply-To of the mail on the draft of a rule.
   In `none` mode the local row now holds the people that the provider made. Else a send from a
   chat card answers 409 for a draft that nobody changed. A mailbox with no signature keeps that
   409, as on main.
 - In `none` mode, `/drafts/send` decides about the live read with the same spacing rule as the
-  signature. So an edit in Outlook is what goes.
+  signature. With `EMAIL_DRAFT_STALE_BODY_ORGS` on, an edit in Outlook is what goes. With the flag
+  off, that holds only when the stored text holds no form, because the send then writes no body.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
 - **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft

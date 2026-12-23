@@ -558,8 +558,9 @@ interface EmailState {
     to: string;
     subject: string;
     replyToBody?: string;
-    /** `replyToBody` is the text of a draft on the server, or a send that came
-     *  back. The composer adds no signature to it (WS-17 SG-5b). */
+    /** `replyToBody` is a reply that the server holds, or a sent reply that
+     *  came back. The server signs it as a reply, so the composer shows that
+     *  form (WS-17 SG-5b, `openingBody`). */
     keptBody?: boolean;
     /** A pop-out hands over an edit that the inline reply did not save yet.
      *  The composer opens dirty, so it saves that edit (EM-G3c-2). */
@@ -889,8 +890,8 @@ function reopenDefaults(p: api.SendEmailParams) {
     to: p.to.join(", "),
     subject: p.subject,
     replyToBody: main,
-    // It opens as the member sent it.
-    keptBody: true,
+    // A reply that comes back takes the reply form, as its send did.
+    keptBody: Boolean(p.replyToMessageId),
     quote: quoted || undefined,
     replyToMessageId: p.replyToMessageId,
     cc: p.cc?.length ? p.cc.join(", ") : undefined,

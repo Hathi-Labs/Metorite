@@ -10,9 +10,13 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * Each test opens the stored draft with Reply, pops it out, edits it, and
  * counts the signatures in the box and in the PUT that follows.
  * The last two tests change the signature after the draft was written.
+ * The "slow read" tests hold the read of the pop-out, and the member changes
+ * the From, or opens New in another mailbox, before it ends. The late read
+ * must sign nothing.
  * Mutations caught: `ComposePanel` seeds with `appendSignature`, the pane
  * names no `keptBody`, the client drops `signature_texts_held`, and the
- * pop-out trusts the forms that the session read first.
+ * pop-out trusts the forms that the session read first, and the seed of
+ * `ComposePanel` has no check of the session or of the From.
  */
 
 const ACCOUNT = {
@@ -25,6 +29,12 @@ const ACCOUNT = {
   sync_status: "idle",
   initial_sync_done: true,
 };
+/** A second mailbox, with one pasted signature. */
+const HOME = {
+  ...ACCOUNT, id: "7c9e6679-7425-40de-944b-e07fc1f90ae8",
+  email_address: "asha@home.example.com", label: "Home",
+};
+const HOME_SIG = "-- Asha, Home";
 const MAIL = "0f8fad5b-d9cb-469f-a165-70867728950a";
 const DRAFT = "0f8fad5b-d9cb-469f-a165-70867728950d";
 const FULL = "Asha Rao\nSales Lead\nContoso\n+91 98450 12345";
@@ -64,11 +74,16 @@ const layout = (reply: string) => ({
   signature_texts_held: [FULL, SHORT],
 });
 
-/** `now` is the answer once the draft is open, when it differs from `first`. */
+/** `now` is the answer once the draft is open, when it differs from `first`.
+ *  With `slow`, the member has two mailboxes, and the read of the pop-out
+ *  waits for `release`. */
 async function openPoppedOut(
   page: Page, reply: string, first: Record<string, unknown> = layout(reply), now = first,
+  slow = false,
 ) {
   let answer = first;
+  let held: Promise<void> | null = null;
+  let release = () => {};
   const puts: Record<string, unknown>[] = [];
   const json = (route: Route, body: unknown) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -87,7 +102,7 @@ async function openPoppedOut(
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
   await page.route("**/api/health", (r) => json(r, { gateway: "up" }));
-  await page.route("**/api/email/accounts", (r) => json(r, [ACCOUNT]));
+  await page.route("**/api/email/accounts", (r) => json(r, slow ? [ACCOUNT, HOME] : [ACCOUNT]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/folders.*/, (r) =>
     json(r, [{ provider_folder_id: "inbox", name: "Inbox", type: "system", message_count: 1, unread_count: 0 }]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/labels.*/, (r) => json(r, []));
@@ -102,11 +117,15 @@ async function openPoppedOut(
   await page.route(/.*\/api\/email\/sent-from.*/, (r) => json(r, {}));
   await page.route(/.*\/api\/email\/contacts\/suggest.*/, (r) => json(r, []));
   const settings = page.waitForResponse(/\/api\/email\/assistant\/settings/);
-  await page.route(/.*\/api\/email\/assistant\/settings.*/, (r) =>
-    json(r, {
-      account_id: ACCOUNT.id, about: "", signature: "",
-      ...answer,
-    }));
+  await page.route(/.*\/api\/email\/assistant\/settings.*/, async (r) => {
+    const id = new URL(r.request().url()).searchParams.get("account_id");
+    if (id === HOME.id) {
+      return json(r, { account_id: id, about: "", signature: "", signature_text: HOME_SIG });
+    }
+    const body = { account_id: id, about: "", signature: "", ...answer };
+    if (held) await held;
+    return json(r, body);
+  });
   await page.route(/.*\/api\/email\/drafts$/, (r) => {
     const body = JSON.parse(r.request().postData() ?? "{}");
     puts.push(body);
@@ -121,10 +140,11 @@ async function openPoppedOut(
   // Reply continues the stored draft, with its own text.
   await expect(inline).toHaveValue(text, { timeout: 15_000 });
   answer = now;
+  if (slow) held = new Promise<void>((done) => { release = done; });
   await page.getByRole("button", { name: "Pop out to full composer" }).click();
   const box = page.getByPlaceholder("Write your message...");
   await expect(box).toBeVisible();
-  return { box, puts, text };
+  return { box, puts, text, release };
 }
 
 test.describe("A pop-out of a stored reply carries one signature", () => {
@@ -166,4 +186,47 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
       for (const put of puts) expect(signatures(String(put.body))).toBe(1);
     });
   }
+
+  // One pasted signature: the case that main has too.
+  const ONE = { signature_text: FULL };
+
+  test("slow read, and a change of From: only the new mailbox signs", async ({ page }) => {
+    const { box, puts, release } = await openPoppedOut(page, FULL, ONE, ONE, true);
+    const want = `${TEXT}\n\n${HOME_SIG}`;
+    await page.getByRole("button", { name: /^Send from/ }).last().click();
+    await page.getByRole("option", { name: /Home/ }).click();
+    await expect(box).toHaveValue(want);
+    release();
+    await page.waitForTimeout(500);
+    await expect(box).toHaveValue(want);
+    await box.fill(`Dear Ravi. ${await box.inputValue()}`);
+    await expect.poll(() => puts.filter((p) => p.account_id === HOME.id).at(-1)?.body, { timeout: 15_000 })
+      .toContain("Dear Ravi.");
+    for (const put of puts.filter((p) => p.account_id === HOME.id)) {
+      expect(signatures(String(put.body))).toBe(0); // none of the old mailbox
+      expect(String(put.body).split(HOME_SIG)).toHaveLength(2);
+    }
+  });
+
+  test("slow read, and a From change of an unsigned text: the new mailbox signs", async ({ page }) => {
+    const { box, release } = await openPoppedOut(page, "", ONE, ONE, true);
+    await page.getByRole("button", { name: /^Send from/ }).last().click();
+    await page.getByRole("option", { name: /Home/ }).click();
+    await expect(box).toHaveValue(`${TEXT}\n\n${HOME_SIG}`);
+    release();
+    await page.waitForTimeout(500);
+    await expect(box).toHaveValue(`${TEXT}\n\n${HOME_SIG}`);
+  });
+
+  test("slow read, then New in another mailbox: the new mail keeps its own signature", async ({ page }) => {
+    const { box, release } = await openPoppedOut(page, FULL, ONE, ONE, true);
+    await page.getByRole("button", { name: "Close the draft" }).click();
+    await expect(box).toBeHidden();
+    await page.getByText(HOME.email_address).first().click();
+    await page.locator('button[title="New Email"]:visible').first().click();
+    await expect(box).toHaveValue(HOME_SIG);
+    release();
+    await page.waitForTimeout(500);
+    await expect(box).toHaveValue(HOME_SIG);
+  });
 });

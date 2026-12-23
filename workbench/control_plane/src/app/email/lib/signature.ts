@@ -10,7 +10,6 @@
  */
 
 import { getAssistantSettings } from "./api";
-import { swapSignature } from "./mailbox";
 import { splitQuotedText } from "./quoting";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
@@ -70,7 +69,9 @@ export async function getSignatureForms(
     _cache.set(accountId, forms);
     return forms;
   } catch {
-    return NO_FORMS; // no seed — the backend still signs the draft on save
+    // A failed read keeps the forms that the session knows. With none, no
+    // seed — the backend still signs the draft on save.
+    return _cache.get(accountId) ?? NO_FORMS;
   }
 }
 
@@ -81,64 +82,98 @@ export async function getSignatureText(
   return (await getSignatureForms(accountId)).new;
 }
 
-/** The form that `body` holds, or "". The longest one wins, because the
- *  compact text can be the start of the full one. */
-export function heldSignature(body: string, forms: SignatureForms): string {
-  return (
-    [...forms.held]
-      .sort((a, b) => b.length - a.length)
-      .find((f) => (body || "").includes(f)) ?? ""
-  );
+/** The last place at or before `limit` where `sig` stands on whole lines of
+ *  `body`, or -1. A compact form can be a name only, and the member can write
+ *  that name in a sentence. Those words are no signature. */
+function lastOnLines(body: string, sig: string, limit = Infinity): number {
+  if (!sig) return -1;
+  for (let at = body.lastIndexOf(sig, limit); at >= 0; at = at ? body.lastIndexOf(sig, at - 1) : -1) {
+    const before = body.slice(body.lastIndexOf("\n", at - 1) + 1, at);
+    const after = body.slice(at + sig.length).split("\n", 1)[0];
+    if ((at === 0 || !before.trim()) && !after.trim()) return at;
+  }
+  return -1;
 }
 
-/** The text that the full composer opens with. A body that holds a form keeps
- *  it. Any other fresh body gets the signature of new mail.
+/** The form that `body` holds and its place, or null. THE one rule of a held
+ *  form: the opening text, the label and a change of From use it.
  *
- *  `kept` is a text that a draft on the server holds, or that a send gives
- *  back. The server signs it by its kind, so nothing goes in. A mailbox with
- *  one form in every mode (no layout) has no such choice, and its composer
- *  opens as it did before the kinds. */
-export function openingBody(body: string, forms: SignatureForms, kept: boolean): string {
-  if (heldSignature(body, forms)) return body;
-  const oneForm =
-    forms.held.length <= 1 && forms.reply === forms.new && forms.forward === forms.new;
-  if (kept && !oneForm) return body;
-  return appendSignature(body, forms.new);
+ *  The last match above the quote counts, and the longest form wins, because
+ *  the compact text can be the start of the full one. A mailbox with one form
+ *  also counts a match in the quote, as its send does. */
+function findHeld(body: string, forms: SignatureForms): { form: string; at: number } | null {
+  const text = body || "";
+  const { main, quoted } = splitQuotedText(text);
+  // A signature can start with the line that starts a quote ("_____").
+  const limit = quoted ? text.indexOf(quoted, main.length) : Infinity;
+  for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
+    let at = lastOnLines(text, form, limit);
+    if (at < 0 && forms.held.length === 1) at = lastOnLines(text, form);
+    if (at >= 0) return { form, at };
+  }
+  return null;
+}
+
+/** The form that `body` holds, or "" (`findHeld`). */
+export function heldSignature(body: string, forms: SignatureForms): string {
+  return findHeld(body, forms)?.form ?? "";
+}
+
+/** The text that the full composer opens with: what the server will send. A
+ *  body that holds a form keeps it. Any other body gets the form of its kind.
+ *
+ *  `storedReply` is the text of a reply that the server holds, or of a sent
+ *  reply that comes back. The server signs it as a reply, so it gets the
+ *  reply form of the mode now, and nothing in `none`. Any other text is new
+ *  mail. A mailbox with one form opens as it did before the kinds. */
+export function openingBody(body: string, forms: SignatureForms, storedReply: boolean): string {
+  if (findHeld(body, forms)) return body;
+  const sig = storedReply ? forms.reply : forms.new;
+  return forms.held.length > 1 ? signAboveQuote(body, sig) : appendSignature(body, sig);
 }
 
 /** Body with the signature appended (blank line between) — idempotent, so a
  *  re-seeded draft never accumulates copies. A composer calls `openingBody`. */
 export function appendSignature(body: string, sig: string): string {
-  if (!sig) return body;
-  if ((body || "").includes(sig)) return body;
+  if (!sig || lastOnLines(body || "", sig) >= 0) return body;
   const base = (body || "").replace(/\s+$/, "");
   return base ? `${base}\n\n${sig}` : sig;
 }
 
-/** The body after a change of From, which makes a reply new mail (§23.3.6
- *  decision 8). The form that it holds becomes the `new` form of the next
- *  mailbox. A reply with none, because the member chose none for replies,
- *  gets that form above the quote: the server adds it to new mail, so the
- *  member sees it first. */
-export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
-  const held = heldSignature(body, from);
-  if (held) return swapSignature(body, held, to.new);
-  if (from.reply || !from.new || !to.new) return body;
+/** Body with `sig` under the new text and above the quote, where the server
+ *  puts it. */
+function signAboveQuote(body: string, sig: string): string {
+  if (!sig) return body;
   const { main, quoted } = splitQuotedText(body);
-  const signed = appendSignature(main, to.new);
+  const signed = appendSignature(main, sig);
   return quoted ? `${signed}\n\n${quoted}` : signed;
 }
 
-/** Body without the signature that it holds, in whichever form (first
- *  occurrence), blank runs collapsed. Used to judge whether the user has
- *  actually written anything ("Draft" vs "Improve" in the AI bar) — the
- *  backend strips it again server-side. */
+/** The body after a change of From, which makes a reply new mail (§23.3.6
+ *  decision 8). The form that it holds becomes the `new` form of the next
+ *  mailbox. A reply with none gets that form only when the reply form of the
+ *  old mailbox is empty: the server adds it to new mail, so the member sees
+ *  it first. In each other mailbox the member took the signature out, and
+ *  the text stays. */
+export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
+  const held = findHeld(body, from);
+  if (held) {
+    const above = body.slice(0, held.at);
+    const below = body.slice(held.at + held.form.length);
+    return to.new ? above + to.new + below : (above + below).replace(/\s+$/, "");
+  }
+  return from.reply || !from.new ? body : signAboveQuote(body, to.new);
+}
+
+/** Body without the signature that it holds (`findHeld`), blank runs
+ *  collapsed. Used to judge whether the user has actually written anything
+ *  ("Draft" vs "Improve" in the AI bar) — the backend strips it again
+ *  server-side. */
 export function stripSignature(body: string, forms: SignatureForms): string {
   const b = body || "";
-  const sig = heldSignature(b, forms);
-  if (!sig) return b;
-  const idx = b.indexOf(sig);
-  return (b.slice(0, idx) + b.slice(idx + sig.length))
+  const held = findHeld(b, forms);
+  if (!held) return b;
+  return (b.slice(0, held.at) + b.slice(held.at + held.form.length))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

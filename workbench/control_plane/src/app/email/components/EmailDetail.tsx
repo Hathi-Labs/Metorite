@@ -1302,9 +1302,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       cc: replyCc,
       subject: replySubject(),
       replyToBody: replyBody,   // the typed new text
-      // The server holds this reply and signs it by its kind, so the composer
-      // adds no signature to it (WS-17 SG-5b). A forward and a reply from
-      // another mailbox are new mail there, so the composer shows that form.
+      // The server holds this reply and signs it as a reply, so the composer
+      // shows that form (WS-17 SG-5b). A forward and a reply from another
+      // mailbox are new mail there, so the composer shows the form of new mail.
       keptBody: draftIdRef.current !== null && replyMode !== "forward" && sameConversation,
       // The composer opens dirty in each case, so its first save writes the
       // text that the member sees, at the cost of one save. The drain cannot

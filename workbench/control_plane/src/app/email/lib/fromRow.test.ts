@@ -37,7 +37,7 @@ import {
   withSelectedMailbox,
 } from "./connect";
 import { backfillKey } from "./emailStore";
-import { fromWarning, mailboxLabel, sendBlocked, swapSignature } from "./mailbox";
+import { fromWarning, mailboxLabel, sendBlocked } from "./mailbox";
 import type { EmailAccount } from "./types";
 
 const ROOT = join(__dirname, "..");
@@ -136,14 +136,6 @@ describe("a mailbox that cannot send", () => {
   });
 });
 
-describe("the signature follows the From mailbox", () => {
-  it("swaps an unchanged signature and keeps a body without it", () => {
-    expect(swapSignature("Hi\n\n-- VJ, Fracktal", "-- VJ, Fracktal", "-- VJ")).toBe("Hi\n\n-- VJ");
-    expect(swapSignature("Hi\n\n-- VJ, Fracktal", "-- VJ, Fracktal", "")).toBe("Hi");
-    expect(swapSignature("Hi, edited", "-- VJ, Fracktal", "-- VJ")).toBe("Hi, edited");
-  });
-});
-
 describe("the From row", () => {
   const render = (accounts: EmailAccount[], authErrors: Record<string, string> = {}) =>
     renderToStaticMarkup(createElement(FromRow, {
@@ -237,7 +229,8 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
   it("keeps the From of the inline reply in the pop-out", () => {
     expect(detail).toContain("fromAccountId: fromId && fromId !== mailboxId ? fromId : undefined,");
     expect(compose).toContain("setFromPick(defaultFromId && defaultFromId !== accountId");
-    expect(compose).toContain("void getSignatureForms(defaultFromId || accountId, ");
+    expect(compose).toContain("const from = defaultFromId || accountId;");
+    expect(compose).toContain("void getSignatureForms(from, Boolean(keptBody))");
     expect(codeOnly(read("page.tsx"))).toContain("defaultFromId={composeDefaults?.fromAccountId}");
   });
 
