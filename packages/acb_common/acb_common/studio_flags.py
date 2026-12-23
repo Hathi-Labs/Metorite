@@ -8,8 +8,9 @@ takes effect with no restart (``docs/flag_reload.md``).
 
 ``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
 the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
-``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
-with a new argument reads nothing.
+``acb_skills.studio_tools`` reads it, and so does the action door of the
+gateway (BRAIN-2b). Default OFF, and off means that a call with a new argument
+reads nothing.
 
 ``STUDIO_NUM_F8_ORGS`` (C2c) adds the float8 test to a number filter of the
 object query. Default OFF.
