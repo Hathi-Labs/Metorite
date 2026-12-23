@@ -348,3 +348,57 @@ def test_r8_only_a_member_who_sees_the_app_reads_its_owner(world, monkeypatch) -
         assert _is_http(found, 403), found
         assert (found.detail["code"], found.detail["owner"]) == ("not_app_owner", ana.email)
     assert versions == [1]
+
+
+def test_r8_the_answer_names_who_sees_the_new_version(world, monkeypatch) -> None:  # noqa: F811
+    """§6.9 rule 8, with the package host on: the org and the group install that
+    kept version 1, and the one person whom the owner shared with. A consent row
+    of another member does not count."""
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+    ana, bob = _agent("ana", world.a), _agent("bob", world.a)
+
+    async def go() -> Any:
+        pid, tree = await _draft(ana, {"AGENTS.md": "# One\n"})
+        first = await _publish(ana, pid, {"tree_sha": tree})
+        assert not isinstance(first, HTTPException), first.detail
+        with world.p.admin_engine.begin() as c:
+            for kind, subject in (("org", "org"), ("group", "group:ops")):
+                c.execute(text(
+                    "INSERT INTO package_install (organization_id, app_id, version, scope_kind, "
+                    "scope_subject, installed_by) SELECT organization_id, id, 1, :k, :s, "
+                    "owner_email FROM apps WHERE id = CAST(:p AS uuid)"),
+                    {"p": pid, "k": kind, "s": subject})
+            for subject, by in ((bob.email, ana.email), ("eve@x.test", "eve@x.test")):
+                c.execute(text(
+                    "INSERT INTO app_grants (organization_id, app_id, subject, role, granted_by) "
+                    "SELECT organization_id, id, :s, 'use', :b FROM apps "
+                    "WHERE id = CAST(:p AS uuid)"), {"p": pid, "s": subject, "b": by})
+        saved = await _put_tree(ana, pid, tree, {"AGENTS.md": "# Two\n"})
+        return first, await _publish(ana, pid, {"tree_sha": saved["tree_sha"]})
+
+    first, second = _run(world, go)
+    assert first["installs_behind"] == [] and first["shared_people"] == 0
+    assert not isinstance(second, HTTPException), second.detail
+    assert second["installs_behind"] == [
+        {"scope": "org", "version": 1}, {"scope": "group:ops", "version": 1}]
+    assert second["shared_people"] == 1
+
+
+def test_r8_a_live_draft_with_a_later_fault_still_reads_as_live(world, monkeypatch) -> None:  # noqa: F811
+    """Rule 5. A browser finds a fault after the publish. The same draft is
+    live, so the call says so, and never "nothing went live"."""
+    ana = _agent("ana", world.a)
+
+    async def failed(_org: str, _who: str, _pid: str, _sha: str, screens: Any,
+                     **_: Any) -> dict[str, Any]:
+        return {s: {"ok": False, "errors": ["Line 1: no such name"]} for s in screens}
+
+    async def go() -> Any:
+        pid, tree = await _draft(ana, {"pages/App.tsx": SCREEN})
+        await _publish(ana, pid, {"tree_sha": tree})
+        monkeypatch.setattr(screen_checks, "read_checks", failed)
+        return pid, await _publish(ana, pid, {"tree_sha": tree})
+
+    pid, again = _run(world, go)
+    assert not isinstance(again, HTTPException), again.detail
+    assert again["created"] is False and _versions(world, pid) == [1]

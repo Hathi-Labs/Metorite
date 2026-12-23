@@ -2301,7 +2301,8 @@ async def _tree_checks(user: UserContext, pid: str, tree: str) -> list[str]:
 
     A stale *tree* is 409 ``draft_changed``. An import that the compile
     refuses, or a compile error that the browser of the author found on this
-    draft, is 422 with the file and the message. It reads and never writes, and
+    draft, is 422 with the file and the message. A draft that is live already is
+    never refused, because the publish then writes nothing (rule 5). It reads and never writes, and
     it closes its session before the CPU work. The publish compares *tree*
     again under the row lock. A Redis fault names each screen as not compiled."""
     async with _tenant_session() as db:
@@ -2311,6 +2312,7 @@ async def _tree_checks(user: UserContext, pid: str, tree: str) -> list[str]:
                 raise _not_found()
             if draft.tree_sha != tree:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            named = await store.name_draft_tree(db, user.email, pid, tree)
     org = user.organization_id
     async with IMPORT_CHECK_SLOTS:
         problems = await asyncio.to_thread(
@@ -2328,7 +2330,7 @@ async def _tree_checks(user: UserContext, pid: str, tree: str) -> list[str]:
     problems += [{"file": folder_path(s), "line": None, "path": None, "message": message}
                  for s in screens if s in results and not results[s]["ok"]
                  for message in results[s]["errors"]]
-    if problems:
+    if problems and (named is None or named.live is None):
         raise _folder_refused(problems)
     return [folder_path(s) for s in screens if s not in results]
 

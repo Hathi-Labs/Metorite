@@ -1473,17 +1473,25 @@ class Tool:
     #: STU-MCP S1. A sentence that :meth:`describe` adds for an organization of
     #: ``agent_oauth.studio_publish_allowed`` only.
     publish_note: str = ""
+    #: STU-MCP S2. The same, and it needs no ``studio:release``.
+    replace_note: str = ""
 
-    def describe(self, organization_id: object = None) -> dict[str, Any]:
+    def describe(self, organization_id: object = None,
+                 scopes: frozenset[str] | None = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
         is off, the ``check`` input of a task write is not listed. CIV-14b
         fix round 1: for an organization off ``mcp_image_upload_orgs``,
-        :data:`IMAGES_INPUT` and the image sentences are not listed."""
+        :data:`IMAGES_INPUT` and the image sentences are not listed. STU-MCP
+        S1: with *scopes*, :attr:`publish_note` shows only when they hold
+        ``studio:release``, so no text names a tool that the list leaves out."""
         images = agent_oauth.image_upload_allowed(organization_id)
         note = (self.studio_note if self.studio_note
                 and agent_oauth.studio_folder_allowed(organization_id) else "")
-        if self.publish_note and agent_oauth.studio_publish_allowed(organization_id):
+        if (self.publish_note and agent_oauth.studio_publish_allowed(organization_id)
+                and (scopes is None or agent_oauth.STUDIO_RELEASE in scopes)):
             note += self.publish_note
+        if self.replace_note and agent_oauth.studio_publish_allowed(organization_id):
+            note += self.replace_note
         return {
             "name": self.name,
             "title": self.title,
@@ -10323,8 +10331,9 @@ STUDIO_CHECK = Tool(
 # studio_push
 
 #: STU-MCP S1. What a push adds while the publish flag of the organization is on.
-_PUBLISH_NOTE = (
-    " When the member asks you to publish, call studio_publish with the new tree_sha."
+_PUBLISH_NOTE = " When the member asks you to publish, call studio_publish with the new tree_sha."
+#: STU-MCP S2. What a push adds under the same flag, for each scope.
+_REPLACE_NOTE = (
     " To overwrite an app with a whole new folder, send replace true with package_id"
     " and base. The old draft stays in the history of Studio.")
 
@@ -10450,6 +10459,7 @@ STUDIO_PUSH = Tool(
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     publish_note=_PUBLISH_NOTE,
+    replace_note=_REPLACE_NOTE,
 )
 
 
@@ -10475,7 +10485,12 @@ TEXT_PUBLISH_TOOL = (
     " refused. Nothing was published.")
 TEXT_PUBLISH_RIGHT = "This member may not publish this app. Nothing was published."
 
-#: The 409 codes of the publish route, each with its fixed text.
+TEXT_PUBLISH_CONFLICT = (
+    "This app cannot go live as it is, so nothing was published. Give the member"
+    " studio_url: Studio shows the reason when the member publishes there.")
+
+#: The 409 codes of the publish route, each with its fixed text. Any other
+#: code, such as a claim that another app holds, is :data:`TEXT_PUBLISH_CONFLICT`.
 _PUBLISH_CODES: Mapping[str, str] = {
     "draft_changed": TEXT_PUBLISH_STALE,
     "sandbox_tool_publish_refused": TEXT_PUBLISH_TOOL,
@@ -10592,8 +10607,8 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         found = detail.get("problems")
         return _publish_refused(pid, "objects_out_of_sync", [
             _sync_problem(p) for p in found] if isinstance(found, list) else [])
-    if answer.status == 409 and isinstance(code, str) and code in _PUBLISH_CODES:
-        raise ToolError(_PUBLISH_CODES[code])
+    if answer.status == 409 and isinstance(code, str):
+        raise ToolError(_PUBLISH_CODES.get(code, TEXT_PUBLISH_CONFLICT))
     if answer.status == 403 and code == "not_app_owner":
         raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
@@ -17357,7 +17372,7 @@ def listed(scopes: frozenset[str], *, delete_on: bool = False,
     ``open_session`` shows, and each ``inputSchema`` gains the optional
     :data:`SESSION_INPUT`. Without it, each entry stays as before."""
     entries = [
-        t.describe(organization_id) for t in TOOLS.values()
+        t.describe(organization_id, scopes) for t in TOOLS.values()
         if _covered(t, scopes, organization_id) and (delete_on or not t.switch)
         and (handles or not t.session_handle)
     ]

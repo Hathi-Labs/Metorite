@@ -451,6 +451,9 @@ describe("the summary line", () => {
     expect(summaryText(grantSummary({ ...build, scopes: [...build.scopes, "studio:release"] }))).toContain(
       "It can build and publish your Studio apps.");
     expect(summaryText(grantSummary(facts))).not.toContain("Studio");
+    // A grant of Studio scopes alone never reads "do nothing".
+    expect(summaryText(grantSummary({ ...facts, scopes: ["studio:release"] }))).toContain(
+      "will build and publish your Studio apps.");
     expect(summaryText(grantSummary({ ...facts, mode: "all" }))).toContain(
       "in all your team projects and your personal projects",
     );
