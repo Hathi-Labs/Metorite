@@ -90,6 +90,9 @@ class _Rows:
     def first(self) -> dict[str, Any] | None:
         return self._rows[0] if self._rows else None
 
+    def fetchall(self) -> list[dict[str, Any]]:
+        return self._rows
+
     def fetchone(self) -> Any:
         """`resolve_organization_id` reads the tenant by ATTRIBUTE, not by key."""
         if not self._rows:
@@ -285,6 +288,10 @@ class _FakeDB:
             if p["desc"] is not None:
                 g["description"] = p["desc"]
             return _Rows([], rowcount=1)
+
+        # WS-64 PJM-6. The rows are proven in `test_project_roles_end_r8.py` (R8).
+        if "DELETE FROM pm_project_grants WHERE" in s:
+            return _Rows([], rowcount=0)
 
         if "DELETE FROM org_group WHERE" in s:
             self.groups.pop(p["gid"], None)
