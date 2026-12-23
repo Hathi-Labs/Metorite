@@ -1914,9 +1914,8 @@ async def save_draft_tree(
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
-                    db, user.email, pid, manifest, files, base=base,
-                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held,
-                    whole=replace)
+                    db, user.email, pid, manifest, files, base=base, whole=replace,
+                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record,
@@ -1969,7 +1968,7 @@ async def check_draft_tree(
             problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
-                    db, user.email, files, current.files, studio_held=held, whole=replace)
+                    db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
     return await _check_out(folder, problems, record, files, joined=_manifest is not None,
                             code_first=code_first_on(user.organization_id),
