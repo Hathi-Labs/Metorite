@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { mapPalette, pointColor } from "./paint";
+import { contrast, mapPalette, mix, parseColor, pointColor } from "./paint";
 import type { MapToken } from "./types";
 
 const TOKENS: Record<string, string> = {
@@ -29,5 +29,32 @@ describe("the status colour of a point", () => {
     expect(colour("blue")).toBe(TOKENS.info);
     expect(colour("violet")).toBe(TOKENS.violet);
     expect(colour("gray")).toBe(TOKENS["muted-foreground"]);
+  });
+});
+
+describe("the contrast of the region ramp (task 6429)", () => {
+  const LIGHT_LAND = parseColor("#f5f4f0")!; // the `earth` fill of styles/light.json
+  const DARK_LAND = parseColor("#1f1f1f")!; // the `earth` fill of styles/dark.json
+  const DARK_TOKENS: Record<string, string> = { ...TOKENS, background: "#111111", foreground: "#f5f5f5", card: "#1f1f1f" };
+  const ratios = (p: ReturnType<typeof mapPalette>, land: NonNullable<ReturnType<typeof parseColor>>) =>
+    p.regionRamp.map((c) => contrast(parseColor(c)!, land));
+
+  it("light mode: the weakest step is at least 1.5:1 against the land, and each step is stronger than the last", () => {
+    const p = mapPalette((n: MapToken) => TOKENS[n]);
+    const r = ratios(p, LIGHT_LAND);
+    expect(Math.min(...r)).toBeGreaterThanOrEqual(1.5);
+    for (let i = 1; i < r.length; i++) expect(r[i]).toBeGreaterThan(r[i - 1]);
+    // The fill is drawn at 0.85 opacity, so the colour on screen is a little weaker.
+    const drawn = p.regionRamp.map((c) => contrast(mix(LIGHT_LAND, parseColor(c)!, 0.85), LIGHT_LAND));
+    expect(Math.min(...drawn)).toBeGreaterThanOrEqual(1.35);
+    expect(p.regionEdge).not.toBeNull();
+  });
+
+  it("dark mode keeps its ramp and its contrast, and draws no edge", () => {
+    const p = mapPalette((n: MapToken) => DARK_TOKENS[n]);
+    expect(p.regionEdge).toBeNull();
+    expect(p.mode).toBe("dark");
+    expect(Math.max(...ratios(p, DARK_LAND))).toBeGreaterThan(12);
+    expect(p.regionRamp[0]).toBe("#cbe1f7");
   });
 });

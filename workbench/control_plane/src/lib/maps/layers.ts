@@ -42,6 +42,12 @@ export const LAYERS = {
   countriesFarFill: "cc-countries-far-fill",
   statesFill: "cc-states-fill",
   statesLine: "cc-states-line",
+  countriesHalo: "cc-countries-halo",
+  countriesFarHalo: "cc-countries-far-halo",
+  statesHalo: "cc-states-halo",
+  countriesEdge: "cc-countries-edge",
+  countriesFarEdge: "cc-countries-far-edge",
+  statesEdge: "cc-states-edge",
   districtsFill: "cc-districts-fill",
   districtsLine: "cc-districts-line",
   outline: "cc-outline",
@@ -467,16 +473,31 @@ export function regionFill(p: MapPalette, max: number): Expression {
 }
 
 /**
+ * The halo of tiny land (task 6429). A country of atolls fits the whole box, and each atoll then
+ * draws as a speck of 1 to 3 px. A style cannot read the drawn size of a polygon, so each filled
+ * region gets a line in its own fill colour. The line adds 4 px, which lifts a speck to 5 px or more.
+ * It fades out from zoom 5 and is gone at zoom 7, where an atoll is large enough to see.
+ */
+export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 4, 5, 4, 7, 0];
+
+/**
  * The fills of the regions. With `statesOnly` (each value is a state of India, MAPS-1b-i), the
  * states draw at each zoom up to BORDER_MAX_ZOOM. India does not fit a chat card at the states
  * zoom, and the countries file holds no value of a state, so the map would show no fill there.
  */
+/** The source, the zoom range and the filter of a fill, with no key set to `undefined` (MapLibre rejects one). */
+function sameRange(f: LayerSpec): Partial<LayerSpec> {
+  const out: Record<string, unknown> = { source: f.source };
+  for (const k of ["minzoom", "maxzoom", "filter"] as const) if (f[k] !== undefined) out[k] = f[k];
+  return out as Partial<LayerSpec>;
+}
+
 export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
     "fill-color": regionFill(p, max),
     "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0],
   };
-  return [
+  const fills: LayerSpec[] = [
     { id: LAYERS.countriesFill, type: "fill", source: SOURCES.countries, maxzoom: STATES_MIN_ZOOM, paint },
     {
       id: LAYERS.countriesFarFill,
@@ -492,6 +513,26 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
       maxzoom: BORDER_MAX_ZOOM, paint,
     },
   ];
+  const halos = [LAYERS.countriesHalo, LAYERS.countriesFarHalo, LAYERS.statesHalo];
+  const edges = [LAYERS.countriesEdge, LAYERS.countriesFarEdge, LAYERS.statesEdge];
+  const lines: LayerSpec[] = fills.map((f, i) => ({
+    ...sameRange(f), id: halos[i], type: "line",
+    paint: {
+      "line-color": regionFill(p, max),
+      "line-opacity": ["case", [">", VALUE, 0], 0.85, 0],
+      "line-width": TINY_LAND_HALO,
+    },
+  } as LayerSpec));
+  // Light mode only: a 1 px edge on each filled region keeps a pale step visible against the land.
+  if (p.regionEdge) {
+    fills.forEach((f, i) =>
+      lines.push({
+        ...sameRange(f), id: edges[i], type: "line",
+        paint: { "line-color": p.regionEdge!, "line-opacity": ["case", [">", VALUE, 0], 0.9, 0], "line-width": 1 },
+      } as LayerSpec),
+    );
+  }
+  return [...fills, ...lines];
 }
 
 /**
