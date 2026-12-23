@@ -155,7 +155,7 @@ def test_r8_a_row_rule_and_a_hidden_field_bind_a_total(world, monkeypatch) -> No
             assert await objects_store.set_access(db, s.claim, ACCESS, package_id=s.pid)
 
     vr._run(world, bind)
-    monkeypatch.setattr(invoke, "_row_viewer", lambda m: Viewer(m, frozenset({"employee"})))
+    monkeypatch.setattr(invoke, "_row_viewer", lambda m, *_a: Viewer(m, frozenset({"employee"})))
     out = _ask(world, monkeypatch, vr.ANA, s.pid, measures=SUMS)
     assert out["total"] == {"count": 3, "sum_amount": "INR 112,500.00"}
     out = _ask(world, monkeypatch, vr.ANA, s.pid, filter=OPEN_10K, measures=SUMS)
