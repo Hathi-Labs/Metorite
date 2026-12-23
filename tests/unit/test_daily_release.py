@@ -816,7 +816,7 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
         shas.append(_git(work, "rev-parse", "HEAD"))
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     if green:
-        tip = base if green == "release" else shas[-1]
+        tip = base if green == "release" else _git(work, "rev-parse", "HEAD")
         _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
     bin_.mkdir()
     (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
