@@ -1272,14 +1272,14 @@ A **place** is where a run starts. It is a view over things that exist, and not 
 
 | Kind | Group on the screen | What it is | Who pays | Metorite starts it by |
 |---|---|---|---|---|
-| `computer` | Your computers | An editor sign-in, or a box that reports `computer` | The person or the company | The queue or the Foreman, as today |
-| `server` | Company machines | A box that reports `server`, or a box that reports no kind: a VPS or a remote PC | The person or the company | The Foreman, as today |
+| `computer` | Your computers | An editor sign-in, or a machine whose Foreman says `computer` (CLD-2) | The person or the company | The queue or the Foreman, as today |
+| `server` | Company machines | Each other box: a VPS or a remote PC | The person or the company | The Foreman, as today |
 | `codespace` | Cloud | A GitHub codespace that runs a Foreman | The member, or the GitHub organization that owns it | The GitHub API, then the Foreman |
 | `claude_cloud` | Cloud | A cloud session on claude.ai | The member's Claude plan | A hand-off to claude.ai (§19.4) |
 
-**Where the kind comes from.** No column of the machine record holds it. `agent_places.py` already reads `host_kind` from the runs of a connection (`RunUse.kind`). The newest one that names a kind decides the group, and a `cloud` claim goes to Cloud.
+**Where the kind comes from.** An editor sign-in takes the `host_kind` of its newest run (`RunUse.kind`), and a `cloud` claim goes to Cloud. With no claim, it goes to "Your computers". A box cannot say its kind today: `agent_runs._box_place` writes `server` on each box run. So until CLD-2, each box is in "Company machines", also a laptop.
 
-A claim changes only the group. It opens nothing (D140.2). FORGE-19 later decides which seat is a company machine. Until then "Company machines" holds each server seat of the member.
+CLD-2 adds the field. The Foreman sends `computer` or `server` with its report, from whether the machine has a display. One nullable column of `agent_box_health` holds it (R6). The value changes only the group. It opens nothing (D140.2). FORGE-19 later decides which seat is a company machine.
 
 A browser cannot tell which computer it runs on. So the first group is "Your computers", and not "This PC". Inside each group, the order of §11.4 stays.
 
@@ -1375,13 +1375,13 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 | Slice (task) | What | Tier | Flag | Depends on |
 |---|---|---|---|---|
 | CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat tool. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
-| CLD-2 (6561) | "Add a place" on the "AI agents" page, with the computer and server flow of FORGE-8 | STANDARD | `FORGE_PLACES_ORGS` | CLD-1, FORGE-8 |
+| CLD-2 (6561) | "Add a place" on the "AI agents" page, with the computer and server flow of FORGE-8. The Foreman reports the kind of its machine | HIGH | `FORGE_PLACES_ORGS` | CLD-1, FORGE-8 |
 | CLD-3 (6562) | The place record and the Claude cloud hand-off: the prompt, the link on the run | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
 | CLD-S1 (6563) | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
 | CLD-4 (6564) | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
 | CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects with a one-time code | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
 | CLD-6 (6566) | Codespaces in the place record, and create, start, stop and delete | HIGH | `FORGE_CODESPACES_ORGS` | CLD-4, CLD-5 |
-| CLD-7 (6567) | The admin's switch and caps, the two idle stops, and the stop for a member who leaves | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
+| CLD-7 (6567) | The admin's switch and caps, the two idle stops, the stop for a member who leaves, and the estimate on the card | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
 | CLD-8 (6568) | The flip for HathiLabs, and the demo: a task starts in a codespace from a phone and stops by itself | LOW, OWNER-GATE | all | CLD-7 |
 | CLD-9 (6569) | The fire token of a Claude cloud place. Built only on the owner's yes to question 2 | HIGH | `FORGE_CLAUDE_FIRE_ORGS` | CLD-3 |
 
@@ -1390,13 +1390,13 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 | Slice | Done when | Fence |
 |---|---|---|
 | CLD-1 | Each row of §19.1 has one group and one state. With the flag off, the read and the list are as before | `tests/unit/test_agent_place.py`, extended, and a vitest of the groups |
-| CLD-2 | A member reaches the install steps in two presses from the "AI agents" page. A task of a member with no agent shows no change | A vitest of the flow |
+| CLD-2 | A member reaches the install steps in two presses from the "AI agents" page. A task of a member with no agent shows no change. A laptop that says `computer` shows in "Your computers" | A vitest of the flow, `test_foreman_wire.py` and `test_agent_place.py`, extended |
 | CLD-3 | A hand-off run shows its session link on the card. The record has no column for a secret. Another member sees no row | `tests/unit/test_cloud_places_r8.py` and a vitest |
 | CLD-S1 | The comment states both facts, with the minutes measured | Advisory |
 | CLD-4 | The token sits in the encrypted blob. Another member cannot use it. A disconnect removes it | `tests/unit/test_codespace_connection_r8.py` |
 | CLD-5 | A new codespace registers with no typed token. A code works one time. No agent environment holds a token or a live code. No log holds one | A test of the Foreman |
 | CLD-6 | One press gives one codespace and one order. Metorite never stops a codespace that it did not record. A delete asks first | `tests/unit/test_cloud_places_r8.py` |
-| CLD-7 | A kind that the admin did not turn on gets 404. A start over a cap gets a closed code. A codespace with no run stops after the idle minutes. A member who leaves gets a stop, then a revoke | `tests/unit/test_cloud_places_r8.py` |
+| CLD-7 | A kind that the admin did not turn on gets 404. A start over a cap gets a closed code. A codespace with no run stops after the idle minutes. A member who leaves gets a stop, then a revoke. The card shows the estimate of §19.7 rule 4 | `tests/unit/test_cloud_places_r8.py` |
 | CLD-8 | On production, one task starts in a codespace from a phone, reports on the card and stops by itself. The owner sees it | Advisory: the walk (D265) |
 | CLD-9 | The token sits in the encrypted blob and in no log. One press gives one fire | `tests/unit/test_claude_fire_r8.py` |
 
