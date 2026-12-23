@@ -2309,7 +2309,9 @@ Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
 member who uses the app. `*` lists every org, and the default is empty. Empty
 means the catalog lists no export, and the door answers `not_in_catalog`. Its one
 reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
-asks it. The door also needs `STUDIO_ORGS`, and a member who does not own the
+asks it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
 approves the flip.
 

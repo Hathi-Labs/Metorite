@@ -41,7 +41,7 @@ from gateway.package_host.flags import package_host_allowed
 from gateway.studio import app_index, objects_store
 from gateway.studio.reach import live_package, reach_package
 
-__all__ = ["Export", "app_names", "catalog_rows", "check_list", "get", "list_page", "reach"]
+__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "reach"]
 
 #: The words of a catalog row whose app has no name that may show.
 OTHER_APP = "another app"
@@ -175,7 +175,7 @@ def _rows_of(app: _viewer.InstalledApp, *, owned: bool) -> list[dict[str, Any]]:
         if exported_fields(app.manifest, name) is not None for op in EXPORT_OPS]
 
 
-async def catalog_rows(db: Any, *, member: str, org: str | None) -> list[dict[str, Any]]:
+async def export_rows(db: Any, *, member: str, org: str | None) -> list[dict[str, Any]]:
     """The exports that *member* can read now, as rows of the action catalog: the
     published version of each own app, and the version of each app that is
     installed for the member. The caller asks the flag."""

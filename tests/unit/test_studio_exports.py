@@ -149,7 +149,7 @@ async def test_the_catalog_holds_an_export_only_for_a_member_and_a_listed_org(mo
         return [{"id": USES}]
 
     monkeypatch.setattr(actions, "_tenant_session", _Session)
-    monkeypatch.setattr(actions.app_exports, "catalog_rows", _rows)
+    monkeypatch.setattr(actions.app_exports, "export_rows", _rows)
     token = bind_tenant(ORG)
     try:
         monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "", raising=False)

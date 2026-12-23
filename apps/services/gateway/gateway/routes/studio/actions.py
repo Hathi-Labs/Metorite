@@ -303,7 +303,7 @@ async def _export_rows(member: str | None) -> list[dict[str, Any]]:
     if member is None or not flags.app_exports_allowed(org):
         return []
     async with _tenant_session() as db:
-        return await app_exports.catalog_rows(db, member=member, org=org)
+        return await app_exports.export_rows(db, member=member, org=org)
 
 
 class CatalogRows(list):
