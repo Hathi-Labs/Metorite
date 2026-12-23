@@ -46,13 +46,14 @@ are at most :data:`SENT_AGAIN_DAYS` days apart. Else it is a new group, with
 its own key. A group is one row, and a fact that joins leaves no trace. So the
 gap is the one to the mail of the STORED row, and the window never slides.
 
-A fact with a ``ref`` and an equal fact with none are one order when they come
-from two sources of one mail, or from two mails of one thread
-(:func:`_one_order`). So a PDF with a number, its body and each later chase
-count once. The row with the ``ref`` stays, unless it is WEAK: a confidence
-below :data:`CHECK_BELOW` and below the one of the other fact. So a bad scan
-never takes the place of a clear body.
-Both write orders use this one test, and so does a second read.
+A fact with a ``ref`` always stays. It takes each equal fact that has none, from
+another source of its mail or from another mail of its thread
+(:func:`_number_takes`), at each confidence. So a PDF with a number, its body
+and each later chase count once. Both write orders use this one test, so a
+second read never brings a removed row back into the same thread.
+
+⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
+the only proof that two equal orders are two (review of 68e06341f6).
 
 ⚠️ The caller must not catch an error of :func:`write_facts` and then commit
 the same session (H-249). A failed statement aborts the transaction.
@@ -85,7 +86,6 @@ from sqlalchemy import text
 __all__ = [
     "ALL_ORGS",
     "CAPS",
-    "CHECK_BELOW",
     "DIRECTIONS",
     "DOMAINS",
     "DOMAIN_OF",
@@ -150,12 +150,6 @@ CAPS: MappingProxyType[str, int] = MappingProxyType({
 #: ``ref`` that still count as sent again (D-EM-77). Exactly this gap is one
 #: fact. ``query_insights`` says the number in its answer.
 SENT_AGAIN_DAYS = 21
-
-#: ``query_insights`` says "check this" for a fact with a confidence below this
-#: level (§13.5 item 7). Only such a fact with a ``ref`` gives way to an equal
-#: fact with none (D-EM-77). The agent cannot import the gateway, so it keeps
-#: ``_INSIGHT_CHECK_BELOW``, and ``test_email_insights_route.py`` compares them.
-CHECK_BELOW = 0.5
 
 #: The two values of ``direction``.
 DIRECTIONS = frozenset({"payable", "receivable"})
@@ -405,107 +399,76 @@ _OLDER = (
 def _same_sender(a: str, b: str) -> str:
     """The sender rule between a fact with a ``ref`` and one with none: the
     same address, or the same domain, as in the key of a fact with a ``ref``.
-    At a free mail host only the address counts: two people there are two."""
+    At a free mail host only the address counts: two people there are two. An
+    address with no host proves no company."""
     host = "substring({} from '@([^@]*)$')"
     x, y = host.format(a), host.format(b)
-    return (f"({a} IS NOT DISTINCT FROM {b} OR ({x} = {y} AND {x} <> '' "
-            f"AND NOT ({x} = ANY(CAST(:free AS text[])))))")
+    return (f"({a} IS NOT DISTINCT FROM {b} OR COALESCE({x} = {y} AND {x} <> '' "
+            f"AND NOT ({x} = ANY(CAST(:free AS text[]))), false))")
 
 
-def _one_order(g: str, gm: str, mail: str, source: str, sender: str, thread: str) -> str:
-    """True when the row *g*, of the mail *gm*, and an equal fact are one
-    order, and only one of the two has a ``ref``. The other arguments are the
-    SQL of that fact.
+def _number_takes(mail: str, source: str, sender: str, thread: str) -> str:
+    """True when the row ``g``, of the mail ``gm``, has a ``ref`` and takes an
+    equal fact with none. The arguments are the SQL of that other fact.
 
-    * One mail: only two sources. One source that gives both gives two facts.
-    * Two mails: only one real thread, and :func:`_same_sender`. An empty
-      thread id is no thread."""
+    * Of the same mail: only another source. One source that gives both gives
+      two facts. A ``g`` of an older version does not count, because its own
+      source can still take it away.
+    * Of another mail: only the same real thread, and :func:`_same_sender`. An
+      empty thread id is no thread."""
     return (
-        f"CASE WHEN {g}.message_id = {mail} "
-        f"THEN {g}.attachment_id IS DISTINCT FROM {source} "
-        f"ELSE COALESCE(NULLIF({gm}.thread_id, '') = NULLIF({thread}, ''), false) "
-        f"AND {_same_sender(f'{g}.counterpart_email', sender)} END")
+        f"(g.ref IS NOT NULL AND CASE WHEN g.message_id = {mail} "
+        f"THEN g.attachment_id IS DISTINCT FROM {source} "
+        f"AND NOT {_OLDER.format(t='g')} "
+        f"ELSE NULLIF(gm.thread_id, '') = NULLIF({thread}, '') "
+        f"AND {_same_sender('g.counterpart_email', sender)} END)")
 
 
-#: The fact that this write holds, for :func:`_one_order`.
-_OWN = ("own.id", "CAST(:att AS uuid)", "CAST(:sender AS text)", "own.thread_id")
-#: The row ``g`` is equal to the fact that this write holds. IS NOT DISTINCT
-#: also matches two empty currencies.
-_EQUAL = (
-    "g.account_id = CAST(:aid AS uuid) AND g.fact_type = :fact_type "
-    "AND g.amount = CAST(:amount AS numeric) "
-    "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) ")
-#: ``g`` is an older read of this mail. Its own source can still take it away,
-#: so no fact of another source leans on it.
-_STALE = f"(g.message_id = own.id AND {_OLDER.format(t='g')})"
-_WEAK = f"CAST({CHECK_BELOW} AS real)"
-_GAP = "abs(EXTRACT(EPOCH FROM (gm.received_at - own.received_at)))"
-
-# The stored rows that a fact with no ``ref`` can join, the best first
-# (MIQ-9e, D-EM-77). :func:`_joined_key` picks one. The ranks:
+# The stored row that a fact with no ``ref`` joins (MIQ-9e, D-EM-77). The
+# lowest rank wins:
 #   0  its own row that the member marked. A new version must not drop a mark.
-#   1  a row with a ref that takes it: one order, and not weak. A row with
-#      a mark takes it too.
-#   2  this mail   3  this thread
-#   4  a row with a ref of one order, but weak: below CHECK_BELOW and
-#      below the confidence of this fact
-#   5  at most ``:window`` seconds apart   6  one mail has no date
+#   1  a row with a ref that takes it (_number_takes)
+#   2  this mail   3  this thread   4  at most ``:window`` seconds apart
+#   5  one of the two mails has no date
 # No rank is no match, so the fact starts a group. ``gm`` is the mail of the
 # STORED row. A fact that joined before left no mail to compare with.
 _GROUP_SQL = text(
-    "SELECT g.id, g.dedupe_key, k.rank FROM email_insights g "
+    "SELECT g.dedupe_key FROM email_insights g "
     "JOIN email_messages gm ON gm.id = g.message_id "
     "JOIN email_messages own ON own.id = CAST(:mid AS uuid) "
-    f"CROSS JOIN LATERAL (SELECT {_GAP} AS gap, "
-    f"{_one_order('g', 'gm', *_OWN)} AS one_order) d "
+    "CROSS JOIN LATERAL (SELECT "
+    "abs(EXTRACT(EPOCH FROM (gm.received_at - own.received_at))) AS gap) d "
     "CROSS JOIN LATERAL (SELECT CASE "
-    "WHEN g.ref IS NOT NULL THEN CASE WHEN NOT d.one_order THEN NULL "
-    f"WHEN g.state = 'open' AND g.confidence < {_WEAK} "
-    "AND g.confidence < CAST(:confidence AS real) THEN 4 "
-    f"WHEN NOT {_STALE} THEN 1 END "
-    "WHEN g.counterpart_email IS DISTINCT FROM CAST(:sender AS text) THEN NULL "
+    f"WHEN {_number_takes('own.id', 'CAST(:att AS uuid)', 'CAST(:sender AS text)', 'own.thread_id')} "
+    "THEN 1 "
+    "WHEN g.ref IS NOT NULL OR "
+    "g.counterpart_email IS DISTINCT FROM CAST(:sender AS text) THEN NULL "
     "WHEN g.message_id = own.id AND g.state <> 'open' "
     "AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid) THEN 0 "
     "WHEN g.message_id = own.id THEN 2 "
     "WHEN COALESCE(NULLIF(gm.thread_id, ''), gm.id::text) "
     "   = COALESCE(NULLIF(own.thread_id, ''), own.id::text) THEN 3 "
-    "WHEN d.gap <= :window THEN 5 "
-    "WHEN d.gap IS NULL THEN 6 END AS rank) k "
-    f"WHERE {_EQUAL} AND k.rank IS NOT NULL "
-    "ORDER BY k.rank, d.gap NULLS LAST, g.created_at, g.id")
-
-# The stored fact with no ``ref`` that a WEAK fact with a ``ref`` joins, because
-# its confidence is higher. A row of this ``ref`` that the member marked stays
-# the one of the fact, so no new version drops the mark.
-_BETTER_SQL = text(
-    "SELECT g.dedupe_key FROM email_insights g "
-    "JOIN email_messages gm ON gm.id = g.message_id "
-    "JOIN email_messages own ON own.id = CAST(:mid AS uuid) "
-    f"WHERE {_EQUAL} AND g.ref IS NULL "
-    f"AND CAST(:confidence AS real) < {_WEAK} "
-    "AND g.confidence > CAST(:confidence AS real) "
-    f"AND {_one_order('g', 'gm', *_OWN)} AND NOT {_STALE} "
-    "AND NOT EXISTS (SELECT 1 FROM email_insights o "
-    "WHERE o.account_id = CAST(:aid AS uuid) AND o.dedupe_key = :key AND o.state <> 'open') "
-    f"ORDER BY {_GAP} NULLS LAST, g.created_at, g.id LIMIT 1")
+    "WHEN d.gap <= :window THEN 4 "
+    "WHEN d.gap IS NULL THEN 5 END AS rank) k "
+    "WHERE g.account_id = CAST(:aid AS uuid) AND g.fact_type = :fact_type "
+    "AND g.amount = CAST(:amount AS numeric) "
+    "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
+    "AND k.rank IS NOT NULL "
+    "ORDER BY k.rank, d.gap NULLS LAST, g.created_at, g.id LIMIT 1")
 
 # The other write order: the facts with no ``ref`` came first. The STORED row
 # of the key takes their place, also when this write kept it. So this removes
 # only a fact that would join that row again. A row that the member marked
-# stays, and so does a better row when the row of the key is weak.
+# stays.
 _DROP_UNNUMBERED_SQL = text(
     "DELETE FROM email_insights p "
     "USING email_messages pm, email_insights g, email_messages gm "
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.dedupe_key = :key "
-    "AND g.ref IS NOT NULL AND gm.id = g.message_id AND pm.id = p.message_id "
+    "AND gm.id = g.message_id AND pm.id = p.message_id "
     "AND p.account_id = g.account_id AND p.ref IS NULL AND p.state = 'open' "
-    f"AND (g.confidence >= {_WEAK} OR p.confidence <= g.confidence) "
     "AND p.fact_type = g.fact_type AND p.amount = g.amount "
     "AND p.currency IS NOT DISTINCT FROM g.currency "
-    f"AND {_one_order('g', 'gm', 'p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')} "
-    f"AND NOT (g.message_id = p.message_id AND {_OLDER.format(t='g')})")
-
-_DROP_WEAK_SQL = text("DELETE FROM email_insights WHERE id = CAST(:id AS uuid)")
+    f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
 
 # Same extractor, LOWER number, same message and source, and a key that this
 # write does not carry again.
@@ -564,53 +527,21 @@ async def _take_unnumbered(
     for row in numbered:
         if row["amount"] is not None:
             gone += (await db.execute(_DROP_UNNUMBERED_SQL, {
-                **{k: joins[k] for k in ("aid", "family", "num", "free")},
-                "key": row["dedupe_key"]})).rowcount or 0
+                **joins, "key": row["dedupe_key"]})).rowcount or 0
     return gone
-
-
-def _binds(row: dict[str, Any], joins: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: row[k] for k in ("fact_type", "amount", "currency", "confidence")},
-            **joins}
-
-
-async def _join_better(
-    db: Any, numbered: list[dict[str, Any]], joins: dict[str, Any],
-) -> None:
-    """Give each weak fact with a ``ref`` the key of the equal fact with none
-    and a higher confidence. That row then stays, and the weak one is kept."""
-    for row in numbered:
-        if row["amount"] is None:
-            continue
-        better = (await db.execute(_BETTER_SQL, {
-            **_binds(row, joins), "key": row["dedupe_key"]})).fetchone()
-        if better is not None:
-            row["dedupe_key"] = better.dedupe_key
 
 
 async def _joined_key(
     db: Any, row: dict[str, Any], joins: dict[str, Any], msg: Any,
-) -> tuple[str, int]:
-    """The key of the stored row that *row* joins, or the key of a new group,
-    and the count of the weak rows that it removed.
-
-    A weak row with a ``ref`` goes, when it is the only one.
-    With two of them they are two orders, and *row* joins one. When the thread
-    holds a fact with no ``ref`` too, a mail gave both, and both stay."""
-    found = (await db.execute(_GROUP_SQL, {
-        **_binds(row, joins), "window": SENT_AGAIN_DAYS * 86400})).fetchall()
-    weak, gone = [g for g in found if g.rank == 4], 0
-    if weak and found[0].rank > 1 and not any(g.rank == 3 for g in found):
-        if len(weak) > 1:
-            return weak[0].dedupe_key, 0
-        gone = (await db.execute(_DROP_WEAK_SQL, {"id": str(weak[0].id)})).rowcount or 0
-        # It never joins a row of another thread now. A second read of the
-        # weak fact must find an equal fact in its own thread.
-        found = [g for g in found if g.rank == 2]
-    if found:
-        return found[0].dedupe_key, gone
+) -> str:
+    """The key of the stored row that *row* joins, or the key of a new group."""
+    group = (await db.execute(_GROUP_SQL, {
+        **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
+        "window": SENT_AGAIN_DAYS * 86400})).fetchone()
+    if group is not None:
+        return group.dedupe_key
     return row["dedupe_key"] + "|" + _group_suffix(
-        msg.internet_message_id, msg.received_at, joins["mid"]), gone
+        msg.internet_message_id, msg.received_at, joins["mid"])
 
 
 async def write_facts(
@@ -682,7 +613,8 @@ async def write_facts(
     for row in rows:
         row["dedupe_key"] = dedupe_key(
             row, message_id=mid, counterpart_email=counterpart_email)
-    source = {"aid": aid, "mid": mid, "att": att, "family": family, "num": num}
+    joins = {"aid": aid, "mid": mid, "att": att, "family": family, "num": num,
+             "sender": counterpart_email, "free": sorted(CONSUMER_DOMAINS)}
 
     async def upsert(some: list[dict[str, Any]]) -> int:
         """One statement for each fact, so two facts with one key in one call
@@ -702,21 +634,17 @@ async def write_facts(
     plain = [r for r in rows if r["ref"] is None]
     if any(r["amount"] is not None for r in rows):
         await db.execute(_MAILBOX_LOCK_SQL, {"aid": aid})
-    joins = {**source, "sender": counterpart_email,
-             "free": sorted(CONSUMER_DOMAINS)}
-    await _join_better(db, numbered, joins)
     written = await upsert(numbered)
     deleted = await _take_unnumbered(db, numbered, joins)
     # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
     # row, and the mark of the member stays.
     for row in plain:
         if row["amount"] is not None:
-            row["dedupe_key"], gone = await _joined_key(db, row, joins, msg)
-            deleted += gone
+            row["dedupe_key"] = await _joined_key(db, row, joins, msg)
 
     # 2. The older facts of this message and source.
     deleted += (await db.execute(_DELETE_OLDER_SQL, {
-        **source, "keys": [r["dedupe_key"] for r in rows],
+        **joins, "keys": [r["dedupe_key"] for r in rows],
     })).rowcount or 0
 
     # 3. The facts with no number.
