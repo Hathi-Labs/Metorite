@@ -17,6 +17,7 @@ import {
   askLine,
   audienceOf,
   canChange,
+  canLeave,
   canShare,
   memberHint,
   memberName,
@@ -99,6 +100,8 @@ describe("the rows", () => {
     expect(canChange(read(), row({ grant_id: null }))).toBe(false);
     expect(canChange(read({ may_write: false }), row())).toBe(false);
     expect(canChange(read(), row({ lead: true }))).toBe(false);
+    expect(canLeave(row({ you: true }))).toBe(true);
+    expect(canLeave(row({ you: true, lead: true }))).toBe(false);
   });
   it("names a person with no directory name by the address", () => {
     expect(memberName(row({ name: null }))).toBe("riya@acme.test");
@@ -159,7 +162,7 @@ describe("a person with two rows", () => {
 describe("the question before a write that takes your own access", () => {
   it("asks for your own row, your last way in and your admin role, and for nobody else", () => {
     expect(askBeforeRemove(row(), "Launch")).toBeNull();
-    expect(askBeforeRemove(row({ you: true }), "Launch")?.title).toBe("Remove yourself from Launch?");
+    expect(askBeforeRemove(row({ you: true }), "Launch")?.title).toBe("Leave Launch?");
     const group = row({ kind: "group", subject: "group:crew", name: "Crew", last_sight: true });
     expect(askBeforeRemove(group, "Launch")?.body).toContain("no longer see this project");
     expect(askBeforeRemove(row({ last_admin: true }), "Launch")?.body).toContain("no longer be a project admin");

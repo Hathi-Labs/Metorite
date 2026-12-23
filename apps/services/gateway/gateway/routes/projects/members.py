@@ -49,6 +49,7 @@ from gateway.routes.projects.authority import (
     leads_above,
     members_on,
     project_admins,
+    project_reach,
 )
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -187,6 +188,12 @@ async def list_members(
                 return {"id": None, "name": None, "hidden": True}
             return {"id": str(g.project_id), "name": g.project_name, "hidden": False}
 
+        reach = await project_reach(db, user)
+        # PJM-3: null for a person who only sees an open project, so Join shows.
+        answer["my_role"] = (
+            "admin" if str(node.id) in reach.admin
+            else "member" if str(node.id) in reach.member else None
+        )
         admins = await project_admins(db, org, project_id)
         lead_of = {str(r.project_id): r.lead for r in leads}
         people = [str(g.subject) for g in grants if not str(g.subject).startswith("group:")]
