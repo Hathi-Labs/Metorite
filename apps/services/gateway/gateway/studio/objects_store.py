@@ -394,6 +394,9 @@ from acb_common.studio_access import (
     withheld_keys,
 )
 from acb_common.studio_fields import (
+    CORE_BARE_TARGETS,
+    CORE_CRM_TARGETS,
+    CORE_TARGET_ALIASES,
     HISTORY_DECISION,
     HISTORY_VALUES,
     HOT_TEXT_CHARS,
@@ -927,6 +930,13 @@ _GET_RECORDS_SQL = (
     f"AND id = ANY(CAST(:rids AS uuid[])) AND {_IN_PACKAGE}"
 )
 _GET_RECORDS_SCOPED_SQL = f"{_GET_RECORDS_SQL} AND {_ACCESS_ROW_SQL}"
+
+#: BRAIN-7. The object and the package of each record id. It reads no value.
+_RECORD_PLACES_SQL = (
+    "SELECT r.id::text, r.object_id::text, o.name, o.package_id::text FROM studio_records r "
+    f"JOIN studio_objects o ON o.organization_id = {_BOUND_ORG} AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.id = ANY(CAST(:rids AS uuid[]))"
+)
 
 #: A batch locks each record that it changes, before its first write.
 _LOCK_RECORD_SQL = _GET_RECORD_SQL + " FOR NO KEY UPDATE"
@@ -3386,6 +3396,86 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
         for given in by_uuid.get(str(uuid.UUID(rec.id)), ()):
             out[given] = title
     return out
+
+
+@dataclass(frozen=True)
+class RecordPlace:
+    """BRAIN-7. Where a record lives. Ids and the object name only."""
+
+    record_id: str
+    object_id: str
+    object_name: str
+    package_id: str
+
+
+#: The table of each core target. Its row must be there, in the same org.
+_CORE_TARGET_TABLES: dict[str, str] = {
+    **dict(zip(CORE_CRM_TARGETS, ("crm_leads", "crm_contacts", "crm_companies", "crm_deals"),
+               strict=True)),
+    "task": "pm_tasks", "project": "pm_projects", "person": "people",
+}
+
+
+def relation_links_sql(target: str) -> str:
+    """BRAIN-7. The ids of each record of the org ``:org``, and of the row of
+    the core target *target* that a relation field of the record names. It
+    reads ids and no text. The nightly sweep of the graph runs it
+    (``kb_entities/graph.py``). It reads each spelling of the target. A bare
+    name that is an object of the same app means that object, so it gives no
+    row (``studio_fields.core_kind_of``)."""
+    spellings = (target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target))
+    names = ", ".join(f"'{s}'" for s in spellings)
+    own = ("" if target not in CORE_BARE_TARGETS else
+           " AND NOT EXISTS (SELECT 1 FROM studio_objects o "
+           "JOIN studio_objects d ON d.organization_id = o.organization_id "
+           f"AND d.package_id = o.package_id AND d.name = '{target}' "
+           "WHERE o.organization_id = f.organization_id AND o.id = f.object_id)")
+    return (
+        "SELECT r.id::text AS s, t.id::text AS t, 1 AS n FROM studio_object_fields f "
+        "JOIN studio_records r ON r.organization_id = f.organization_id "
+        "AND r.object_id = f.object_id "
+        "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) "
+        "WHEN 'array' THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) AS v(one) "
+        f"JOIN {_CORE_TARGET_TABLES[target]} t ON t.organization_id = f.organization_id "
+        "AND replace(t.id::text, '-', '') = replace(lower(v.one ->> 'id'), '-', '') "
+        "WHERE f.organization_id = CAST(:org AS uuid) AND f.type = 'relation' "
+        f"AND f.spec ->> 'to' IN ({names}){own}")
+
+
+async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
+    """BRAIN-7. The place of each record id of the bound org, at most
+    :data:`RELATION_NAMES_CAP`. It is no read of a record and no proof that a
+    member may see one: the caller passes each place to
+    :func:`read_records_by_id` with a viewer, after its own check of the app.
+    Each id is a UUID that the caller checked."""
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    if not rids:
+        return []
+    rows = (await db.execute(text(_RECORD_PLACES_SQL), {"rids": rids})).all()
+    return [RecordPlace(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+
+async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
+                             viewer: Viewer, budget_s: float) -> list[Record]:
+    """BRAIN-7. The records *ids* of one object as *viewer* reads them, at
+    most :data:`RELATION_NAMES_CAP`. The view and the row rule are those of
+    :func:`get_record`: a record that the viewer may not read is left out, and
+    each hidden key leaves the record. The statements run in a SAVEPOINT under
+    *budget_s* seconds, as in :func:`record_titles`."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+    if not rids:
+        return []
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return []
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": rids}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    return [view.shown(_record(r)) for r in rows]
 
 
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,

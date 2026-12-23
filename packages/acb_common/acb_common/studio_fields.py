@@ -507,6 +507,33 @@ def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
     return target
 
 
+def core_record_kind(target: str) -> str:
+    """BRAIN-7. The graph node kind of the core target *target*:
+    ``crm.company`` gives ``company``, and ``task`` gives ``task``. Pure."""
+    return target.rpartition(".")[2]
+
+
+def core_refs(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+              objects: Collection[str]) -> frozenset[str]:
+    """BRAIN-7. The core records that the relation fields of *data* name, as
+    ``<node kind>:<id>``. *fields* and *data* are what ONE reader may read, so
+    a hidden key gives nothing. *objects* are the declared objects of the app
+    (:func:`core_kind_of`). An id that is no UUID gives nothing. Pure."""
+    out: set[str] = set()
+    for f in fields:
+        target = core_kind_of(f.to, objects) if f.type == "relation" else None
+        if target is None:
+            continue
+        raw = data.get(f.key)
+        for one in raw if isinstance(raw, list) else [raw]:
+            rid = one.get("id") if isinstance(one, Mapping) else None
+            try:
+                out.add(f"{core_record_kind(target)}:{uuid.UUID(str(rid))}")
+            except ValueError:
+                continue
+    return frozenset(out)
+
+
 def _int(v: Any) -> bool:
     return type(v) is int
 
