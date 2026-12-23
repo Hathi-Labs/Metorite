@@ -163,7 +163,11 @@ export function spawnScreen() {
   const foreman = fs.realpathSync(fileURLToPath(new URL('../../foreman.mjs', import.meta.url)));
   const child = spawn(process.execPath, [foreman, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
   child.unref();
+  return child;
 }
+
+/** A loaded machine can need more than 8 seconds to start a Node program. */
+const START_WAIT_MS = 30000;
 
 /** `foreman open`: make sure that the server runs, then show the page. */
 /** @param {{show?:boolean,app?:boolean}} [o] `app` asks for an app window (the desktop entry does). Plain `foreman open` uses the default browser. */
@@ -171,8 +175,18 @@ export async function openScreen({ show = true, app = false } = {}) {
   let up = await ownScreen();
   if (!up) {
     if (await screenAnswers()) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
-    spawnScreen();
-    for (let i = 0; i < 40 && !up; i++) { await new Promise((r) => setTimeout(r, 200)); up = await ownScreen(); }
+    const child = spawnScreen();
+    // Stop early when the new process ended: waiting longer cannot help then.
+    let ended = false;
+    child.on('exit', () => { ended = true; });
+    child.on('error', () => { ended = true; });
+    const until = performance.now() + START_WAIT_MS;
+    while (!up && performance.now() < until) {
+      const last = ended;
+      await new Promise((r) => setTimeout(r, 200));
+      up = await ownScreen();
+      if (last) break;
+    }
   }
   if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
   if (show && process.env.FOREMAN_NO_BROWSER !== '1') {

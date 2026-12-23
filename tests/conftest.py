@@ -895,6 +895,34 @@ def _turn_off_the_structlog_cache() -> None:
         structlog_config.configure = _never_caches(structlog_config.configure)
         structlog.configure = structlog_config.configure
     structlog_config._CONFIG.cache_logger_on_first_use = False
+    _undo_of_a_logger_patch_leaves_nothing(structlog_config.BoundLoggerLazyProxy)
+
+
+def _undo_of_a_logger_patch_leaves_nothing(proxy_class) -> None:
+    """Tasks 5374, 5864 and 6646: the undo of a patched log method removes it.
+
+    ``monkeypatch.setattr(module._log, "info", keep)`` reads the old value
+    first. A lazy logger has no ``info`` of its own, so the read gives a method
+    that is bound to the setup of that moment. The undo then WRITES that method
+    on the logger, and it stays for the life of the process. After a later
+    ``structlog.configure``, the logger writes past ``capture_logs``, and a
+    test in another file reads []. So a write of a method of a real bound
+    logger over a patch removes the patch, and writes nothing.
+    Fence: tests/unit/test_structlog_cache_off.py.
+    """
+    from structlog._base import BoundLoggerBase
+
+    if getattr(proxy_class, "_acb_clean_undo", False):
+        return
+
+    def __setattr__(self, name, value):
+        if name in vars(self) and isinstance(getattr(value, "__self__", None), BoundLoggerBase):
+            object.__delattr__(self, name)
+            return
+        object.__setattr__(self, name, value)
+
+    proxy_class.__setattr__ = __setattr__
+    proxy_class._acb_clean_undo = True
 
 
 _turn_off_the_structlog_cache()

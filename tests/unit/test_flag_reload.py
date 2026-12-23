@@ -394,11 +394,13 @@ _READERS = {
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FIELD_SENSITIVITY_ORGS": ("acb_common.studio_flags", "field_sensitivity_on"),
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_LOGO_ORGS": ("gateway.routes.studio.flags", "logo_allowed"),
+    "STUDIO_MCP_PUBLISH_ORGS": ("gateway.routes.studio.flags", "mcp_publish_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
     "STUDIO_RECORD_SUMS_ORGS": ("acb_common.studio_flags", "record_sums_on"),
@@ -438,6 +440,8 @@ _READERS = {
 
 #: A flag → the flags that its reader needs too.
 _NEEDS = {
+    # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
+    "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),

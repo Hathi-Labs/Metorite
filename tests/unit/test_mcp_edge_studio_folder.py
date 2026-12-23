@@ -68,9 +68,9 @@ CHECK = f"/studio/packages/{PID}/tree/check"
 
 _post, _rpc, _tool, _text = w._post, w._rpc, w._tool, w._text
 
-#: The words of a route that publishes, installs, shares, keeps or restores
+#: The words of a route that approves, installs, shares, keeps or restores
 #: an app, or that writes the code files past the folder join (rules 4, 5).
-_NEVER = ("/versions", "/install", "/share", "/keep", "/restore", "/files")
+_NEVER = ("/approval", "/install", "/share", "/keep", "/restore", "/files")
 
 
 class _Gateway(w._Gateway):
@@ -139,16 +139,17 @@ def _structured(result: dict[str, Any]) -> dict[str, Any]:
     return result["structuredContent"]
 
 
-# ── Rule 4: no tool publishes ──────────────────────────────────────────────
+# ── Rule 4: one tool publishes ─────────────────────────────────────────────
 
 
-def test_no_tool_publishes():
+def test_one_tool_publishes_and_none_installs_or_shares():
     """§6.5 rule 4 (D255). Each pair that a Studio tool can reach is a pair
-    of ``STUDIO_ROUTES``, and no pair of ``MCP_ROUTES`` publishes, installs,
-    shares, keeps, restores or writes the code files of a Studio app. No tool
-    of the edge has a publish in its name."""
+    of ``STUDIO_ROUTES``, and no pair of ``MCP_ROUTES`` approves, installs,
+    shares, keeps, restores or writes the code files of a Studio app. STU-MCP
+    S1 (§6.9) amends the rule: ``studio_publish`` is the ONE tool that
+    publishes, and the publish route is its only route."""
     reached: set[tuple[str, str]] = set()
-    for name in ("studio_pull", "studio_check", "studio_push"):
+    for name in ("studio_pull", "studio_check", "studio_push", "studio_publish"):
         tool = tools.TOOLS[name]
         pairs = {(tool.method, tool.route), *(("GET", r) for r in tool.routes),
                  *tool.alt_writes}
@@ -159,7 +160,12 @@ def test_no_tool_publishes():
     assert studio == agent_oauth.STUDIO_ROUTES
     for _, path in studio:
         assert not any(word in path for word in _NEVER), path
-    assert not any("publish" in name for name in tools.TOOLS)
+    publish = ("POST", "/studio/packages/{package_id}/versions")
+    assert [p for p in sorted(studio) if "/versions" in p[1]] == [publish]
+    assert [n for n in tools.TOOLS if "publish" in n] == ["studio_publish"]
+    assert [n for n, t in tools.TOOLS.items()
+            if publish in {(t.method, t.route), *t.alt_writes}] == ["studio_publish"]
+    assert tools.STUDIO_PUBLISH.studio_publish and tools.STUDIO_PUBLISH.studio
     assert "never publishes" in tools.STUDIO_PUSH.description
 
 
@@ -283,6 +289,25 @@ def test_the_step_names_the_switch_of_the_consent_page():
     assert label, "consent.ts has no label for studio:write"
     for text in (tools.TEXT_STUDIO_STEP, tools.TEXT_STUDIO_STEP_BOX):
         assert f"'{label.group(1)}'" in text
+    label = re.search(r'"studio:release":\s*\{.*?label:\s*"([^"]+)"', copy, re.S)
+    assert label, "consent.ts has no label for studio:release"
+    for text in (tools._STEP_PUBLISH, tools.TEXT_STUDIO_PUBLISH_STEP):
+        assert f"'{label.group(1)}'" in text
+
+
+async def test_the_step_names_the_publish_switch_only_with_the_flag(edge, monkeypatch):
+    """STU-MCP S1. A connection from before S1 can save and cannot publish. It
+    reads the publish step, and only while the flag holds the org."""
+    edge.tokens["old"] = w._lookup()
+    assert await _studio_access(GOOD) == ABSENT
+    monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "*")
+    assert await _studio_access(GOOD) == tools.TEXT_STUDIO_PUBLISH_STEP
+    assert "studio_publish" not in await _listed()
+    assert await _studio_access("old") == tools.TEXT_STUDIO_STEP + tools._STEP_PUBLISH
+    both = (*STUDIO_SCOPES, "studio:release")
+    edge.tokens["new"] = w._lookup(scope=" ".join(both), scopes=both)
+    assert await _studio_access("new") == ABSENT
+    assert "studio_publish" in await _listed("new")
 
 
 def test_the_note_of_whoami_shows_only_with_the_flag(edge, monkeypatch):
@@ -329,7 +354,8 @@ def test_branch_zero_refuses_each_studio_pair_without_studio_write(pair, monkeyp
     """Rule 11. Branch 0 refuses each pair of the three tools, a read too,
     when the connection row lacks ``studio:write``. ``projects:write`` is not
     enough. With the scope, a write claims the cap with ``studio:write`` in
-    place of ``projects:write``."""
+    place of ``projects:write``. STU-MCP S1: the publish needs
+    ``studio:release``, so a grant of ``studio:write`` never publishes."""
     from acb_auth import deps
 
     nonce = None if pair[0] == "GET" else "n" * 32
@@ -343,9 +369,13 @@ def test_branch_zero_refuses_each_studio_pair_without_studio_write(pair, monkeyp
         return None
 
     monkeypatch.setattr(deps, "_claim_write", claim)
-    held = _connection(("studio:write",))
+    publish = pair[1].endswith("/versions")
+    needs = "studio:release" if publish else "studio:write"
+    other = _connection(("studio:write" if publish else "studio:release",))
+    assert asyncio.run(deps._claim_call(other, None, nonce, "v", pair)) == "write_scope"
+    held = _connection((needs,))
     assert asyncio.run(deps._claim_call(held, None, nonce, "v", pair)) is None
-    assert claimed == ([] if nonce is None else ["studio:write"])
+    assert claimed == ([] if nonce is None else [needs])
 
 
 def test_the_flag_has_one_reader(monkeypatch):
@@ -473,7 +503,14 @@ def test_studio_write_is_advertised_only_while_the_folder_flag_names_an_org(monk
     monkeypatch.setattr(settings, "studio_folder_orgs", "*")
     assert "studio:write" in agent_oauth.advertised_resource_scopes()
     assert "studio:write" not in agent_oauth.default_resource_scopes()
-    assert frozenset({"studio:write"}) == agent_oauth.OPT_IN_SCOPES
+    assert "studio:release" not in agent_oauth.advertised_resource_scopes()
+    # STU-MCP S1: the publish scope needs both flags.
+    monkeypatch.setattr(settings, "studio_mcp_publish_orgs", "*")
+    assert "studio:release" in agent_oauth.advertised_resource_scopes()
+    assert "studio:release" not in agent_oauth.default_resource_scopes()
+    monkeypatch.setattr(settings, "studio_folder_orgs", "")
+    assert "studio:release" not in agent_oauth.advertised_resource_scopes()
+    assert frozenset({"studio:write", "studio:release"}) == agent_oauth.OPT_IN_SCOPES
 
 
 def test_the_consent_page_starts_studio_write_off():
@@ -483,7 +520,7 @@ def test_the_consent_page_starts_studio_write_off():
     consent = (Path(__file__).resolve().parents[2]
                / "workbench/control_plane/src/app/connect/authorize/consent.ts"
                ).read_text(encoding="utf-8")
-    assert 'export const OPT_IN_SCOPES: readonly string[] = ["studio:write"];' in consent
+    assert 'export const OPT_IN_SCOPES: readonly string[] = ["studio:write", "studio:release"];' in consent
     assert "!OPT_IN_SCOPES.includes(s)" in consent
 
 

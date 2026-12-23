@@ -2507,6 +2507,23 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FIELD_SENSITIVITY_ORGS` lets a publish of a Studio app declare how
+sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
+org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
+org, and the default is empty. Empty means that a publish with a new
+`sensitivity` or `reveal` is refused. Its one reader is
+`acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
+publish, so a reload applies to the next one.
+
+A stored level binds with the flag on or off, and no publish without the flag
+changes it. When you close the flag, each stored level stays. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
+level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
+value may go. Until then a `restricted` field reads as a normal field. Code from
+before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
+
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
 may write the object sends the bytes to
@@ -2591,6 +2608,23 @@ so the bar of the Studio IDE shows no logo menu.
 Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
 `STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
+member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
+`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
+agent. `*` lists every org, and the default is empty. Empty means that the edge
+hides the tool and the route answers 404 to an agent. A person never meets this
+flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
+`gateway.routes.studio.flags.mcp_publish_allowed` calls.
+
+The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
+env, so `flag_flip.py` refuses a flip that opens this flag while the two files
+hold different `STUDIO_FOLDER_ORGS` values. The consent page
+shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
+an org. The switch starts off. A connection from before the flip cannot publish
+until its member signs in again and turns it on. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
+then changes apps that other members use.
 
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
