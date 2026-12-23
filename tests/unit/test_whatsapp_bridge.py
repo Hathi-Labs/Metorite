@@ -7,7 +7,8 @@ webhook. These pin:
 
 * ``parse_bridge_payload`` — the pure mapper (messages/contacts/media/timestamps,
   and that a row missing an id is dropped rather than half-written).
-* ``bridge_secret_ok`` — the constant-time shared-secret check.
+* ``bridge_refusal`` — the constant-time shared-secret check. The closed door
+  with no secret is in ``test_whatsapp_bridge_door.py``.
 * ``bridge_ingest`` — verify → parse → persist → hooks, with a fake db + mocked
   persist/hooks so the whole flow is exercised without a database.
 * ``bridge_paired`` — the pairing-complete account update.
@@ -19,12 +20,19 @@ from __future__ import annotations
 from datetime import UTC
 
 import gateway.routes.whatsapp.transport.bridge as bridge
+import pytest
 from gateway.routes.whatsapp.transport.bridge import (
-    bridge_secret_ok,
+    bridge_refusal,
     parse_avatars_payload,
     parse_bridge_payload,
     parse_labels_payload,
 )
+
+
+@pytest.fixture(autouse=True)
+def _secret(monkeypatch) -> None:
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
+
 
 # ── pure parser ────────────────────────────────────────────────────────────────
 
@@ -116,18 +124,10 @@ def test_empty_and_nonlist_fields_are_total() -> None:
 
 # ── shared-secret auth ─────────────────────────────────────────────────────────
 
-def test_secret_ok_matches_constant_time(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
-    assert bridge_secret_ok("s3cr3t") is True
-    assert bridge_secret_ok("wrong") is False
-    assert bridge_secret_ok(None) is False
-    assert bridge_secret_ok("") is False
-
-
-def test_secret_absent_allows_for_dev(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
-    assert bridge_secret_ok(None) is True
-    assert bridge_secret_ok("anything") is True
+def test_only_the_right_secret_gets_in() -> None:
+    assert bridge_refusal("s3cr3t") is None
+    for wrong in ("wrong", None, "", "clé"):
+        assert bridge_refusal(wrong).status_code == 403
 
 
 # ── fakes for the route handlers ───────────────────────────────────────────────
@@ -161,7 +161,7 @@ class _FakeDB:
 class _FakeRequest:
     def __init__(self, body, headers=None):
         self._body = body
-        self.headers = headers or {}
+        self.headers = {"X-Bridge-Secret": "s3cr3t"} if headers is None else headers
 
     async def json(self):
         if isinstance(self._body, Exception):
@@ -207,26 +207,22 @@ def _patch_persist_and_hooks(monkeypatch, messages=1):
 # ── ingest route ───────────────────────────────────────────────────────────────
 
 async def test_ingest_rejects_bad_secret(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
     resp = await bridge.bridge_ingest(
         _FakeRequest({"account_id": "a"}, headers={"X-Bridge-Secret": "no"}))
     assert resp.status_code == 403
 
 
 async def test_ingest_bad_json_is_400(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     resp = await bridge.bridge_ingest(_FakeRequest(ValueError("boom")))
     assert resp.status_code == 400
 
 
 async def test_ingest_missing_account_acks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     resp = await bridge.bridge_ingest(_FakeRequest({"messages": []}))
     assert resp.status_code == 200
 
 
 async def test_ingest_unknown_account_acks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB(row=None)          # not owned / not whatsmeow
     _patch_db(monkeypatch, db)
     resp = await bridge.bridge_ingest(_FakeRequest({"account_id": "ghost"}))
@@ -235,7 +231,6 @@ async def test_ingest_unknown_account_acks(monkeypatch) -> None:
 
 
 async def test_ingest_persists_and_fires_both_hooks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()                  # owned row present
     _patch_db(monkeypatch, db)
     calls = _patch_persist_and_hooks(monkeypatch, messages=2)
@@ -251,7 +246,6 @@ async def test_ingest_persists_and_fires_both_hooks(monkeypatch) -> None:
 
 
 async def test_ingest_skips_new_message_hook_when_no_messages(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()
     _patch_db(monkeypatch, db)
     calls = _patch_persist_and_hooks(monkeypatch, messages=0)
@@ -262,7 +256,6 @@ async def test_ingest_skips_new_message_hook_when_no_messages(monkeypatch) -> No
 
 
 async def test_ingest_backfill_persists_but_skips_all_hooks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()
     _patch_db(monkeypatch, db)
     calls = _patch_persist_and_hooks(monkeypatch, messages=5)
@@ -278,7 +271,6 @@ async def test_ingest_backfill_persists_but_skips_all_hooks(monkeypatch) -> None
 # ── reclassify route (post-backfill) ────────────────────────────────────────────
 
 async def test_reclassify_runs_only_classify_chats(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()                       # owned row present
     _patch_db(monkeypatch, db)
     calls = _patch_persist_and_hooks(monkeypatch)
@@ -289,13 +281,11 @@ async def test_reclassify_runs_only_classify_chats(monkeypatch) -> None:
 
 
 async def test_reclassify_requires_account(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     resp = await bridge.bridge_reclassify(_FakeRequest({}))
     assert resp.status_code == 400
 
 
 async def test_reclassify_unknown_account_acks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB(row=None)               # not owned
     _patch_db(monkeypatch, db)
     resp = await bridge.bridge_reclassify(_FakeRequest({"account_id": "ghost"}))
@@ -303,7 +293,6 @@ async def test_reclassify_unknown_account_acks(monkeypatch) -> None:
 
 
 async def test_reclassify_rejects_bad_secret(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
     resp = await bridge.bridge_reclassify(
         _FakeRequest({"account_id": "a"}, headers={"X-Bridge-Secret": "no"}))
     assert resp.status_code == 403
@@ -312,7 +301,6 @@ async def test_reclassify_rejects_bad_secret(monkeypatch) -> None:
 # ── paired route ───────────────────────────────────────────────────────────────
 
 async def test_paired_updates_account(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()
     _patch_db(monkeypatch, db)
     out = await bridge.bridge_paired(_FakeRequest({
@@ -328,13 +316,11 @@ async def test_paired_updates_account(monkeypatch) -> None:
 
 
 async def test_paired_requires_session(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     resp = await bridge.bridge_paired(_FakeRequest({"phone_number": "+91"}))
     assert resp.status_code == 400
 
 
 async def test_paired_rejects_bad_secret(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
     resp = await bridge.bridge_paired(
         _FakeRequest({"session": "a"}, headers={"X-Bridge-Secret": "no"}))
     assert resp.status_code == 403
@@ -398,7 +384,6 @@ def test_parse_labels_payload_empty_is_total() -> None:
 # ── labels: ingest route ─────────────────────────────────────────────────────────
 
 async def test_labels_persists_upsert_and_assoc(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()  # ownership check returns a truthy row
     _patch_db(monkeypatch, db)
     out = await bridge.bridge_labels(_FakeRequest({
@@ -416,7 +401,6 @@ async def test_labels_persists_upsert_and_assoc(monkeypatch) -> None:
 
 
 async def test_labels_unlabel_deletes_assoc(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()
     _patch_db(monkeypatch, db)
     await bridge.bridge_labels(_FakeRequest({
@@ -429,7 +413,6 @@ async def test_labels_unlabel_deletes_assoc(monkeypatch) -> None:
 
 
 async def test_labels_unknown_account_acks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB(row=None)  # not owned / not whatsmeow
     _patch_db(monkeypatch, db)
     resp = await bridge.bridge_labels(_FakeRequest({
@@ -440,7 +423,6 @@ async def test_labels_unknown_account_acks(monkeypatch) -> None:
 
 
 async def test_labels_rejects_bad_secret(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
     resp = await bridge.bridge_labels(
         _FakeRequest({"account_id": "a"}, headers={"X-Bridge-Secret": "no"}))
     assert resp.status_code == 403
@@ -485,7 +467,6 @@ def test_parse_avatars_payload_empty_is_total() -> None:
 # ── avatars: ingest route ────────────────────────────────────────────────────────
 
 async def test_avatars_persists_upsert(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB()  # ownership check returns a truthy row
     _patch_db(monkeypatch, db)
     out = await bridge.bridge_avatars(_FakeRequest({
@@ -502,7 +483,6 @@ async def test_avatars_persists_upsert(monkeypatch) -> None:
 
 
 async def test_avatars_unknown_account_acks(monkeypatch) -> None:
-    monkeypatch.delenv("WHATSAPP_BRIDGE_SECRET", raising=False)
     db = _FakeDB(row=None)  # not owned / not whatsmeow
     _patch_db(monkeypatch, db)
     resp = await bridge.bridge_avatars(_FakeRequest({
@@ -514,7 +494,6 @@ async def test_avatars_unknown_account_acks(monkeypatch) -> None:
 
 
 async def test_avatars_rejects_bad_secret(monkeypatch) -> None:
-    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
     resp = await bridge.bridge_avatars(
         _FakeRequest({"account_id": "a"}, headers={"X-Bridge-Secret": "no"}))
     assert resp.status_code == 403
