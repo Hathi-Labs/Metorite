@@ -37,6 +37,7 @@ import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
 import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
+import { installFrameSubmit } from "@/lib/studio/frameSubmit";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
@@ -299,6 +300,9 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
     throw new Error("The screen file has no default export of a component.");
   }
   const screen = createElement(Screen, { door: frameDoor() });
+  // Task 6604: the frame has no allow-forms, so the browser blocks a form submission before its submit event.
+  // The shim sends the submit event itself, so a screen's own <form onSubmit> runs. The sandbox stays as it is.
+  if (typeof window !== "undefined") installFrameSubmit(window);
   ReactDOMClient.createRoot(el).render(
     // STU-LAND (task 5554): the paint report and the layout lint are for a code-first org. Off, the tree is main's.
     codeFirstFrame()

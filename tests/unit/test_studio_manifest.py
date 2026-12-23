@@ -2999,3 +2999,67 @@ def test_one_step_over_the_cap_is_refused() -> None:
     d = _stepped([_step(k) for k in keys])
     d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
     one(d, "$.views[0].steps")
+
+
+# --- SHARE-2a: the level check never raises, and hides no refusal of before ---
+
+
+def _pay_object(level=None, **patch) -> dict:
+    number = {"type": "number"}
+    level = {} if level is None else {"sensitivity": level}
+    ref = {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}
+    return {"name": "pay", "fields": [{"key": "a", **number, **level}, {"key": "total", **number}],
+            "rules": [{"name": "sum", "kind": "formula", "target": "total", "expr": ref,
+                       "rounding": "half_up"}], **patch}
+
+
+def _broken_objects(level) -> dict[str, list]:
+    pay = _pay_object(level)
+    a, total = pay["fields"]
+    rule = pay["rules"][0]
+    gone = {"fn": "add", "args": [{"ref": "gone"}, {"ref": "a"}]}
+    roll = {"name": "all", "kind": "rollup", "target": "total", "source": "gone", "via": "pay",
+            "agg": "sum", "field": "a"}
+    link = {"key": "run", "type": "relation", "to": "nope"}
+
+    def fields(*more) -> list:
+        return [_pay_object(level, fields=list(more))]
+
+    def rules(*more) -> list:
+        return [_pay_object(level, rules=list(more))]
+
+    return {
+        "a name used twice": [pay, pay],
+        "a name used twice, other fields": [pay, {"name": "pay", "fields": [link]}],
+        "a key used twice": fields(a, a, total),
+        "a key used twice, other type": fields(a, {**a, "type": "text"}, total),
+        "a rule reads no field": rules({**rule, "expr": gone}),
+        "a rule fills no field": rules({**rule, "target": "gone"}),
+        "a rule used twice": rules(rule, rule),
+        "a roll-up of no object": rules(roll),
+        "a rule that is no dict": rules(3, None),
+        "rules that are no list": [_pay_object(level, rules={"a": 1})],
+        "an object that is no dict": [pay, 3, None],
+        "a field that is no dict": fields(a, 3, total),
+        "a relation to no object": fields(a, total, link),
+        "a lines relation to no object": fields(a, total, {**link, "many": True, "lines": "pay"}),
+        "a relation with no target": fields(a, total, {"key": "run", "type": "relation"}),
+        "an access that does not parse": [_pay_object(level, access=[{"role": 3}])],
+        "a name that is no text": [_pay_object(level, name=[])],
+    }
+
+
+@pytest.mark.parametrize("name", list(_broken_objects(None)))
+@pytest.mark.parametrize("level", [None, "personal"])
+def test_a_broken_manifest_gives_the_same_problems_with_the_level_check(name, level, monkeypatch):
+    from acb_common import studio_manifest
+
+    d = doc(objects=[*EXAMPLE["objects"], *_broken_objects(level)[name]])
+    found = [(e.path, e.message) for e in validate_manifest(d, catalog=CATALOG)]
+    monkeypatch.setattr(studio_manifest, "_check_levels", lambda *_: None)
+    assert found == [(e.path, e.message) for e in validate_manifest(d, catalog=CATALOG)] != []
+
+
+def test_two_objects_with_one_name_say_used_twice():
+    d = doc(objects=[*EXAMPLE["objects"], _pay_object(), _pay_object()])
+    one(d, "$.objects[2]", contains="`pay` is used twice")

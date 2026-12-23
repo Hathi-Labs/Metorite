@@ -953,6 +953,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "access_set": list(result.access_set),
         # OPM-1a: the objects whose options (append_only, writer) changed.
         "options_set": list(result.options_set),
+        # SHARE-2a: the levels that changed. With none, the answer of before.
+        **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
     }
 
 
@@ -990,6 +992,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         "access": list(result.access_set)[:MAX_AUDIT_NAMES],
         # OPM-1a: a change of who writes what, and of append_only, too.
         "options": list(result.options_set)[:MAX_AUDIT_NAMES],
+        # SHARE-2a: a level that changed, as the object, the field and the level.
+        **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
+           if result.levels_set else {}),
     }
 
 
@@ -2151,7 +2156,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                          origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
                          template_manifest: dict[str, Any] | None = None,
-                         files_expected: str | None = None) -> dict[str, Any]:
+                         files_expected: str | None = None,
+                         tree: str | None = None) -> dict[str, Any]:
     """Publish the draft of the package *pid* of the caller, project its objects
     and keep the private install, in one transaction. The publish route and the
     template route both call it: there is ONE publish path.
@@ -2172,7 +2178,13 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     it opens its session, and the store asks the code-right gate only when
     the draft holds files. *files_expected* is the ``draft_files_sha256`` of
     the read. A stale value is 409 ``draft_changed``, and a gate refusal is
-    403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
+    403 ``code_off`` or ``code_paused``. Each refusal writes nothing.
+
+    STU-MCP S1 (§6.9): *tree* is a ``tree_sha`` in place of the two hashes. The
+    store locks the draft and compares it first. When the live version holds
+    this same draft, the call answers that version with ``created`` false and
+    writes nothing, so a repeat of a call never makes a second version. With
+    *tree*, the answer also says who sees the new version."""
     if known is None:
         known = await _catalog(user)
     held = await _studio_held(user)
@@ -2193,9 +2205,18 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                         manifest_hash(current.manifest) != manifest_hash(template_manifest)):
                     # A PUT between the two sessions changed the draft.
                     raise _package_exists(pid)
+            if tree is not None:
+                named = await store.name_draft_tree(db, user.email, pid, tree)
+                if named is None:
+                    raise _not_found()
+                if named.live is not None:
+                    return {"version": _version_out(named.live), "created": False,
+                            **await _reach_out(db, user, pid, named.live.version)}
+                expected, files_expected = named.manifest_hash, named.files_sha256
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
                                                   expected_hash=expected,
                                                   files_expected_hash=files_expected,
+                                                  via=_agent_via(user),
                                                   studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
@@ -2205,12 +2226,79 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)
             rows = await objects_store.list_objects(db, pid)
+            reach = ({} if tree is None
+                     else {"created": True, **await _reach_out(db, user, pid, version.version)})
     if result.changed:
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
             app_version=version.version, detail=_sync_audit(version.version, result))
     return {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-            "sync": _sync_out(result)}
+            "sync": _sync_out(result), **reach}
+
+
+def _agent_via(user: UserContext) -> str:
+    """The stamp of the outside agent that acts for the member (branch 0), or
+    empty for a person. It comes from the connection row, never from a header."""
+    return "" if user.agent is None else user.agent.actor_via
+
+
+async def _reach_out(db: Any, user: UserContext, pid: str, version: int) -> dict[str, Any]:
+    """Who sees *version* after the publish (STU-MCP S1): ``installs_behind``,
+    the org and the group installs that keep another version until the owner
+    updates them, and ``shared_people``, the people who got it at once."""
+    if not package_host_allowed(user.organization_id):
+        return {"installs_behind": [], "shared_people": 0}
+    behind, shared = await host_store.reach_of_publish(db, app_id=pid, version=version)
+    return {"installs_behind": [{"scope": s, "version": v} for s, v in behind],
+            "shared_people": shared}
+
+
+async def _tree_checks(user: UserContext, pid: str, tree: str) -> list[str]:
+    """The checks that the Studio page runs before its Publish button works,
+    for a publish that names a *tree* (STU-MCP S1, §6.9). Answers the screens
+    that no browser compiled at this draft. The server has no compiler
+    (D202.4), so such a screen does not stop the publish.
+
+    A stale *tree* is 409 ``draft_changed``. An import that the compile
+    refuses, or a compile error that the browser of the author found on this
+    draft, is 422 with the file and the message. A draft that is live already is
+    never refused, because the publish then writes nothing (rule 5). It reads and never writes, and
+    it closes its session before the CPU work. The publish compares *tree*
+    again under the row lock. A Redis fault names each screen as not compiled."""
+    async with _tenant_session() as db:
+        with _store_errors():
+            draft = await store.get_draft_tree(db, user.email, pid)
+            if draft is None:
+                raise _not_found()
+            if draft.tree_sha != tree:
+                raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            named = await store.name_draft_tree(db, user.email, pid, tree)
+    org = user.organization_id
+    async with IMPORT_CHECK_SLOTS:
+        problems = await asyncio.to_thread(
+            screen_import_check.screen_import_problems, draft.files,
+            code_first=code_first_on(org), maps=maps_on(org))
+    folder = code_first_on(org)
+    screens = screen_checks.screen_paths(draft.files, folder=folder)
+    results: dict[str, dict[str, Any]] = {}
+    if draft.files_sha256 is not None and screens:
+        try:
+            results = await screen_checks.read_checks(
+                str(org), user.email, pid, draft.files_sha256, screens, folder=folder)
+        except screen_checks.CheckUnavailable:
+            results = {}
+    problems += [{"file": folder_path(s), "line": None, "path": None, "message": message}
+                 for s in screens if s in results and not results[s]["ok"]
+                 for message in results[s]["errors"]]
+    if problems and (named is None or named.live is None):
+        raise _folder_refused(problems)
+    return [folder_path(s) for s in screens if s not in results]
+
+
+#: STU-MCP S1. The two ways to name the draft of a publish do not mix.
+TREE_AND_HASHES = ("Send tree_sha, or based_on with files_based_on. Do not send both.")
+#: STU-MCP S1. An outside agent always names the draft that it read.
+AGENT_NAMES_TREE = "An agent publishes with tree_sha, the value that the read of the draft gave."
 
 
 @router.post("/packages/{package_id}/versions", status_code=201)
@@ -2225,8 +2313,16 @@ async def publish(
     the answer is 409 ``draft_changed`` and nothing is written. G8b: with
     ``files_based_on``, the draft files must still have that hash, with the
     same 409. A draft that holds files asks the code-right gate again: 403
-    ``code_off`` or ``code_paused``."""
+    ``code_off`` or ``code_paused``.
+
+    STU-MCP S1 (``ai_studio.md`` §6.9): the body may name the draft by
+    ``tree_sha`` in place of the two hashes, and then the checks of the page
+    run first (:func:`_tree_checks`). An outside agent (``user.agent``) must
+    send it, and its org must be on ``STUDIO_MCP_PUBLISH_ORGS``, or the answer
+    is 404. For a person the flag changes nothing."""
     if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if user.agent is not None and not flags.mcp_publish_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     raw = await _raw_body(request)
@@ -2239,8 +2335,19 @@ async def publish(
     expected = _based_on(body.get("based_on"))
     files_expected = _based_on(body.get("files_based_on"), "$.files_based_on")
     origin = _origin(body.get("origin"))
-    return await _publish_draft(user, pid, notes, expected, origin,
-                                files_expected=files_expected)
+    tree = _based_on(body.get("tree_sha"), "$.tree_sha")
+    if tree is None:
+        if user.agent is not None:
+            raise _unprocessable(AGENT_NAMES_TREE, [
+                {"path": "$.tree_sha", "message": AGENT_NAMES_TREE}])
+        return await _publish_draft(user, pid, notes, expected, origin,
+                                    files_expected=files_expected)
+    if expected is not None or files_expected is not None:
+        raise _unprocessable(TREE_AND_HASHES, [
+            {"path": "$.tree_sha", "message": TREE_AND_HASHES}])
+    unchecked = await _tree_checks(user, pid, tree)
+    done = await _publish_draft(user, pid, notes, None, origin, tree=tree)
+    return {**done, "unchecked_screens": unchecked}
 
 
 @router.get("/packages/{package_id}/versions")

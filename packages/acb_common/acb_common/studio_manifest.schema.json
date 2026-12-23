@@ -391,6 +391,23 @@
           "default": null,
           "title": "Reset"
         },
+        "sensitivity": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "personal",
+                "restricted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sensitivity"
+        },
         "system": {
           "anyOf": [
             {

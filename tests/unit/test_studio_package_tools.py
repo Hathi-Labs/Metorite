@@ -1637,7 +1637,8 @@ def test_each_copy_of_the_route_matches_the_route() -> None:
     block = text.split("#: The kinds of a sync problem.", 1)[1].split("\n\n", 1)[0]
     kinds = set(re.findall(r'^[A-Z_]+ = "([a-z_]+)"$', block, re.MULTILINE))
     # C8a adds `access_refused`, OPM-1a adds `option_changed`, and D22b-1 adds `fill_added`.
-    assert len(kinds) == 10, "non-vacuity: the block holds the ten kinds"
+    # SHARE-2a adds `sensitivity_refused`.
+    assert len(kinds) == 11, "non-vacuity: the block holds the eleven kinds"
     assert set(st._FIX_LINES) == set(st._KIND_WORDS) == kinds
 
 

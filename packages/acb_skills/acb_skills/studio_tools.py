@@ -3993,6 +3993,8 @@ _KIND_WORDS = {
     "option_changed": "The manifest turns off append_only on a table.",
     # D22b-1: a filled field added to a stored table.
     "fill_added": "The manifest adds a field with fill to a published table.",
+    # SHARE-2a: the level of a field, or a reveal of a grant.
+    "sensitivity_refused": "The store refused the sensitivity of this field.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -4007,6 +4009,7 @@ _FIX_LINES = {
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
+    "sensitivity_refused": "Remove the new sensitivity or reveal, and never lower a stored level.",
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
 #: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
