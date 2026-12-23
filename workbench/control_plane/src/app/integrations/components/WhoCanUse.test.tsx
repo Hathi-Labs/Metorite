@@ -71,6 +71,32 @@ const listHtml = (access: AccessList | null | undefined) =>
     }),
   );
 
+describe("a row of the list (INT-SHAPE)", () => {
+  const html = (canManage: boolean, over: Partial<Connection> = {}) =>
+    renderToStaticMarkup(
+      createElement(ConnectionList, {
+        rows: [row({ id: "mcp:linear", kind: "mcp", provider: "mcp", label: "Linear", owning_app: "integrations", detail: { name: "linear" }, status: "needs_reconnect", can_connect: true, ...over })],
+        total: 1,
+        loading: false,
+        canManage,
+        onOpen: noop,
+        onMcpReconnect: noop,
+      }),
+    );
+
+  it("offers Reconnect on a broken MCP row, to an admin only", () => {
+    expect(html(true)).toContain("data-mcp-reconnect");
+    expect(html(false)).not.toContain("data-mcp-reconnect");
+    expect(html(true, { can_connect: false })).not.toContain("data-mcp-reconnect");
+    expect(html(true, { status: "connected" })).not.toContain("data-mcp-reconnect");
+  });
+
+  it("names each fact once, and never this app", () => {
+    expect(html(true)).toContain("MCP · Company");
+    expect(html(true, { kind: "oauth", provider: "github", label: "Github" })).toContain(">GitHub</span>");
+  });
+});
+
 describe("the control on a row", () => {
   it("says Everyone for a row with no rule, on the MCP row only", () => {
     const html = listHtml({ services: [item()], readable: true });

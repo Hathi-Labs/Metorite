@@ -1267,6 +1267,31 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * How a row draws a kind, when it differs from the default (ORG-USAGE-4c). A
+ * kind with no entry gets one line for its meta line, and its time.
+ *
+ * - `whyLines: "all"` lets the meta line of the row wrap with no limit, so no
+ *   part of it is lost on a narrow phone. Use it only for a line that a fixed
+ *   template writes, so its length has a bound.
+ * - `showTime: false` draws no time, because the time of the signal tells the
+ *   member nothing.
+ *
+ * The owner chose this for `usage_week` on 2026-12-23 (`launch_surface.md` §12.8).
+ */
+export type FeedKindRow = { readonly whyLines: 1 | "all"; readonly showTime: boolean };
+
+export const FEED_KIND_ROWS: Readonly<Record<string, Partial<FeedKindRow>>> = {
+  // ORG-USAGE-4c: the totals line is long (about 100 letters), and the time is Monday 00:00.
+  usage_week: { whyLines: "all", showTime: false },
+};
+
+/** The row hints of a kind, with the defaults for a kind that has no entry. */
+export function feedKindRow(kind: string): FeedKindRow {
+  const row = FEED_KIND_ROWS[kind];
+  return { whyLines: row?.whyLines ?? 1, showTime: row?.showTime ?? true };
+}
+
+/**
  * The mark after the source line (§6.3 rules 3 and 4, MD-2b): "Updated" for a
  * card whose own facts changed, "Still open" for a seen card that turned
  * urgent. Else null.
@@ -1299,9 +1324,11 @@ export function sourceLine(card: Pick<FeedCard, "app" | "kind">): string {
  *
  * A due date is a day, so a task due today gives no clock (RX-5). The stored
  * hour means nothing, and the why line says "Due today".
+ *
+ * A kind that `FEED_KIND_ROWS` marks `showTime: false` gives no time at all.
  */
 export function cardTime(card: Pick<FeedCard, "kind" | "at">, nowMs: number): string {
-  if (!card.at) return "";
+  if (!card.at || !feedKindRow(card.kind).showTime) return "";
   const at = new Date(card.at);
   if (Number.isNaN(at.getTime())) return "";
   const now = new Date(nowMs);

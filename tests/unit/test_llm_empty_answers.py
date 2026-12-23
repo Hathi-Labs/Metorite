@@ -374,7 +374,7 @@ def _rule_draft_call(db: Any, provider: Any, errors: list[Any]) -> Any:
           "subject": "{{summarize the request}}"}],
         {"from": "x@y.com", "subject": "Quote", "body": "Send it.", "thread_id": "t1",
          "self": "me@y.com"},
-        "", "", "me@y.com", account_id="acc-1", errors_out=errors)
+        "", actions._NO_FORMS, "me@y.com", account_id="acc-1", errors_out=errors)
 
 
 async def test_a_failed_subject_fill_keeps_the_old_draft(monkeypatch) -> None:
@@ -459,7 +459,7 @@ def _ai_rule_call(actions: Any, db: Any, provider: Any, *, sender: str = "x@y.co
         db, provider, "m1", "pm-1", [{"type": "DRAFT_EMAIL"}],
         {"from": sender, "subject": "Quote", "body": "Send it.", "thread_id": "t1",
          "self": "me@y.com"},
-        "", "", "me@y.com", account_id="acc-1")
+        "", actions._NO_FORMS, "me@y.com", account_id="acc-1")
 
 
 async def test_a_no_draft_answer_keeps_the_old_draft(monkeypatch) -> None:

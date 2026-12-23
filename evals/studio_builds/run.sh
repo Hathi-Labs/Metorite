@@ -40,7 +40,9 @@ if [ "$CAPTURES_ONLY" = 0 ]; then
 fi
 
 unset VIRTUAL_ENV
-py() { (cd "$REPO" && uv run --no-sync python "$@"); }
+# spend.py, mech_check.py and the brief list use the standard library only, so they need no
+# project environment. A fresh worktree has none.
+py() { (cd "$REPO" && uv run --no-project --python 3.12 python "$@"); }
 APP="$(cd "$STACK" && bash scripts/dev_up.sh --env 2>/dev/null | sed -n 's/^export DEV_UP_APP_URL=//p')"
 [ -n "$APP" ] || fail "no dev stack in $STACK. Start it: bash scripts/dev_up.sh --profile studio --model --files"
 curl -s -m 60 -o /dev/null "$APP/studio" || fail "the app at $APP does not answer"
@@ -92,8 +94,17 @@ if [ "$CAPTURES_ONLY" = 0 ]; then
     mkdir -p "$OUT/$slug"
     t0="$(NOW)"
     echo "$(date -u +%H:%M) start $slug"
+    # A build with no done file starts again from the brief: a new browser cannot reopen the chat
+    # of a stopped build. Keep what the stopped build left, for the report.
+    if [ -e "$OUT/$slug/log.txt" ]; then
+      n=1; while [ -e "$OUT/$slug.stopped-$n" ]; do n=$((n + 1)); done
+      mv "$OUT/$slug" "$OUT/$slug.stopped-$n"
+      mkdir -p "$OUT/$slug"
+      echo "  kept the stopped build as $slug.stopped-$n"
+    fi
     timeout $(( MINUTES * 60 + 300 )) node "$HERE/build.cjs" "$brief" "$OUT/$slug" "$MINUTES" "$STOP" > "$OUT/$slug.out" 2>&1 || true
     pkg="$(sed -n 's/^.* pkg=\([0-9a-f-]\{36\}\)$/\1/p' "$OUT/$slug/log.txt" 2>/dev/null | tail -1)"
+    [ -z "$pkg" ] && [ -s "$OUT/$slug/pkg" ] && pkg="$(tr -d '[:space:]' < "$OUT/$slug/pkg")"
     if [ -n "$pkg" ]; then
       echo "$pkg" > "$OUT/$slug/pkg"
       curl -s -m 60 "$APP/api/studio/packages/$pkg/files" > "$OUT/$slug/files.json" || true
@@ -113,7 +124,9 @@ while IFS=$'\t' read -r slug _; do
   timeout 900 node "$HERE/capture.cjs" "$OUT/$slug" "$ROUND" || true
   timeout 600 node "$HERE/samples.cjs" "$OUT/$slug" "$ROUND" > /dev/null || true
   timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND" "@auto" 1600x1300 ide || true
-  timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND-phone" "@auto" 390x844 page || true
+  # The phone walk uses the IDE Draft view too: the app page of a published app reads the live
+  # store, which is empty until a member adds rows.
+  timeout 900 node "$HERE/walk.cjs" "$OUT/$slug" "$ROUND-phone" "@auto" 390x844 ide || true
   touch "$OUT/$slug/captured"
 done < <(slugs)
 
