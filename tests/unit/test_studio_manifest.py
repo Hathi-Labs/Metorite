@@ -10,8 +10,8 @@ import copy
 import hashlib
 import json
 import re
-import uuid
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -28,6 +28,7 @@ from acb_common.studio_manifest import (
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
+    parse_uses,
     validate_manifest,
 )
 

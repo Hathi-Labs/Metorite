@@ -68,7 +68,7 @@ def test_an_agent_and_a_run_with_no_person_read_no_export():
     assert invoke._export_refusal(_user()) is None
     assert invoke._export_refusal(_user(agent=object())) == invoke.OUTSIDE_AGENT
     assert invoke._export_refusal(_user(is_agent=True)) == invoke.OUTSIDE_AGENT
-    with no_person_scope(True):
+    with no_person_scope():
         assert invoke._export_refusal(_user()) == invoke.SOURCE_NOT_OPEN
 
 

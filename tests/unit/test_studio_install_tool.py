@@ -534,8 +534,8 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
     assert "Reads: «visit ops: list»" in rows
     assert "Sensitive fields: No field of this app is marked sensitive." in rows
     assert "Runs as: No member is named. A run uses the member who starts it." in rows
-    for label in st.CONSENT_LABELS.values():
-        assert any(r.startswith(f"{label}: ") for r in rows), label
+    for key, label in st.CONSENT_LABELS.items():
+        assert any(r.startswith(f"{label}: ") for r in rows) is (key not in OPTIONAL_KEYS), label
 
 
 @pytest.fixture

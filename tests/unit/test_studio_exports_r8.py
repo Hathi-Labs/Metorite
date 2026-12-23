@@ -26,6 +26,9 @@ Without the database every test SKIPS. A skip is not a pass.
   viewer. ``test_r8_a_role_of_b_gives_no_right_in_a`` goes red.
 * M4, the no-save rule. ``studio_manifest._reads_export``: answer False.
   ``test_r8_a_viewer_saves_nothing_in_an_app_that_reads_another_app`` goes red.
+* M5, the published version. ``app_exports.reach``: read the draft of the owner in place
+  of ``live_package``.
+  ``test_r8_the_owner_of_a_reads_the_published_version_and_not_the_draft`` goes red.
 """
 
 from __future__ import annotations
@@ -247,6 +250,25 @@ def test_r8_with_no_export_b_reads_nothing(apps) -> None:
     before, owner, old, listed, one = _run(w, go)
     assert _titles(before) == _titles(old) == ["Bolt", "Nut"]
     assert owner == listed == one == MISS
+
+
+def test_r8_the_owner_of_a_reads_the_published_version_and_not_the_draft(apps) -> None:
+    """Point 6. Mutation M5. Owen saves a draft of A that exports the cost, and then one
+    that exports nothing. Neither changes what his read through B gives."""
+    w = apps
+
+    async def go() -> list[tuple[int, Any]]:
+        out = []
+        for exports in ([{"object": "item", "fields": ["title", "cost"]}], None):
+            status, got = await _call("save_draft", w.a, OWEN, w.stock,
+                                      payload=_stock(w.stock_id, exports))
+            assert status == 200, got
+            out.append(await _list(w, OWEN))
+        return out
+
+    for answer in _run(w, go):
+        assert _titles(answer) == ["Bolt", "Nut"]
+        assert {tuple(sorted(r["data"])) for r in answer[1]["records"]} == {tuple(sorted(GIVEN))}
 
 
 def test_r8_a_filter_on_a_field_that_is_not_exported_gives_no_hint(apps) -> None:
