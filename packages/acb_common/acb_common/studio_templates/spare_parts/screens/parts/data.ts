@@ -423,17 +423,24 @@ export function lineText(plan: Plan, unit: Unit): string {
   return [line.kind === "out" ? "used" : "received", quantityText(Math.abs(line.change), unit)].join(" ");
 }
 
-/** True when each box and each file of the editor is the same in two reads. An edit of one then never writes over the other. */
+/** The value that the store holds for each box and each file of the editor. A box can refuse a stored value, so no box is asked here. */
+function storedData(p: PartForm): Record<string, unknown> {
+  return {
+    number: p.number, name: p.name, bin: p.bin || null, supplier: p.supplier || null, unit: p.unit,
+    unit_cost: p.unitCost === null ? null : { minor: p.unitCost, currency: "INR" }, reorder_at: p.reorderAt, order_qty: p.orderQty, notes: p.notes || null,
+    photo: p.photo?.id ? { id: p.photo.id } : null, files: filesValue(p.files),
+  };
+}
+
+/** True when each stored value of the editor is the same in two reads. An edit of one then never writes over the other. */
 export function sameBoxes(a: PartForm, b: PartForm): boolean {
-  return JSON.stringify(boxData(editFormOf(a))) === JSON.stringify(boxData(editFormOf(b)));
+  return JSON.stringify(storedData(a)) === JSON.stringify(storedData(b));
 }
 
 /** True when a part holds each value of an edit, of an order or of a cancelled order. A change of the stock is named by its line only. */
 export function holdsPlan(part: PartForm, plan: Plan): boolean {
   if (lineIn(plan)) return false;
-  const stored: Record<string, unknown> = {
-    ...boxData(editFormOf(part)), ordered_qty: part.orderedQty, ordered_on: part.orderedOn || null, expected_on: part.expectedOn || null,
-  };
+  const stored: Record<string, unknown> = { ...storedData(part), ordered_qty: part.orderedQty, ordered_on: part.orderedOn || null, expected_on: part.expectedOn || null };
   return Object.entries(plan.args.data as Record<string, unknown>).every(([key, value]) => JSON.stringify(stored[key]) === JSON.stringify(value));
 }
 
@@ -529,4 +536,154 @@ export function createdId(answer: unknown): string | null {
  */
 export function movedOn(message: string | undefined): boolean {
   return /at the same time|changed after the card/i.test(message ?? "");
+}
+
+// ── the end of a write with no clear answer ──────────────────────────────────
+
+/** The result of the last action. */
+export interface Notice {
+  tone: "success" | "warning" | "error";
+  title: string;
+  text?: string;
+  /** True when the list itself shows the result, so the page does not move to the notice. */
+  quiet?: boolean;
+}
+
+/** One write that this page sent. `draft` holds the boxes of a change of the stock. */
+export interface Sent {
+  plan: Plan;
+  draft?: StockDraft;
+  /** True for an edit or an order that a read looked for and did not find. It can still land, and no notice names it again. */
+  seen?: boolean;
+}
+
+/** The open writes of a part, sorted by a read of it. */
+export interface Settled {
+  mine: Sent[];
+  other: Sent[];
+  absent: Sent[];
+  unknown: Sent[];
+  /** The end of the write that this click sent. Null when the click sent none. */
+  own: Whose | null;
+  /** The writes that stay open: each one that can still land. */
+  left: Sent[];
+  /** The boxes of the last change that the read found stored. */
+  stored: StockDraft | null;
+}
+
+/**
+ * Sort the open writes of a part by a fresh read of it. `just` is the write that this click sent: its end is told apart
+ * from the end of an earlier one. An edit or an order has no line, so it stays open until the part holds its values.
+ */
+export function settle(writes: readonly Sent[], fresh: PartForm, just: Plan | null): Settled {
+  const out: Settled = { mine: [], other: [], absent: [], unknown: [], own: null, left: [], stored: null };
+  for (const one of writes) {
+    const whose = whoseChange(one.plan, fresh);
+    if (one.plan === just) out.own = whose;
+    else if (!one.seen) out[whose].push(one);
+    if (whose === "mine" && one.draft) out.stored = one.draft;
+    if (whose === "absent") out.left.push(one);
+    else if (!lineIn(one.plan) && !holdsPlan(fresh, one.plan)) out.left.push({ ...one, seen: true });
+  }
+  return out;
+}
+
+/** True when an open write of this page sent the same edit or the same order before. */
+export function sentBefore(writes: readonly Sent[], plan: Plan): boolean {
+  return !lineIn(plan) && writes.some((one) => !lineIn(one.plan) && JSON.stringify(one.plan.args) === JSON.stringify(plan.args));
+}
+
+/** The words about the earlier writes that a read settled. Empty when there are none. */
+export function earlyText({ mine, other }: Pick<Settled, "mine" | "other">, unit: Unit): string {
+  // Two tries of one change stand for one place, so a stored one settles the others.
+  return mine.length ? ["Your earlier change is stored: ", lineText(mine[0].plan, unit), "."].join("")
+    : other.length ? ["Your earlier change is not saved, because another one came first: ", lineText(other[0].plan, unit), "."].join("") : "";
+}
+
+/** The words when an order closed while its form held typed text, because the form goes with the order. Else empty. */
+export function formGone(before: PartForm, after: PartForm, typed: boolean | undefined): string {
+  return typed && isOnOrder(before) && !isOnOrder(after) ? "The order is closed now, so its form is closed too. What you typed in the form is not kept." : "";
+}
+
+/** What a refused write says about the typed text: words, or a function of the part as it is now. */
+export type Dropped = string | ((fresh: PartForm) => string);
+
+/** The write that a check is about. */
+export interface Checked {
+  plan: Plan;
+  what: string;
+  /** The part as the page read it. */
+  before: PartForm;
+  /** The boxes of a change of the stock. */
+  draft?: StockDraft;
+  /** True for the write of the editor. */
+  editor?: boolean;
+  /** True when the order form of the part held typed text at the click. */
+  orderTyped?: boolean;
+  /** What a stale read keeps and drops, in words. */
+  dropped: Dropped;
+}
+
+/** The end of a check that found a changed part. */
+export interface Stale {
+  notice: Notice;
+  /** True when the part holds this change already, so its boxes and its form are done. */
+  held: boolean;
+  /** True when the open editor stays, on the part as it is now. */
+  keep: boolean;
+  /** True when the boxes of the stock must start empty, because the change can be stored and nobody can tell. */
+  clear: boolean;
+}
+
+/** The words of a page that shows a part after an answer was lost, when nobody can say whose change it is. */
+const SHOWN_NOW = "The connection dropped during your last change. The page now shows what is stored.";
+const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored twice.";
+const words = (...parts: string[]): string => parts.filter(Boolean).join(" ");
+
+/**
+ * What the page says when a check finds a changed part, and what stays open. `state` is `before` for the check of a click,
+ * `unsure` after a lost answer, and `refused` when the store took another change first. `again` is true when an open write
+ * of this page sent the same edit or order. Only a write of this page can be "your change".
+ */
+export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", ends: Settled, fresh: PartForm, again: boolean): Stale {
+  const { number } = w.before;
+  const stock = ["The stock is", quantityText(fresh.onHand, fresh.unit), "now."].join(" ");
+  const gone = formGone(w.before, fresh, w.orderTyped);
+
+  if (ends.own === "mine") {
+    return { held: true, keep: false, clear: false, notice: {
+      tone: "success", title: ["Your change to part", number, "is stored"].join(" "), text: words("The connection dropped during it.", stock, gone),
+    } };
+  }
+  if (holdsPlan(fresh, w.plan)) {
+    const early = earlyText(ends, fresh.unit);
+    const order = typeof (w.plan.args.data as Record<string, unknown>).ordered_qty === "number";
+    return { held: true, keep: false, clear: false, notice: again
+      ? { tone: early ? "error" : "success", title: ["Part", number, "holds your change now"].join(" "), text: words(early, stock) }
+      : { tone: "warning", title: ["Part", number, "holds these values already"].join(" "),
+        text: words("Another member saved the same values first. The app sent nothing for you.", order ? "Check that the order did not go out twice." : "", early, stock) } };
+  }
+
+  // An edit writes the boxes only. So it stays open when no box moved, and one more press saves it.
+  const keep = !!w.editor && sameBoxes(w.before, fresh);
+  const twice = ends.mine.some((one) => one.draft && w.draft && sameDraft(one.draft, w.draft));
+  // The place is too old to read. The change can be stored, so its boxes start empty.
+  const hidden = [...ends.unknown.map((one) => lineText(one.plan, fresh.unit)), ends.own === "unknown" ? lineText(w.plan, fresh.unit) : ""].find(Boolean);
+  const kept = twice ? "The boxes are empty now, so it does not go out twice."
+    : hidden && w.draft ? ["The boxes are empty now. Look in the history for this change:", [hidden, "."].join("")].join(" ")
+      : keep ? "Your edits are still here, and they are not saved yet. Save them again."
+        : words(typeof w.dropped === "string" ? w.dropped : w.dropped(fresh), ends.mine.length && w.draft ? "It is not saved, and it would be one more change." : "");
+  const open = ends.own === "absent" || ends.absent.length > 0;
+  const why = earlyText({ mine: ends.mine, other: w.draft ? [] : ends.other }, fresh.unit)
+    || (w.draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change of the stock came first. Your change is not saved."
+      : open ? ["Somebody else changed this part, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan, fresh.unit), "."].join("")].join(" ")
+        : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
+          : "Somebody else changed this part after you opened it. Nothing is saved.");
+  return { held: false, keep, clear: !!hidden, notice: {
+    tone: "error",
+    title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
+      // "Try again" would ask for a second use of a change that is stored.
+      : ends.mine.length ? ["Check part", number].join(" ") : ["Part", number, "changed. Check it, then try again."].join(" "),
+    text: words(why, stock, kept, gone, open && w.draft && !ends.mine.length ? LOOKS_FIRST : ""),
+  } };
 }

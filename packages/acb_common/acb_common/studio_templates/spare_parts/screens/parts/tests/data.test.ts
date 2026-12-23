@@ -5,6 +5,7 @@
 import {
   afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, holdsPlan, lineText, sameBoxes, editProblems, lineCount, movesOf, newPart, orderPlan, orderProblems, partFormOf, partRowOf,
   partWithNumber, rowOf, savePlan, slotOf, stockDone, stockPlan, stockProblems, whoseChange,
+  formGone, sentBefore, settle, staleNotice,
   type EditForm, type PartForm, type StockDraft,
 } from "../data";
 import { isLate, isLow, isOnOrder, isOut, toReorder, type MoveKind } from "../parts";
@@ -98,6 +99,14 @@ export default function dataTests({ test, expect }: TestKit): void {
     for (const change of [{ name: "X" }, { files: [] }, { photo: null }, { reorder_at: 5 }, { unit: "box" }]) expect(sameBoxes(saved(), saved(change))).toBe(false);
   });
 
+  test("a stored value that a box cannot hold is not empty, so an edit never writes empty over it", () => {
+    const empty = saved({ reorder_at: null, order_qty: null, unit_cost: null });
+    for (const change of [{ reorder_at: 100_000_000 }, { order_qty: 1.5 }, { unit_cost: { minor: 9_000_000_000, currency: "INR" } }]) {
+      const large = saved({ reorder_at: null, order_qty: null, unit_cost: null, ...change });
+      expect([sameBoxes(empty, large), holdsPlan(large, savePlan(editFormOf(empty), BY)!)]).toEqual([false, false]);
+    }
+  });
+
   test("a part holds an edit, an order or a cancel when each value of it is stored", () => {
     const bin = savePlan({ ...editFormOf(saved()), bin: "Z9" }, BY)!;
     expect([holdsPlan(saved({ bin: "Z9", on_hand: 5 }), bin), holdsPlan(saved(), bin)]).toEqual([true, false]);
@@ -106,6 +115,92 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect([holdsPlan(saved(on), order), holdsPlan(saved({ ...on, ordered_qty: 6 }), order), holdsPlan(saved(), cancelOrderPlan(saved(on), BY)!)]).toEqual([true, false, true]);
     // A change of the stock is named by its line, never by its values.
     expect(holdsPlan(saved({ on_hand: 5 }), stockPlan(saved(), draft("out", "2"), BY)!)).toBe(false);
+  });
+
+  // An earlier use of 2 is open, and a new use of 3 is checked. Each row: how the store stands, and what the page says.
+  const early = { plan: stockPlan(saved(), draft("out", "2"), BY)!, draft: draft("out", "2") };
+  const next = draft("out", "3");
+  const mine = afterPlan(saved(), early.plan);
+  const other = afterPlan(saved(), stockPlan(saved(), draft("in", "1"), { ...BY, email: "ben@example.in" })!);
+  const absent = saved({ name: "By Ben" });
+  const unknown = partFormOf(record({ move_count: 300, on_hand: 4 }), movesOf([{ position: 300, kind: "in", quantity: 1 }]));
+  const check = (state: "before" | "unsure" | "refused", fresh: PartForm, d: StockDraft = next) => {
+    const plan = stockPlan(saved(), d, { ...BY, now: NOW + 60_000 })!;
+    const sent = state === "unsure" ? [early, { plan, draft: d }] : [early];
+    const ends = settle(sent, fresh, state === "unsure" ? plan : null);
+    const end = staleNotice({ plan, what: "The change to BRG-6204", before: saved(), draft: d, dropped: "KEPT." }, state, ends, fresh, false);
+    return { ends, end, says: [end.notice.title, end.notice.text ?? ""].join(" | ") };
+  };
+  const CHANGED = "Part BRG-6204 changed. Check it, then try again.";
+
+  test("an earlier change that is stored is named in each state, and the typed one is not saved", () => {
+    const says = "Check part BRG-6204 | Your earlier change is stored: used 2 pieces. The stock is 5 pieces now. KEPT. It is not saved, and it would be one more change.";
+    for (const state of ["before", "unsure", "refused"] as const) {
+      const { ends, end } = check(state, mine);
+      expect([check(state, mine).says, end.held, end.clear, ends.left.length, ends.stored?.quantity]).toEqual([says, false, false, 0, "2"]);
+    }
+    expect(check("before", mine, early.draft).says).toBe("Check part BRG-6204 | Your earlier change is stored: used 2 pieces. The stock is 5 pieces now. The boxes are empty now, so it does not go out twice.");
+  });
+
+  test("a change of another member at that place ends the earlier one in each state", () => {
+    const says = [CHANGED, "Another change of the stock came first. Your change is not saved. The stock is 8 pieces now. KEPT."].join(" | ");
+    for (const state of ["before", "unsure", "refused"] as const) expect([check(state, other).says, check(state, other).ends.left.length]).toEqual([says, 0]);
+  });
+
+  test("a change that no line shows yet stays open in each state, and nothing says that it is lost", () => {
+    const looks = "The stock is 7 pieces now. KEPT. Try again: the page looks for it first, so it is not stored twice.";
+    expect([check("before", absent).says, check("before", absent).ends.left.length]).toEqual([
+      [CHANGED, "Somebody else changed this part, and the page does not find your earlier change yet: used 2 pieces.", looks].join(" | ").replace("pieces. | ", "pieces. "), 1,
+    ]);
+    expect([check("unsure", absent).says, check("unsure", absent).ends.left.length]).toEqual([
+      ["The change to BRG-6204 may not be saved | Somebody else changed this part, and the page does not find your change yet.", looks].join(" "), 2,
+    ]);
+    expect([check("refused", absent).says, check("refused", absent).ends.left.length]).toEqual([[CHANGED, "Another change of the stock came first. Your change is not saved.", looks].join(" | ").replace("saved. | ", "saved. "), 1]);
+  });
+
+  test("a place that is out of sight empties the boxes in each state, and names the change to look for", () => {
+    const tail = "The stock is 4 pieces now. The boxes are empty now. Look in the history for this change: used 2 pieces.";
+    const lost = "The connection dropped during your last change. The page now shows what is stored.";
+    for (const [state, why] of [["before", lost], ["unsure", lost], ["refused", "Another change of the stock came first. Your change is not saved."]] as const) {
+      expect([check(state, unknown).says, check(state, unknown).end.clear]).toEqual([[CHANGED, [why, tail].join(" ")].join(" | "), true]);
+    }
+  });
+
+  test("the change of this click is the only one that the page calls stored in the good tone", () => {
+    const plan = stockPlan(saved(), next, BY)!;
+    const fresh = afterPlan(saved(), plan);
+    const end = staleNotice({ plan, what: "", before: saved(), draft: next, dropped: "" }, "unsure", settle([{ plan, draft: next }], fresh, plan), fresh, false);
+    expect([end.held, end.notice]).toEqual([true, { tone: "success", title: "Your change to part BRG-6204 is stored", text: "The connection dropped during it. The stock is 4 pieces now." }]);
+  });
+
+  test("the same order of another member warns, and only an open order of this page is mine", () => {
+    const plan = orderPlan(saved(), { quantity: "20", expected: TODAY }, TODAY, BY)!;
+    const fresh = saved({ ordered_qty: 20, ordered_on: TODAY, expected_on: TODAY });
+    const end = (open: { plan: typeof plan }[]) => staleNotice({ plan, what: "", before: saved(), dropped: "" }, "before", settle(open, fresh, null), fresh, sentBefore(open, plan)).notice;
+    expect(end([])).toEqual({ tone: "warning", title: "Part BRG-6204 holds these values already",
+      text: "Another member saved the same values first. The app sent nothing for you. Check that the order did not go out twice. The stock is 7 pieces now." });
+    expect([end([{ plan }]).tone, end([{ plan }]).title]).toEqual(["success", "Part BRG-6204 holds your change now"]);
+    // An open use, or an open order of another quantity, is not this order.
+    expect(end([early]).tone).toBe("warning");
+    expect(end([{ plan: orderPlan(saved(), { quantity: "9", expected: TODAY }, TODAY, BY)! }]).tone).toBe("warning");
+    // An order that did not land yet stays open after a read, and its end is told once.
+    const first = settle([{ plan }], saved({ name: "X" }), plan);
+    expect([first.own, first.left.length, settle(first.left, saved({ name: "X" }), null).unknown.length, settle(first.left, fresh, null).left.length]).toEqual(["unknown", 1, 0, 0]);
+    const bin = savePlan({ ...editFormOf(saved()), bin: "Z9" }, BY)!;
+    const held = saved({ bin: "Z9" });
+    expect(staleNotice({ plan: bin, what: "", before: saved(), editor: true, dropped: "" }, "before", settle([], held, null), held, false).notice.text)
+      .toBe("Another member saved the same values first. The app sent nothing for you. The stock is 7 pieces now.");
+  });
+
+  test("an order that closes under typed text says that the text is not kept", () => {
+    const open = saved({ ordered_qty: 5 });
+    const plan = stockPlan(open, draft("in", "5"), BY)!;
+    const fresh = afterPlan(open, plan);
+    const gone = "The order is closed now, so its form is closed too. What you typed in the form is not kept.";
+    expect([formGone(open, fresh, true), formGone(open, fresh, false), formGone(open, open, true), formGone(saved(), fresh, true)]).toEqual([gone, "", "", ""]);
+    const w = { plan, what: "", before: open, draft: draft("in", "5"), orderTyped: true, dropped: "" };
+    const text = (state: "before" | "unsure", just: typeof plan | null) => staleNotice(w, state, settle([{ plan, draft: w.draft }], fresh, just), fresh, false).notice.text ?? "";
+    expect([text("unsure", plan).endsWith(gone), text("before", null).endsWith(gone)]).toEqual([true, true]);
   });
 
   test("a row that a read gives twice counts once, and the last read of it wins", () => {

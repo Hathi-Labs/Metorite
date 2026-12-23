@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DataTable, EmptyState,
@@ -7,9 +7,9 @@ import {
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  MAX_FILES, NO_VIEWER, afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, editProblems, holdsPlan, lineText, movedOn, movesOf, newKey, newPart, orderPlan, partFormOf,
-  partRowOf, partWithNumber, sameBoxes, sameDraft, savePlan, stockDone, stockPlan, takenText, viewerEmail, whoseChange,
-  type Author, type EditForm, type OrderDraft, type PartForm, type PartRow, type Plan, type StockDraft, type Whose,
+  MAX_FILES, NO_VIEWER, afterPlan, cancelOrderPlan, changedSince, createdId, distinct, earlyText, editFormOf, editProblems, formGone, movedOn, movesOf, newKey, newPart,
+  orderPlan, partFormOf, partRowOf, partWithNumber, savePlan, sentBefore, settle, staleNotice, stockDone, stockPlan, takenText, viewerEmail,
+  type Author, type Checked, type Dropped, type EditForm, type Notice, type OrderDraft, type PartForm, type PartRow, type Plan, type Sent, type Settled, type StockDraft,
 } from "./data";
 import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
 import { FILE_TYPES, PHOTO_TYPES, PartEditor, type PickField } from "./editor";
@@ -95,10 +95,6 @@ type Open =
 const viewOf = (form: PartForm, start: MoveKind = "out"): Open => ({ mode: "view", form, start });
 const openId = (o: Open | null): string | undefined => (!o ? undefined : o.mode === "view" ? o.form.id : o.part?.id);
 
-/** The result of the last action, shown at the top of the page. A screen sits in a frame as tall as its content, so a
- * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
-type Notice = { tone: "success" | "error"; title: string; text?: string };
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   const title = [what, "is not saved"].join(" ");
@@ -108,18 +104,21 @@ function notSaved(message: string | undefined, what: string): Notice {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-/** What a refused write says about the typed text: words, or a function of the part as it is now. */
-type Dropped = string | ((fresh: PartForm) => string);
 const KEPT = "What you typed is still here.";
-/** One write that this page sent. `draft` holds the boxes of a change of the stock. */
-interface Sent {
-  plan: Plan;
-  draft?: StockDraft;
-}
-/** The words of a page that shows a part after an answer was lost, when nobody can say whose change it is. */
-const SHOWN_NOW = "The connection dropped during your last change. The page now shows what is stored.";
-const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored twice.";
 const NO_DRAFTS: Record<DraftPart, boolean> = { stock: false, order: false };
+
+/**
+ * A result or a question, brought into the view of the member. It stands at the top of the page, and on a phone the button
+ * of the press can be far below it. `nearest` moves nothing when it shows already. The page jumps and never glides, so it
+ * is right for a member who asked for less motion. The focus stays where it is.
+ */
+function InView({ on, off = false, children }: { on: unknown; off?: boolean; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!off) box.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [on, off]);
+  return <div ref={box} className="scroll-mt-4">{children}</div>;
+}
 
 type PageId = "parts" | "reorder";
 type Show = "all" | "low" | "out" | "order";
@@ -291,32 +290,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (window.matchMedia?.("(pointer: fine)").matches) setTimeout(() => listBox.current?.querySelector("input")?.focus(), 0);
   };
 
-  /**
-   * Sort the open writes of a part by a fresh read of it. Only a write that can still land (`absent`) stays open. `just`
-   * is the write that this click sent: its end is told apart from the end of an earlier one.
-   */
-  const settle = (id: string, fresh: PartForm, just: Plan | null) => {
-    const by = { mine: [] as Sent[], other: [] as Sent[], absent: [] as Sent[], unknown: [] as Sent[] };
-    let own: Whose | null = null;
-    for (const one of sent.current.get(id) ?? []) {
-      const whose = whoseChange(one.plan, fresh);
-      if (one.plan === just) own = whose;
-      else by[whose].push(one);
-      if (whose === "mine" && one.draft) setStored({ n: Date.now(), draft: one.draft });
-    }
-    const open = (sent.current.get(id) ?? []).filter((one) => whoseChange(one.plan, fresh) === "absent");
-    if (open.length) sent.current.set(id, open);
+  /** Sort the open writes of a part by a fresh read (`settle` of `data.ts`), and keep the ones that can still land. */
+  const settleOpen = (id: string, fresh: PartForm, just: Plan | null): Settled => {
+    const ends = settle(sent.current.get(id) ?? [], fresh, just);
+    if (ends.left.length) sent.current.set(id, ends.left);
     else sent.current.delete(id);
-    return { ...by, own };
-  };
-  type Settled = ReturnType<typeof settle>;
-
-  /** The words about the earlier writes that a read settled. Empty when there are none. */
-  const earlyText = ({ mine, other }: Settled, fresh: PartForm): string => {
-    const name = (one: Sent) => lineText(one.plan, fresh.unit);
-    // Two tries of one change stand for one place, so a stored one settles the others.
-    return mine.length ? ["Your earlier change is stored: ", name(mine[0]), "."].join("")
-      : other.length ? ["Your earlier change is not saved, because another one came first: ", name(other[0]), "."].join("") : "";
+    if (ends.stored) setStored({ n: Date.now(), draft: ends.stored });
+    return ends;
   };
 
   const openPart = async (row: { id: string; number: string }, start: MoveKind = "out") => {
@@ -338,7 +318,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return;
       }
       lost.current.delete(row.id);
-      const early = earlyText(settle(row.id, fresh.form, null), fresh.form);
+      const early = earlyText(settleOpen(row.id, fresh.form, null), fresh.form.unit);
       setOpen(viewOf(fresh.form, start));
       if (early) setNotice({ tone: "error", title: ["Check part", row.number].join(" "), text: early });
     } catch {
@@ -471,8 +451,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * show it as it is now, and say what happened. Answers true when the part is as the page read it. A new part needs no check.
    *
    * `state` is `before` for the check of a click, `unsure` after a lost answer, and `refused` when the store took another
-   * change first. Only `unsure` can say that THIS change is stored. A line of an earlier click is named as the earlier one,
-   * and what the member typed after it stays (`settle`).
+   * change first. The words of each one come from `staleNotice` of `data.ts`.
    *
    * Each update also names `files`, so the platform refuses the write when the part changed before Approve
    * (`record_changed`). And each new line names its `slot`, so the store refuses the second of two changes that rest on
@@ -501,62 +480,22 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return false;
     }
     const fresh = read.form;
-    const stock = ["The stock is", quantityText(fresh.onHand, fresh.unit), "now."].join(" ");
-    const ends = settle(id, fresh, state === "unsure" ? w.plan : null);
-    const here = openRun.current === at;
-
-    // The part holds this change already: the edit, the order or the line that this click sent.
-    if (ends.own === "mine" || holdsPlan(fresh, w.plan)) {
-      showAfter(fresh, id, at, opened);
-      if (here) w.after?.();
-      const early = earlyText(ends, fresh);
-      setNotice(ends.own === "mine"
-        ? { tone: "success", title: ["Your change to part", number, "is stored"].join(" "), text: ["The connection dropped during it.", stock].join(" ") }
-        : { tone: early ? "error" : "success", title: ["Part", number, "holds your change now"].join(" "), text: [early, stock].filter(Boolean).join(" ") });
-      return false;
+    const again = sentBefore(sent.current.get(id) ?? [], w.plan);
+    const end = staleNotice({ ...w, before }, state, settleOpen(id, fresh, state === "unsure" ? w.plan : null), fresh, again);
+    showAfter(fresh, id, at, opened, end.keep);
+    if (openRun.current === at) {
+      if (end.held) w.after?.();
+      if (end.clear) setBoxVersion((n) => n + 1);
     }
-
-    // An edit writes the boxes only. So it stays open when no box moved, and one more press saves it.
-    const editing = !!w.editor;
-    const keep = editing && sameBoxes(before, fresh);
-    showAfter(fresh, id, at, opened, keep);
-    const again = ends.mine.some((one) => one.draft && w.draft && sameDraft(one.draft, w.draft));
-    // The place is too old to read. The change can be stored, so its boxes start empty.
-    const hidden = [...ends.unknown.map((one) => lineText(one.plan, fresh.unit)), ends.own === "unknown" ? lineText(w.plan, fresh.unit) : ""].find(Boolean);
-    if (hidden && here) setBoxVersion((n) => n + 1);
-    const kept = again ? "The boxes are empty now, so it does not go out twice."
-      : hidden && w.draft ? ["The boxes are empty now. Look in the history for this change:", [hidden, "."].join("")].join(" ")
-        : keep ? "Your edits are still here, and they are not saved yet. Save them again."
-          : [typeof w.dropped === "string" ? w.dropped : w.dropped(fresh), ends.mine.length && w.draft ? "It is not saved, and it would be one more change." : ""].filter(Boolean).join(" ");
-    const open = ends.own === "absent" || ends.absent.length > 0;
-    const why = earlyText({ ...ends, other: w.draft ? [] : ends.other }, fresh)
-      || (w.draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change of the stock came first. Your change is not saved."
-        : open ? ["Somebody else changed this part, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan, fresh.unit), "."].join("")].join(" ")
-          : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
-            : "Somebody else changed this part after you opened it. Nothing is saved.");
-    setNotice({
-      tone: "error",
-      title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
-        // "Try again" would ask for a second use of a change that is stored.
-        : ends.mine.length ? ["Check part", number].join(" ") : ["Part", number, "changed. Check it, then try again."].join(" "),
-      text: [why, stock, kept, open && w.draft && !ends.mine.length ? LOOKS_FIRST : ""].filter(Boolean).join(" "),
-    });
+    setNotice(end.notice);
     return false;
   };
 
-  interface Write {
+  interface Write extends Omit<Checked, "before"> {
     /** The part as the page read it, or null for a new one. */
     before: PartForm | null;
-    plan: Plan;
-    what: string;
     done: Notice;
     opened: boolean;
-    /** The boxes of a change of the stock. */
-    draft?: StockDraft;
-    /** True for the write of the editor. */
-    editor?: boolean;
-    /** What a stale read keeps and drops, in words. */
-    dropped: Dropped;
     /** A last check before the send. It answers false after it told the member why. */
     guard?: (key: string) => Promise<boolean>;
     /** True when the stored new part is as the form says. The look for a lost create cannot compare each field. */
@@ -582,8 +521,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         if (await checkFresh(w, at, "unsure")) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: res.message });
         return;
       }
-      // The end of this write is known. An earlier one can still be open.
-      sent.current.set(key, (sent.current.get(key) ?? []).filter((one) => one.plan !== w.plan));
+      // The end of this write is known. An earlier one can still be open. A good edit or order takes the place of the ones before it.
+      sent.current.set(key, (sent.current.get(key) ?? []).filter((one) => one.plan !== w.plan && !(res.ok && !w.draft && !one.draft)));
       if (!sent.current.get(key)?.length) sent.current.delete(key);
       if (!res.ok) {
         // The store took the change of another member first. Show the part as it is now.
@@ -603,11 +542,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       showAfter(fresh?.form ?? null, id, at, w.opened);
       // An earlier use that landed late shows in this read. A change of the stock took its place, so there is no news then.
-      const early = fresh && w.before ? earlyText(settle(key, fresh.form, null), fresh.form) : "";
+      const early = fresh && w.before ? earlyText(settleOpen(key, fresh.form, null), fresh.form.unit) : "";
       const done = early && !w.draft ? { tone: "error" as const, title: ["Check part", fresh?.form.number ?? ""].join(" "), text: [[w.done.title, "."].join(""), early].join(" ") } : w.done;
+      const lostText = w.draft && w.orderTyped ? "What you typed in the order form is not kept." : "";
       const edited = res.edited || (res.edited === false && !!fresh && !!w.asTyped && !w.asTyped(fresh.form));
       setNotice(edited ? { tone: "error", title: ["Check part", fresh?.form.number ?? ""].join(" ").trim(), text: FIRST_SAVE_TEXT }
-        : fresh ? done : { ...w.done, text: "It is saved, but the page could not read it again. Open it from the list to check it." });
+        : fresh ? done : { ...w.done, quiet: false, text: ["It is saved, but the page could not read it again. Open it from the list to check it.", lostText].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the part from the list to check, then try again." });
@@ -659,7 +599,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   /** One change of a saved part: the stock or the order. A sample changes on this page only. */
-  const step = (w: { form: PartForm; plan: Plan | null; done: Notice; what: string; opened: boolean; dropped: Dropped; draft?: StockDraft; after: () => void }) => {
+  const step = (w: { form: PartForm; plan: Plan | null; done: Notice; what: string; opened: boolean; dropped: Dropped; draft?: StockDraft; orderTyped?: boolean; after: () => void }) => {
     if (busy || working.current) return;
     if (!myEmail) {
       setNotice({ tone: "error", title: "Nothing is saved", text: NO_VIEWER });
@@ -675,7 +615,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     if (left <= 0) return;
-    void write({ before: w.form, plan: w.plan, what: w.what, done: w.done, opened: w.opened, dropped: w.dropped, draft: w.draft, after: w.after });
+    void write({ before: w.form, plan: w.plan, what: w.what, done: w.done, opened: w.opened, dropped: w.dropped, draft: w.draft, orderTyped: w.orderTyped, after: w.after });
   };
 
   const onStock = (draft: StockDraft) => {
@@ -686,12 +626,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!plan) return step({ form: part, plan, done: { tone: "success", title: "" }, what: "", opened: true, dropped: "", after: () => undefined });
     const next = afterPlan(part, plan);
     const text = [
-      isOnOrder(part) && !isOnOrder(next) ? "The order is closed." : "",
+      formGone(part, next, drafts.order) || (isOnOrder(part) && !isOnOrder(next) ? "The order is closed." : ""),
       isOnOrder(next) ? "" : isOut(next) ? "It is out now. Reorder it." : isLow(next) && !isLow(part) ? "It is low now. Reorder it." : "",
     ].filter(Boolean).join(" ");
     step({
       form: part, plan, opened: true, draft, what: ["The change to", part.number].join(" "),
-      dropped: (fresh) => (drafts.order && isOnOrder(part) && !isOnOrder(fresh) ? "The stock boxes keep what you typed. The order is closed now, so its form is closed too." : KEPT),
+      orderTyped: drafts.order, dropped: (fresh) => (formGone(part, fresh, drafts.order) ? "The stock boxes keep what you typed." : KEPT),
       done: { tone: "success", title: stockDone(part, plan, draft.kind), text: text || undefined }, after: () => setBoxVersion((n) => n + 1),
     });
   };
@@ -702,8 +642,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!part) return;
     const plan = orderPlan(part, draft, today, author());
     step({ form: part, plan, opened: true, what: ["The order of", part.number].join(" "), done: orderDone(part, plan),
-      // An order that closed takes its form with it.
-      dropped: (fresh) => (isOnOrder(part) && !isOnOrder(fresh) ? "The order is closed now, so its form is closed too." : KEPT), after: () => setOrdering(false) });
+      // An order that closed takes its form with it, and `orderTyped` says so.
+      orderTyped: true, dropped: (fresh) => (formGone(part, fresh, true) ? "" : KEPT), after: () => setOrdering(false) });
   };
   const onCancelOrder = () => {
     if (!part) return;
@@ -718,7 +658,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const form = isSampleId(row.id) ? sampleSet.find((f) => f.id === row.id) : record ? partFormOf(record, []) : undefined;
     if (!form) return;
     const plan = orderPlan(form, draft, today, author());
-    step({ form, plan, opened: false, what: ["The order of", form.number].join(" "), done: orderDone(form, plan),
+    step({ form, plan, opened: false, what: ["The order of", form.number].join(" "),
+      // The row moves to "On order" in front of the member, so the page stays where it is.
+      done: { ...orderDone(form, plan), quiet: true },
       // A part that leaves the list, or its supplier, takes its form with it.
       dropped: (fresh) => (!toReorder(fresh) ? [isOnOrder(fresh) ? "It is on order now" : "It needs no order now", ", so it left this list with what you typed."].join("")
         : fresh.supplier === form.supplier ? KEPT : "It moved to another supplier on this list, so enter the order again there."), after: () => setOrderFor(null) });
@@ -761,7 +703,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   const noticeView = notice ? (
-    <Alert variant={notice.tone === "error" ? "destructive" : "default"} icon={notice.tone === "error" ? "TriangleAlert" : "CircleCheck"}>
+    <InView on={notice} off={notice.quiet}>
+    <Alert variant={notice.tone === "error" ? "destructive" : "default"} icon={notice.tone === "success" ? "CircleCheck" : "TriangleAlert"}
+      className={notice.tone === "warning" ? "border-warning bg-warning/10" : undefined}>
       <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
         <div className="min-w-0">
           <AlertTitle>{notice.title}</AlertTitle>
@@ -770,10 +714,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the message" onClick={() => setNotice(null)} />
       </div>
     </Alert>
+    </InView>
   ) : null;
 
   const editing = open?.mode === "edit";
   const leavingView = leaving ? (
+    <InView on={leaving}>
     <Alert icon="TriangleAlert">
       <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
         <div className="min-w-0">
@@ -789,6 +735,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </div>
       </div>
     </Alert>
+    </InView>
   ) : null;
 
   const cappedView = capped ? (
