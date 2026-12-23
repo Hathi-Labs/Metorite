@@ -19,8 +19,13 @@ One line for each finding:
                       unseated member is listed with both counts
 ``NOT-LISTED``        the Console lists the member in no company of this box
 ``MEMBER-REFUSED``    the Console refuses the member for the state of the org
+``CONSOLE-INACTIVE``  the Console membership is removed or suspended, and the
+                      member holds no seat. The landing refuses the member
 ``OTHER-ORG``         the Console lists the member in another company
 ``MANY-ORGS``         the Console lists the member in more than one company
+``ORG``               the Console state of each company, and the end of its
+                      trial. The first sign-in after a flip copies both to the
+                      tenant database, and the admins then see the banner
 ``INVITED``           how many invited members become active at their next sign-in
 ``CLEAN`` or ``FINDINGS n``   the last line
 
@@ -66,8 +71,10 @@ SELECT lower(email) AS email, status
 """
 
 _CONSOLE_ORG_SQL = """
-SELECT o.id::text AS id, o.status, p.deployment_id::text AS deployment_id
+SELECT o.id::text AS id, o.status, p.deployment_id::text AS deployment_id,
+       s.trial_ends_at
   FROM organization o
+  LEFT JOIN org_subscription s ON s.organization_id = o.id
   LEFT JOIN org_placement p ON p.organization_id = o.id
  WHERE o.slug = :slug
 """
@@ -134,6 +141,10 @@ def report(console: Engine, tenant: Engine, *, deployment_label: str, out: TextI
             elif not capabilities_of(str(row["status"])).can_sign_in:
                 say(f"ORG-REFUSED org={slug} id={org} state={row['status']} members={len(members)}")
 
+            if row is not None:
+                print(f"ORG org={slug} console_org={want} state={row['status']} "
+                      f"trial_ends_at={row['trial_ends_at'] or 'none'}", file=out)
+
             unseated: list[str] = []
             for email, _status in members:
                 kind, detail = _member(cc, dep, email, row["id"] if row else None)
@@ -172,14 +183,15 @@ def _member(cc: Connection, dep: str, email: str, console_org: str | None) -> tu
         return "MANY-ORGS", " console_orgs=" + ",".join(str(o["slug"]) for o in open_orgs)
     if open_orgs[0]["organization_id"] != console_org:
         return "OTHER-ORG", f" console_org={open_orgs[0]['slug']}"
-    return ("UNSEATED" if _needs_a_seat(cc, open_orgs[0]) else ""), ""
+    return _seat_finding(cc, open_orgs[0])
 
 
-def _needs_a_seat(cc: Connection, org: dict) -> bool:
-    """Would the Console allocate a seat for this person at the next sign-in?
+def _seat_finding(cc: Connection, org: dict) -> tuple[str, str]:
+    """The finding for a member of an open org that has no seat, or an empty one.
 
-    The two cases that write no seat are the ones of ``_resolve_for_deployment``:
-    a state that locks seats, and a paused or removed Console membership.
+    The rules are the ones of ``_resolve_for_deployment`` and of the landing. A
+    state of the org that locks seats refuses nobody. A paused or removed
+    Console membership gets no seat, and the landing then refuses.
     """
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
@@ -187,11 +199,14 @@ def _needs_a_seat(cc: Connection, org: dict) -> bool:
     from customer_console.seats import CORE_PLAN_SLUG
 
     if not capabilities_of(org["status"]).can_write_seats:
-        return False
+        return "", ""
     who = {"org_id": org["organization_id"], "identity_id": org["identity_id"]}
-    if store.membership_status(cc, **who) in _SEATLESS_MEMBERSHIP_STATUSES:
-        return False
-    return not store.has_live_seat(cc, plan_slug=CORE_PLAN_SLUG, **who)
+    if store.has_live_seat(cc, plan_slug=CORE_PLAN_SLUG, **who):
+        return "", ""
+    status = store.membership_status(cc, **who)
+    if status in _SEATLESS_MEMBERSHIP_STATUSES:
+        return "CONSOLE-INACTIVE", f" console_membership={status}"
+    return "UNSEATED", ""
 
 
 def _engine(url: str) -> Engine:
