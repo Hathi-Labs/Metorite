@@ -2179,6 +2179,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_starts_r8.py.
     forge_orgs: str = ""
 
+    # ── Metorite Forge: the place picker (CLD-1, task 6560,
+    #    metorite_forge.md §19) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-access/connections` gives each place as before. On, each
+    # place also has `group`, `kind`, `state` and `price`, and the picker
+    # draws one heading for each group. It adds no start and no credential.
+    # The one reader is
+    # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
+    # applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_place.py.
+    forge_places_orgs: str = ""
+
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
     # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
     # It needs PLAYBOOK_ORGS too, as FLEET_PLAYBOOK_ORGS does. Ids with a comma
@@ -2187,6 +2200,15 @@ class FlagRegistry(BaseSettings):
     # edge calls it. A SIGHUP reload applies a change (docs/flag_reload.md).
     # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
     forge_playbook_orgs: str = ""
+
+    # FORGE-STEER (task 6524, `metorite_forge.md` section 11.9): a member opens
+    # the live session of their own run from the task card, and messages it in
+    # one box. Ids with a comma between them, or `*`. Empty, the default, is
+    # off: `report_session_reach` hides, `POST .../agent-runs/{id}/reach`
+    # answers 404, and no run read carries `reach` or `steers`. The one reader
+    # is `acb_auth.agent_oauth.forge_steer_allowed`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). Fence: tests/unit/test_agent_reach_r8.py.
+    forge_steer_orgs: str = ""
 
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
@@ -3100,6 +3122,17 @@ class FlagRegistry(BaseSettings):
     # ai_studio_rows/BRAIN-1.md.
     studio_app_index_orgs: str = ""
 
+    # SHARE-1a (task 6550): STUDIO_APP_ROLES_ORGS lists the org ids where a
+    # Studio app gives a member the roles of its install. The owner maps
+    # members and groups to roles (`/studio/packages/{id}/install/roles`), and
+    # a role that writes opens the direct create, update and delete of the
+    # action door. `*` opens every org. Empty opens none: each member who does
+    # not own the app only reads it, and both routes answer 404. Reader:
+    # `acb_common.studio_flags.app_roles_on`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-1a.md.
+    studio_app_roles_orgs: str = ""
+
     # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
     # skill of an installed Studio app loads in the chat of a member who does
     # not own the app. The member must see an approved org install of the
@@ -3834,6 +3867,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
     agent_ready_orgs
+    forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     app_home_orgs
@@ -3869,6 +3903,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
+    forge_steer_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs

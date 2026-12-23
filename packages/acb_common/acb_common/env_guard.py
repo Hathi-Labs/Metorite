@@ -695,10 +695,17 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.
     "FORGE_FIX_ORGS",
+    # FORGE-STEER: FORGE_STEER_ORGS shows how to reach a live session on the
+    # card of an org, and lets a program report it. A tenant must not open it
+    # for another org, so only the owner writes it.
+    "FORGE_STEER_ORGS",
     # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
     # opens the write of a seen mark. A tenant must not open it for another
     # org, so only the owner writes it.
     "AGENT_READY_ORGS",
+    # CLD-1: FORGE_PLACES_ORGS changes the place picker of an org. A tenant
+    # must not open it for another org, so only the owner writes it.
+    "FORGE_PLACES_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.

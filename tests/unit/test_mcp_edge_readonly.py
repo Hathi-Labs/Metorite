@@ -134,6 +134,9 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # SW-108b-1: `dispatch_task` shows only for an organization of
     # `agent_dispatch_record_orgs`.
     monkeypatch.setattr(settings, "agent_dispatch_record_orgs", "*")
+    # FORGE-STEER: `report_session_reach` shows only for an organization of
+    # `forge_steer_orgs`.
+    monkeypatch.setattr(settings, "forge_steer_orgs", "*")
     # STU-ONE-5: the three Studio folder tools show only for an organization
     # of `studio_folder_allowed`, which reads both flags.
     monkeypatch.setattr(settings, "studio_orgs", "*")

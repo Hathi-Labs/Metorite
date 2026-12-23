@@ -49,6 +49,7 @@ from gateway.routes.projects import agent_runs as _agent_runs  # noqa: F401
 from gateway.routes.projects import agent_run_starts as _agent_run_starts  # noqa: F401
 from gateway.routes.projects import agent_notices as _agent_notices  # noqa: F401
 from gateway.routes.projects import agent_questions as _agent_questions  # noqa: F401
+from gateway.routes.projects import agent_reach as _agent_reach  # noqa: F401
 from gateway.routes.projects import agent_review as _agent_review  # noqa: F401
 from gateway.routes.projects import agent_summary as _agent_summary  # noqa: F401
 from gateway.routes.projects import answer_stand_ins as _answer_stand_ins  # noqa: F401
