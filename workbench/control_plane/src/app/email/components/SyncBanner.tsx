@@ -125,9 +125,10 @@ export function SyncBanner<A extends Mailbox>({
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
           {/* A row with Stop takes a whole line on a phone, so its words do
-              not truncate beside the count and the button (HIST-3). */}
+              not truncate beside the count and the button (HIST-3). A sweep
+              row has a count and no bar, so it does the same (EM-S11b). */}
           <div
-            className={`flex min-w-0 flex-1 items-center gap-1.5 ${phase === "history" && onStop ? "basis-full sm:basis-auto" : ""}`}
+            className={`flex min-w-0 flex-1 items-center gap-1.5 ${(phase === "history" && onStop) || phase === "cleaning" ? "basis-full sm:basis-auto" : ""}`}
           >
             <Icon name="RefreshCw" size={12} className="flex-shrink-0 animate-spin text-primary" aria-hidden />
             <MailboxChip account={account} />

@@ -1180,7 +1180,6 @@ def _sweep_cause(error: str) -> tuple[str, str]:
     causes as a failed run of the rules, so ``error`` text never shows."""
     from email_ingestion.auth_failure import is_auth_failure
     from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
-
     from gateway.routes.email.automation import runner
 
     if (error == DOWNLOAD_BUSY_ERROR

@@ -100,7 +100,7 @@
 > 📝 **§11 multi-inbox is SPECIFIED (2026-10-03).** Several mailboxes for one member: the AI context, the mailbox chip, All inboxes and the From row (D-EM-17 to D-EM-28, slices EM-T8a to EM-T8g). ✅ **EM-T8a MERGED (#587, 2026-10-03).** It fixes the wrong-sender defects. ✅ **EM-T8b MERGED (#588, 2026-10-03, migration 227).** Each mailbox has a name and a colour chip. ✅ **EM-T8c MERGED (#592, 2026-10-03).** The From row shows which mailbox sends, and warns when it does not fit. ✅ **EM-T8d MERGED (#596, 2026-10-03).** All inboxes lists the mail of each mailbox, and each row names its mailbox. ✅ **EM-T8e-2 MERGED (#597) and EM-T8e-3 MERGED (#599), 2026-10-03.** The chat tools bind each act to one mailbox, and the chat has a scope: one mailbox or All inboxes.
 > 📝 **§12 Gmail beside Outlook is SPECIFIED (2026-10-04).** The owner amended D-EM-5, so Gmail and Google Workspace mailboxes join Outlook in the connect flow. §12 holds D-EM-31 to D-EM-35, the slices EM-G1 to EM-G10 and the Google runbook. ✅ **EM-G1 is MERGED (#625, 2026-10-05).** The re-key reclaim runs only for Outlook (D-EM-34). ✅ **EM-G2 is MERGED (#626, 2026-10-05):** the Gmail parse and the folder model of D-EM-33 (§12.3.2). ✅ **EM-G4a is MERGED (#629, 2026-10-05):** the Gmail rate limits and the record of a failed fetch (§12.3.5.1). ✅ **EM-G4b is MERGED (#632, 2026-10-05):** the Gmail history cursor and its recovery (§12.3.5.2). ✅ **EM-G3a is MERGED (#634, 2026-10-05):** Gmail send and drafts (§12.3.3). ✅ **EM-G7 is MERGED (#637, 2026-10-05).** The connect backend asks the two scopes of D-EM-31 and answers the capability read of D-EM-35. `EMAIL_GMAIL_CONNECT` keeps Gmail dark (D-EM-36), and no Integrations write can set a mail-app key (O-GM-5). ✅ **EM-G8 is MERGED (#638, 2026-10-05):** the connect UI, dark, because Gmail stays "Coming soon" while the capability read says no (§12.3.10). ✅ **EM-G7b is MERGED (#639, 2026-10-05):** `EMAIL_GMAIL_CONNECT_MEMBERS` narrows the Gmail connect to the listed members, for the live test of the owner (§12.3.9b). ✅ **EM-G9 is MERGED (#640, 2026-10-05):** the parity tests of a Gmail and Outlook pair, with no SQL change (§12.3.11). The orchestrator amended D-EM-36: the flag flips for the owner's test after EM-G5a, EM-G9 and EM-G7b merge (§12.2). ✅ **EM-G5a is MERGED (#641, 2026-10-05):** the Gmail import reads one list of all mail, with an estimate and a resume (§12.3.6.1). ✅ **EM-G5b is MERGED (#647, 2026-10-05):** a Gmail Resync trashes a row only after Gmail answers 404 `notFound` to its provider id (§12.3.6.2). ✅ **EM-G3b is MERGED (#645, 2026-10-05):** a Gmail move to a user label, and the Gmail filter list (§12.3.4).
 > 📝 **§13 Insights is SPECIFIED, audited GO-NARROWED (2026-10-07). EM-T14a to EM-T14d are dispatchable dark.** A background job writes typed facts from mail and its files to one table, `email_insights`. The Dashboard shows them in a tab for each domain, and `query_insights` gives them to the email assistant. §13 holds D-EM-37 to D-EM-46 and the slices EM-T14a to EM-T14g. The owner answered Q-IN-1 to Q-IN-4 on 2026-10-07, and the job became two stages: a `decide` screen, then the extraction (D-EM-43). The flip is the owner's act.
-> 📝 **§14 Tiered email storage and the inbox onboarding flow is SPECIFIED (2026-10-07). EM-S1 is ✅ MERGED #719 (2026-10-07). EM-S2, the pane and the prefetch, is ✅ MERGED #724 (2026-10-08). EM-S9, the sync banner, is ✅ MERGED #717 (2026-10-07). EM-S10 is ✅ MERGED #721 (2026-10-07). EM-S3, no writer stores old HTML, is 🔨 BUILT, not merged (2026-10-08). EM-S11, the rules run in the sync banner, is 🔨 BUILT, not merged (2026-12-23). The other slices are not built. Audited twice, GO-NARROWED for EM-S1 to EM-S3, EM-S9 and EM-S10 (2026-10-07).** Old HTML lives at the provider, and the text stays (D-EM-47 to D-EM-60, EM-S1 to EM-S10).
+> 📝 **§14 Tiered email storage and the inbox onboarding flow is SPECIFIED (2026-10-07). EM-S1 is ✅ MERGED #719 (2026-10-07). EM-S2, the pane and the prefetch, is ✅ MERGED #724 (2026-10-08). EM-S9, the sync banner, is ✅ MERGED #717 (2026-10-07). EM-S10 is ✅ MERGED #721 (2026-10-07). EM-S3, no writer stores old HTML, is 🔨 BUILT, not merged (2026-10-08). EM-S11, the rules run in the sync banner, is ✅ MERGED #4799 (2026-12-23). EM-S11b, the cleaner sweep in the same row, is 🔨 BUILT, not merged (2026-12-23). The other slices are not built. Audited twice, GO-NARROWED for EM-S1 to EM-S3, EM-S9 and EM-S10 (2026-10-07).** Old HTML lives at the provider, and the text stays (D-EM-47 to D-EM-60, EM-S1 to EM-S10).
 > ✅ **§15 is MERGED (#766, 2026-10-09).** The assistant forwards an email with its original files (`POST /email/forward`, `forward_email`), and it cites each email as an in-app link. No migration, and no flag. 🔨 **§15.5, the follow-ups of #766, is BUILT on branch `email-chat-followups`, not merged.** The reading-pane Forward keeps the files.
 > 🔨 **AI-call attribution is BUILT on branch `ai-call-attribution` (2026-10-10).** Each email model call now names its feature on the usage report, as `email.rule_match`. A mailbox job names `email.automation`. Before, 97% of the email calls showed as "not attributed". It has no flag, because it changes metadata only. `customer_console.md` §4.3a owns the rule and lists the names.
 > 🔨 **§18.5.1 (H-374) is BUILT on branch `h374-send-draft`, not merged (2026-10-22).** The owner chose "Drafts, with a card" and "Schedule a send". A held chat now sends or schedules a saved draft behind a card. A forward, a new mail, a file, an unsubscribe and a settings change stay held.
@@ -18907,8 +18907,8 @@ The owner answered Q-IN-1 to Q-IN-4 on 2026-10-07. Q-IN-5 is open.
 
 > **Status.** 📝 SPECIFIED (2026-10-07). ✅ EM-S1 is MERGED #719 (2026-10-07). ✅ EM-S9 is MERGED
 > #717 (2026-10-07). ✅ EM-S10 is MERGED #721 (2026-10-07). ✅ EM-S2 is MERGED #724
-> (2026-10-08). EM-S3 is 🔨 BUILT, not merged (2026-10-08). EM-S11 is 🔨 BUILT, not merged
-> (2026-12-23). The other slices are not built.
+> (2026-10-08). EM-S3 is 🔨 BUILT, not merged (2026-10-08). EM-S11 is ✅ MERGED #4799
+> (2026-12-23). EM-S11b is 🔨 BUILT, not merged (2026-12-23). The other slices are not built.
 > Audited twice, GO-NARROWED for EM-S1 to EM-S3,
 > EM-S9 and EM-S10 (2026-10-07). The other slices wait for their own audit at dispatch. Each
 > slice ships dark where §14.6 says so.
@@ -19694,7 +19694,7 @@ No setting, no flag and no migration. `DB_POOL_SIZE` and `DB_BACKGROUND_MAX` do 
 
 #### 14.4.6b Background work on a mailbox, in the same banner (D-EM-73, EM-S11)
 
-**Status: EM-S11 is 🔨 BUILT, not merged (2026-12-23, task 3165).** EM-S11b is not built. The decisions that this section left open are at its end.
+**Status: EM-S11 is ✅ MERGED #4799 (2026-12-23, `24ceeaf150`, task 3165). EM-S11b is 🔨 BUILT, not merged (2026-12-23, task 3166).** The decisions that this section left open are at its end.
 
 The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail moves mail and adds labels in the inbox. "Process past emails" in AI settings starts one, and so does "Sort my imported mail" in the rules step. Today only AI settings shows its progress (`PastJobBanner` in `components/automation/AISettingsView.tsx`). So a member who reads the inbox sees mail move, and nothing says why.
 
@@ -19708,7 +19708,7 @@ The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail mo
 - **A run that stops with no end.** The tracker lives in the memory of the gateway. A restart ends the run and empties the tracker, and each release slot restarts the gateway. So the page reads a change from running to nothing as a stop: "Sorting stopped at 340 of 900. Run it again in AI settings. It skips the mail that is already sorted." A new run skips that mail, because `skip_processed` is on by default. The row never says "done" for a run that did not end.
 - **The rules step.** While `OnboardingPanel` shows the rules step for the mailbox in view, the header leaves that mailbox out. The step draws the same count from the same row model. This is the rule "One surface, not two" of §14.4.6.
 - **Chat.** `run_rules` already reads `GET /email/rules/process-past/status` (`acb_skills/chat_parity.py`). So "How far along is the sorting?" works in chat, and EM-S11 adds no tool.
-- **The cleaner sweep (EM-S11b).** The cleaner sweep moves mail out of the inbox in bulk too (`GET /email/cleanup/status`). It uses the same tracker class (`routes/email/automation/jobs.py`). EM-S11b shows it in the same row, as "Cleaning up old mail". The order in one row is the import first, then the rules run, then the sweep.
+- **The cleaner sweep (EM-S11b).** The cleaner sweep labels mail in bulk too (`GET /email/cleanup/status`). It moves no mail. It uses the same tracker class (`routes/email/automation/jobs.py`). EM-S11b shows it in the same row, as "Cleaning up old mail". The order in one row is the import first, then the rules run, then the sweep.
 
 **What EM-S11 decided (2026-12-23).**
 
@@ -19732,6 +19732,24 @@ The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail mo
 | A member stop | No stop route exists for this run, so the row has no Stop |
 | The rules step | The step draws the running row. The end line stays in the header, because the step has no end line |
 | The workers | The gateway unit sets no `--workers`, so one worker runs. A release with no downtime starts a second gateway for about one minute (`deploy/gcp/release.sh`). A read in that window can show the stop line |
+
+**What EM-S11b decided (2026-12-23).**
+
+| Case | Decision |
+|---|---|
+| The field | `rules_job` gets `kind`, `rules` or `sweep`. A job with no `kind` reads as `rules`. The route asks `rules_job_of` first and `sweep_job_of` second |
+| The count | A sweep has no known total. The row draws "N emails labelled" and no bar. The download of a clean of older mail reads "Getting older mail to clean up" |
+| The words | A sweep labels mail and moves none. The done line reads "Cleaning finished. Labelled N emails." Then it names the mail with no match and the mail that the provider refused. The step is "Run it again in the Email Cleaner." |
+| "See what changed" | Only when the sweep labelled mail. Each label writes a History row, so History shows it |
+| The cause of a failed sweep | `GET /email/cleanup/status` adds `error_cause` and `error_code` from the causes of a rules run |
+| A rules run and a sweep | The rules run takes the field. The page keeps the sweep that it saw, and asks about it when the rules run ends. Each end shows once, with its own close button |
+| A sweep that no list named | The Email Cleaner tells the watcher at each start. So a short sweep, or one that starts and ends behind a rules run, still shows its end |
+| A sweep from the chat | If it starts and ends behind a rules run, no line shows. No list named it |
+| A preview | A dry run starts no tracker row, so it shows no row |
+| The automatic sweep | It starts no row, and it now writes no count into the row of a member's run |
+| A failed clean step | A clean of older mail whose label step fails now ends as `error`. Before, it ended as `done` |
+| The Email Cleaner | Its end banner reads the same end model and words as the inbox line |
+| The rules step | The step draws no sweep, so the header keeps the sweep row |
 
 #### 14.4.7 The rules step, and a second mailbox
 
@@ -19819,8 +19837,8 @@ column and add no second one. No other EM-S slice needs a migration. *Agent deci
 | **EM-S9** | 🟢 AGENT-SAFE · visual review | No | The sync banner in the header, for the first import | §14.6.9 · ✅ MERGED #717 (2026-10-07) |
 | **EM-S9b** | 🟢 AGENT-SAFE · R8 | No | A Resync writes progress, so the banner shows during a Resync | §14.6.9b |
 | **EM-S10** | 🟢 AGENT-SAFE · R8 · visual review · ✅ MERGED #721 (2026-10-07) | No | The estimate in the rules step, and `will_create` in the copy | §14.6.10 |
-| **EM-S11** | 🟢 AGENT-SAFE · visual review · 🔨 BUILT, not merged (2026-12-23) | No | The rules run in the sync banner: the count, the end line, the stop line, and no row for a test run (task 3165) | §14.4.6b |
-| **EM-S11b** | 🟢 AGENT-SAFE · visual review | No | The cleaner sweep in the same row (task 3166), after EM-S11 | §14.4.6b |
+| **EM-S11** | 🟢 AGENT-SAFE · visual review · ✅ MERGED #4799 (2026-12-23) | No | The rules run in the sync banner: the count, the end line, the stop line, and no row for a test run (task 3165) | §14.4.6b |
+| **EM-S11b** | 🟢 AGENT-SAFE · visual review · 🔨 BUILT, not merged (2026-12-23) | No | The cleaner sweep in the same row (task 3166), after EM-S11 | §14.4.6b |
 | **Flip A** | 🟡 GRANT `enforcement-flip` | — | `EMAIL_HTML_FROM_PROVIDER=true`, then `EMAIL_HTML_HOT_ONLY=true` | The live check of §14.6.3 |
 | **Flip B** | 🔴 OWNER ONLY | — | `EMAIL_HTML_CLEAR=on` | The live check of §14.6.4 |
 | **Flip C** | 🔴 OWNER ONLY | — | `EMAIL_SYNC_WINDOW_CHOICE=true` | The live check of §14.6.8 |

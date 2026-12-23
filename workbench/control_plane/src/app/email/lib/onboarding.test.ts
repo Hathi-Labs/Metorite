@@ -920,7 +920,7 @@ describe("email-sorting-watch: the one read at the end", () => {
 
   function watch(answers: Array<Partial<ProcessPastStatus> | Error>, atMount?: EmailAccount[]) {
     let ends: ReadonlyMap<string, unknown> = new Map();
-    const status = vi.fn(async (_id: string, _run: string) => {
+    const status = vi.fn<(id: string, run: string) => Promise<Partial<ProcessPastStatus>>>(async () => {
       const next = answers.shift() ?? { status: "idle" as const };
       if (next instanceof Error) throw next;
       return next;
