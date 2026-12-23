@@ -537,9 +537,11 @@ export interface ConnectionNeed {
 }
 
 // STU-ART. One graphic of an app. The bytes live in the gateway store.
+export type AssetKind = "icon" | "illustration" | "banner" | "cover";
+
 export interface AssetRef {
   stamp: string;
-  kind: "icon" | "illustration" | "banner" | "cover";
+  kind: AssetKind;
 }
 
 export interface StudioManifest {

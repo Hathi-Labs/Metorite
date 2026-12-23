@@ -184,6 +184,9 @@ NO_REACH: dict[str, str] = {
     "Shell.jobs": "opens a view, and each view is counted under views",
     "ShellJob.verb": "display text",
     "ShellJob.view": "names a counted view",
+    "Manifest.assets": "names the app's own pictures, so no record, person or outside address",
+    "AssetRef.stamp": "the hash of a picture that the app already holds",
+    "AssetRef.kind": "the size of the picture",
 }
 
 #: The part of the consent that reads each field of each schema model of
