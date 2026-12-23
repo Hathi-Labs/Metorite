@@ -96,7 +96,12 @@ async def project_access(project_id: str) -> str:
     member address, with its grant_id. grant_access adds a grant and
     revoke_access removes one, each behind a card (WS-64 OP-6b)."""
     pid, node = await _node(project_id)
-    rows = ((await get(f"/projects/nodes/{pid}/grants")) or {}).get("rows") or []
+    got = (await get(f"/projects/nodes/{pid}/grants")) or {}
+    rows = got.get("rows") or []
+    if isinstance(got.get("admins"), list):
+        said = await _project_members(pid, node, rows)
+        if said:
+            return said
     out = [legend(), f"Access to {data(node.get('name'))} ({len(rows)} grants):"]
     for row in rows:
         out.append(
@@ -105,6 +110,50 @@ async def project_access(project_id: str) -> str:
         )
     if not rows:
         out.append("(no grants of its own; visibility comes from its Center or the org)")
+    return "\n".join(out)
+
+
+async def _project_members(
+    pid: str, node: dict[str, Any], grants: list[dict[str, Any]],
+) -> str:
+    """The members of a project with their roles (WS-64 PJM-2, D-OP-18).
+
+    Only an organization with project members reads this. The gateway says who
+    is a member and who may change it, and this only writes it down. ``""`` for
+    a personal project.
+    """
+    pid = uuid_of(pid, "project_id")
+    got = (await get(f"/projects/nodes/{pid}/members")) or {}
+    if got.get("personal"):
+        # Nobody is a member of a personal project. The grants list stays, so a
+        # stray grant can still be found and removed.
+        return ""
+    rows = got.get("rows") or []
+    out = [legend(), f"Members of {data(node.get('name'))} ({len(rows)}):"]
+    for row in rows:
+        words = [f"- {data(row.get('name') or row.get('subject'))} ({data(row.get('subject'))})"]
+        words.append("project admin" if row.get("role") == "admin" else "member")
+        if row.get("lead"):
+            words.append("project lead")
+        source = row.get("source")
+        if source:
+            words.append("from a space hidden from you, above this project"
+                         if source.get("hidden") else f"from {data(source.get('name'))}, above it")
+        elif row.get("grant_id"):
+            words.append(f"grant_id {row.get('grant_id')}")
+        out.append(" · ".join(words))
+    if not rows:
+        out.append("(nobody is a member yet)")
+    everyone = next((g for g in grants if g.get("subject") == "org"), None)
+    if everyone:
+        out.append(f"Everyone in the company can also see it (org) · grant_id {everyone.get('id')}")
+    elif got.get("open_above"):
+        out.append("Everyone in the company can also see it, through a project above it.")
+    else:
+        out.append("Only the members can see it.")
+    if got.get("may_write") is False:
+        who = ", ".join(data(a.get("name") or a.get("address")) for a in got.get("admins") or [])
+        out.append(f"This member cannot change the list. The project admins are: {who or 'nobody'}.")
     return "\n".join(out)
 
 
