@@ -235,13 +235,11 @@ jobs:
           # box that silently stopped converging looked identical to one that
           # had nothing to do.
           # ⚠️ WS-38, 2026-10-16: production serves `release`, NOT `main`.
-          # `release` moves once a day (deploy.yml, the schedule), so `main`
-          # runs up to a day ahead BY DESIGN. This job compared with main until
-          # then, and under the daily clock it would have failed every day at
-          # three hours past the first merge. It now asks two questions:
+          # `release` moves at three slots a day (deploy.yml, D194), so `main`
+          # runs hours ahead BY DESIGN. This job compared with main until
+          # then, and it would have failed each day. It asks two questions:
           #   1. Does the box serve `release`?  (delivery landed)
-          #   2. Did `release` move in the last 30 hours, when main had a
-          #      commit for it?  (the daily release ran)
+          #   2. Did the last closed slot ship what was ready for it?
           # Fence: tests/unit/test_daily_release.py.
           git fetch -q origin release main
           want="$(git rev-parse origin/release)"
@@ -258,10 +256,19 @@ jobs:
           now="$(date +%s)"
           rc=0
 
-          # ── 2. The daily release ran ──────────────────────────────────
+          # ── 2. The last closed slot shipped (CIV-21b, task 2219) ──────
           # The OLDEST commit on main that release does not hold. A squash
-          # merge's committer date is its merge time. Past 30 hours, one
-          # scheduled release (24 h apart) plus its worst case has passed.
+          # merge's committer date is its merge time. A slot closes here
+          # 2.5 h after its start: a release needs about 70 min to publish.
+          # A commit that was 6 h old at the slot, and still waits after the
+          # slot closed, means that the slot shipped nothing. A slot that
+          # ships can leave a commit up to 6 h old behind, because it ships
+          # green/main and a batch takes time.
+          # Measured on 91 releases from 2026-12-02 to 12-22: this rule finds
+          # 9 slots that shipped nothing, and it gives no false alarm. The
+          # old limit of 30 h was silent on the lost slot of 12-22 13:30.
+          # GitHub starts this "hourly" job only 3 or 4 times a day, so the
+          # rule must hold from one slot to the next, and not for one hour.
           # ⚠️ `tail`, never `head`: GitHub runs this under `bash -eo pipefail`.
           # `head -1` closes the pipe while `git log` still writes, git dies of
           # SIGPIPE (141), and the step ends red with no message. Measured
@@ -270,8 +277,16 @@ jobs:
           oldest="$(git log --format=%ct origin/release..origin/main | tail -n 1)"
           if [ -n "$oldest" ]; then
             lag=$(( (now - oldest) / 3600 ))
+            closed=$(( now - 9000 ))
+            day=$(( closed - closed % 86400 ))
+            slot=$(( day - 86400 + 77400 ))
+            # 05:30, 13:30 and 21:30 UTC, as seconds of the day.
+            for s in 19800 48600 77400; do
+              if [ $(( day + s )) -le "$closed" ]; then slot=$(( day + s )); fi
+            done
+            slot_at="$(date -u -d "@$slot" '+%Y-%m-%d %H:%M')"
             pending="$(git rev-list --count origin/release..origin/main)"
-            if [ "$lag" -ge 30 ] && [ "$RELEASE_HOLD" != "1" ]; then
+            if [ "$oldest" -le $(( slot - 21600 )) ] && [ "$RELEASE_HOLD" != "1" ]; then
               if [ -n "$green" ] && [ "$green" = "$want" ]; then
                 # The slots ran and shipped green/main again. The cause is
                 # a red main: no batch passed after green/main.
@@ -279,12 +294,13 @@ jobs:
                 echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. main has been red since ${red_since:0:12}. green/main holds the release."
                 echo "         Check: gh run list --workflow deploy.yml --event push --branch main"
               else
-                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The daily release did not run."
-                echo "         Check: gh run list --workflow deploy.yml --event schedule"
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The ${slot_at} UTC release slot shipped nothing."
+                echo "         Check: gh run list --workflow deploy.yml --event workflow_dispatch"
+                echo "         No run at the slot means that its timer did not start it (scripts/home_server/nightly_release.sh)."
               fi
               rc=1
             else
-              echo "release is ${pending} commit(s) behind main, oldest ${lag}h${RELEASE_HOLD:+ (RELEASE_HOLD=$RELEASE_HOLD)}. Normal under the daily clock."
+              echo "release is ${pending} commit(s) behind main, oldest ${lag}h${RELEASE_HOLD:+ (RELEASE_HOLD=$RELEASE_HOLD)}. Normal: the ${slot_at} UTC slot left nothing old behind."
             fi
           fi
 

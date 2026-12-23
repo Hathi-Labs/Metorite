@@ -1898,10 +1898,11 @@ The fences are `tests/unit/test_batch_verdict.py`,
   stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
   A red run with no suite verdict stays in `no_verdict`, because the metrics
   measure the test batches.
-- **The hourly health check.** When `release` is 30 hours behind main and
-  `green/main` equals `release`, the slots ran. The check then says "main has
-  been red since <sha>. green/main holds the release." Otherwise it keeps the
-  message "The daily release did not run".
+- **The hourly health check.** It looks at the last slot that started 2.5 hours
+  ago or more. It fails when a commit that was 6 hours old at that slot still
+  waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
+  the slots ran. The check then says "main has been red since <sha>. green/main
+  holds the release." Otherwise it names the slot that shipped nothing.
 - **The skew is in the header.** The header of `deploy.yml` names each job
   that runs a script of the release tree on a slot run, and each script.
 - **A known limit: the ref and the status.** The health check compares the

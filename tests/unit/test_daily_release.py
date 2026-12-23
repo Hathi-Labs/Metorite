@@ -27,8 +27,8 @@ What this file fences, in ``.github/workflows/deploy.yml``:
    the current slot opened.
 
 And in ``.github/workflows/vps-health.yml``: the hourly delivery check
-compares the box with ``release``, not with ``main``. Under the daily clock a
-comparison with ``main`` fails every day by design.
+compares the box with ``release``, not with ``main``. ``main`` is hours ahead
+by design. It also names a slot that shipped nothing (CIV-21b, task 2219).
 
 The behaviour of ``vps_apply.sh`` with a named commit is fenced next door,
 in ``test_deploy_target_ref.py``.
@@ -766,9 +766,8 @@ def test_the_health_check_compares_with_release_not_main() -> None:
         "HEAD is main. Under the daily clock main is ahead by design, and the "
         "check would fail every day."
     )
-    # It also notices a daily release that did not run.
+    # It also notices a slot that shipped nothing.
     assert "origin/release..origin/main" in run
-    assert "-ge 30" in run
     assert job["permissions"]["actions"] == "read"
 
 
@@ -787,16 +786,23 @@ def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
                           text=True, encoding="utf-8", timeout=60).stdout.strip()
 
 
-def _run_delivery_check(tmp_path: pathlib.Path, green: str | None) -> tuple[int, str, list[str]]:
+def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
+                        merged: str | None = None, hold: str = "") -> tuple[int, str, list[str]]:
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
-    A curl stub gives no /version answer, so only the release check speaks."""
+    A curl stub gives no /version answer, so only the release check speaks.
+    `now` and `merged` (UTC) set the clock of the step and the commit time."""
+    import datetime as _dt
     import time
+
+    def epoch(at: str) -> int:
+        return int(_dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=_dt.UTC).timestamp())
+
     origin, work, bin_ = tmp_path / "origin.git", tmp_path / "work", tmp_path / "bin"
     subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, timeout=60)
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
-    old = f"@{int(time.time()) - 40 * 3600} +0000"
+    old = f"@{epoch(merged) if merged else int(time.time()) - 40 * 3600} +0000"
     _git(work, "commit", "-q", "--allow-empty", "-m", "base", when=old)
     _git(work, "remote", "add", "origin", str(origin))
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/release")
@@ -812,10 +818,15 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None) -> tuple[int,
     bin_.mkdir()
     (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
     (bin_ / "curl").chmod(0o755)
+    if now:
+        real = shutil.which("date")
+        (bin_ / "date").write_text(
+            f'#!/bin/sh\nif [ "$*" = "+%s" ]; then echo {epoch(now)}; else exec {real} "$@"; fi\n', encoding="utf-8")
+        (bin_ / "date").chmod(0o755)
     job = _load(_HEALTH)["jobs"]["delivery"]
     step = next(s for s in job["steps"] if s.get("name") == "Compare the serving SHA against origin/release")
     env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
-           "BASE": "http://127.0.0.1:9", "RELEASE_HOLD": "", "GH_TOKEN": "",
+           "BASE": "http://127.0.0.1:9", "RELEASE_HOLD": hold, "GH_TOKEN": "",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     proc = subprocess.run([_BASH, "-eo", "pipefail", "-c", step["run"]], cwd=work, env=env,
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -837,8 +848,54 @@ def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, gr
     """green/main is ahead of release, or does not exist: the slot did not ship."""
     rc, out, _ = _run_delivery_check(tmp_path, green=green)
     assert rc == 1, out
-    assert "The daily release did not run." in out
+    assert "UTC release slot shipped nothing." in out
+    assert "--event workflow_dispatch" in out
     assert "main has been red" not in out
+
+
+@needs_bash
+@pytest.mark.parametrize(("now", "merged", "slot", "alarm"), [
+    # The lost slot of 2026-12-22 13:30. The check of 16:54 was green then.
+    ("2026-12-22 16:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # The slot is not closed yet, so the 05:30 slot counts, and it shipped.
+    ("2026-12-22 15:59", "2026-12-22 05:42", "2026-12-22 05:30", False),
+    ("2026-12-22 16:00", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # A commit 6 h old at the slot raises it. A younger one can wait for its
+    # batch, because a slot ships green/main.
+    ("2026-12-22 17:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
+    ("2026-12-22 17:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
+    # The rule holds until the next slot closes.
+    ("2026-12-22 23:59", "2026-12-22 07:00", "2026-12-22 13:30", True),
+    # After midnight, the last closed slot is of the day before.
+    ("2026-12-23 00:00", "2026-12-22 15:30", "2026-12-22 21:30", True),
+    ("2026-12-23 07:59", "2026-12-22 15:31", "2026-12-22 21:30", False),
+    ("2026-12-23 08:00", "2026-12-22 23:30", "2026-12-23 05:30", True),
+    ("2027-01-01 01:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
+])
+def test_the_alarm_names_a_slot_that_shipped_nothing(
+    tmp_path: pathlib.Path, now: str, merged: str, slot: str, alarm: bool,
+) -> None:
+    """CIV-21b (task 2219). Before it, the alarm waited 30 h, about four slots."""
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now=now, merged=merged)
+    assert rc == (1 if alarm else 0), out
+    assert ("::error::release is 2 commit(s) behind main" in out) is alarm
+    assert (f"The {slot} UTC release slot shipped nothing." if alarm else f"Normal: the {slot} UTC slot") in out
+
+
+def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
+    """Move a slot, and the alarm must move with it."""
+    job = _load(_HEALTH)["jobs"]["delivery"]
+    run = "\n".join(s.get("run", "") for s in job["steps"])
+    seconds = " ".join(str(int(h) * 3600 + int(m) * 60) for m, h, *_ in (c.split() for c in _crons(deploy)))
+    assert f"for s in {seconds}; do" in run
+    assert f"slot=$(( day - 86400 + {seconds.split()[-1]} ))" in run
+
+
+@needs_bash
+def test_a_release_hold_silences_the_slot_alarm(tmp_path: pathlib.Path) -> None:
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", hold="1")
+    assert rc == 0, out
+    assert "RELEASE_HOLD=1" in out
 
 
 def test_a_stale_rerun_does_not_roll_production_back(deploy: dict) -> None:
