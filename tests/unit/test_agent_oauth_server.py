@@ -1024,6 +1024,28 @@ class TestTheLoopbackRedirectThroughTheRoute:
         assert view["redirect_uri"] == uri
         assert view["deny_redirect_to"].startswith(uri + "?")
 
+    async def test_a_dark_opt_in_scope_is_dropped_from_a_request(self, web, monkeypatch):
+        """STU-MCP S1 (``ai_studio.md`` §6.9). A client may name a scope that no
+        metadata shows. While the flag names no org, no grant holds it, so a
+        flip never opens a publish to an older connection."""
+        from acb_common import get_settings
+
+        async def scopes() -> list[str]:
+            r = await _gw(
+                _gateway_app(str(uuid.uuid4())), "/agent-access/authorize/check",
+                _authorize(client_id=CLAUDE_CODE, redirect_uri=CLAUDE_REDIRECT,
+                           scope="projects:read studio:write studio:release"))
+            assert r.status_code == 200, r.text
+            return r.json()["scopes"]
+
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "")
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "")
+        assert await scopes() == ["projects:read"]
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+        assert await scopes() == ["projects:read", "studio:write"]
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "*")
+        assert await scopes() == ["projects:read", "studio:write", "studio:release"]
+
     @pytest.mark.parametrize("uri", [
         "http://localhost:05555/callback",
         "http://LOCALHOST:5555/callback", "http://localhost:5555/callback?x=1",

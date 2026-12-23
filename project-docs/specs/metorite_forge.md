@@ -941,6 +941,10 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | STEER-1 (6526) | Report how to reach a live session, and start Foreman jobs with Remote Control (§11.9) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_STEER_ORGS` | FORGE-W2 | none |
 | STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
 | STEER-3 (6528) | Owner preview of STEER-2 | 2 | LOW | AGENT-SAFE | none | STEER-2 | none |
+| CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
+| CLI-2 (6653) | Update each CLI with its vendor's updater, check it, and go back on a failure (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
+| CLI-3 (6654) | The machine row shows the version, with "Update now" and the chat act (§20) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-2 | none |
+| CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
 | FORGE-14 (5967) | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
@@ -1453,6 +1457,57 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 
 ---
 
+## 20. Coding CLI versions (FORGE-CLI, task 6573)
+
+The owner asked that each machine keeps each coding CLI current, so that new
+models work everywhere (chat, 2026-12-23).
+
+### 20.1 What we found (2026-12-23, `metorite-home`)
+
+- The native install of Claude Code updates itself in the background. The vendor
+  page says this: https://code.claude.com/docs/en/setup.md (read 2026-12-23).
+- `~/.claude.json` says `autoUpdates: false`, and also
+  `autoUpdatesProtectedForNative: true`. The daemon log shows four new versions in
+  three days, so the background updater runs.
+- A new version takes effect at the next start. A live process keeps its binary,
+  and `/proc/<pid>/exe` names it. Four processes ran 2.1.355 while 2.1.357 was
+  installed.
+- The vendor page says that the native installer deletes old versions. On this box
+  four versions were still there. So a return to an older version uses
+  `claude install <version>`, and does not count on a kept file.
+- `DISABLE_AUTOUPDATER=1` stops the background check. `DISABLE_UPDATES` stops each
+  update. `minimumVersion` stops a move below one version.
+- `foreman agents` already reports each CLI that it finds, with its path and
+  version (`agentsReport` in `src/jobs.mjs`). No second detector is built.
+
+### 20.2 The design
+
+- CLI-1 extends `foreman agents`. It adds three facts to each found CLI. It
+  makes no network call and it writes nothing. The facts stay on the machine.
+  CLI-3 puts them on the wire.
+- The install method comes from the resolved path. A path under `node_modules`
+  is `npm`. A path under `~/.local/share/claude/versions/` is `native`. Each
+  other path is `unknown`, and native Claude Code on Windows is too.
+- The date is the day of the last change of the program file.
+- The live versions are a count of processes of this user, from
+  `/proc/<pid>/exe`. Only native Claude Code on Linux has the field.
+- An update uses the vendor's own updater. Foreman downloads no program itself.
+- Foreman stops no session and restarts none.
+- A pin is the setting of the vendor. A person writes it. Foreman reads it and
+  shows it.
+- Another CLI is one more entry of the adapter table. A person installs it,
+  because it needs its own account.
+
+### 20.3 Acceptance of CLI-1
+
+| Check | Fence |
+|---|---|
+| A native path reads `native`, a path under `node_modules` reads `npm`, any other reads `unknown` | `apps/connectors/foreman/test/clis.test.mjs` |
+| The date is the day of the program file, and a file that went away gives no date | The same file |
+| The live versions count the processes of each version, a removed program file still counts, and a process that went away is skipped | The same file, with a fake `/proc` |
+| With no `/proc`, the field is absent and the command still works | The same file |
+| The output shows no path of a session and no argument of a process | The same file |
+
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -1472,3 +1527,4 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 - 2026-12-23. CLD-1 (task 6560): the groups and the states of the places are merged (pull requests 4842 and 4856).
 - 2026-12-23. STEER-2 (task 6527): "Open session" and its popover are merged (pull request 4854).
 - 2026-12-23. CLD-3a (task 6562): the place record `agent_cloud_places`, its two routes and the key `cloud_places`, dark behind `FORGE_PLACES_ORGS`. §19.1 now says that a Claude cloud start opens no run. §19.3 and §19.5 say what each slice holds.
+- 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.

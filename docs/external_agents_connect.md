@@ -205,8 +205,9 @@ When your organization has Studio folders turned on, three tools let a coding ag
 | `studio_pull` | It lists your Studio drafts. With `package_id`, it gives the draft as a folder, with `files` (path to text), `tree_sha` and `studio_url`. It changes nothing |
 | `studio_check` | It checks a folder and saves nothing. With `package_id`, send only the changed files, and `null` deletes a file. Without it, send the whole folder with `app.json`. Each problem names its file, its line, the JSON path and a message. `other_paths` lists the files that Studio keeps and does not read. A folder with files that you may not save gets the problem `code_off` or `code_paused`, as the push would |
 | `studio_push` | It saves a folder as a new draft revision, with you as the author. Send `package_id`, `base` (the `tree_sha` that `studio_pull` gave) and the changed files. When the draft changed after the agent read it, nothing is saved. To make a new private draft, send `new_name` and the whole folder. With the same `idempotency_key`, a second call gives back the first push |
+| `studio_publish` | It makes the draft the live version of your app. It shows only when your organization turned on publishing by agents, and you turned on **Publish your Studio apps** (`studio:release`) on the consent page. An older connection must sign in again. Send `package_id` and the `tree_sha` that `studio_push` gave. When the draft changed, nothing is published. The answer names the version, the screens that no browser compiled, and who sees the new version |
 
-**No tool publishes.** The agent gives you `studio_url`. Open it, look at the app in Studio, and publish it there. No tool installs or shares an app either. Each check and each push counts toward the write limit of a connection.
+**A push never publishes.** Without `studio_publish`, the agent gives you `studio_url`. Open it, look at the app in Studio, and publish it there. No tool installs or shares an app. Each check and each push counts toward the write limit of a connection.
 
 ## Ask an agent in Metorite
 
