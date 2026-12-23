@@ -26,6 +26,8 @@ const MAX_PAGES = 20;
 export const MAX_ROWS = MAX_PAGES * 100;
 /** The lines of the history that one read takes. The page shows the newest ones first, and reads older ones on a click. */
 const MOVES_READ = 100;
+/** The pause between two pages of one long read. */
+const PACE_MS = 80;
 /** The largest offset of a read of the store. */
 const MAX_OFFSET = 10_000;
 /** The parts that the list of a phone shows at first, and the parts that one more click adds. */
@@ -43,6 +45,8 @@ async function readPages(door: StudioDataDoor, action: string): Promise<{ rows: 
     const rows = await door.read({ action, args: { limit: 100, offset: page * 100 } });
     out.push(...rows);
     if (rows.length < 100) return { rows: out, more: false };
+    // The page refuses a screen that makes more than 20 calls in a second, so a long list reads at an even pace.
+    await new Promise((next) => setTimeout(next, PACE_MS));
   }
   return { rows: out, more: (await door.read({ action, args: { limit: 1, offset: MAX_ROWS } })).length > 0 };
 }

@@ -2148,6 +2148,19 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The limit.** When the 5 cards are used and clicked saves are left, a write that no click started is refused. The app then shows the words of the page, which say that the screen is busy.
 - **Fence.** `ccBridge.test.ts` holds the two counts. `changesLeft.test.ts` holds the times of the looks. `test_studio_templates.py` refuses a count in an app.
 
+**STU-CF-EX-9 (task 6678).** 🔨 **BUILT** (2026-12-23, branch `stu-ref-spares`, cut from `stu-page-changes`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Spares (`spare-parts`) replaces the block template `spares` for a code-first org.
+
+- **The objects.** `part` holds the stock, the reorder level and the open order. `part_move` holds one line for each change of the stock.
+- **One change, one write.** Receive, Use and Count each send one update of the part. That update holds the new stock and its history line. So the stock and the history cannot disagree.
+- **Two members at once.** Each line names its place in the history in `slot`, and `slot` is unique. The store refuses the second of two changes that rest on one stock. The page then shows the new stock and keeps the typed text.
+- **The rules of the store.** A part number is unique, and a stock is never below 0. The store refuses a break of either rule, also from another door.
+- **The scanner.** Enter in the search opens the part with that number. With no such part, the page offers to add it.
+- **The reorder list.** It groups by supplier the parts that are low or out and not on order. A receipt takes its quantity off the order, closes the order, or leaves it.
+- **A long history.** The page reads the newest 100 lines, and more on a click.
+- **The skill.** The chat finds parts only (`find_parts`). It sends the member to the app for a change of the stock.
+- **The limits.** The lists, the counts and the value cover the first 2,000 parts. A scan still opens any part. Money is in rupees. The app sends nothing to a supplier. It cannot delete a part. An edit or an order mark from a click has no guard in the moment between the stale check and the write.
+- **Fence.** `test_studio_templates_r8.py` holds the slot, the unique number, the floor of the stock and the long history. `tests/parts.test.ts` and `tests/data.test.ts` of the app hold the rules.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.

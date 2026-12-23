@@ -685,3 +685,75 @@ def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(wo
     status, again = _run(world, republish)
     assert status == 200, again
     assert _versions(world, pid) == [1, 2]
+
+
+# --- Task 6678 (STU-CF-EX-9): the stock of a part and its history never disagree ------------------
+# The app saves the stock and its line in one write, and each line names its slot, `<part id>:<place>`.
+# M13: drop the rule `one_change_at_a_time`. The race case goes red.
+# M14: drop `hot` of `part_move.position` or of `part_move.part`. The long history case goes red.
+
+
+def test_r8_two_changes_of_one_stock_never_both_land_and_a_long_history_opens(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "spare-parts"}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            part = await objects_store.get_object_by_name(db, "part", package_id=pid)
+            move = await objects_store.get_object_by_name(db, "part_move", package_id=pid)
+            who = Viewer(ANA)
+
+            async def save(*writes: Any) -> Any:
+                return await objects_store.apply_writes(db, ANA, package_id=pid, writes=writes, viewer=who)
+
+            async def change(rid: str, after: float, place: int, email: str = ANA) -> Any:
+                return await save(
+                    objects_store.Write(op="update", object_id=part.id, record_id=rid,
+                                        data={"on_hand": after, "move_count": place}),
+                    objects_store.Write(op="create", object_id=move.id, parent=0, data={
+                        "kind": "out", "quantity": 1, "stock_after": after, "position": place,
+                        "slot": f"{rid}:{place}", "author_email": email}))
+
+            async def refused(call: Any) -> str:
+                with pytest.raises(objects_store.BatchError) as caught:
+                    await call
+                return str(caught.value.cause.rule)
+
+            made = await save(objects_store.Write(op="create", object_id=part.id, data={
+                "number": "BRG-6204", "name": "Bearing", "unit": "piece", "on_hand": 7, "move_count": 0}))
+            rid = made[0].id
+
+            async def now() -> tuple[Any, Any, int]:
+                record = await objects_store.get_record(db, part.id, rid, package_id=pid, viewer=who)
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=move.id, viewer=who, limit=100, offset=0,
+                    filter=[{"field": "part", "op": "eq", "value": rid}], sort={"field": "position", "dir": "desc"})
+                lines = page.records
+                return record.data["on_hand"], lines[0].data["stock_after"], len(lines)
+
+            await change(rid, 6, 1)
+            assert await now() == (6, 6, 1)
+            # Ben read a stock of 7 too. The store refuses his whole write, so the stock stays with its history.
+            assert await refused(change(rid, 5, 1, BEN)) == "one_change_at_a_time"
+            assert await now() == (6, 6, 1)
+            assert await refused(change(rid, -1, 2)) == "no_stock_below_zero"
+            assert await refused(save(objects_store.Write(op="create", object_id=part.id, data={
+                "number": "BRG-6204", "name": "Second", "on_hand": 1}))) == "one_part_per_number"
+            # Two parts that start with a stock hold a first line with no slot, and both land.
+            for number in ("A", "B"):
+                await save(objects_store.Write(op="create", object_id=part.id, data={"number": number, "name": number, "on_hand": 1}),
+                           objects_store.Write(op="create", object_id=move.id, parent=0, data={"kind": "count", "quantity": 1, "position": 1}))
+            for place in range(2, 7):
+                await change(rid, 6 - place + 1, place)
+            # Past the limit of a cold filter, the newest line still comes first.
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            assert await now() == (1, 1, 6)
+            with pytest.raises(studio_query.QueryError):
+                await objects_store.query_records(db, package_id=pid, object_id=move.id, viewer=who,
+                                                  filter=[{"field": "reason", "op": "eq", "value": "x"}])
+
+    _run(world, go)

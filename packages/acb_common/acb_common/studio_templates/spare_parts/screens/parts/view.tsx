@@ -183,7 +183,8 @@ function StockCard(props: ViewProps) {
       </CardHeader>
       <fieldset disabled={busy || !!block} className="m-0 min-w-0 border-0 p-0">
         <CardContent className="flex flex-col gap-3">
-          <Tabs variant="segmented" chrome="inline" dense activeTab={draft.kind} onTabChange={(id) => { setTried(false); set({ kind: id as MoveKind }); }}
+          {/* The words go with the kind: the job of a use is never the note of a count. The quantity stays. */}
+          <Tabs variant="segmented" chrome="inline" dense activeTab={draft.kind} onTabChange={(id) => { setTried(false); set({ kind: id as MoveKind, reason: "" }); }}
             tabs={MOVES.map((m) => ({ id: m.id, label: m.label }))} />
           <div className="grid gap-3 @[32rem]:grid-cols-2">
             <Field id="s-quantity" label={[draft.kind === "count" ? "Counted" : "Quantity", ["(", unit.many, ")"].join("")].join(" ")} error={quantityError}>
