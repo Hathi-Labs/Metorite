@@ -328,9 +328,6 @@ def test_r8_each_miss_is_the_one_404(apps) -> None:
         out[f"{tag} owner"] = await _list(w, OWEN)
 
     async def go() -> None:
-        await _install(w, BEN, w.report, "org")
-        _admin(w, "UPDATE app_versions SET review_status = 'approved' WHERE app_id = "
-                  "CAST(:p AS uuid)", p=w.report)
         await _install(w, BEN, w.report, ENG)
         out["no install"] = await _list(w, CAT)
         for column, value in (("paused_at", "now()"), ("status", "'archived'")):
@@ -421,8 +418,8 @@ def test_r8_an_older_installed_version_with_no_export_gives_nothing(apps) -> Non
 
 
 def test_r8_a_member_who_leaves_the_group_reads_nothing_at_the_next_call(apps) -> None:
-    """The leave can also come while the door reads the body. Ana keeps B through its org
-    install, so only the app A goes."""
+    """The leave can also come while the door reads the body. Ana keeps B through its
+    install for another group, so only the app A goes."""
     w = apps
 
     def leave() -> None:
@@ -434,10 +431,10 @@ def test_r8_a_member_who_leaves_the_group_reads_nothing_at_the_next_call(apps) -
         leave()
 
     async def go() -> list[tuple[int, Any]]:
-        await _install(w, BEN, w.report, "org")
-        _admin(w, "UPDATE app_versions SET review_status = 'approved' WHERE app_id = "
-                  "CAST(:p AS uuid)", p=w.report)
-        await _install(w, BEN, w.report, "org")
+        _admin(w, "INSERT INTO org_group_member (group_id, user_id, organization_id) SELECT "
+                  "g.id, u.id, g.organization_id FROM org_group g, app_user u "
+                  "WHERE g.slug = :s AND u.email = :e", s=ENG.removeprefix("group:"), e=ANA)
+        await _install(w, BEN, w.report, ENG)
         return [await _list(w, ANA), await _list(w, ANA, on_read=on_read), await _list(w, ANA)]
 
     before, during, after = _run(w, go)
