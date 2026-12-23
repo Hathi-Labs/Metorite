@@ -2851,6 +2851,18 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── The members of a project (WS-64 PJM-1, D-OP-18) ─────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an email grant or a `group:` grant on a project makes a
+    # member, who deletes and moves any task there and changes its statuses.
+    # A grant of the role `admin` makes a project admin. Off, a stored role
+    # changes nothing. The one reader is
+    # `gateway.routes.projects.flags.project_members_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_project_members_r8.py.
+    project_members_orgs: str = ""
+
     # ── The cycles of Projects (WS-39 SP-1, D195) ───────────────────────────
     #
     # The flag `PROJECTS_SPRINTS` of the board, as a per-org list

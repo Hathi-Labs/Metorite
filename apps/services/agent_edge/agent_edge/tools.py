@@ -493,6 +493,10 @@ TEXT_DELETE_TITLE = (
 TEXT_DELETE_NOT_ALLOWED = (
     "Only the person who created this task, the project lead or a Projects "
     "admin can delete it.")
+#: The same 403 for an org in ``PROJECT_MEMBERS_ORGS`` (WS-64 PJM-1). A copy
+#: of ``authority.TASK_DELETE_REFUSED_MEMBERS``, pinned by the same test.
+TEXT_DELETE_NOT_MEMBER = (
+    "Only a member of this project or the person who created this task can delete it.")
 
 #: The four annotations of every EA-3 tool (§9.5).
 READ_ANNOTATIONS: Mapping[str, bool] = {
@@ -11454,6 +11458,10 @@ _PREVIEW_ID_PATTERN = "^[A-Za-z0-9_-]{43}$"
 TEXT_MOVE_NOT_ALLOWED = (
     "Only the person who created this task, the project lead or a Projects "
     "admin can move it to another project.")
+#: A copy of ``authority.TASK_MOVE_REFUSED_MEMBERS`` (WS-64 PJM-1).
+TEXT_MOVE_NOT_MEMBER = (
+    "Only a member of this project or the person who created this task can move "
+    "it to another project.")
 TEXT_MOVE_CHANGED = (
     "The move changed after the preview. Call preview_move_tasks again, show"
     " the person the new preview, and send its preview_id. Nothing moved.")
@@ -11520,6 +11528,7 @@ _BULK_MOVE_DETAILS: Mapping[tuple[int, str], str] = {
     (404, "Task not found"): TEXT_TASK_NOT_FOUND,
     (404, "Project not found"): TEXT_PROJECT_NOT_FOUND,
     (403, TEXT_MOVE_NOT_ALLOWED): TEXT_MOVE_NOT_ALLOWED,
+    (403, TEXT_MOVE_NOT_MEMBER): TEXT_MOVE_NOT_MEMBER,
     (422, "That status does not belong to this project."): TEXT_MOVE_STATUS_MAP,
 }
 _BULK_MOVE_PREFIXES: Mapping[tuple[int, str], str] = {
@@ -11916,7 +11925,7 @@ MOVE_TASKS = Tool(
         " default, every subtask moves along. A value with no field in the"
         " destination drops, and the timeline of the task keeps it. Only the"
         " person who created a task, the project lead or a Projects admin can"
-        " move it. A move that would show the tasks to more people is refused: a"
+        " move it, and a member of the project where project members are on. A move that would show the tasks to more people is refused: a"
         " person makes it in the Metorite app. Returns the moved task"
         " ids and the dropped fields.") + _UNTRUSTED_NOTE
     ),
@@ -13828,6 +13837,7 @@ async def _delete_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                    "subtasks_to_delete": _subtasks_choice(args["subtasks_to_delete"])},
         details={(403, AGENT_DELETE_OFF): TEXT_DELETE_OFF,
                  (403, TEXT_DELETE_NOT_ALLOWED): TEXT_DELETE_NOT_ALLOWED,
+                 (403, TEXT_DELETE_NOT_MEMBER): TEXT_DELETE_NOT_MEMBER,
                  (422, SUBTASK_NOT_BELOW): TEXT_SUBTASK_NOT_BELOW,
                  (409, AGENT_DELETE_STALE): TEXT_STALE,
                  (409, AGENT_DELETE_TITLE): TEXT_DELETE_TITLE},
@@ -17531,6 +17541,7 @@ __all__ = [
     "TEXT_MOVE_INTO_SPACE",
     "TEXT_MOVE_MAP_FORM",
     "TEXT_MOVE_NOT_ALLOWED",
+    "TEXT_MOVE_NOT_MEMBER",
     "TEXT_MOVE_ONE_SOURCE",
     "TEXT_MOVE_OTHER_PROJECT",
     "TEXT_MOVE_OWN_PARENT",
