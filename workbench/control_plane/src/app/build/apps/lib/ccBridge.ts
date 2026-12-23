@@ -1368,6 +1368,10 @@ export type ScreenDispatcher = BridgeDispatcher & {
   stats(): { running: number; waiting: number; disposed: boolean };
 };
 
+/** STU-ART. The names of the manifest key `assets` (`studio_manifest.py` MAX_NAMES), and the calls of a second. */
+const ASSET_NAMES_MAX = 40;
+const ASSET_CALLS_PER_SECOND = 40;
+
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
@@ -1392,10 +1396,6 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * passes none to `fetch`), so a read that already runs goes to its end. Its
  * answer is dropped, and no queued read starts after `dispose`.
  */
-/** STU-ART. The names of the manifest key `assets` (`studio_manifest.py` MAX_NAMES), and the calls of a second. */
-const ASSET_NAMES_MAX = 40;
-const ASSET_CALLS_PER_SECOND = 40;
-
 export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatcher {
   const lim = { ...SCREEN_CALL_LIMITS, ...(opts.limits ?? {}) };
   const now = opts.now ?? Date.now;

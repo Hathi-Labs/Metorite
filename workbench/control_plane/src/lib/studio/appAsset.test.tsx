@@ -14,6 +14,7 @@ import { buildScreenSdk, screenDispatcher, TransferAnswer } from "@/app/build/ap
 import { studioArtOn } from "@/lib/shell/shellPrefs";
 
 import type { StudioDataDoor } from "./dataDoor";
+import { webpSize } from "./fileThumb";
 import { AppImage } from "./kit/app";
 import { createLivePreviewDoor, createRealDoor, draftAsset, MAX_ASSET_BYTES } from "./realDoor";
 import { makeSampleDoor } from "./sampleDoor";
@@ -134,5 +135,24 @@ describe("AppImage", () => {
     const door = { ...makeSampleDoor(), asset: async () => null };
     expect(draw({ door, name: "hero", fallback: "No picture." })).toBe("No picture.");
     expect(draw({ door, name: "hero" })).toBe("");
+  });
+});
+
+// Real WebP files of 33 by 17 pixels, written by Pillow: the three kinds of head.
+describe("webpSize", () => {
+  const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
+  const REAL = {
+    "VP8 ": "UklGRkwAAABXRUJQVlA4IEAAAABQAwCdASohABEAPm02l0ikIyIhJWgAgA2JZwB2AABYzxq0AAD+8iJf/+xZy2BKD//7nA/7nA/7nA/isc2A0AAA",
+    VP8L: "UklGRh4AAABXRUJQVlA4TBEAAAAvIAAEAAdQhSJXof+BiOh/AAA=",
+    VP8X: "UklGRnAAAABXRUJQVlA4WAoAAAAQAAAAIAAAEAAAQUxQSAoAAAABB1DAiAhERP8DVlA4IEAAAABQAwCdASohABEAPm02l0ikIyIhJWgAgA2JZwB2AABYzxq0AAD+8iJf/+xZy2BKD//7nA/7nA/7nA/isc2A0AAA",
+  };
+
+  it("reads the size of each kind of head, and gives null for any other bytes", () => {
+    for (const [kind, b64] of Object.entries(REAL)) {
+      expect(String.fromCharCode(...bytes(b64).subarray(12, 16))).toBe(kind);
+      expect(webpSize(bytes(b64)), kind).toEqual({ width: 33, height: 17 });
+    }
+    expect(webpSize(bytes(REAL.VP8L).subarray(0, 20))).toBeNull();
+    expect(webpSize(new Uint8Array(64))).toBeNull();
   });
 });

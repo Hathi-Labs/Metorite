@@ -15,7 +15,7 @@ import RailRow from "@/components/ui/RailRow";
 
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FileBytes } from "@/lib/studio/fileRef";
-import { HEAD_BYTES, imageSize } from "@/lib/studio/fileThumb";
+import { HEAD_BYTES, imageSize, webpSize } from "@/lib/studio/fileThumb";
 
 import { cx, useControllable } from "./cx";
 import "./utilities";
@@ -398,8 +398,9 @@ export function AppImage(raw: AppImageProps): ReactElement | null {
   const url = useBlobUrl(got?.bytes ?? null, got?.mime ?? "image/webp");
   if (!url || got?.name !== name) return <>{fallback}</>;
   // The size from the header, so the room of the picture is right before the decode (UI gate G8).
-  const dims = imageSize(new Uint8Array(got.bytes, 0, Math.min(got.bytes.byteLength, HEAD_BYTES)));
-  return <img src={url} alt={alt} width={dims?.width} height={dims?.height} className={cx("h-auto max-w-full", className)} />;
+  const dims = webpSize(new Uint8Array(got.bytes, 0, Math.min(got.bytes.byteLength, HEAD_BYTES)));
+  // `:where` gives `h-auto` no weight, so a height class of the screen wins over it.
+  return <img src={url} alt={alt} width={dims?.width} height={dims?.height} className={cx("[:where(&)]:h-auto max-w-full", className)} />;
 }
 
 export interface FileFieldProps {
