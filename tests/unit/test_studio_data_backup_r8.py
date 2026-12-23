@@ -72,10 +72,11 @@ def world(_upload_world, monkeypatch):  # noqa: F811
 async def _call(org: str, member: str, fn: Any, **kw: Any) -> Any:
     """A route as *member*, or its HTTPException."""
     agent = kw.pop("agent", False)
+    connection = agent if isinstance(agent, str) else "c1"
     user = _user(org, member)
     if agent:
         user = dataclasses.replace(user, agent=AgentScope(
-            connection_id="c1", scopes=("studio:write", "studio:release"), actor_via=VIA))
+            connection_id=connection, scopes=("studio:write", "studio:release"), actor_via=VIA))
     token = bind_tenant(org)
     try:
         return await fn(user=routes.handover_user(user), **kw)
@@ -171,7 +172,7 @@ def test_r8_the_backup_equals_the_data(world) -> None:
 def test_r8_the_first_read_of_each_connection_writes_one_audit_row(world) -> None:
     async def go() -> str:
         bid = (await _export(world))["backup_id"]
-        for agent in (True, False, True, True):
+        for agent in (True, False, True, "c2", "c2"):
             assert (await _records(world, bid, "invoice", agent=agent, cursor="0"))["records"]
         return bid
 
@@ -180,8 +181,9 @@ def test_r8_the_first_read_of_each_connection_writes_one_audit_row(world) -> Non
                          "app_id = CAST(:p AS uuid) AND detail->>'op' = 'package.data_read' "
                          "ORDER BY id", p=world.pid)
     base = {"op": "package.data_read", "backup": bid}
-    assert sorted((tuple(r) for r in rows), key=lambda r: len(r[0])) == [
-        (base, OWEN, 1), ({**base, "via": VIA}, OWEN, 1)]
+    assert sorted((tuple(r) for r in rows), key=lambda r: r[0].get("connection", "")) == [
+        (base, OWEN, 1), ({**base, "via": VIA, "connection": "c1"}, OWEN, 1),
+        ({**base, "via": VIA, "connection": "c2"}, OWEN, 1)]
 
 
 def test_r8_a_delete_and_a_render_do_not_wait_for_the_copy_of_the_renders(
@@ -459,6 +461,16 @@ def test_r8_a_stopped_copy_reads_as_failed_with_no_new_export(world, monkeypatch
 def test_r8_a_job_in_the_queue_is_not_a_stopped_one(world, monkeypatch) -> None:
     monkeypatch.setattr(data_backups, "BEAT_SECONDS", 0.05)
     monkeypatch.setattr(routes, "START_WAIT_SECONDS", 0.1)
+
+    beat, beats = data_backups._beat, []
+
+    async def busy(org: str, bid: str) -> None:
+        beats.append(bid)
+        if len(beats) == 1:
+            raise TimeoutError  # no free slot: a missed beat does not end the job
+        await beat(org, bid)
+
+    monkeypatch.setattr(data_backups, "_beat", busy)
 
     async def go() -> Any:
         gate = data_backups._gate()

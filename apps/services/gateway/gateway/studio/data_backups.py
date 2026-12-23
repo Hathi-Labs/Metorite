@@ -306,10 +306,13 @@ async def list_records(db: Any, backup: Backup, object_id: str, *,
     return records, records[-1]["id"] if rows and int(rows[0][2]) > len(rows) else None
 
 
-async def audit_read(db: Any, member: str, backup: Backup, via: str | None) -> None:
+async def audit_read(db: Any, member: str, backup: Backup, *, via: str | None = None,
+                     connection: str | None = None) -> None:
     """Write one audit row for the first read of the records of *backup* by
-    *member* over the connection *via*. A later page writes none."""
-    detail = {"op": "package.data_read", "backup": backup.id, **({"via": via} if via else {})}
+    *member* over the connection *connection*. A later page writes none. Two
+    connections of one client share *via*, so the row names the id too."""
+    detail = {"op": "package.data_read", "backup": backup.id, **({"via": via} if via else {}),
+              **({"connection": connection} if connection else {})}
     await db.execute(text(_AUDIT_READ_SQL), {
         "pid": backup.package_id, "version": backup.app_version, "me": member,
         "detail": json.dumps(detail)})
@@ -358,7 +361,13 @@ async def _turn(organization_id: str, backup_id: str) -> AsyncIterator[None]:
             await asyncio.wait_for(gate.acquire(), BEAT_SECONDS)
             break
         except TimeoutError:
-            await _beat(organization_id, backup_id)
+            try:
+                await _beat(organization_id, backup_id)
+            except _Lost:
+                raise
+            except Exception as exc:  # the next beat is soon enough
+                _log.warning("studio.data_backup.beat_failed", backup=backup_id,
+                             error=type(exc).__name__)
     try:
         yield
     finally:

@@ -134,5 +134,7 @@ async def list_backup_records(
                 "code": "no_object", "message": NO_OBJECT})
         records, after = await data_backups.list_records(db, backup, found["id"],
                                                          after=cursor or "", limit=limit)
-        await data_backups.audit_read(db, user.email, backup, _via(user))
+        await data_backups.audit_read(
+            db, user.email, backup, via=_via(user),
+            connection=user.agent.connection_id if user.agent is not None else None)
     return {"backup_id": backup.id, "object": object, "records": records, "next_cursor": after}
