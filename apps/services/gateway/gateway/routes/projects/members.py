@@ -164,7 +164,7 @@ async def list_members(
             return {"id": str(g.project_id), "name": g.project_name, "hidden": False}
 
         admins = await project_admins(db, org, project_id)
-        lead = str(getattr(node, "lead", None) or "").strip().lower()
+        lead_of = {str(r.project_id): r.lead for r in leads}
         people = [str(g.subject) for g in grants if not str(g.subject).startswith("group:")]
         names = await names_of(db, [*people, *admins])
         keeps = {
@@ -174,14 +174,16 @@ async def list_members(
         for g in merge_members(grants):
             subject = str(g.subject)
             group = subject.startswith("group:")
+            # The lead of the project that gives this grant (rule 3).
+            lead = not group and lead_of.get(str(g.project_id)) == subject.lower()
             answer["rows"].append({
                 "grant_id": None if g.depth else str(g.grant_id),
                 "subject": subject,
                 "kind": "group" if group else "person",
                 "name": (g.group_name or subject[len("group:"):]) if group
                 else names.get(subject.lower()),
-                "role": "admin" if g.role == "admin" or subject.lower() == lead else "member",
-                "lead": not group and subject.lower() == lead,
+                "role": "admin" if g.role == "admin" or lead else "member",
+                "lead": lead,
                 "you": not group and subject.lower() == me,
                 "active": bool(group or g.active),
                 "people": int(g.people or 0) if group else None,
