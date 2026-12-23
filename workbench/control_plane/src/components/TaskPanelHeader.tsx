@@ -247,6 +247,7 @@ export function EditableTaskTitle({
       <h2 className="text-base font-semibold leading-snug text-foreground">
         <span className="group flex w-full items-start gap-2">
           <span
+            data-ux="member"
             className="min-w-0 flex-1 cursor-text"
             onClick={(e) => {
               if (!(e.target as HTMLElement | null)?.closest("a, button")) start();
@@ -280,7 +281,7 @@ export function EditableTaskTitle({
           className="group flex w-full items-start gap-2 text-left"
           title="Click to edit"
         >
-          <span className="min-w-0 flex-1">{value}</span>
+          <span data-ux="member" className="min-w-0 flex-1">{value}</span>
           <AppIcon
             name="Pencil"
             className="mt-1 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-opacity reveal-on-hover"

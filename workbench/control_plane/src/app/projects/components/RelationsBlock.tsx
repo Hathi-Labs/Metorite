@@ -250,7 +250,7 @@ export function RelationsBlock({
                       isResolved(child.category) ? "line-through opacity-60" : ""
                     }`}
                   >
-                    {child.title}
+                    <span data-ux="member">{child.title}</span>
                   </span>
                   <span className="shrink-0 text-muted-foreground">
                     {child.status_name}

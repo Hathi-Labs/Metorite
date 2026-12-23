@@ -1750,9 +1750,10 @@ def test_the_old_and_the_new_words_of_the_task_inbox_load_projects() -> None:
     plain verb "to sort" does not load the pack."""
     for words in (
         "Clarify my inbox", "clarify my tasks", "show my task inbox",
-        "sort my tasks", "show my To sort", "what is in To sort?",
+        "sort my tasks", "show my To sort", "what is in To sort?", "What's in To sort?",
         "open the To sort list",
     ):
         assert tp.matched_layer("projects", words) == "words", words
-    for words in ("I need to sort my mail", "help me to sort this out", "show my inbox"):
+    for words in ("I need to sort my mail", "help me to sort this out", "show my inbox",
+                  "log in to sort the invoices", "how to sort list items in Excel"):
         assert tp.matched_layer("projects", words) is None, words

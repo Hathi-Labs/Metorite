@@ -538,7 +538,7 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
     project = await insert_row(db, "pm_projects", {
         "name": PERSONAL_PROJECT_NAME,
         "description": "Work only you can see. Tasks assigned to you from team "
-                       "projects appear in your inbox without living here.",
+                       "projects appear in My tasks without living here.",
         "personal_owner": email,
         "created_by": email,
         "source": "manual",
@@ -1134,7 +1134,7 @@ async def _reject_waiting_without_since(
             status_code=422,
             detail=(
                 "delegated_at is required when waiting_on is set — the "
-                "Waiting-For list is who / what / since-when, and a row with "
+                "Waiting on someone list is who / what / since-when, and a row with "
                 "no since-when has no age to scan."
             ),
         )

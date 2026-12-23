@@ -34,25 +34,40 @@ export const TASK_WORDS = {
   isItATask: "Is this something to do?",
   doItNow: "Do it now",
   aTask: "A task",
+  /** An act that the member picks. The state is `keptAsNote`. */
   keepAsNote: "Keep as a note",
+  keptAsNote: "Kept as a note",
+  /** An act that the member picks. The state is `deleted`. */
   delete: "Delete",
+  deleted: "Deleted",
   details: "Details",
   whatFirst: "What do you do first?",
   looksRight: "Looks right",
   change: "Change",
 } as const;
 
-/** One word per stored disposition that §9f.4 renames, plus Next action. */
+/**
+ * The STATE of a task: one word per stored disposition that §9f.4 renames, plus
+ * Next action. A label that says where a task is reads these. `skill_my_tasks`
+ * holds a copy (`_LIST_WORDS`), and `test_skill_task_lens.py` holds them equal.
+ */
 export const DISPOSITION_WORDS = {
   INBOX: VIEW_TITLES.inbox,
   NEXT: "Next action",
   WAITING: VIEW_TITLES.waiting,
   SOMEDAY: VIEW_TITLES.someday,
+  REFERENCE: TASK_WORDS.keptAsNote,
+  TRASH: TASK_WORDS.deleted,
+} as const;
+
+/** The ACT that gives a task that state. A menu that the member picks from reads these. */
+export const DISPOSITION_ACTS = {
+  ...DISPOSITION_WORDS,
   REFERENCE: TASK_WORDS.keepAsNote,
   TRASH: TASK_WORDS.delete,
 } as const;
 
-/** The word for a stored disposition, in any case. Another value stays as it is. */
+/** The state word for a stored disposition, in any case. Another value stays as it is. */
 export function dispositionWord(raw: string): string {
   const id = raw.trim().toUpperCase();
   return Object.hasOwn(DISPOSITION_WORDS, id)

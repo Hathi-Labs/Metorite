@@ -461,7 +461,7 @@ actuals (`actual_end - actual_start`), bound to the task the caller can see.
    reopen: filing a finished task is about my list, not about the team's
    work. The stated value is kept, and the closed lane still reads DONE.
    A defer writes SOMEDAY, so a defer never reopens either, and the defer
-   card's "your inbox only" stays true.
+   card's "your To sort list only" stays true.
 
    Changed 2026-09-24 (F4). The first build reopened on every disposition but DONE and TRASH. An Undo of a
    delete restores a closed task as DONE, so it never reopens it.

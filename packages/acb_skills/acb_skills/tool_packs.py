@@ -1163,8 +1163,9 @@ _PROJECTS_WORDS = (
     "project summary", "task board",
     "kanban board", "show the board", "draw a board",
     # PF-1: the app calls the task inbox "To sort". Never the bare phrase,
-    # because "to sort" is also a plain verb ("I need to sort my mail").
-    "my to sort", "to sort list", "in to sort", "clarify my inbox",
+    # because "to sort" is also a plain verb ("log in to sort the invoices").
+    "my to sort", "the to sort list", "what is in to sort", "what's in to sort",
+    "clarify my inbox",
 )
 _PROJECTS_PLAN_WORDS = (
     "burndown", "velocity", "team capacity", "workload",

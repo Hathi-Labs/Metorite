@@ -3292,13 +3292,13 @@ def _finished_task(call: dict) -> Any:
     return responder(call)
 
 
-async def test_the_defer_card_on_a_finished_task_says_inbox_only(monkeypatch) -> None:
+async def test_the_defer_card_on_a_finished_task_says_to_sort_only(monkeypatch) -> None:
     """F2 + F4: a defer writes SOMEDAY, which does not reopen a finished
-    task, so "your inbox only" is the true scope even when it is done."""
+    task, so "your To sort list only" is the true scope even when it is done."""
     asked = approve(monkeypatch)
     fake_gateway(monkeypatch, _finished_task)
     await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your inbox only»" in asked[0]["context"]
+    assert "scope: «your To sort list only»" in asked[0]["context"]
     assert "reopens" not in asked[0]["context"]
 
 
@@ -3310,13 +3310,13 @@ async def test_the_defer_card_names_a_reopen_if_the_rule_ever_reopens(monkeypatc
     fake_gateway(monkeypatch, _finished_task)
     await skill_projects.defer(UUID, until="2026-10-06")
     assert "reopens the task on the board" in asked[0]["context"]
-    assert "your inbox only" not in asked[0]["context"]
+    assert "your To sort list only" not in asked[0]["context"]
 
-    # An open task keeps "your inbox only" under any rule.
+    # An open task keeps "your To sort list only" under any rule.
     asked.clear()
     fake_gateway(monkeypatch, responder)
     await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your inbox only»" in asked[0]["context"]
+    assert "scope: «your To sort list only»" in asked[0]["context"]
 
 
 def test_the_defer_disposition_is_the_gateways() -> None:

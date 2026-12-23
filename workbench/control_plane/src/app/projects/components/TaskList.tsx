@@ -552,7 +552,7 @@ export function TaskList({
                                 />
                               </button>
                             ) : null}
-                            <span data-ux="member"
+                            <span
                               className={`line-clamp-2 min-w-0 text-sm text-foreground ${
                                 task.completed_at ? "line-through opacity-60" : ""
                               }`}
@@ -561,7 +561,7 @@ export function TaskList({
                                 href={taskDeepLink(task)}
                                 onActivate={() => onSelect(task)}
                               >
-                                {task.title}
+                                <span data-ux="member">{task.title}</span>
                               </ControlLink>
                             </span>
                           </div>
@@ -578,7 +578,7 @@ export function TaskList({
                                   className="h-3 w-3 shrink-0"
                                   aria-hidden
                                 />
-                                <span className="truncate">{parts.project.label}</span>
+                                <span data-ux="member" className="truncate">{parts.project.label}</span>
                               </span>
                             ) : (
                               <span className="flex-1" />
@@ -746,7 +746,7 @@ export function TaskList({
                     {/* D-PM-38 — a nested row: the indent, then a caret on a
                         parent or the nested-row mark on a leaf. The same
                         grammar the table draws. */}
-                    <span data-ux="member"
+                    <span
                       className="flex min-w-0 flex-col"
                       style={{ paddingLeft: `${row.depth * 1.25}rem` }}
                     >
@@ -788,7 +788,7 @@ export function TaskList({
                       onActivate={() => onSelect(task)}
                       className={task.completed_at ? "line-through opacity-60" : ""}
                     >
-                      {task.title}
+                      <span data-ux="member">{task.title}</span>
                     </ControlLink>
                     </span>
                     {/* An orphan, or a Separate subtask, names its parent. */}

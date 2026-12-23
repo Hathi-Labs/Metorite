@@ -11,7 +11,7 @@ import { useTaskStore } from "../lib/taskStore";
 import { useRemoval } from "../lib/useRemoval";
 import {
   originEmailHref,
-  DISPOSITION_LABEL,
+  DISPOSITION_ACT_LABEL,
   myListLabel,
   durationLabel,
   formatStatus,
@@ -977,7 +977,7 @@ function LocalSubtasksSection({ item }: { item: MyTask }) {
                     done ? "text-muted-foreground line-through" : "text-foreground",
                   ].join(" ")}
                 >
-                  {s.title}
+                  <span data-ux="member">{s.title}</span>
                 </button>
                 {s.providerUrl && (
                   <a
@@ -1491,7 +1491,7 @@ function StatusPicker({
               >
                 {item.disposition === d && <AppIcon name="Check" className="h-3.5 w-3.5" />}
                 <span className={item.disposition === d ? "" : "ml-[22px]"}>
-                  {DISPOSITION_LABEL[d]}
+                  {DISPOSITION_ACT_LABEL[d]}
                 </span>
               </button>
             ))}

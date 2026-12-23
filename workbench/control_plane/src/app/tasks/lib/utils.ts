@@ -3,7 +3,7 @@
 import { isOverdue as overdue } from "@/lib/taskCard";
 
 import { Disposition, Energy, MyTask, ProviderKind, Source } from "./types";
-import { DISPOSITION_WORDS, VIEW_TITLES } from "./viewTitles";
+import { DISPOSITION_ACTS, DISPOSITION_WORDS, VIEW_TITLES } from "./viewTitles";
 
 // `relativeTime`, `durationLabel` and `initials` now live in `@/lib/taskCard`,
 // which /projects draws its cards from too (WS-27s) — one definition of "2d
@@ -51,6 +51,7 @@ export function isCalendarItem(item: MyTask): boolean {
   return !!item.isHardDate && !!item.dueAt;
 }
 
+/** The state of a task, for a chip or a label. */
 export const DISPOSITION_LABEL: Record<Disposition, string> = {
   INBOX: DISPOSITION_WORDS.INBOX,
   NEXT: DISPOSITION_WORDS.NEXT,
@@ -60,6 +61,12 @@ export const DISPOSITION_LABEL: Record<Disposition, string> = {
   REFERENCE: DISPOSITION_WORDS.REFERENCE,
   DONE: "Done",
   TRASH: DISPOSITION_WORDS.TRASH,
+};
+
+/** The same lists as acts, for a menu that the member picks from. */
+export const DISPOSITION_ACT_LABEL: Record<Disposition, string> = {
+  ...DISPOSITION_LABEL,
+  ...DISPOSITION_ACTS,
 };
 
 /**

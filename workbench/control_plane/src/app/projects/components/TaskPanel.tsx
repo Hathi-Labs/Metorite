@@ -78,6 +78,7 @@ import { MineDispositionStrip } from "./MineDispositionStrip";
 import { MyWorkStrip } from "./MyWorkStrip";
 import { myWorkEnabled, pickMine, showMyWorkStrip, statusDrifted } from "../lib/myWork";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
 
@@ -416,7 +417,7 @@ export function TaskPanel({
               icon="UserRound"
               title="How you filed this task in My work"
             >
-              {shownMine.isTriaged ? shownMine.disposition : "Untriaged"}
+              {shownMine.isTriaged ? shortDispositionWord(shownMine.disposition) : "Untriaged"}
               {shownMine.context ? ` · ${shownMine.context}` : ""}
             </Badge>
           ) : null}

@@ -4876,20 +4876,20 @@ _DEFER_DISPOSITION = "SOMEDAY"
 def _defer_scope(task: dict[str, Any]) -> str:
     """The defer card's scope, chosen the way `_overlay_card` chooses its own.
 
-    F2: the card must not promise "your inbox only" when the write would
+    F2: the card must not promise "your To sort list only" when the write would
     move the board. A defer writes SOMEDAY, and under D77 choice 3 SOMEDAY
-    does not reopen a finished task, so today this answers "your inbox only"
-    every time. It reads `completed_at` and `_REOPENING` anyway, so the card
+    does not reopen a finished task, so today this answers "your To sort list
+    only" every time. It reads `completed_at` and `_REOPENING` anyway, so the card
     stays honest if the reopen rule ever changes.
     """
     if task.get("completed_at") and _DEFER_DISPOSITION in _REOPENING:
-        return "reopens the task on the board, then hides it from your inbox"
-    return "your inbox only"
+        return "reopens the task on the board, then takes it out of To sort"
+    return "your To sort list only"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
 async def defer(task_id: str, until: str) -> str:
-    """Hide a task from the member's own inbox until a date (YYYY-MM-DD).
+    """Hide a task from To sort, the member's own list, until a date (YYYY-MM-DD).
     Mine only: the team's board does not change, even on a finished task."""
     when = str(until or "").strip()
     if len(when) != 10:
@@ -4904,7 +4904,7 @@ async def defer(task_id: str, until: str) -> str:
     ):
         return _not_confirmed()
     await post(f"/projects/tasks/{tid}/defer", {"until": when})
-    return f"Deferred {_ref(task)} until {when} in your inbox.\n  full_id: {tid}"
+    return f"Deferred {_ref(task)} until {when}. It is out of To sort.\n  full_id: {tid}"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)

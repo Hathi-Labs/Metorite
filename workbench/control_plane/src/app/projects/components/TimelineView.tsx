@@ -1146,7 +1146,7 @@ export function TimelineView({
                     onClick={() => onSelect(row.task)}
                     className="min-w-0 truncate text-left text-xs text-foreground hover:underline"
                   >
-                    {row.task.title}
+                    <span data-ux="member">{row.task.title}</span>
                   </button>
                   {/* A promoted orphan names its parent (D-PM-38 decision 3).
                       ROW_H has room for the second line. */}
@@ -1868,7 +1868,7 @@ function TimelineBar({
           {/* The title, and nothing else. Metadata lives in the rail — see
               RAIL_CHIPS for why a chip strip and a duration-sized box cannot
               share a width. */}
-          {inside ? <span className="truncate">{task.title}</span> : null}
+          {inside ? <span data-ux="member" className="truncate">{task.title}</span> : null}
         </button>
 
         {/* Right edge. */}
@@ -1930,6 +1930,7 @@ function TimelineBar({
           do on rendered glyphs. */}
       {inside ? null : (
         <button
+          data-ux="member"
           type="button"
           onClick={onOpen}
           title={hint}

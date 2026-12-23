@@ -1079,3 +1079,27 @@ def test_the_word_rule_is_the_gateways(query: str):
     from gateway.routes.projects.filters import query_words
 
     assert core._query_words(query) == [w.lower() for w in query_words(query)]
+
+
+def test_the_list_words_are_the_app_words() -> None:
+    """`_LIST_WORDS` copies the state words of `viewTitles.ts` (PF-1). A copy
+    that nothing holds goes stale. NEXT is out: the lists here say "next"."""
+    from skill_my_tasks import core
+
+    src = (_REPO / "workbench/control_plane/src/app/tasks/lib/viewTitles.ts").read_text(
+        encoding="utf-8")
+
+    def block(name: str) -> dict[str, str]:
+        body = re.search(rf"export const {name} = \{{(.*?)\n\}} as const;", src, re.S)
+        assert body, name
+        return dict(re.findall(r"^  (\w+): (.+),$", body[1].replace("\r", ""), re.M))
+
+    sources = {"VIEW_TITLES": block("VIEW_TITLES"), "TASK_WORDS": block("TASK_WORDS")}
+    words = {}
+    for key, value in block("DISPOSITION_WORDS").items():
+        if not value.startswith('"'):
+            table, name = value.split(".")
+            value = sources[table][name]
+        words[key] = value.strip('"')
+    assert words.pop("NEXT") == "Next action"
+    assert words == core._LIST_WORDS

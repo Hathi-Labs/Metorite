@@ -13,7 +13,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+
+import { ParentCrumb } from "@/components/TaskMeta";
+import { EditableTaskTitle } from "@/components/TaskPanelHeader";
+import type { ParentFact } from "@/lib/taskCard";
 
 import {
   UX_RULES,
@@ -368,6 +374,33 @@ describe("U16", () => {
     expect(only("U16", `<p data-ux="member">${title}</p>`)).toEqual([]);
     expect(only("U16", `<button data-ux="member"><span>${title}</span></button>`)).toEqual([]);
     expect(only("U16", `<div class="cc-prose text-sm"><p>${title}</p></div>`)).toEqual([]);
+  });
+
+  it("marks each member title of the list, the table, the timeline and the task panel", () => {
+    const dir = path.join(CP, "src/app/projects/components");
+    for (const [file, least] of [["TaskList.tsx", 2], ["TableView.tsx", 1], ["TimelineView.tsx", 3], ["RelationsBlock.tsx", 1]] as const) {
+      const src = read(path.join(dir, file));
+      const marked = [...src.matchAll(/data-ux="member"[^>]*>\s*\{(?:row\.)?(?:task|child)\.title\}/g)];
+      expect(marked.length, file).toBeGreaterThanOrEqual(least);
+      // A title that is drawn as text, and not as an attribute, has the mark.
+      const drawn = [...src.matchAll(/(?:>|^)\s*\{(?:row\.)?(?:task|child)\.title\}/gm)];
+      expect(drawn.length, file).toBe(marked.length);
+      // The mark sits on the words only, so a label beside a title is still read.
+      expect(src, file).not.toMatch(/data-ux="member"\s+className="flex /);
+    }
+  });
+
+  it("reads the panel title and the parent line as member text, and the hidden parent as ours", () => {
+    const title = "Clarify the renewal terms";
+    const h = createElement;
+    const panel = renderToStaticMarkup(h(EditableTaskTitle, { value: title, onSave: () => {} }));
+    const crumb = renderToStaticMarkup(h(ParentCrumb, { parent: { id: "p", ref: "#7", title } as ParentFact }));
+    const hidden = renderToStaticMarkup(h(ParentCrumb, { parent: { id: "p", hidden: true } as ParentFact }));
+    for (const html of [panel, crumb]) {
+      expect(html).toContain("Clarify");
+      expect(only("U16", html)).toEqual([]);
+    }
+    expect(hidden).not.toContain("data-ux");
   });
 
   it("passes the plain words, and the plain use of waiting", () => {

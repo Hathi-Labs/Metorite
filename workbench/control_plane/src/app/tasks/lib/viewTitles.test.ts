@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 
 import { MY_WORK_VIEWS } from "@/app/projects/lib/myWork";
 
-import { TASK_WORDS, VIEW_TITLES, dispositionWord, shortDispositionWord } from "./viewTitles";
+import { DISPOSITION_ACT_LABEL, DISPOSITION_LABEL, myListLabel } from "./utils";
+import { DISPOSITION_ACTS, DISPOSITION_WORDS, TASK_WORDS, VIEW_TITLES, dispositionWord, shortDispositionWord } from "./viewTitles";
 
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 
@@ -63,10 +64,24 @@ describe("the plain words of §9f.4", () => {
 
   it("maps a stored disposition, in any case, and keeps any other value", () => {
     expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map(dispositionWord)).toEqual([
-      "To sort", "Next action", "Waiting on someone", "Maybe later", "Keep as a note", "Delete",
+      "To sort", "Next action", "Waiting on someone", "Maybe later", "Kept as a note", "Deleted",
     ]);
     expect(["CALENDAR", "DONE", "none", "constructor"].map(dispositionWord)).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
     expect(["NEXT", "SOMEDAY", "DONE"].map(shortDispositionWord)).toEqual(["Next", "Maybe later", "Done"]);
+  });
+
+  it("says a state as a state, and an act as an act", () => {
+    // "Your triage now: Delete" reads as an order. It says "Deleted".
+    expect([DISPOSITION_WORDS.REFERENCE, DISPOSITION_WORDS.TRASH]).toEqual(["Kept as a note", "Deleted"]);
+    expect([DISPOSITION_ACTS.REFERENCE, DISPOSITION_ACTS.TRASH]).toEqual(["Keep as a note", "Delete"]);
+    expect(shortDispositionWord("TRASH")).toBe("Deleted");
+    expect(myListLabel("REFERENCE")).toBe("My list: Kept as a note");
+    expect(DISPOSITION_LABEL.TRASH).toBe("Deleted");
+    expect(DISPOSITION_ACT_LABEL.REFERENCE).toBe("Keep as a note");
+    expect(DISPOSITION_ACT_LABEL.DONE).toBe("Done");
+    // The chip of the Projects panel drew the stored id: "REFERENCE · @computer".
+    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/shortDispositionWord\(shownMine\.disposition\)/);
+    expect(read("components/ItemDetail.tsx")).toMatch(/\{DISPOSITION_ACT_LABEL\[d\]\}/);
   });
 
   it("no screen types an old name again", () => {

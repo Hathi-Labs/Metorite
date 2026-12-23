@@ -691,8 +691,10 @@ _VIEW_QUERY: dict[str, dict[str, str]] = {
 }
 
 
-#: The words the app draws for a stored disposition (`viewTitles.ts`
-#: `DISPOSITION_WORDS`, one_projects_app.md §9f.4). The stored ids stay.
+#: The words the app draws for the STATE of a task, one per stored disposition
+#: (one_projects_app.md §9f.4). A copy of `DISPOSITION_WORDS` in `viewTitles.ts`
+#: with no NEXT, because the lists here say "next". The stored ids stay.
+#: Fence: ``test_skill_task_lens.py::test_the_list_words_are_the_app_words``.
 _LIST_WORDS: dict[str, str] = {
     "INBOX": "To sort",
     "WAITING": "Waiting on someone",
@@ -1555,7 +1557,8 @@ def _drift_lines(asked: dict[str, Any] | None, p: dict[str, Any]) -> list[str]:
     want = str(asked.get("disposition") or "INBOX")
     if got == want:
         return []
-    return [f"You asked for {want}. The stored task is {got}. Tell the member."]
+    got, want = (_LIST_WORDS.get(v, v) for v in (got, want))
+    return [f"You asked for {want}. The stored task is in {got}. Tell the member."]
 
 
 async def _made(p: dict[str, Any], asked: dict[str, Any] | None = None) -> str:
