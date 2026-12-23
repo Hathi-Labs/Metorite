@@ -22,6 +22,7 @@ import asyncio
 import itertools
 import json
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -227,20 +228,53 @@ def _studio_event_run(row: Any) -> bool:
     return row.started_by in doors or getattr(row, "package_id", None) is not None
 
 
-async def _payload_for_reader(row: Any, reader: str) -> Any:
-    """``trigger_payload`` of *row* for the member *reader* (SHARE-1e).
+def _short(value: Any) -> dict[str, Any]:
+    """The payload that a non-owner reads: ``triggers.shared_payload``, with the
+    source and the event type of the door."""
+    stored = value if isinstance(value, dict) else {}
+    return {**{k: stored[k] for k in ("source", "event_type") if k in stored},
+            **triggers.shared_payload(stored)}
 
-    The payload of a Studio event names a record and its writer. So only the
-    owner of the app reads it in full, by the rule of the event door. Each
-    other reader gets ``triggers.shared_payload``, with the source and the
-    event type. It covers the rows that the door wrote before the rule. It
-    fails closed: a deleted app or a fault gives the short payload."""
-    payload = parse_jsonb(row.trigger_payload, {})
+
+@dataclass(frozen=True)
+class _RunCut:
+    """The cut of a Studio event run for a reader who does not own the app
+    (SHARE-1e). *steps* holds the ids of the trigger steps, whose output is a
+    copy of the payload. ``None`` means that the graph is unknown, and then the
+    output of EACH step takes the cut. The later steps stay a gap of C8d."""
+
+    steps: frozenset[str] | None
+
+    def result(self, node_id: str, result: Any) -> Any:
+        """A node result, or a node event, with its output cut. It returns a
+        copy, because each reader of a live run shares the events of the hub."""
+        if self.steps is not None and node_id not in self.steps:
+            return result
+        if not isinstance(result, dict) or result.get("output") is None:
+            return result
+        return {**result, "output": _short(result["output"])}
+
+    def event(self, event: dict[str, Any]) -> dict[str, Any]:
+        cut: dict[str, Any] = self.result(str(event.get("node_id") or ""), event)
+        return cut
+
+
+async def _cut_for(row: Any, reader: str) -> _RunCut | None:
+    """The cut of *row* for the member *reader*, or None for the full run. The
+    ONE owner question of :func:`get_run` and :func:`stream_run`, asked once
+    for each request.
+
+    A run of another source gets None with no read. A Studio event names a
+    record and its writer, so only the owner of the app reads it in full, by
+    the rule of the event door. It covers the rows of before the rule. It fails
+    closed: a deleted app, a fault or an unknown graph gives a cut."""
     if not _studio_event_run(row):
-        return payload
+        return None
     from gateway.studio import access, packages_store
 
+    payload = parse_jsonb(row.trigger_payload, {})
     stored = payload if isinstance(payload, dict) else {}
+    steps: frozenset[str] = frozenset()
     try:
         org = str(row.organization_id)
         # Before the session: the resolver opens a session of its own.
@@ -249,13 +283,30 @@ async def _payload_for_reader(row: Any, reader: str) -> Any:
             found = await access.member_package(
                 db, member=reader, package_id=row.package_id or stored.get("package_id"),
                 organization_id=org, studio_held=held.get(reader, False))
-        if isinstance(found, packages_store.Package):
-            return payload
+            if isinstance(found, packages_store.Package):
+                return None
+            graph = await _pinned_graph(db, row)
+        steps = frozenset(str(b.get("id")) for b in graph.get("blocks") or []
+                          if b.get("type") == "trigger")
     except Exception as exc:  # fail closed
         _log.warning("workflows.run_payload_check_failed", run_id=str(row.id),
                      error=type(exc).__name__)
-    return {**{k: stored[k] for k in ("source", "event_type") if k in stored},
-            **triggers.shared_payload(stored)}
+    return _RunCut(steps or None)
+
+
+def _reader(user: UserContext) -> str:
+    return str(getattr(user, "email", "") or "").strip().lower()
+
+
+def _cut_run(cut: _RunCut, payload: Any, results: Any, output: Any) -> tuple[Any, Any, Any]:
+    """The payload, the node results and the output of a run, with *cut*. The
+    run output is a list of values. A value that IS the payload takes the cut:
+    an output step can answer ``{{trigger}}``."""
+    if isinstance(results, dict):
+        results = {nid: cut.result(str(nid), res) for nid, res in results.items()}
+    if isinstance(output, list):
+        output = [_short(v) if v == payload else v for v in output]
+    return _short(payload), results, output
 
 
 @router.get("/runs/{run_id}")
@@ -283,18 +334,22 @@ async def get_run(
     # proposal — nothing calls back into the run. Reads reconcile it.
     if status == "paused":
         status, error = await _reconcile_rejected_pause(str(row.id), status, error)
+    payload = parse_jsonb(row.trigger_payload, {})
+    results, output = parse_jsonb(row.node_results, {}), parse_jsonb(row.output, None)
+    cut = await _cut_for(row, _reader(user))
+    if cut is not None:
+        payload, results, output = _cut_run(cut, payload, results, output)
     return {
         "id": str(row.id),
         "workflow_id": str(row.workflow_id),
         "workflow_name": row.workflow_name,
         "version": row.version,
         "trigger_kind": row.trigger_kind,
-        "trigger_payload": await _payload_for_reader(
-            row, str(getattr(user, "email", "") or "").strip().lower()),
+        "trigger_payload": payload,
         "status": status,
         "error": error,
-        "node_results": parse_jsonb(row.node_results, {}),
-        "output": parse_jsonb(row.output, None),
+        "node_results": results,
+        "output": output,
         "started_by": row.started_by,
         "started_at": iso(row.started_at),
         "finished_at": iso(row.finished_at),
@@ -438,28 +493,36 @@ async def stream_run(
     run_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> StreamingResponse:
-    """SSE: replay this run's node events, then tail live until it finishes."""
+    """SSE: replay this run's node events, then tail live until it finishes.
+
+    SHARE-1e: the run row is read first, in the tenant session, on each path.
+    It tells the source of the run, so the cut is known before the first event.
+    A run that the session does not see gets ``run not found``, live or not."""
 
     async def _generate():
+        # The tenant scope is still bound here: `TenantScopeMiddleware` is
+        # pure ASGI, so the streamed body is produced inside the request's
+        # scope, not after it.
+        async with _tenant_session() as db:
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT id, workflow_id, version, status, error, node_results, "
+                        "started_by, trigger_payload, organization_id, package_id "
+                        "FROM workflow_runs WHERE id = :id"
+                    ),
+                    {"id": run_id},
+                )
+            ).fetchone()
+        if row is None:
+            yield _sse({"event": "error", "error": "run not found"})
+            return
+        cut = await _cut_for(row, _reader(user))
         hub = hub_for(run_id)
         if hub is None:
             # Finished (or lost) run: serve the stored summary once and close.
-            # The tenant scope is still bound here: `TenantScopeMiddleware` is
-            # pure ASGI, so the streamed body is produced inside the request's
-            # scope, not after it.
-            async with _tenant_session() as db:
-                row = (
-                    await db.execute(
-                        text(
-                            "SELECT status, error, node_results FROM workflow_runs WHERE id = :id"
-                        ),
-                        {"id": run_id},
-                    )
-                ).fetchone()
-            if row is None:
-                yield _sse({"event": "error", "error": "run not found"})
-                return
             for node_id, result in (parse_jsonb(row.node_results, {}) or {}).items():
+                result = result if cut is None else cut.result(str(node_id), result)
                 yield _sse(
                     {
                         "event": "node",
@@ -476,7 +539,7 @@ async def stream_run(
         hub.queues.add(queue)
         try:
             for event in list(hub.events):
-                yield _sse(event)
+                yield _sse(event if cut is None else cut.event(event))
             if hub.done:
                 return
             while True:
@@ -487,7 +550,7 @@ async def stream_run(
                     continue
                 if event is None:
                     return
-                yield _sse(event)
+                yield _sse(event if cut is None else cut.event(event))
         finally:
             hub.queues.discard(queue)
 

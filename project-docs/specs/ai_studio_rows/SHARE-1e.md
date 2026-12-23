@@ -14,9 +14,11 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **The run read.** `GET /workflows/runs/{id}` gives `trigger_payload` to each holder of `feature:workflows`. It makes the same cut for a reader who does not own the app.
 
+**The trigger step.** Its output is a copy of the payload, so it takes the same cut in `node_results`, in the run `output` and in `GET /workflows/runs/{id}/stream`. The graph that the run pinned names the trigger step. When that graph cannot be read, the output of each step takes the cut. The stream reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
+
 There is no flag, on purpose. The slice only takes data away.
 
-**Not here:** `node_results` of a run stays a gap of row C8d. An outside effect: a `{{trigger.record_id}}` that a non-owner typed no longer resolves. No template of Studio uses one.
+**Not here:** the outputs and the errors of the steps after the trigger stay a gap of row C8d. An outside effect: a `{{trigger.record_id}}` that a non-owner typed no longer resolves. No template of Studio uses one.
 
 Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py` and `runs.py`.
 
