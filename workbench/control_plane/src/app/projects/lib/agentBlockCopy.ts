@@ -20,6 +20,17 @@ export const BLOCK_COPY = {
   defaultBody: "Work on this task",
   pickLabel: "Machine",
   groups: { computers: "Your computers", machines: "Company machines", cloud: "Cloud" },
+  // CLD-3b, the hand-off to claude.ai
+  addPlace: "Add a place",
+  handoffTitle: "Send it in Claude",
+  handoffCopied: "The prompt is copied. Paste it in Claude, pick your repository there and press send.",
+  handoffNotCopied: "The prompt was not copied. Select the text below and copy it. Then open Claude and send it there.",
+  handoffShows: "The session shows on this task after it claims the task.",
+  handoffPrompt: "Prompt for Claude",
+  handoffCopy: "Copy",
+  openClaude: "Open Claude",
+  stopCloudNote: "Archive it on claude.ai too. A stop here does not close the session there.",
+
   startOn: (name: string) => `Start on ${name}`,
   failed: "The agent could not start. Try again.",
   listFailed: "Could not load your machines. Try again.",

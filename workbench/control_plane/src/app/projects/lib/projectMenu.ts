@@ -171,6 +171,12 @@ export interface ProjectMenuHandlers {
    * no entry. Offered on a company project and a subproject only.
    */
   onGitHubRepo?: (project: ProjectRow) => void;
+  /**
+   * WS-64 PJM-2 (D-OP-18). Open the Members dialog of this project. The page
+   * passes it only while projects have members. Never on a personal node,
+   * because it is not shared (D-OP-2).
+   */
+  onShare?: (project: ProjectRow) => void;
 }
 
 /**
@@ -315,6 +321,19 @@ export function projectMenuItems(
     };
     if (groups.length > 0) groups[groups.length - 1].push(convert);
     else groups.push([convert]);
+  }
+
+  // PJM-2 — who can see it, and who runs it. A reader opens it too.
+  if (handlers.onShare && !project.personal && !isPersonalRoot(project)) {
+    const onShare = handlers.onShare;
+    const share: ProjectMenuItem = {
+      kind: "item",
+      label: "Share",
+      icon: "Users",
+      onSelect: () => onShare(project),
+    };
+    if (groups.length > 0) groups[groups.length - 1].push(share);
+    else groups.push([share]);
   }
 
   // TPL-1b — beside Rename and Move. It copies this project's shape, so it

@@ -62,8 +62,8 @@ export {
 export {
   Alert, AlertDescription, AlertTitle, Avatar, AvatarFallback, AvatarImage, Badge, Label, Progress, Separator, Skeleton, Switch,
 } from "@/lib/studio/kit/parts";
-export { AppShell, EmptyState, FileDrop, FileField, FileView, PageHeader, StatTile } from "@/lib/studio/kit/app";
-export type { AppNavItem, AppShellProps, FileDropProps, FileFieldProps, FileViewProps } from "@/lib/studio/kit/app";
+export { AppImage, AppShell, EmptyState, FileDrop, FileField, FileView, PageHeader, StatTile } from "@/lib/studio/kit/app";
+export type { AppNavItem, AppShellProps, FileDropProps, AppImageProps, FileFieldProps, FileViewProps } from "@/lib/studio/kit/app";
 // STU-FILE Q6: the shapes of a file call, for a screen that calls door.pickFile or door.file itself.
 export type { FileBytes, FileRef, PickedFile, PickRequest } from "@/lib/studio/fileRef";
 // Metorite app patterns (STU-CF-R1, KIT2): the board, the record panel, the view bar, the month, the charts and the feeds.
@@ -84,8 +84,10 @@ export { default as Button } from "@/components/ui/Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
 export { Input, Textarea } from "@/components/ui/Input";
 export type { InputProps, InputSize, TextareaProps } from "@/components/ui/Input";
-export { default as Checkbox } from "@/components/ui/Checkbox";
-export type { CheckboxProps, CheckboxSize } from "@/components/ui/Checkbox";
+// Task 6673: the kit checkbox also takes onCheckedChange(checked), as the kit Switch does.
+export { Checkbox } from "@/lib/studio/kit/checkbox";
+export type { KitCheckboxProps as CheckboxProps } from "@/lib/studio/kit/checkbox";
+export type { CheckboxSize } from "@/components/ui/Checkbox";
 // The runtime of the frame mounts the provider of these toasts (`screenRuntime.ts`).
 // STU-CF-R3: the kit hook adds `toast(...)`, the shadcn form that Mira writes, to the methods of the app hook.
 export { useToast } from "@/lib/studio/kit/toast";

@@ -1346,6 +1346,21 @@ def test_the_box_health_table_is_tenant_scoped() -> None:
     )
     assert "ALTER TABLE agent_box_health FORCE  ROW LEVEL SECURITY" in policies
 
+
+def test_the_cloud_places_table_is_tenant_scoped() -> None:
+    """CLD-3a (``metorite_forge.md`` §19.5). A row names a member of one org.
+    The table may not be exempt, and the committed policy phase must carry it
+    (R5). Mutation: take the table out of ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "agent_cloud_places" in gen.discover_tables()
+    assert "agent_cloud_places" not in gen.EXEMPT
+    assert "agent_cloud_places" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_cloud_places FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_generated_policies_carry_all_four_load_bearing_clauses() -> None:
     """FORCE, WITH CHECK and the missing-ok flag each have an incident behind
     them (saas_multitenancy_implementation.md §1.1). Drop any one and the

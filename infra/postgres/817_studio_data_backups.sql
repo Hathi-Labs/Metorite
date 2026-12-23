@@ -1,5 +1,5 @@
 -- ============================================================================
--- 815_studio_data_backups.sql — the backup of the data of a Studio app
+-- 817_studio_data_backups.sql — the backup of the data of a Studio app
 -- (STU-MCP S3a-1, task 6507).
 --
 -- What: three new tables. `studio_data_backups` is one backup and the state of

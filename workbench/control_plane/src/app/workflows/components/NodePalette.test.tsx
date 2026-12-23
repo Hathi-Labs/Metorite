@@ -51,6 +51,18 @@ describe("NodePalette", () => {
     expect(html).toContain("give a member a task, wait until it is done");
   });
 
+  // WB-46b-2. Mutation: draw the item with no check of the catalog.
+  it("offers the wait for a WhatsApp message only when the catalog lists it", () => {
+    expect(draw()).not.toContain("Wait for a message");
+    const type = {
+      type: "wait_for_message" as const, category: "logic", label: "Wait for a message", description: "",
+    };
+    const html = renderToStaticMarkup(
+      createElement(NodePalette, { catalog: { ...catalog, node_types: [type] }, onAdd: () => {} }),
+    );
+    expect(html).toContain("Wait for a message");
+  });
+
   it("has no item for a step that cannot run or has no form", () => {
     const html = draw();
     for (const words of ["Update task", "Lifecycle sweep", "Task clean-up", "Write a record"]) {

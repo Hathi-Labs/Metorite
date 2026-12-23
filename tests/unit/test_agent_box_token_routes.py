@@ -231,7 +231,7 @@ class TestTheScopesBySource:
                 agent_access._box_scopes([scope])
             assert caught.value.detail["error"] == "no_scope"
 
-    @pytest.mark.parametrize("scope", agent_oauth.OPT_IN_SCOPES)
+    @pytest.mark.parametrize("scope", sorted(agent_oauth.OPT_IN_SCOPES))
     def test_a_dark_opt_in_scope_is_refused(self, scope, monkeypatch):
         """STU-MCP S1. While its flag names no organization, a box token cannot
         hold an opt-in scope, so a flip opens nothing to an older token."""

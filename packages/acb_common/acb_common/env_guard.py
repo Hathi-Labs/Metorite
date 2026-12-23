@@ -391,6 +391,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writes it. The `EMAIL_` prefix covers it too, and the exact name keeps
     # the fence if that prefix ever narrows.
     "EMAIL_MARK_DONE_ORGS",
+    # email_app_master_plan.md §6.6, task 6501: the orgs whose label learner
+    # ignores an old label that a late sync read. It changes which status a
+    # label of the mail client sets, so only the operator writes it.
+    "EMAIL_STALE_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.
@@ -566,6 +570,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # confirm and remove the links of an org. A tenant must not open it for
     # another org, so only the operator writes it.
     "GRAPH_REVIEW_ORGS",
+    # STU BRAIN-8a: STUDIO_CORE_READS_ORGS opens the CRM records and the project
+    # tasks of an org to its Studio apps. Only the operator writes it.
+    "STUDIO_CORE_READS_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -589,6 +596,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
+    # a project in an org. A tenant must not set it, so only the owner writes it.
+    "PROJECT_MEMBERS_ORGS",
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
@@ -707,8 +717,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # opens the write of a seen mark. A tenant must not open it for another
     # org, so only the owner writes it.
     "AGENT_READY_ORGS",
-    # CLD-1: FORGE_PLACES_ORGS changes the place picker of an org. A tenant
-    # must not open it for another org, so only the owner writes it.
+    # CLD-1 and CLD-3a: FORGE_PLACES_ORGS changes the place picker of an org,
+    # and lets a member store a cloud place. A tenant must not open it for
+    # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
