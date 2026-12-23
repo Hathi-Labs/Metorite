@@ -392,7 +392,9 @@ With no match, the fact is a new order, and it opens a new group. The key of tha
 - **One mail (F1).** The two facts come from two sources: the body and a file, or two files.
 - **One real thread.** The two facts come from two mails. The source does not matter, so a body and a body join, because a chase is body text. An empty thread id is no thread.
 
-This step goes before steps 1 to 4 above. **The fact with the higher confidence stays, and with equal confidence the one with the number.** "We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO. A scan that OCR reads badly (0.3) never takes the place of a clear body (0.9). The row then has no number, and it has the right due date.
+This step goes before steps 1 to 4 above. **The fact with the number stays, unless it is weak.** Weak is a confidence below the level of "check this" (0.5, `insights_store.CHECK_BELOW`) and below the confidence of the other fact. OCR and a cut text give 0.3.
+
+"We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO. A PDF of 0.6, where one field did not parse, keeps its number and its date against a chase of 0.9. A bad scan of 0.3 never takes the place of a clear body. The row then has no number, and it has the right due date.
 
 The rule is the same in each order of the writes. When the weak number came first, the clear fact takes its place. A second read of the weak fact finds the clear row and joins it again.
 
@@ -403,11 +405,11 @@ These cases stay apart:
 - Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
 - One source of one mail that gives the fact with and without a number.
 - Two mails in two threads, also inside 21 days.
-- A fact with no number that the member marked as done or dismissed, and then a number with the same or a higher confidence. No later mail and no new version removes a row with a mark.
+- A fact with no number that the member marked as done or dismissed, and then a number that is not weak. No later mail and no new version removes a row with a mark.
 
 **Which replies join.** The sender rule is the one of the key of a fact with a number: the domain of the sender. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
 
-The row that stays is one whole fact: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number with the same confidence. A number is lost when only the weak fact gives it. The counts `kept` and `deleted` of the write log show the join.
+The row that stays is one whole fact: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives a number that is not weak. A number is lost when only the weak fact gives it. The counts `kept` and `deleted` of the write log show the join.
 
 ⚠️ The date moves too. When the PO of January takes the fact of December, the order counts in January. A period of December then no longer holds it. The same is true when a clear chase takes the place of a weak scan.
 
@@ -442,7 +444,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 5. The two orders in two pooled mailboxes, with the same Message-IDs, count as 2 in All inboxes.
 6. The order of the writes does not change points 1 and 5. The table above holds for three facts.
 7. A row with an old key takes its reminder and keeps its key. An order after 30 days gets its own row.
-8. A body with no number and a file with a number are 1 row in one mail. The same holds for two mails of one thread, in each order. The higher confidence stays, and with equal confidence the number. In two threads they are 2 rows.
+8. A body with no number and a file with a number are 1 row in one mail. The same holds for two mails of one thread, in each order. The number stays, unless it is weak. In two threads they are 2 rows.
 9. Two equal facts of one source of one mail, with and without a number, stay 2 rows.
 10. A mail with no date gives 1 row.
 11. A fact of another mailbox, or of another organization, never matches.
@@ -457,7 +459,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
 - Too high or right, by the order of the writes: a reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.
 - Too high: a clear body joined an equal fact of another thread, so it has no row. A weak scan of the same mail then makes its own row.
-- Too low: a clear fact with no number came first, or took the place of a weak number. Each later equal number of the thread then joins it or takes its place, also when there are two orders.
+- Too low: a clear fact with no number came first, and then two weak numbers of two orders in its thread. Both join it.
+- Too low: a clear fact took the place of a weak number, and then another number of the same amount comes in the thread. It takes the clear fact, so the first order is gone.
 - Too low: a new order with no number in the thread of an old order with a number and the same amount.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.

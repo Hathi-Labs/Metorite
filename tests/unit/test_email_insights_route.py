@@ -346,6 +346,11 @@ class TestTheTool:
         await agents.query_insights("finance", limit=limit)
         assert gw.calls[0][1]["limit"] == want
 
+    def test_check_this_has_one_level(self):
+        """The agent cannot import the gateway. The answer and the store must
+        call the same facts weak (MIQ-9e)."""
+        assert agents._INSIGHT_CHECK_BELOW == store.CHECK_BELOW
+
     def test_the_types_of_the_tool_are_the_types_of_the_store(self):
         """The agent cannot import the gateway, so it keeps a list. This fence
         keeps the list and ``FACT_FIELDS`` as one fact."""

@@ -49,8 +49,9 @@ gap is the one to the mail of the STORED row, and the window never slides.
 A fact with a ``ref`` and an equal fact with none are one order when they come
 from two sources of one mail, or from two mails of one thread
 (:func:`_one_order`). So a PDF with a number, its body and each later chase
-count once. The row with the HIGHER confidence stays, and with equal confidence
-the one with the ``ref``. So a bad scan never takes the place of a clear body.
+count once. The row with the ``ref`` stays, unless it is WEAK: a confidence
+below :data:`CHECK_BELOW` and below the one of the other fact. So a bad scan
+never takes the place of a clear body.
 Both write orders use this one test, and so does a second read.
 
 ⚠️ The caller must not catch an error of :func:`write_facts` and then commit
@@ -84,6 +85,7 @@ from sqlalchemy import text
 __all__ = [
     "ALL_ORGS",
     "CAPS",
+    "CHECK_BELOW",
     "DIRECTIONS",
     "DOMAINS",
     "DOMAIN_OF",
@@ -148,6 +150,12 @@ CAPS: MappingProxyType[str, int] = MappingProxyType({
 #: ``ref`` that still count as sent again (D-EM-77). Exactly this gap is one
 #: fact. ``query_insights`` says the number in its answer.
 SENT_AGAIN_DAYS = 21
+
+#: ``query_insights`` says "check this" for a fact with a confidence below this
+#: level (§13.5 item 7). Only such a fact with a ``ref`` gives way to an equal
+#: fact with none (D-EM-77). The agent cannot import the gateway, so it keeps
+#: ``_INSIGHT_CHECK_BELOW``, and ``test_email_insights_route.py`` compares them.
+CHECK_BELOW = 0.5
 
 #: The two values of ``direction``.
 DIRECTIONS = frozenset({"payable", "receivable"})
@@ -430,15 +438,17 @@ _EQUAL = (
 #: ``g`` is an older read of this mail. Its own source can still take it away,
 #: so no fact of another source leans on it.
 _STALE = f"(g.message_id = own.id AND {_OLDER.format(t='g')})"
+_WEAK = f"CAST({CHECK_BELOW} AS real)"
 _GAP = "abs(EXTRACT(EPOCH FROM (gm.received_at - own.received_at)))"
 
 # The stored rows that a fact with no ``ref`` can join, the best first
 # (MIQ-9e, D-EM-77). :func:`_joined_key` picks one. The ranks:
 #   0  its own row that the member marked. A new version must not drop a mark.
-#   1  a row with a ref that takes it: one order, and no lower confidence. A
-#      row with a mark takes it too.
+#   1  a row with a ref that takes it: one order, and not weak. A row with
+#      a mark takes it too.
 #   2  this mail   3  this thread
-#   4  a row with a ref of one order, with a LOWER confidence
+#   4  a row with a ref of one order, but weak: below CHECK_BELOW and
+#      below the confidence of this fact
 #   5  at most ``:window`` seconds apart   6  one mail has no date
 # No rank is no match, so the fact starts a group. ``gm`` is the mail of the
 # STORED row. A fact that joined before left no mail to compare with.
@@ -450,7 +460,8 @@ _GROUP_SQL = text(
     f"{_one_order('g', 'gm', *_OWN)} AS one_order) d "
     "CROSS JOIN LATERAL (SELECT CASE "
     "WHEN g.ref IS NOT NULL THEN CASE WHEN NOT d.one_order THEN NULL "
-    "WHEN g.state = 'open' AND g.confidence < CAST(:confidence AS real) THEN 4 "
+    f"WHEN g.state = 'open' AND g.confidence < {_WEAK} "
+    "AND g.confidence < CAST(:confidence AS real) THEN 4 "
     f"WHEN NOT {_STALE} THEN 1 END "
     "WHEN g.counterpart_email IS DISTINCT FROM CAST(:sender AS text) THEN NULL "
     "WHEN g.message_id = own.id AND g.state <> 'open' "
@@ -463,7 +474,7 @@ _GROUP_SQL = text(
     f"WHERE {_EQUAL} AND k.rank IS NOT NULL "
     "ORDER BY k.rank, d.gap NULLS LAST, g.created_at, g.id")
 
-# The stored fact with no ``ref`` that a fact with a ``ref`` joins, because
+# The stored fact with no ``ref`` that a WEAK fact with a ``ref`` joins, because
 # its confidence is higher. A row of this ``ref`` that the member marked stays
 # the one of the fact, so no new version drops the mark.
 _BETTER_SQL = text(
@@ -471,6 +482,7 @@ _BETTER_SQL = text(
     "JOIN email_messages gm ON gm.id = g.message_id "
     "JOIN email_messages own ON own.id = CAST(:mid AS uuid) "
     f"WHERE {_EQUAL} AND g.ref IS NULL "
+    f"AND CAST(:confidence AS real) < {_WEAK} "
     "AND g.confidence > CAST(:confidence AS real) "
     f"AND {_one_order('g', 'gm', *_OWN)} AND NOT {_STALE} "
     "AND NOT EXISTS (SELECT 1 FROM email_insights o "
@@ -480,14 +492,14 @@ _BETTER_SQL = text(
 # The other write order: the facts with no ``ref`` came first. The STORED row
 # of the key takes their place, also when this write kept it. So this removes
 # only a fact that would join that row again. A row that the member marked
-# stays, and so does a row with a higher confidence.
+# stays, and so does a better row when the row of the key is weak.
 _DROP_UNNUMBERED_SQL = text(
     "DELETE FROM email_insights p "
     "USING email_messages pm, email_insights g, email_messages gm "
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.dedupe_key = :key "
     "AND g.ref IS NOT NULL AND gm.id = g.message_id AND pm.id = p.message_id "
     "AND p.account_id = g.account_id AND p.ref IS NULL AND p.state = 'open' "
-    "AND p.confidence <= g.confidence "
+    f"AND (g.confidence >= {_WEAK} OR p.confidence <= g.confidence) "
     "AND p.fact_type = g.fact_type AND p.amount = g.amount "
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_one_order('g', 'gm', 'p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')} "
@@ -582,7 +594,7 @@ async def _joined_key(
     """The key of the stored row that *row* joins, or the key of a new group,
     and the count of the weak rows that it removed.
 
-    A row with a ``ref`` and a LOWER confidence goes, when it is the only one.
+    A weak row with a ``ref`` goes, when it is the only one.
     With two of them they are two orders, and *row* joins one. When the thread
     holds a fact with no ``ref`` too, a mail gave both, and both stay."""
     found = (await db.execute(_GROUP_SQL, {

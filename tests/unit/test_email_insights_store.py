@@ -1100,10 +1100,31 @@ class TestSentAgainOrOrderedAgain:
             0 if number_first else 1][2], version="fin-3")
         assert [r["ref"] for r in b.rows()] == ["PO-77"]
 
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
+    @pytest.mark.parametrize("place", ["mail", "thread"])
+    @pytest.mark.parametrize(("conf", "plain", "want"), [
+        (0.6, 0.9, "PO-77"), (store.CHECK_BELOW, 0.9, "PO-77"),
+        (store.CHECK_BELOW - 0.01, 0.9, None), (0.3, 0.3, "PO-77"),
+    ], ids=["one-field-missed", "at-the-level", "below-the-level", "both-weak"])
+    async def test_only_a_number_that_says_check_this_gives_way(
+        self, b, place, number_first, conf, plain, want,
+    ):
+        """A PDF whose due date did not parse has 0.6. It keeps its number and
+        its date against a clear chase of 0.9. A second read changes nothing."""
+        mid = b.mail(0, thread="t-1")
+        scan = mid if place == "mail" else b.mail(40, thread="t-1")
+        steps = [(scan, self.order("PO-77", confidence=conf), b.pdf(scan)),
+                 (mid, self.order(confidence=plain), None)]
+        for _read in (1, 2):
+            for m, fact, att in (steps if number_first else steps[::-1]):
+                await b.write(m, fact, att=att)
+            (row,) = b.rows()
+            assert (row["ref"], str(row["message_id"])) == (want, scan if want else mid)
+
     async def test_a_clear_fact_takes_no_place_of_two_weak_numbers(self, b):
         """Two scans are two orders. A clear chase joins one of them."""
         mails = [(b.mail(n, thread="t-1"), fact) for n, fact in enumerate((
-            self.order("PO-77", confidence=0.3), self.order("PO-78", confidence=0.6),
+            self.order("PO-77", confidence=0.3), self.order("PO-78", confidence=0.4),
             self.order(confidence=0.9)))]
         for _read in (1, 2):
             for mid, fact in mails:
