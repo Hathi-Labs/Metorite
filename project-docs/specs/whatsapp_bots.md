@@ -1195,21 +1195,21 @@ The done-whens:
    - A `wait_for_message` node in a run with no `conversation_key` fails with plain words: "This step works only in a WhatsApp conversation." So a Test of the draft and a manual run end there.
 7. **The node.** `wait_for_message` is a gate in `_gate_pause`.
    - `_hold_at_gate` takes its own branch for it, before the park door and the broker door. So it files no proposal and makes no decision.
-   - One transaction writes the pause row (reason `message`) and the run status `paused`. When it fails, the run ends `failed`. The other gates keep their two writes.
+   - One transaction writes the pause row (reason `message`) and the run status `paused`. When it fails, the run ends `failed`. The other gates keep their two writes. The write of a keyed run at its end or its pause names `status = 'running'`, so a late write never brings back a run that the sweep ended.
    - `dispatch_event` reads `idle_timeout_minutes` from the trigger and passes it to `start_run` with the key. Each snapshot holds the minutes and `expires_at`, so a second wait has them too. A resume reads the key from the run row.
    - After a resume, the output of the node is the four ids. `resume_run` also puts them in the run variables as `channel_message`, so the next snapshot keeps them. No text is in the run.
    - A replay of a `set` node writes its stored output to `vars` again. Today a resume loses it, and each conversation resumes.
    - Two such nodes in one flow wait for two messages. Publish refuses this node on a branch that is parallel to a gate node (`approval`, `wait`, `human_step`, `wait_for_message`), because only one gate gets a pause row. The two arms of one condition are not parallel.
 8. **The idle sweep.** A scan of its own, which `_scheduler_loop` calls, as it calls `scan_channel_acts`. It ends each `message` pause past its `expires_at`. It claims the pause (`rejected`) and then the run (`cancelled`, `timed_out`) in one transaction, with the same compare-and-set and the same order as `resume_run`. It runs for each org, on the unattended list or not, because it only ends a run. So a flag that goes off leaves no run that waits for ever.
-   - It also frees a key after a crash. A keyed run that is `running` for longer than `RUN_TIMEOUT_SECS` plus one minute since its last start ends `failed`. A keyed run that is `paused` with no pending pause for one minute ends the same way. `reconcile_orphaned_runs` runs only at a start of the gateway, and `runs.py` repairs the answer and not the row.
-9. **The editor (point K).** The catalog serves the node only to an org on `WHATSAPP_CHANNEL_EVENTS_ORGS`. It uses the pattern of the channel post: a meta of its own beside `NODE_TYPE_META`, `node_types_for`, and `UNOFFERED_NODE_TYPES` for the Copilot. So the palette and the search show it to those orgs only. WB-47 adds the steps that ask and send.
+   - It also frees a key after a crash. The last start of a run is the later of its `started_at` and the newest `resolved_at` of its pauses. A keyed run ends `failed` when its last start is older than `RUN_TIMEOUT_SECS` plus one minute, and it is `running`, or `paused` with no pending pause. The UPDATE names the status that the scan read, and it checks both facts again. `reconcile_orphaned_runs` runs only at a start of the gateway, and `runs.py` repairs the answer and not the row.
+9. **The editor (point K).** The catalog serves the node only to an org on `WHATSAPP_CHANNEL_EVENTS_ORGS`. It uses the pattern of the channel post: a meta of its own beside `NODE_TYPE_META`, `node_types_for`, and `UNOFFERED_NODE_TYPES` for the Copilot. So the palette shows it to those orgs only. The search and the Copilot never offer it. WB-47 adds the steps that ask and send.
 
 **WB-46b is cut in two.** Each part is HIGH and dark behind `WHATSAPP_CHANNEL_EVENTS_ORGS`.
 
 | Slice | Task | Scope | Files |
 |---|---|---|---|
-| WB-46b-1 | 6518 | The engine: the migration, the key, the node, the resume with a message and the idle sweep | the migration, `workflows/engine/graph.py`, `engine/handlers.py`, `engine/runner.py`, `workflows/service.py`, `scheduler.py`, `triggers.py`, `crud.py` (the check of the idle time), `catalog.py`, `packages/acb_skills/acb_skills/studio_tools.py`, `TriggerPanel.tsx` (the idle time) |
-| WB-46b-2 | 6519 | The consumer (lines a to e, the held rows) and the editor | `whatsapp/org_handover.py`, `whatsapp/org_events.py`, `workbench/control_plane/src/app/workflows/` (`lib/types.ts`, `lib/nodeVisuals.ts`, `NodePalette.tsx`, `NodeInspector.tsx`, `RunConsole.tsx`) |
+| WB-46b-1 | 6518 | The engine: the migration, the key, the node, the resume with a message and the idle sweep | the migration, `workflows/engine/graph.py`, `engine/handlers.py`, `engine/runner.py`, `workflows/service.py`, `scheduler.py`, `triggers.py`, `crud.py` (the check of the idle time), `catalog.py`, `packages/acb_skills/acb_skills/studio_tools.py`, `TriggerPanel.tsx` (the idle time), `lib/types.ts`, `lib/nodeVisuals.ts` |
+| WB-46b-2 | 6519 | The consumer (lines a to e, the held rows) and the editor | `whatsapp/org_handover.py`, `whatsapp/org_events.py`, `flag_registry.py` (the comment of the flag), `workbench/control_plane/src/app/workflows/` (`NodePalette.tsx`, `NodeInspector.tsx`, `RunConsole.tsx`) |
 
 The done-whens of WB-46b-1:
 
@@ -1220,6 +1220,7 @@ The done-whens of WB-46b-1:
 - A run past its idle time ends `cancelled`, `timed_out`, and its pause ends `rejected`. That holds with the org off the unattended list.
 - A resume under another org finds no run (R8).
 - The node files no proposal and no decision. A failed pause write ends the run `failed`, and the key is free.
+- A run that resumes one hour after its start is not ended by the sweep. A keyed run that is `paused` with no pending pause ends `failed` after the limit, and its key is free.
 - An idle time out of 1 to 1440 gives 422. The second wait of a run has the idle time of the first.
 - Publish refuses the node beside a parallel gate. A variable of a `set` node before the wait is there after the resume.
 - An org off the flag sees no node in the catalog, the palette and the search.
@@ -1236,7 +1237,9 @@ The done-whens of WB-46b-2:
 - The run list shows "Timed out". No message goes to the contact.
 - An org off the flag sees no change.
 
-Fence of both: `tests/unit/test_channel_events_r8.py` (the same file, more tests). The commands: `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_channel_events_r8.py tests/unit/test_wa_handover_r8.py -rs`. A skip is not a pass.
+Fence of both: `tests/unit/test_channel_events_r8.py` (the same file, more tests). The commands: `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_channel_events_r8.py tests/unit/test_wa_handover_r8.py -rs`. A skip is not a pass. WB-46b-1 adds the fence files of its done-when, and `npx vitest run src/app/workflows`.
+
+The demos, each on the local stack. WB-46b-1: a run pauses on the node, goes on once with a message, and a second run ends `timed_out`. WB-46b-2: two test messages from one contact continue one run in the run list, and a second contact gets a second run.
 
 WB-46b-2 builds on the fallback of task 5515, which locks the chat first and runs rules 3 to 5 again.
 
