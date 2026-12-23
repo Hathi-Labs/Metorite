@@ -144,7 +144,7 @@ async function setup(page: Page): Promise<Store> {
   return store;
 }
 
-const box = (page: Page) => page.getByRole("textbox", { name: "Capture to To sort" });
+const box = (page: Page) => page.getByRole("textbox", { name: "Capture on My Day to To sort" });
 const clarify = (page: Page) => page.getByTestId("my-day-clarify");
 
 /** The browser clock stops at 10:00 on 7 Nov 2026, so "3 pm" is later today. */

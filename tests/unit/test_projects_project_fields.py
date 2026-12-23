@@ -775,7 +775,7 @@ async def test_the_inbox_view_lists_only_the_captures(monkeypatch) -> None:
     inbox = [c for c in calls if c["path"] == "/projects/my/inbox"]
     assert inbox and inbox[0]["params"]["disposition"] == "INBOX"
     assert "untriaged" not in inbox[0]["params"]
-    assert "My task inbox (1 total" in out
+    assert "To sort (1 total" in out
 
 
 # ── The route: GET /projects/my/today ───────────────────────────────────────

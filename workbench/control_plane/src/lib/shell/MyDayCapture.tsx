@@ -202,7 +202,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               else void file();
             }}
             placeholder="Capture a task, a note or a reminder…"
-            aria-label={`Capture to ${VIEW_TITLES.inbox}`}
+            aria-label={`Capture on My Day to ${VIEW_TITLES.inbox}`}
             aria-describedby="my-day-capture-hint"
             enterKeyHint="send"
             className="w-full"
