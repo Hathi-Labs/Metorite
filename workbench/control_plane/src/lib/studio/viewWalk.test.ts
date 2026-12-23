@@ -4,12 +4,12 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
+import { junkLine, junkWords, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
 import type { WalkDriver, WalkTab } from "./viewWalk";
 
 /** A fake frame: one tablist per group. Opening a tab selects it in its group and may add tabs. */
 function fake(spec: {
-  views: Record<string, { errors?: string[]; blank?: boolean; findings?: string[]; opens?: string[] }>;
+  views: Record<string, { errors?: string[]; blank?: boolean; findings?: string[]; opens?: string[]; junk?: string[] }>;
   groups: string[][];
   tickMs?: number;
 }) {
@@ -47,7 +47,11 @@ function fake(spec: {
       clock += spec.tickMs ?? 100;
     },
     takeErrors: () => pending.splice(0, pending.length),
-    inspect: () => ({ blank: spec.views[current]?.blank === true, findings: spec.views[current]?.findings ?? [] }),
+    inspect: () => ({
+      blank: spec.views[current]?.blank === true,
+      findings: spec.views[current]?.findings ?? [],
+      junk: spec.views[current]?.junk,
+    }),
     report: (l) => lines.push(l),
   };
   return { driver, lines, opened, now: () => clock };
@@ -123,5 +127,30 @@ describe("the view walk of the end-of-build check (task 5761)", () => {
     expect(walk).toContain("data-cc-view");
     // A nav click only switches the page: the item is wired to setCurrent and nothing else.
     expect(shell).toContain("onSelect={() => setCurrent(n.id)}");
+  });
+});
+
+// Task 6605 (round 5 of the Studio build eval): every view of two Mira apps read "No undefined yet.", and the check
+// passed them. Mutation: drop the junk lines -> these cases go red.
+describe("a view that shows a missing value", () => {
+  it("finds undefined, NaN and [object Object] as whole words, each once", () => {
+    expect(junkWords("No undefined yet. undefined again. Total NaN. [object Object]")).toEqual(["undefined", "NaN", "[object Object]"]);
+    expect(junkWords("Undefined behaviour is not a word here: undefinedness, NaNa")).toEqual([]);
+    expect(junkWords("No claims yet.")).toEqual([]);
+  });
+  it("fails the first view, with no tab opened", async () => {
+    const f = fake({ groups: [["Only"]], views: { Only: { junk: ["undefined"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine("the first view", "undefined")]);
+  });
+  it("fails a later view, and names it", async () => {
+    const f = fake({ groups: [["Queue", "Board"]], views: { Board: { junk: ["NaN"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine("Board", "NaN")]);
+  });
+  it("reports a word that every view shows once, not once per view", async () => {
+    const f = fake({ groups: [["A", "B", "C"]], views: { A: { junk: ["undefined"] }, B: { junk: ["undefined"] }, C: { junk: ["undefined"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine("the first view", "undefined")]);
   });
 });

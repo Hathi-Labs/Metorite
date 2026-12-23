@@ -10,6 +10,10 @@
  * real frame. Only the frame of the author check walks (`cc.walk`). The frame of a member never does, because a walk
  * would move the member's own view.
  *
+ * **Junk words (task 6605).** A view that shows "undefined", "NaN" or "[object Object]" fails too. Round 5 of the
+ * Studio build eval: every view of two apps that Mira built read "No undefined yet.", the check passed them, and Mira
+ * told the member "built and live". The first view counts, so a screen with no tabs is checked as well.
+ *
  * Fence: `viewWalk.test.ts`.
  */
 import { collectLayoutFindings } from "@/lib/studio/layoutLint";
@@ -50,8 +54,8 @@ export interface WalkDriver {
   settle(): Promise<void>;
   /** The console errors since the last call. */
   takeErrors(): string[];
-  /** What the open view shows: is it blank, and the findings of the layout lint. */
-  inspect(): { blank: boolean; findings: string[] };
+  /** What the open view shows: is it blank, the findings of the layout lint, and the junk words in its text. */
+  inspect(): { blank: boolean; findings: string[]; junk?: string[] };
   /** Write one error line. */
   report(line: string): void;
   /** Write a line that is no fault of the screen. It does not fail the check. */
@@ -63,11 +67,34 @@ export interface WalkDriver {
   beat?(n: number): void;
 }
 
+/** The words that only a missing value prints. "NaN" and "undefined" as whole words, and "[object Object]". */
+const JUNK = /\bundefined\b|\bNaN\b|\[object Object\]/g;
+
+/** The junk words in a text, each once, in the order that they first show. Pure. */
+export function junkWords(text: string): string[] {
+  return Array.from(new Set(text.match(JUNK) ?? []));
+}
+
+/** The line for one junk word of a view. */
+export function junkLine(name: string, word: string): string {
+  return `View "${name}" shows "${word}". A value is missing: check the prop names of each kit part and the keys of each field.`;
+}
+
 /** The error lines for one view. Pure. `known` holds the findings that an earlier view reported already. */
-export function viewLines(name: string, got: { errors: readonly string[]; blank: boolean; findings: readonly string[] }, known: Set<string>): string[] {
+export function viewLines(
+  name: string,
+  got: { errors: readonly string[]; blank: boolean; findings: readonly string[]; junk?: readonly string[] },
+  known: Set<string>,
+): string[] {
   const out: string[] = [];
   for (const e of got.errors) out.push(`View "${name}": ${e}`);
   if (got.blank) out.push(`View "${name}" drew nothing. Show a list, a table or an empty state in it.`);
+  // A word in the chrome (a nav label) shows in each view, so each word counts once for the walk.
+  for (const w of got.junk ?? []) {
+    if (known.has(`junk:${w}`)) continue;
+    known.add(`junk:${w}`);
+    out.push(junkLine(name, w));
+  }
   for (const f of got.findings) {
     if (known.has(f)) continue;
     known.add(f);
@@ -90,7 +117,10 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
   const start = now();
   const seen = new Set<string>();
   const opened: string[] = [];
-  const known = new Set<string>(driver.inspect().findings);
+  const first = driver.inspect();
+  const known = new Set<string>(first.findings);
+  // The first view: the walk opens no tab for it, so its junk words are reported here.
+  for (const line of viewLines("the first view", { errors: [], blank: false, findings: [], junk: first.junk }, known)) driver.report(line);
   driver.takeErrors();
   let beats = 0;
   for (;;) {
@@ -111,7 +141,7 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
     await driver.settle();
     const got = driver.inspect();
     driver.beat?.((beats += 1));
-    for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings }, known)) driver.report(line);
+    for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings, junk: got.junk }, known)) driver.report(line);
   }
   return opened;
 }
@@ -192,7 +222,9 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
       return held.splice(0, held.length);
     },
     inspect() {
-      return { blank: viewBlank(doc.getElementById("root")), findings: collectLayoutFindings(doc) };
+      const root = doc.getElementById("root");
+      const text = root ? (root.innerText || root.textContent || "") : "";
+      return { blank: viewBlank(root), findings: collectLayoutFindings(doc), junk: junkWords(text) };
     },
     note(line) {
       win.console.warn(line);
