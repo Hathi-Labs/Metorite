@@ -3370,7 +3370,7 @@ async def _put_sign_kind(
 ) -> str | None:
     """The kind that the backstop of ``PUT /email/drafts`` signs with: the
     kind of the request, else the ``draft_kind`` of the row (SG-5b part 2,
-    §23.3.6 decision a). The caller has checked the mailbox.
+    §23.3.6 answer a). The caller has checked the mailbox.
 
     While each kind has the full form, the kind changes nothing, so no read
     runs. That holds with the flag off and with no row, as on main."""

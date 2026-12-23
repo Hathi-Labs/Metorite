@@ -319,7 +319,7 @@ async def _read_scan(
                  provider_name=acc.provider,
                  credentials=acc.credentials_encrypted, rows=rows,
                  # A nudge writes no local row, so no ``draft_kind`` holds its
-                 # kind and its send reads it as ``new`` (§23.3.6, decision c).
+                 # kind and its send reads it as ``new`` (§23.3.6, answer c).
                  about=about, signature=forms.of("new"), me=me)
 
 

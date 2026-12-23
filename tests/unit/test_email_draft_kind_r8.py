@@ -1,8 +1,9 @@
 """A stored draft records what it is: new mail, a reply or a forward (SG-5b, R8).
 
-Spec: ``email_app_master_plan.md`` §23.3.6 decisions 4 to 6 (task 2513, part 1).
+Spec: ``email_app_master_plan.md`` §23.3.6 decisions 1, 4 to 6 and 9 (task 2513).
 ``email_messages.draft_kind`` holds ``new``, ``reply`` or ``forward``, and NULL
-means "not recorded". No code reads it yet, so no mail changes.
+means "not recorded". Part 2: each server writer signs with its kind, and
+``/drafts/send`` and the PUT read the kind of the row.
 
 The real routes and the real SQL run against the promoted two-org catalog of
 ``test_h3_rls_promotion_rehearsal``, under FORCE RLS, as ``acb_app_h3rls``
@@ -21,7 +22,14 @@ Mutations this file catches (R7):
 * the PUT rule gives ``new`` to an update by ``draft_id`` ->
   ``test_an_edit_and_a_narrowed_save_keep_reply``;
 * ``_EMPTY_OTHER_MAIL`` leaves the kind of the old draft ->
-  ``test_a_new_mail_in_the_row_clears_the_kind``.
+  ``test_a_new_mail_in_the_row_clears_the_kind``;
+* a writer signs with ``new``, or ``/drafts/send`` leaves ``draft_kind`` out of
+  its SELECT -> ``test_a_server_draft_carries_the_form_of_its_kind``;
+* the PUT signs before it reads the kind ->
+  ``test_an_edit_signs_with_the_stored_kind_and_a_named_kind_wins``;
+* a seal or a strip misses the compact form ->
+  ``test_a_second_chat_draft_updates_the_first`` and
+  ``test_a_narrowed_held_send_goes``.
 
 Run (real Postgres)::
 
@@ -32,6 +40,7 @@ Run (real Postgres)::
 # ruff: noqa: F811 -- `promoted` and `app_engine` are fixtures of an import.
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -43,8 +52,17 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from email_ingestion import persist
-from gateway.routes.email.automation import actions, drafting, held_card, reply_card
+from fastapi import BackgroundTasks
+from gateway.routes.email import core, signature_render
+from gateway.routes.email.automation import (
+    actions,
+    assistant,
+    drafting,
+    held_card,
+    reply_card,
+)
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -303,10 +321,12 @@ def _rule(**action: Any) -> Any:
     async def run(m: SimpleNamespace, _mp: pytest.MonkeyPatch) -> None:
         errors: list[dict[str, str]] = []
         async with _as_member(m), drafting._tenant_session() as db:
+            # As ``runner`` does: the forms of the mailbox go to the actions.
+            about, forms = await assistant._load_assistant_about(db, m.aid)
             done = await actions._apply_rule_actions(
                 db, m.box.provider(), m.mail, "i-1", [action],
                 {"from": RAVI, "subject": "Quote", "body": "Can you check?",
-                 "thread_id": "t-r", "self": m.owner},
+                 "thread_id": "t-r", "self": m.owner}, about, forms,
                 user_email=m.owner, account_id=m.aid, errors_out=errors)
         assert (done, errors) == ([action["type"]], [])
     return run
@@ -398,3 +418,236 @@ async def test_the_imap_fallback_keeps_the_kind(m, monkeypatch) -> None:
     [moved] = _drafts(m)
     assert (moved.id, moved.body_text, moved.draft_kind) == (row.id, "Again.", "reply")
     assert moved.provider_message_id != row.provider_message_id
+
+
+# ── part 2: each writer and the send use the kind ───────────────────────────
+
+_FIELDS = {"name": "Asha Rao", "title": "Sales Lead", "company": "Contoso",
+           "phone": "+91 98450 12345"}
+_FULL = signature_render.render("classic", _FIELDS)[1]
+_SHORT = signature_render.render(signature_render.SHORT_LAYOUT, _FIELDS)[1]
+#: ``reply_mode`` -> the signature of a reply and of a forward.
+_FORM = {"full": _FULL, "short": _SHORT, "none": ""}
+MODES = pytest.mark.parametrize("mode", list(_FORM))
+
+
+def _signed(body: str, form: str, quote: str = "") -> str:
+    return "\n\n".join(p for p in (body, form, quote) if p)
+
+
+def _template(m: SimpleNamespace, mp: pytest.MonkeyPatch, mode: str) -> None:
+    """The flag holds the org, and the mailbox has a ``template`` row."""
+    mp.setattr(get_settings(), "email_signature_templates_orgs", m.org, raising=False)
+    with m.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_signature_settings (account_id, organization_id, mode,"
+            " layout, fields, reply_mode) VALUES (CAST(:a AS uuid), CAST(:o AS uuid),"
+            " 'template', 'classic', CAST(:f AS jsonb), :r)"),
+            {"a": m.aid, "o": m.org, "f": json.dumps(_FIELDS), "r": mode})
+
+
+def _sender(m: SimpleNamespace, mp: pytest.MonkeyPatch) -> list[str]:
+    """The provider of the box sends. The answer holds the text of each mail
+    that left."""
+    make, left = m.box.provider, []
+
+    def provider() -> Any:
+        box = make()
+
+        async def send(pmid: str) -> None:
+            left.append(m.box.live[pmid])
+
+        async def people(_pmid: str) -> dict[str, list[str]]:
+            return {"to": [RAVI], "cc": [], "bcc": []}
+
+        write = box.update_draft.side_effect
+
+        async def update(pmid: str, **kw: Any) -> str:
+            # A PATCH with no body keeps the body (the narrowing).
+            return pmid if kw.get("body_text") is None else await write(pmid, **kw)
+
+        box.update_draft = AsyncMock(side_effect=update)
+        box.send_draft = AsyncMock(side_effect=send)
+        box.get_draft_recipients = AsyncMock(side_effect=people)
+        return box
+
+    mp.setattr(m.box, "provider", provider)
+    return left
+
+
+async def _send(m: SimpleNamespace, local: str, **expect: Any) -> None:
+    async with _as_member(m):
+        out = await drafting.send_draft_endpoint(drafting.DraftSendRequest(
+            account_id=m.aid, draft_id=local,
+            expect=drafting.DraftExpect(**expect) if expect else None),
+            BackgroundTasks(), user=m.me)
+    assert out == {"sent": True}
+
+
+async def _draft_reply_signed(m: SimpleNamespace, mp: pytest.MonkeyPatch,
+                              body: str = "Drafted.") -> dict[str, Any]:
+    """``/draft-reply`` with the REAL ``_load_assistant_about``."""
+    _wire(mp, m, [body])
+    mp.setattr(drafting, "_load_assistant_about", assistant._load_assistant_about)
+    out = await _chat_draft(m, m.mail)
+    assert out["created"] and out["draft"] == _drafts(m)[-1].body_text
+    return out
+
+
+_FWD = ("---------- Forwarded message ----------\nFrom: " + RAVI +
+        "\nSubject: Quote\n\nCan you check?")
+
+
+@_DB_GATE
+@MODES
+@pytest.mark.parametrize(("write", "body", "quote", "at_write"), [
+    pytest.param(_draft_reply_signed, "Drafted.", "", True, id="draft-reply"),
+    pytest.param(_drafts_save, "Edited.", "", True, id="drafts-save"),
+    # Answer d: the agreed text of a card does not change. The send adds the form.
+    pytest.param(_reply_card, "From the card.", "", False, id="reply-card"),
+    pytest.param(_rule(type="DRAFT_EMAIL", content="Thanks."), "Thanks.", "", True,
+                 id="rule-draft"),
+    pytest.param(_rule(type="REPLY", content="Thanks."), "Thanks.", "", True, id="rule-reply"),
+    pytest.param(_rule(type="FORWARD", content="For you.", to_address=RAVI), "For you.", _FWD,
+                 True, id="rule-forward"),
+    pytest.param(_put(reply_to_message_id=True), "Typed.", "", True, id="put-reply"),
+])
+async def test_a_server_draft_carries_the_form_of_its_kind(
+        m, monkeypatch, write, body, quote, at_write, mode) -> None:
+    """Done-when a and b. The row and the provider hold the form of the mode
+    once, above the quote. The mail that ``/drafts/send`` sends holds it once,
+    and none in ``none`` mode."""
+    _template(m, monkeypatch, mode)
+    left = _sender(m, monkeypatch)
+    await write(m, monkeypatch)
+    [row] = _drafts(m)
+    want = _signed(body, _FORM[mode], quote)
+    assert row.body_text == (want if at_write else body)
+    assert m.box.live[row.provider_message_id] == row.body_text
+    await _send(m, row.id)
+    assert left == [want]
+    assert _drafts(m) == []
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("kind", "want"), [
+    ("reply", ""), ("forward", ""), ("new", _FULL), (None, _FULL)])
+async def test_the_send_reads_the_kind_of_the_row(m, monkeypatch, kind, want) -> None:
+    """NULL reads as ``new``, the known limit of decision 7."""
+    _template(m, monkeypatch, "none")
+    left = _sender(m, monkeypatch)
+    m.box.live["d-1"] = "Hi."
+    await _send(m, await _write(m, kind))
+    assert left == [_signed("Hi.", want)]
+
+
+@_DB_GATE
+async def test_an_old_reply_with_the_full_form_gets_no_second_one(m, monkeypatch) -> None:
+    _template(m, monkeypatch, "short")
+    left = _sender(m, monkeypatch)
+    body = m.box.live["d-1"] = _signed("Hi.", _FULL)
+    await _send(m, await _write(m, "reply", body=body))
+    assert left == [body]
+
+
+@_DB_GATE
+@MODES
+async def test_an_edit_signs_with_the_stored_kind_and_a_named_kind_wins(
+        m, monkeypatch, mode) -> None:
+    """Answer a. ``edit_draft`` saves a new text by ``draft_id`` and names no
+    kind, so the save reads the kind of the row. A kind of the request wins."""
+    _template(m, monkeypatch, mode)
+    await _put(reply_to_message_id=True)(m, monkeypatch)
+    [row] = _drafts(m)
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body="Edited.",
+                from_chat=True)
+    [edited] = _drafts(m)
+    assert (edited.body_text, edited.draft_kind) == (_signed("Edited.", _FORM[mode]), "reply")
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body="Again.", kind="new")
+    [named] = _drafts(m)
+    assert (named.body_text, named.draft_kind) == (_signed("Again.", _FULL), "new")
+
+
+@_DB_GATE
+@MODES
+async def test_a_second_chat_draft_updates_the_first(m, monkeypatch, mode) -> None:
+    """The chat knows its own draft again, in each form, so it never reads as
+    edited by the member. Discard then trashes it."""
+    _template(m, monkeypatch, mode)
+    await _draft_reply_signed(m, monkeypatch, "First.")
+    [first] = _drafts(m)
+    out = await _draft_reply_signed(m, monkeypatch, "Second.")
+    [row] = _drafts(m)
+    assert (row.id, row.body_text, out["kept_draft"]) == (
+        first.id, _signed("Second.", _FORM[mode]), False)
+    async with _as_member(m), drafting._tenant_session() as db:
+        assert await drafting.trash_chat_draft(db, m.box.provider(), m.aid, "t-r", row.id)
+    assert _drafts(m) == []
+
+
+@_DB_GATE
+@MODES
+async def test_a_chat_card_send_goes(m, monkeypatch, mode) -> None:
+    """Decision 9: the card, the held card and the send give one digest, so a
+    compact and an unsigned reply go and never answer 409."""
+    from gateway.routes.email import account_ref
+
+    _template(m, monkeypatch, mode)
+    left = _sender(m, monkeypatch)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(account_ref, "resolve_account_filter",
+                        AsyncMock(side_effect=lambda _db, a, *_a, **_k: a))
+    await _drafts_save(m, monkeypatch)
+    [row] = _drafts(m)
+    async with _as_member(m):
+        card = await drafting.draft_seal(account_id=m.aid, draft_id=row.id, user=m.me)
+        assert await held_card.seal_of(m.owner, m.aid, row.id) == card["text_digest"]
+    await _send(m, row.id, to=[RAVI], text_digest=card["text_digest"])
+    assert left == [_signed("Edited.", _FORM[mode])]
+
+
+@_DB_GATE
+@MODES
+async def test_a_narrowed_held_send_goes(m, monkeypatch, mode) -> None:
+    """The member unticks a person on the held card. The save of the narrowing
+    names no kind, and it adds no form that the reply does not carry."""
+    _template(m, monkeypatch, mode)
+    left = _sender(m, monkeypatch)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr("gateway.routes.email.transport.messages.get_full_body",
+                        AsyncMock(return_value={"body_text": "Edited."}))
+    await _drafts_save(m, monkeypatch)
+    [row] = _drafts(m)
+    people = {**NOBODY, "to": [RAVI, "ana@contoso.test"]}
+    with m.admin.begin() as c:
+        c.execute(text("UPDATE email_messages SET to_addresses = CAST(:t AS jsonb)"
+                       " WHERE id = CAST(:i AS uuid)"),
+                  {"i": row.id, "t": json.dumps([{"email": a} for a in people["to"]])})
+    async with _as_member(m):
+        rec = {"kind": "draft", "account_id": m.aid, "draft_id": row.id, "held": people,
+               "seal": await held_card.seal_of(m.owner, m.aid, row.id)}
+        out = await held_card._act_draft(rec, {**NOBODY, "to": [RAVI]}, BackgroundTasks(), m.me)
+    assert out["action"] == "send"
+    assert left == [_signed("Edited.", _FORM[mode])]
+
+
+@_DB_GATE
+@pytest.mark.parametrize("reply_mode", ["none", "short"])
+async def test_a_custom_row_in_none_drops_the_signature_and_in_short_keeps_it(
+        m, monkeypatch, reply_mode) -> None:
+    """Answer b, on the real rows."""
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", m.org, raising=False)
+    with m.admin.begin() as c:
+        c.execute(text("INSERT INTO email_assistant_settings (account_id, organization_id,"
+                       " signature) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), 'Asha | Contoso')"
+                       ), {"a": m.aid, "o": m.org})
+        c.execute(text("INSERT INTO email_signature_settings (account_id, organization_id, mode,"
+                       " reply_mode) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), 'custom', :r)"),
+                  {"a": m.aid, "o": m.org, "r": reply_mode})
+    left = _sender(m, monkeypatch)
+    await _drafts_save(m, monkeypatch)
+    [row] = _drafts(m)
+    want = _signed("Edited.", "" if reply_mode == "none" else "Asha | Contoso")
+    assert row.body_text == want
+    await _send(m, row.id)
+    assert left == [want]

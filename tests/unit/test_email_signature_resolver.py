@@ -1698,7 +1698,7 @@ async def test_sg5b_a_card_send_goes_and_a_card_from_before_the_deploy_too(
 async def test_sg5b_none_on_a_custom_row_drops_the_signature_in_each_reply_path(
     monkeypatch: pytest.MonkeyPatch, kind: str, mode: str,
 ) -> None:
-    """Decision b: the choice of the member holds. New mail keeps it."""
+    """Answer b: the choice of the member holds. New mail keeps it."""
     _flag(monkeypatch, "*")
 
     def db() -> _Db:
