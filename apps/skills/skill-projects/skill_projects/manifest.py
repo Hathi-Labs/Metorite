@@ -1824,6 +1824,10 @@ UI_EXEMPT: dict[str, str] = {
     "agentRunsApi.takeQuestion": _x_reason(
         "POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take"),
     "agentRunsApi.markSeen": _x_reason("POST", "/projects/agent-runs/{run_id}/seen"),
+    "agentRunsApi.steer": (
+        "The member's own message to the live session of their own run, typed on "
+        "the task card (FORGE-STEER). The chat has no tool that steers a session."
+    ),
     "projectsApi.setViewState": (
         "The member's own overlay on a saved view (WS-27ae). "
         + _x_reason("PUT", "/projects/views/{view_id}/state")

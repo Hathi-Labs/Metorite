@@ -77,7 +77,7 @@ from acb_common.db import bind_tenant, release_tenant
 from email_ingestion.providers.gmail import GmailProvider
 from email_ingestion.providers.outlook import OutlookProvider
 from gateway.routes.email import core
-from gateway.routes.email.automation import actions, identity
+from gateway.routes.email.automation import actions, drafting, identity
 from gateway.routes.email.transport import messages as messages_mod
 from gateway.routes.email.transport import search as search_mod
 from sqlalchemy import event, text
@@ -636,7 +636,7 @@ async def _draft_run(f, account_id: str, mail_id: str, thread: str,
             [{"type": "DRAFT_EMAIL", "content": "Thanks, we are on it."}],
             {"from": RAVI, "subject": "Quote", "body": "Please send it.",
              "thread_id": thread},
-            "", "", member or f.member, account_id=account_id)
+            "", drafting._NO_FORMS, member or f.member, account_id=account_id)
     return done, provider
 
 
@@ -920,7 +920,7 @@ class TestTheDraftDedupeRace:
                 [{"type": "DRAFT_EMAIL", "content": "Thanks, we are on it."}],
                 {"from": RAVI, "subject": "Quote", "body": "Please send it.",
                  "thread_id": thread_a},
-                "", "", f.member, account_id=f.a)
+                "", drafting._NO_FORMS, f.member, account_id=f.a)
         assert gap.fired, "the guard ran no statement"
         assert done_a == ["DRAFT_EMAIL"] and other["done"] == []
         other["prov"].create_draft.assert_not_awaited()

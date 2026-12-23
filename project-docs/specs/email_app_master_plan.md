@@ -18026,9 +18026,10 @@ shows only after its slice merges.
 **`query_insights`.** A new tool of the email assistant, so that "what invoices are due this
 week?" reads the facts and not the inbox.
 
-- Its arguments are `domain`, `fact_type=None`, `window="open"`, `counterpart=None`, `limit=20`
-  and `account_id: str | None = None`. `window` takes `overdue`, `next_7_days`, `next_30_days`,
-  `open` or `all`.
+- Its arguments are `domain`, `fact_type=None`, `window="open"`, `counterpart=None`, `limit=20`,
+  `account_id: str | None = None`, `offset=0`, `since=""` and `until=""`. `window` takes `overdue`,
+  `next_7_days`, `next_30_days`, `open` or `all`. `since` and `until` are the first and the last
+  day of the mail (WS-MIQ MIQ-9c, `mail_intelligence.md` §6.2).
 - It calls `GET /email/insights` through `_get`, in the scope of the chat: one mailbox or All
   inboxes (D-EM-23).
 - Its answer holds the rows, `total_count`, `truncated` and the totals from SQL. Each row holds
@@ -18045,7 +18046,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 50), `offset` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}` and `undated` |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with
@@ -18055,7 +18056,8 @@ add two currencies. Name the source mail of each item.
   :uid)`. A fact of another member answers 404.
 - In All inboxes, two rows with the same `dedupe_key` in two mailboxes of the member fold into
   one row. Each sum counts it once.
-- The window is computed in UTC dates. A time zone of the member is a later change.
+- The window uses UTC dates. The mail period uses the zone of the member
+  (`mail_intelligence.md` §6.2).
 
 ### 13.9 Slices
 
@@ -24599,7 +24601,8 @@ changes the egress pin in `acb_skills/egress.py`, and each change adds a fence.
 2026-11-22), behind the same flag, with no migration. SG-5a, the quote rule and one form
 for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the same flag, with
 no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
-SG-3b to SG-3d, SG-4, SG-5b part 2, SG-5c and SG-6 to SG-9 are not built.**
+SG-5b part 2, the kind at each server writer and at the send of a draft, is BUILT (task 2513,
+no migration). SG-3b to SG-3d, SG-4, SG-5c and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -24752,12 +24755,13 @@ The preview shows light, dark and phone width.
   nothing and reads no table. While the flag is off, it answers 404.
 
 **The kind rule.** Each reader passes the kind from a field that exists now. The send takes
-`reply` when the request names `reply_to_message_id`, and `new` when it does not. A draft row
-holds no kind field, so each draft path passes `new` until SG-5 adds the kind of the draft.
+`reply` when the request names `reply_to_message_id`, and `new` when it does not. A draft path
+takes the kind of the draft: `email_messages.draft_kind`, or the kind that its writer names
+(SG-5b).
 
-**The send keeps the form that the body holds** (`SignatureForms.for_body`). A draft path wrote
-the `new` form into the body. A send of a `reply` then finds that form, keeps it, and adds no
-second one. So a reply carries one signature for each `reply_mode`, before and after SG-5.
+**The send keeps the form that the body holds** (`SignatureForms.for_body`). A composer, or a
+writer before SG-5b, put the `new` form into the body. A send of a `reply` then finds that form,
+keeps it, and adds no second one.
 
 **The readers.** Each one calls the resolver (anchors at `623948e7f`, 2026-11-09):
 
@@ -24773,8 +24777,9 @@ second one. So a reply carries one signature for each `reply_mode`, before and a
 | `GET /email/assistant/settings` and the PUT answer, read by `lib/signature.ts:35` | `automation/assistant.py:326`, `:549` | `signature_forms` | `new` |
 | The reply card | `automation/reply_card.py:481` | `resolve_signature` | `reply` |
 
-SG-5a changed the rows of the send, the forward, `_account_signature` and `/drafts/send`.
-"SG-5a as built" in 23.6 gives the calls of these readers now.
+SG-5a changed the rows of the send, the forward, `_account_signature` and `/drafts/send`. SG-5b
+part 2 changed the rows of the draft paths and of `_load_assistant_about`. "SG-5a as built" and
+"SG-5b part 2 as built" in 23.6 give the calls of these readers now.
 
 The SG-1 save (`signature_images.signature_for_save`) also calls `stored_signature`. It compares
 the new HTML with the stored HTML, and it sends nothing.
@@ -25013,29 +25018,33 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
 mail. It holds item c and item e below. Part 2 makes the writers and the send use the kind. It
 holds items a, b and d.
 
-**Part 2 needs these answers first.** They are open. No line here decides them.
+**The five answers of part 2 (2026-12-23).** They are decided.
 
-- (a) The backstop of `PUT /email/drafts` signs the body before it reads the row. It must read
-  the stored kind before it signs. Else a save of a reply gets the `new` form.
-- (b) A `custom` row with `reply_mode` `none` has two answers today. Item d keeps the bytes of
-  main. `test_reply_mode_none_on_a_custom_row_drops_the_reply_signature` drops the signature.
-- (c) A follow-up writes no local row, so no `draft_kind` holds its kind. The `none` mode does
-  not reach its send.
-- (d) A reply card with an agreed text holds no signature form until the send.
-- (e) "Draft with AI" moves from item a to SG-5c, because the composer must name the kind.
+- (a) `PUT /email/drafts` reads the stored kind after the ownership check and before it signs.
+  A kind in the request wins, by decision 6. `/drafts/save` names the mail that it answers, so
+  its kind is always `reply`.
+- (b) A `custom` row with `reply_mode` `none`: the choice of the member holds in each reply
+  path. So a reply and a forward carry no signature, and new mail keeps it.
+- (c) A follow-up writes no local row. NULL reads as `new`, so a follow-up carries the `new`
+  form in each mode. It stays a known limit (decision 7).
+- (d) A reply card with an agreed text: its text does not change. The send adds the form of a
+  reply.
+- (e) "Draft with AI" is a part of SG-5c, because the composer must name the kind.
 
 **SG-5b done when.**
 
 - a. The flag is on, the row is `template`, and `reply_mode` is `short`. Each server writer
   writes the compact form once, above the quote. The writers are `/draft-reply`,
-  `/drafts/save`, the reply card, a rule DRAFT_REPLY or FORWARD, a follow-up, and "Draft with
-  AI" in reply or forward mode. In `none` mode they write no signature. In `full` mode they
-  write the full form.
+  `/drafts/save`, the reply card, and a rule DRAFT_REPLY or FORWARD. In `none` mode they write
+  no signature. In `full` mode they write the full form. The answers c and e above take the
+  follow-up and "Draft with AI" out of this item.
 - b. A reply from each server writer, sent by `/drafts/send`, obeys decision 1.
 - c. R8: the migration runs two times with no error. The CHECK refuses any other value. The
   upsert writes the kind, and a save with no kind keeps it. `_move_local_draft` and a sync
   upsert keep it.
-- d. Rule 7 holds, as in SG-5a item e.
+- d. Rule 7 holds, as in SG-5a item e. A mailbox with no row, or with the flag off, keeps the
+  bytes of main. So does a `custom` row in `full` or `short`. A `custom` row in `none` does not.
+  Its replies and forwards carry no signature (answer b).
 - e. The GET answers the two new fields of decision 11.
 
 **SG-5c done when.**
@@ -25046,6 +25055,10 @@ holds items a, b and d.
 - b. A From change swaps the text to the `new` form of the new mailbox.
 - c. The flag is off. Each composer seeds the text of main.
 - d. The owner preview has the four captures and the `Visual review:` line.
+- e. "Draft with AI" in reply or forward mode writes the form of its kind (answer e of SG-5b).
+- f. `getSignatureForms` (`lib/signature.ts`) reads the three texts now. SG-5b part 2 built it,
+  with the pop-out of a stored draft. What is left is the seed of a fresh reply and of a forward,
+  the `kind` of the save, and item e above.
 
 #### 23.3.7 The chat
 
@@ -25224,7 +25237,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-5** | Replies and forwards. The parent of SG-5a to SG-5c (23.3.6) | — | — | SG-2 | 2181 |
 | **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, merged (`e1b77461e1`) |
 | **SG-5b part 1** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the `kind` of the PUT, the two fields of the settings answers. No signature changes | HIGH (migration) | AGENT-SAFE | SG-5a | 2513, built |
-| **SG-5b part 2** | The server writers and the send use the stored kind. It needs the five answers of 23.3.6 first | HIGH (the send path) | Not dispatchable until the answers exist | SG-5b part 1 | 2513, not built |
+| **SG-5b part 2** | The server writers and the send of a draft use the kind. The five answers are in 23.3.6. No migration | HIGH (the send path) | AGENT-SAFE | SG-5b part 1 | 2513, built |
 | **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514 |
 | **SG-6** | The chat: `get_signature`, `set_signature`, the preview card, the fence set | STANDARD | AGENT-SAFE, dark | SG-2 | 2182 |
 | **SG-7** | Import: Gmail `sendAs`, the Outlook paste | STANDARD | AGENT-SAFE, dark | SG-1 | 2183 |
@@ -25389,17 +25402,110 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - The sync never names the column. `persist._EMPTY_OTHER_MAIL` clears it when a new mail takes
   an IMAP row over.
 - `GET` and `PUT /email/assistant/settings` answer `signature_text_reply` and
-  `signature_text_forward` (decision 11). No client reads them until SG-5c.
-- No code reads `draft_kind`. The writers sign with the `new` form, as before.
+  `signature_text_forward` (decision 11). The Email app reads them since part 2, and part 2 adds
+  `signature_texts_held`.
+- Part 1 read `draft_kind` nowhere. Part 2 below reads it.
 - **Known limit until SG-5c.** The Email app names no `kind`. So a forward from the composer
   stores `new`, or `reply` when the request holds `reply_to_message_id`.
 - **Known limit.** `_EMPTY_OTHER_MAIL` acts only on a row that holds a Message-ID. A local IMAP
   draft that no sync read yet has none. A new mail with its UID then keeps the kind, as it keeps
   the old body today (task 6029).
 - **Known limit.** Gmail gives a draft a new message id at each edit. So a Metorite draft that the
-  member edits in Gmail web comes back as a new row with NULL. Part 2 reads NULL as `new`, so it
-  must say what such a reply gets. The inline reply sets the kind again when it saves that draft.
+  member edits in Gmail web comes back as a new row with NULL. NULL reads as `new`. So the send
+  keeps a form that the text holds, and gives the full form to a text that holds none. The
+  inline reply sets the kind again when it saves that draft.
 - Fence: `tests/unit/test_email_draft_kind_r8.py` (R8) and `tests/unit/test_email_draft_kind_calls.py` (the scan of the callers).
+
+**SG-5b part 2 as built (2026-12-23).** These points narrow 23.3.6:
+
+- `drafting.draft_form(forms, text, kind)` is the form that a draft of `kind` carries. The kind
+  is required. NULL reads as `new`. A form that the text holds stays, so an old draft with the
+  full form gets no second signature.
+- `drafting._signed_draft(forms, body, kind)` is the one backstop. `/draft-reply` and
+  `/drafts/save` pass `reply`. The rule actions pass `reply` and `forward`. `_put_sign_kind`
+  gives the kind of the PUT. It reads the row only when `reply_mode` is not `full`, so a save
+  with the flag off runs the statements of main.
+- `/drafts/send` reads `draft_kind` in its one SELECT. In `none` mode a reply goes as it is,
+  with no write to the draft.
+- **The seals take no kind.** `drafting.held_form(forms, text)` is the one helper of
+  `/drafts/send`, `GET /drafts/seal`, `held_card.seal_of` and each strip. It gives the form
+  that the text holds. The kind and `reply_mode` say what a send adds, and they are no part of
+  the text of a card. So the digest is the digest of main, and `GET /drafts/seal` and `seal_of`
+  do not read `draft_kind`. This narrows decision 9.
+- **A card, or a schedule, from before the deploy sends.** Its digest does not change. The mail
+  has the text that the card showed. When that text holds no form, the send adds the form of the
+  kind, and not the full form. A change of `reply_mode` between a card and its send acts the
+  same.
+- `_load_assistant_about` answers the forms (decision 10). A drafter gets the form of a reply,
+  so in `none` mode its prompt no longer says that the server adds a signature.
+- The words of the compact form can be the first part of the full form (a name and an address).
+  `for_body` then keeps the full form of a text that holds it. Else the HTML swap changed only a
+  part of it.
+- "Draft with AI" still asks for the `new` form. It now takes the form that the text of the
+  composer holds, so a compact draft gets one signature and not two.
+- **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
+  call. `heldSignature` answers "is this text signed?" as the server does. A pasted form counts
+  anywhere in the text, and a layout form counts above the trailing quote only. So a name inside
+  a sentence counts as signed on both sides (task 6608).
+- **One table holds both sides.** `signatureCases.json` gives what the composer opens with, for a
+  pasted form and for each `reply_mode`. `_signed_draft` and `openingBody` give the same text.
+- **Each form in any mode.** The settings answer names each form that a stored draft can hold, in
+  any `reply_mode` (`signature_texts_held`, from `SignatureForms.held`). `for_body` searches the
+  same forms for a layout mailbox. So the composer knows a compact draft after the mode changed.
+- **The full composer shows what the server will send** (`openingBody`). A text that holds a known
+  form opens as it is. A stored reply with none gets the reply form of the mode now, above the
+  quote, and that form is empty in `none` mode. A mailbox with one form opens as on main, with the same
+  search. The save names the draft and no kind, so the row keeps its kind.
+- An undo splits the mail where the trailing quote starts, as the server does. So the words that
+  the member wrote under a `>` line stay in the text, with their signature.
+- A stored reply is a reply in the same conversation, or a sent reply that comes back. A saved
+  forward, a reply from another mailbox and new mail are `new` at the server, so the composer
+  shows that form.
+- The pop-out of a stored reply reads the forms again. A failed read keeps the forms that the
+  session knows. A read that ends after a change of From, or after the window opened again, signs
+  nothing.
+- A change of From swaps the signature for the `new` form of the new mailbox (decision 8). A mailbox
+  with one form swaps the first match, with the rule of main for every text. The new form goes in as
+  plain text, so `$$` in a signature stays.
+- A layout swaps one match, the last one of the first step that finds one. Step 1 is a form on whole
+  lines above the trailing quote. Step 2 is a form there after a greeting ("Thanks, <form>") or
+  before a note in brackets. A form of two or more lines counts beside any words. Step 3 is a form
+  on whole lines anywhere, as under a pasted mail with no `>` marks. A form in a `>` line stays.
+- A text with none gets the new form in two cases (`moveSignature`). The reply form of the old
+  mailbox is empty, or the first read did not end yet. The label "Draft" or "Improve" ignores
+  whichever form the text holds.
+- **The people of a rule draft.** Outlook puts the Reply-To of the mail on the draft of a rule.
+  In `none` mode the local row now holds the people that the provider made. Else a send from a
+  chat card answers 409 for a draft that nobody changed. A mailbox with no signature keeps that
+  409, as on main.
+- In `none` mode, `/drafts/send` decides about the live read with the same spacing rule as the
+  signature. With `EMAIL_DRAFT_STALE_BODY_ORGS` on, an edit in Outlook is what goes. With the flag
+  off, that holds only when the stored text holds no form, because the send then writes no body.
+- **Known limit, as on main.** A stored reply of a pasted signature can hold a quote and no
+  signature. The composer then adds it under the quote, and the server adds it above.
+- **Known limit, as on main.** Two changes of From inside one wait, to another mailbox and back,
+  end on the other mailbox.
+- **Known limit.** The composer sees a layout by its two forms. When the full and the compact
+  text are equal, it reads the mailbox as one pasted form.
+- **Known limit, as on main.** A change of From swaps one match. A text that holds the form two
+  times keeps the other one, as in an earlier mail with no `>` marks.
+- **Known limit, as on main.** With one form, a From change also swaps a name inside a sentence, or
+  a form in the quote (task 6608).
+- **Known limit.** With a layout, a name inside a sentence stays, and so does a form in a `>` quote.
+  A form beside other words under a pasted mail stays too. The save then adds the signature of the
+  new mailbox, and the window does not show it.
+- **Known limit.** A browser tab from before the release adds the full form under a compact draft,
+  until the member loads the page again.
+- **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft
+  can hold a form that no list names. The send then adds a second one (SG-Q4, SG-3d).
+- **Known limit until SG-5c.** A reply that starts in the Email app still opens with the full
+  form in each mode, and it goes with that one form.
+- **Known limit until SG-5c.** "Draft with AI" in the composer gives the full form to a text that
+  holds none. So in `none` mode, a reply that a member improves there gets one signature.
+- **Known limit.** A rule FORWARD with no note puts its form at the end of the forwarded text,
+  as before (the first known limit of SG-5a).
+- Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8),
+  `test_email_draft_kind_calls.py` (the scans), and the two files of the Email app in 23.7.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -25415,6 +25521,11 @@ person who flips it names the flag and the box in the same message.
 | A form in the quote never counts as held. A held form above the quote is kept once. A `custom` form keeps the search of main | `tests/unit/test_email_signature_resolver.py` (SG-5a) |
 | The three seals use one form, so a chat-card send of a compact reply answers 200 | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_held_text_seal.py` (SG-5a) |
 | Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_draft_kind_r8.py` (SG-5b part 1, R8) and `tests/unit/test_email_draft_kind_calls.py` (the first sentence) |
+| Each `_signed_draft(` and `draft_form(` call names the kind. Only a named path signs with no kind | `tests/unit/test_email_draft_kind_calls.py` (SG-5b part 2) |
+| Each server writer and `/drafts/send` give the form of the kind, once, above the quote. In `none` mode they give none. A chat-card send of a compact or an unsigned reply goes | `tests/unit/test_email_draft_kind_r8.py` (R8) and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
+| A digest of main still sends, for each kind and each `reply_mode` | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
+| A pop-out of a stored draft gets no second form, also after a change of the mode, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
+| The composer and the server give one answer to "is this text signed?" | `signatureCases.json`, read by `src/app/email/lib/signature.test.ts` and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
