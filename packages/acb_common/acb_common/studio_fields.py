@@ -1370,12 +1370,14 @@ def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
     A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
     three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
     text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
-    keeps its "" and refuses it as before. An update does not use this: its changes merge over the stored record,
+    and a sensitive field (SHARE-2b: a write to it needs the right, whatever the value) keep their "" and refuse it
+    as before. An update does not use this: its changes merge over the stored record,
     and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
     """
     if not isinstance(data, Mapping):
         return data
-    optional = {f.key for f in fields if not f.required and f.lines is None}
+    # A sensitive field (SHARE-2b) keeps its "": a write to it needs the right, whatever the value.
+    optional = {f.key for f in fields if not f.required and f.lines is None and f.level == NORMAL}
     return {k: v for k, v in data.items()
             if not (k in optional and isinstance(v, str) and not v.strip())}
 

@@ -733,6 +733,10 @@ def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
     with pytest.raises(FieldError):
         validate_record(fields, {"name": "Asha", "phone": ""})
     assert drop_blank_texts(fields, ["not", "a", "mapping"]) == ["not", "a", "mapping"]
+    # A sensitive field keeps its "": a write to it needs the right, whatever the value (SHARE-2b,
+    # test_studio_sensitivity_r8.py). Mutation: drop the level test -> red.
+    secret = [FieldSpec("iban", "text", sensitivity="restricted")]
+    assert drop_blank_texts(secret, {"iban": ""}) == {"iban": ""}
     # The fence: the create branch of the store drops blanks before its first rule reads the data.
     src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
         encoding="utf-8")
