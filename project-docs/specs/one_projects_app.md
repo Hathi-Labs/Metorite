@@ -2065,6 +2065,16 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 `flags.project_members_allowed` is the one reader of the flag, and `authority.members_on` asks it for a caller. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
 
+**13. The end of a role.** A grant names a slug or an address, and it outlives the group or the person. So the act that ends the group or the person ends the grant, in the same transaction.
+
+- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project.
+- **A removed person** loses each grant on the company projects (`authority.end_person_roles`). The removal, the change of status to `removed` and the purge all call it. A new invitation of the same address gives no old project role.
+- **The lead** is a project admin (rule 3). So the lead of a removed person becomes empty, and the timeline of the project records it. The "No lead" finding of Needs attention then shows the project to an org admin. This part runs only while the flag holds the organization.
+- **A suspension keeps the roles**, because the person can come back.
+- **The personal tree keeps its grants.** The seal closes it (D63), and an unseal gives it back whole.
+- **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
+- The two deletes run in each organization, with the flag on or off.
+
 ### 9g.4 The switch-over (PJM-5)
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
@@ -2104,6 +2114,7 @@ Rung 1 of this section is "I add a person to my project, and they can do the wor
 | **PJM-3** | 6513 | 2 | Rule 9. `my_role` and `open_to_all` on the tree, the sidebar filter, Browse projects, Join and Leave, the switch and its setting | A person who is not an admin sees only their projects. Join adds one, and Leave removes it. An admin moves the switch, and it holds after a reload and on a second device. The chat joins and leaves | HIGH UI · AGENT-SAFE, dark |
 | **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. At each door of rule 10, the add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act, and assigns a colleague in an open project. A signed agent adds nobody | HIGH UI · AGENT-SAFE, dark |
 | **PJM-5** | 6515 | 3 | Rule 11 and §9g.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
+| **PJM-6** | 6647 | 3 | Rule 13 | R8 proves the delete of a group and each door that removes a person. A new group or a new invitation gives no old role. Another organization, a suspended person and a personal tree are untouched | HIGH · AGENT-SAFE. Before the first flip |
 
 PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only. Its run waits for PJM-2, PJM-3 and the owner's preview of them.
 
@@ -2122,6 +2133,7 @@ PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 
 - PJM-3: a vitest of the filter of the tree, and R8 for `my_role`, Join and Leave.
 - PJM-4: R8 for the one transaction, and a vitest of the groups.
 - PJM-5: `tests/unit/test_project_members_switch_r8.py` (new).
+- PJM-6: `tests/unit/test_project_roles_end_r8.py` (new).
 
 Each fence is advisory until its slice builds (R7).
 

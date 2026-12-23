@@ -33,6 +33,7 @@ from gateway.routes.admin._common import (
     require_admin_user,
     router,
 )
+from gateway.routes.projects.authority import drop_group_grants
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -386,6 +387,8 @@ async def delete_group(
         # of the locks: the org row and the group row (both in the gate above),
         # then the org lock of `package_install`.
         await _run_as.drop_app_roles(db, subject=f"group:{slug}", actor_email=admin.email)
+        # WS-64 PJM-6: a new group with this slug gets no old project role.
+        await drop_group_grants(db, org_id, slug)
         await db.execute(
             text("DELETE FROM org_group "
                  "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),

@@ -97,9 +97,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from gateway.routes.projects.core import SETTINGS_REFUSAL, actor, can_manage_settings
+from gateway.routes.projects.core import (
+    SETTINGS_REFUSAL,
+    actor,
+    can_manage_settings,
+    record_field_change,
+)
 from gateway.routes.projects.core import personal_tree_owner as _tree_owner
 from gateway.routes.projects.flags import project_members_allowed
+from gateway.routes.projects.seal import PERSONAL_TREE_SQL
 from sqlalchemy import text
 
 #: The 403 of a task delete. The chat (``skill_projects.guarded``) and the
@@ -453,6 +459,56 @@ async def grant_lead(db: Any, user: Any, project: Any) -> None:
         ),
         {"pid": pid, "who": actor(user), "lead": lead, "org": org},
     )
+
+
+async def drop_group_grants(db: Any, organization_id: Any, slug: str) -> int:
+    """Delete each project grant of a group that the caller deletes. (Rule 13.)
+
+    A grant names the slug and not the row. So a new group with the same slug
+    would get the projects, and the admin role, of the old one.
+    """
+    return int((await db.execute(
+        text("DELETE FROM pm_project_grants WHERE lower(subject) = lower(:subject)"
+             " AND organization_id = CAST(:org AS uuid)"),
+        {"subject": f"group:{slug}", "org": str(organization_id)},
+    )).rowcount or 0)
+
+
+async def end_person_roles(
+    db: Any, organization_id: Any, email: str, *, actor_email: str | None,
+) -> int:
+    """Take a removed person out of each company project. (Rule 13.)
+
+    Every door that removes a person calls this in its transaction, before the
+    person can come back with the same address. Answers the number of grants.
+
+    - The grants on the person's own personal tree stay. ``seal.py`` closes
+      that tree, and an unseal must give it back whole.
+    - The lead is a project admin too (rule 3), so it goes as well, and the
+      timeline of each project says so. Only while the flag holds the
+      organization: without members, the lead stays as it is today.
+    """
+    who = {"who": (email or "").strip().lower(), "org": str(organization_id)}
+    if not who["who"]:
+        return 0
+    gone = int((await db.execute(
+        text("DELETE FROM pm_project_grants WHERE lower(subject) = :who"
+             " AND organization_id = CAST(:org AS uuid)"
+             f" AND project_id NOT IN ({PERSONAL_TREE_SQL})"), who,
+    )).rowcount or 0)
+    if project_members_allowed(who["org"]):
+        led = (await db.execute(
+            text("UPDATE pm_projects SET lead = NULL, updated_at = now()"
+                 " WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)"
+                 f" AND id NOT IN ({PERSONAL_TREE_SQL}) RETURNING id"), who,
+        )).fetchall()
+        for project in led:
+            await record_field_change(
+                db, created_by=(actor_email or "system").strip().lower(),
+                project_id=str(project.id),
+                changes=[{"field": "lead", "old": who["who"], "new": None}],
+            )
+    return gone
 
 
 async def _is_admin_of(

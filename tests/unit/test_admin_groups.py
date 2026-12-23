@@ -286,6 +286,10 @@ class _FakeDB:
                 g["description"] = p["desc"]
             return _Rows([], rowcount=1)
 
+        # WS-64 PJM-6. The rows are proven in `test_project_roles_end_r8.py` (R8).
+        if "DELETE FROM pm_project_grants WHERE" in s:
+            return _Rows([], rowcount=0)
+
         if "DELETE FROM org_group WHERE" in s:
             self.groups.pop(p["gid"], None)
             return _Rows([], rowcount=1)
