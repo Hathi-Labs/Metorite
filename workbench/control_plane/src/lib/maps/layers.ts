@@ -480,11 +480,6 @@ export function regionFill(p: MapPalette, max: number): Expression {
  */
 export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 4, 5, 4, 7, 0];
 
-/**
- * The fills of the regions. With `statesOnly` (each value is a state of India, MAPS-1b-i), the
- * states draw at each zoom up to BORDER_MAX_ZOOM. India does not fit a chat card at the states
- * zoom, and the countries file holds no value of a state, so the map would show no fill there.
- */
 /** The source, the zoom range and the filter of a fill, with no key set to `undefined` (MapLibre rejects one). */
 function sameRange(f: LayerSpec): Partial<LayerSpec> {
   const out: Record<string, unknown> = { source: f.source };
@@ -492,6 +487,12 @@ function sameRange(f: LayerSpec): Partial<LayerSpec> {
   return out as Partial<LayerSpec>;
 }
 
+/**
+ * The fills of the regions, with the halo and the light-mode edge of each. With `statesOnly` (each
+ * value is a state of India, MAPS-1b-i), the states draw at each zoom up to BORDER_MAX_ZOOM. India
+ * does not fit a chat card at the states zoom, and the countries file holds no value of a state, so
+ * the map would show no fill there. The districts (`districtLayers`) have no halo and no edge.
+ */
 export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
     "fill-color": regionFill(p, max),
