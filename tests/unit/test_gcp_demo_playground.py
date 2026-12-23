@@ -44,6 +44,11 @@ needs_bash = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ti
                                 reason="needs bash and timeout")
 
 
+# A test that imports a script of deploy/gcp leaves a compiled copy beside it.
+def _gcp_files() -> list[Path]:
+    return sorted(p for p in GCP.rglob("*") if "__pycache__" not in p.parts)
+
+
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
 
@@ -94,7 +99,7 @@ def test_the_demo_org_id_is_the_org_id_of_world():
 
 def test_the_demo_org_id_is_in_gcp_conf_only():
     """One literal. No template, script or production file names it."""
-    for p in sorted(GCP.rglob("*")):
+    for p in _gcp_files():
         if p.is_file() and p.suffix != ".md" and p.name != "gcp.conf":
             assert KAVERI_ORG not in _read(p), p.name
     prod = _read(GCP / "gcp.prod.conf")
@@ -106,7 +111,7 @@ def test_no_deploy_file_sets_the_chat_summary_list():
     the demo AI switch of task 6305 (tests/unit/test_aroh_demo_ai_wiring.py)
     and the metadata key aroh-chat-summary-orgs of task 6439, through one
     render variable. No other file writes the name."""
-    for p in sorted(GCP.rglob("*")):
+    for p in _gcp_files():
         if p.is_file() and p.suffix != ".md" and p.name != "app.env.template":
             assert "ASSISTANT_CHAT_SUMMARY" not in _code(_read(p)), p.name
     app = _names(_read(ENV / "app.env.template"))

@@ -1,0 +1,68 @@
+[
+  {
+    "slug": "field-visits",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build an app for our field service team to plan, run and close customer site visits. Each visit has a customer, a site address, a date and time slot, the engineer assigned, a checklist of tasks, photos and notes, and a status (planned, on the way, on site, done, cancelled). I want a calendar of visits, a board by status, a visit page with the checklist and photos, and a simple summary of visits this week by engineer."
+  },
+  {
+    "slug": "support-desk",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a support desk for our customer support team. Tickets have a customer, a subject, a description, a priority (low, normal, high, urgent), a category, an owner and a status (new, open, waiting on customer, resolved, closed). I want a queue that shows the oldest urgent tickets first, a board by status, a ticket side panel with a reply history, and an overview of open tickets by priority and first-response time."
+  },
+  {
+    "slug": "purchase-requests",
+    "since": "r1",
+    "reference": "purchasing",
+    "brief": "Build a purchase requests app: anyone can ask to buy something with items, vendor, amount, needed-by date and a reason. Requests move through draft, pending approval, approved, ordered and received. Amounts above 50,000 rupees need a manager. I want a board of stages, a table with search, a request side panel, and a spend overview with charts by vendor and month."
+  },
+  {
+    "slug": "expense-claims",
+    "since": "r1",
+    "reference": "expenses",
+    "brief": "Build an expense claims app. An employee adds a claim with a date, a category (travel, meals, lodging, other), an amount, a receipt photo and a note. The manager approves or rejects with a comment, and finance marks it paid. I want a my-claims screen with totals this month, an approvals queue for managers, and a monthly summary by category with a chart."
+  },
+  {
+    "slug": "hiring",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a hiring tracker. Each opening has a title, a team and a hiring manager. Candidates apply to an opening and move through applied, screening, interview, offer, hired or rejected, with a rating and interview notes. I want a pipeline board per opening, a candidate side panel with notes and ratings, and an overview of open roles with candidate counts per stage."
+  },
+  {
+    "slug": "spares",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a spare parts register for our maintenance store. Each part has a part number, a name, a machine it fits, a bin location, stock on hand, a minimum stock level and a unit cost. People log stock in and stock out with a reason. I want a searchable parts table with low-stock flags, a part side panel with its movement history, a quick stock in and out form, and a stock value summary."
+  },
+  {
+    "slug": "shipment-tracker",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a shipment tracker for our logistics team. Each shipment has a booking number, a customer, origin and destination, a carrier, a due date, a stage (booked, picked up, in transit, out for delivery, delivered, delayed) and a list of tracking events with times. I want a board by stage with late shipments highlighted, a shipment page with its event timeline and proof of delivery file, and an on-time delivery overview."
+  },
+  {
+    "slug": "site-survey",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a site survey app for our installation team. A survey has a customer, a site, a surveyor, a date, room by room measurements (length, width, height), labelled photos, a checklist of site conditions and a final recommendation. I want a list of surveys by status, a survey screen that walks room by room like a wizard, and a summary that totals the floor area and flags missing measurements."
+  },
+  {
+    "slug": "stl-cost-calculator",
+    "since": "r1",
+    "reference": null,
+    "brief": "Build a simple calculator that takes an STL file, measures its volume and gives a cost estimate from a material rate per cubic centimetre and a setup fee. Show the part in 3D, and save each estimate so I can see past quotes in a list and a chart."
+  },
+  {
+    "slug": "quote-builder",
+    "since": "r5",
+    "reference": "quote-builder",
+    "brief": "Build a quote builder for our sales team. A quote has a number, a customer, a company, an email, a phone, an address, an issue date, a valid-until date, a status (draft, sent, accepted, declined), the terms and a list of lines. Each line has an item, a detail, a quantity, a unit, a unit price and a line discount. The quote has an overall discount and GST. I want a list of quotes with search and status filters, a quote editor that adds, moves and removes lines with the subtotal, discount, GST and grand total kept up to date, a clean quote view I can send to the customer, and an overview of quote value by status this month."
+  },
+  {
+    "slug": "leave-planner",
+    "since": "r5",
+    "reference": "leave-planner",
+    "brief": "Build a team leave planner. Each teammate has a name, a team, an email and a yearly leave allowance in days. A leave request has the teammate, a kind (annual, casual, sick, unpaid), a first day, a last day, a reason, a status (requested, approved, declined, cancelled) and who decided it. Count working days from Monday to Friday. I want a month calendar of who is away, each person's balance of days left, an approvals queue that warns when two people from the same team are away on the same day, and a form to request leave."
+  }
+]
