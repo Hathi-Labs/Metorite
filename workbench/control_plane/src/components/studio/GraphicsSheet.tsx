@@ -49,7 +49,8 @@ export function artAsk(a: ArtAct, held: readonly Graphic[]): ArtAsk | null {
   if (a.act === "make") {
     return {
       title: exists ? `Make "${a.name}" again?` : `Make "${a.name}"?`,
-      body: exists ? `${ART_COST} The new picture replaces the current one. This cannot be undone.` : ART_COST,
+      body: !exists ? ART_COST : `${ART_COST} The new picture replaces the current one. ${a.subject.trim()
+        ? "" : "It follows the name only. To say what to draw, type the name and the words in the form below. "}An earlier version in History keeps the old picture.`,
       confirmLabel: "Make picture", icon: "Sparkles", destructive: false,
     };
   }
@@ -61,7 +62,7 @@ export function artAsk(a: ArtAct, held: readonly Graphic[]): ArtAsk | null {
     };
   }
   return exists
-    ? { title: `Replace "${a.name}"?`, body: "The image replaces the current picture. This cannot be undone.",
+    ? { title: `Replace "${a.name}"?`, body: "The image replaces the current picture. An earlier version in History keeps the old picture.",
         confirmLabel: "Replace", icon: "Upload", destructive: false }
     : null;
 }
@@ -99,6 +100,13 @@ export default function GraphicsSheet({ open, phone, onClose, pkg, manifest, onC
   }, [pending]);
   const picker = useRef<HTMLInputElement>(null);
   const picking = useRef<{ name: string; kind: ArtKind } | null>(null);
+  // The page keeps one IDE across apps, and the caller keys this sheet by the app. A write that ends after the
+  // member left the app must not touch the page, because `onChanged` reads the draft of the app of the write.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const off = busy !== null || pending;
   const nameOk = ART_NAME.test(name);
 
@@ -110,6 +118,7 @@ export default function GraphicsSheet({ open, phone, onClose, pkg, manifest, onC
     const result: ArtResult = a.act === "make" ? await makeArt(pkg, a.name, a.kind, a.subject.trim())
       : a.act === "upload" ? await uploadArt(pkg, a.name, a.kind, a.file)
       : await deleteArt(pkg, a.name);
+    if (!alive.current) return;
     setBusy(null);
     if (result.ok) {
       if (a.name === name) { setName(""); setSubject(""); }
@@ -140,7 +149,7 @@ export default function GraphicsSheet({ open, phone, onClose, pkg, manifest, onC
                   {/* eslint-disable-next-line @next/next/no-img-element -- the bytes come from the signed BFF route */}
                   <img src={artUrl(pkg, g)} alt="" className="h-12 w-12 shrink-0 rounded-md bg-secondary object-contain" />
                   <div className="min-w-28 flex-1">
-                    <p className="truncate text-xs font-medium text-foreground" title={g.name}>{g.name}</p>
+                    <p className="break-all text-xs font-medium text-foreground">{g.name}</p>
                     <p className="text-[11px] text-muted-foreground">{ART_KIND_LABELS[g.kind]}</p>
                   </div>
                   <div className="ml-auto flex items-center gap-1">

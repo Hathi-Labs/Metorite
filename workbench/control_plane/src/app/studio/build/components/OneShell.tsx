@@ -63,7 +63,7 @@ import type { LiveRead } from "./LiveApp";
 import Stage, { type StageDevice } from "./Stage";
 import GraphicsSheet from "@/components/studio/GraphicsSheet";
 import { graphicsOf } from "@/lib/studio/artApi";
-import { draftDiffers, draftHashes, getVersionHashes, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
+import { draftDiffers, draftHashes, getVersionHashes, picturesOf, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 export interface OneShellProps {
@@ -150,7 +150,9 @@ export default function OneShell(p: OneShellProps) {
   const logoOn = useStudioLogoOn();
   // STU-ART-4: the graphics of the app, for an org on STUDIO_ART_ORGS. Off, the tree is main's.
   const artOn = useStudioArtOn();
-  const [graphicsOpen, setGraphicsOpen] = useState(false);
+  // Open for one app only: a move to another app closes the sheet, and no act of it reaches the new app.
+  const [graphicsFor, setGraphicsFor] = useState<string | null>(null);
+  if (graphicsFor !== null && graphicsFor !== pkg) setGraphicsFor(null);
   const graphicsCount = graphicsOf(draft.manifest).length;
 
   // The running app draws the STORED files, so typing in a file does not restart it.
@@ -188,7 +190,7 @@ export default function OneShell(p: OneShellProps) {
   const differs = draftDiffers(draftHashes(draft.manifestHash, p.filesOn, files.state.loaded, draft.manifest), liveHashes.data ?? null);
   const [runKey, setRunKey] = useState(0);
   const [sheet, setSheet] = useState<"history" | "share" | null>(null);
-  const versionCount = useVersionCount(pkg, versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
+  const versionCount = useVersionCount(pkg, versionKey(`${draft.manifestHash ?? ""}|${picturesOf(draft.manifest) ?? ""}`, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
 
   // The console of the screen on the stage. A new screen, new files or Run start it empty.
   const logKey = `${page}:${files.state.loaded?.sha ?? ""}:${runKey}`;
@@ -315,7 +317,7 @@ export default function OneShell(p: OneShellProps) {
       {artOn ? (
         <div className="shrink-0 border-t border-border p-1">
           <Button variant="ghost" size="sm" icon="Image" className="w-full justify-start" aria-haspopup="dialog" data-graphics-row
-            onClick={() => setGraphicsOpen(true)}>
+            onClick={() => setGraphicsFor(pkg)}>
             {graphicsCount ? `Graphics · ${graphicsCount}` : "Graphics"}
           </Button>
         </div>
@@ -480,7 +482,7 @@ export default function OneShell(p: OneShellProps) {
       <ShareSheet open={sheet === "share"} phone={phone} onClose={() => setSheet(null)} pkg={pkg} liveVersion={draft.liveVersion}
         block={p.publishBlock} onPublish={() => { setSheet(null); p.onPublish(); }} />
       {artOn ? (
-        <GraphicsSheet open={graphicsOpen} phone={phone} onClose={() => setGraphicsOpen(false)} pkg={pkg}
+        <GraphicsSheet key={pkg} open={graphicsFor === pkg} phone={phone} onClose={() => setGraphicsFor(null)} pkg={pkg}
           manifest={draft.manifest} onChanged={p.onLogoChanged} />
       ) : null}
       {p.dialogs}

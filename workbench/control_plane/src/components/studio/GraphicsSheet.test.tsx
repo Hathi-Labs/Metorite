@@ -6,6 +6,8 @@ import {
   ART_FAILED, ART_PENDING, ART_TOO_LARGE, ART_UPLOAD_BYTES, artUrl, deleteArt, graphicsOf, makeArt, uploadArt,
 } from "@/lib/studio/artApi";
 import { draftDiffers, draftHashes, picturesOf, readVersionHashes } from "@/lib/studio/draftLive";
+import { NEW_TRACKER, observe } from "@/lib/studio/landedChange";
+import type { PackageDraft } from "@/lib/studio/packageDraft";
 import { ART_COST, artAsk } from "./GraphicsSheet";
 
 const PKG = "6f1f7a3e-2b0f-4f43-a3a5-0d3f8f6f9c11";
@@ -40,7 +42,8 @@ describe("the question before an act", () => {
       const ask = artAsk({ act: "make", name: "hero", kind: "banner", subject: "" }, held);
       expect(ask?.body).toContain(ART_COST);
     }
-    expect(artAsk({ act: "make", name: "hero", kind: "banner", subject: "" }, [HERO])?.body).toContain("cannot be undone");
+    expect(artAsk({ act: "make", name: "hero", kind: "banner", subject: "" }, [HERO])?.body).toContain("follows the name only");
+    expect(artAsk({ act: "make", name: "hero", kind: "banner", subject: "a flag" }, [HERO])?.body).not.toContain("name only");
   });
   it("asks before a delete and before a replacing upload, and not before a first upload", () => {
     expect(artAsk({ act: "delete", name: "hero" }, [HERO])?.destructive).toBe(true);
@@ -98,5 +101,25 @@ describe("a change of graphics only is a change to publish", () => {
   it("claims nothing when a side is not known", () => {
     expect(draftDiffers(drafted(undefined), readVersionHashes(live))).toBe(false);
     expect(picturesOf(null)).toBeUndefined();
+  });
+});
+
+describe("a graphic change in the IDE", () => {
+  const draft = (manifest: unknown, hash = "h") => ({ manifest, manifestHash: hash, liveVersion: null }) as unknown as PackageDraft;
+  // Mutation: compare the whole manifest in `observe` -> the member's own picture lands as "another tab" -> red.
+  it("lands no change of another tab and keeps the earlier change", () => {
+    const first = observe(NEW_TRACKER, draft({ name: "a" }));
+    const renamed = observe(first, draft({ name: "b" }, "h2"));
+    expect(renamed.landed?.who).toBe("other");
+    const drawn = observe(renamed, draft({ name: "b", logo: "1", assets: { hero: { stamp: "1", kind: "icon" } } }, "h2"));
+    expect(drawn.landed).toBe(renamed.landed);
+  });
+  // Mutation: drop the key, the per-app open state or the `alive` check -> red.
+  it("belongs to one app: keyed, closed on a move, and silent after it", () => {
+    const shell = readFileSync(new URL("../../app/studio/build/components/OneShell.tsx", import.meta.url), "utf8");
+    expect(shell).toContain("<GraphicsSheet key={pkg} open={graphicsFor === pkg}");
+    expect(shell).toContain("if (graphicsFor !== null && graphicsFor !== pkg) setGraphicsFor(null);");
+    const sheet = readFileSync(new URL("./GraphicsSheet.tsx", import.meta.url), "utf8");
+    expect(sheet).toContain("if (!alive.current) return;");
   });
 });
