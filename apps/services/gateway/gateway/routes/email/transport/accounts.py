@@ -154,6 +154,10 @@ class EmailAccountModel(BaseModel):
     #: that applies is in flight, and only on the list read. Absent otherwise.
     rules_job: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda v: v is None)
+    #: EM-S11b: the same shape while a sweep of the Email Cleaner runs. It is
+    #: its own field, so an open page of EM-S11 reads no sweep as a rules run.
+    sweep_job: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda v: v is None)
 
 
 #: The longest label a member can give a mailbox (EM-T8b).
@@ -336,6 +340,7 @@ async def list_accounts(
     ``rules_job`` comes from the memory of the process (EM-S11), so it adds no
     query.
     """
+    from gateway.routes.email.automation.cleanup import sweep_job_of
     from gateway.routes.email.automation.runner import rules_job_of
 
     owner = user.email or "anonymous"
@@ -386,6 +391,7 @@ async def list_accounts(
                 created_at=_iso_us(row.created_at),
                 in_all_inboxes=bool(row.in_all_inboxes),
                 rules_job=rules_job_of(str(row.id), owner),
+                sweep_job=sweep_job_of(str(row.id), owner),
                 **_progress(row),
             ))
         return accounts
