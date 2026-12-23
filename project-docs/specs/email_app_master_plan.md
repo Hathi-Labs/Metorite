@@ -25225,6 +25225,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - **Known limit.** `_EMPTY_OTHER_MAIL` acts only on a row that holds a Message-ID. A local IMAP
   draft that no sync read yet has none. A new mail with its UID then keeps the kind, as it keeps
   the old body today (task 6029).
+- **Known limit.** Gmail gives a draft a new message id at each edit. So a Metorite draft that the
+  member edits in Gmail web comes back as a new row with NULL. Part 2 reads NULL as `new`, so it
+  must say what such a reply gets. The inline reply sets the kind again when it saves that draft.
 - Fence: `tests/unit/test_email_draft_kind_r8.py` (R8, and two source scans).
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The

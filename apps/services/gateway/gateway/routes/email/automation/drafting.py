@@ -130,7 +130,8 @@ def draft_form(
     """THE form of a stored draft: the one that its send adds, its backstop
     adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
 
-    A draft row holds no kind until SG-5b, so the kind is ``new``.
+    A draft row records its kind (``draft_kind``), but no code reads it until
+    SG-5b part 2, so the kind is ``new``.
     ``SignatureForms.for_body`` keeps a form that the text holds, so a draft
     that holds the compact form keeps it. ``/drafts/send``,
     ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
@@ -4863,8 +4864,8 @@ async def send_draft_endpoint(
             # thread-aware fresh send.
             from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
             # WS-17 SG-2 (D-EM-66): the resolver gives the signature. The
-            # draft row holds no kind field, so the send asks for ``new``, as
-            # each draft path does (SG-5b adds the kind of the draft). SG-5a:
+            # send does not read the ``draft_kind`` of the row until SG-5b
+            # part 2, so it asks for ``new``, as each draft path does. SG-5a:
             # the send keeps the form that the text holds above the quote, and
             # the seal check, the two seal routes and the signing all use this
             # one form (``draft_form``, decision 9).
