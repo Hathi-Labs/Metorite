@@ -1,0 +1,27 @@
+# SHARE-1f
+
+Tier: HIGH
+
+Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
+
+## What
+
+**The app draws what the member may do (task 6600, from SHARE-1b).** `_viewer_out` (`routes/studio/packages.py`) gains `can`, such as `{"visit": ["list", "get", "create"]}`. It is an answer only. No route takes it, and no table stores it, so D12 holds.
+
+- The server computes it from `viewer.row_viewer`, `viewer.may_write` and the verbs that the manifest declares.
+- It holds the reads too. `railModel.objectReadable` hides each object with `access` from every viewer today.
+- It leaves out an object that only a logic module writes.
+- It names each key that every write grant of the member hides, so a form leaves that key out.
+- With the flag off, the answer has no `can`, and the renderer behaves as today.
+
+**The renderer.** `can` replaces `ctx.owner` for create, update and delete. Render and logic stay for the owner. The files are `realDoor.ts`, `packagePreview.ts`, `viewBlocks.ts`, `rowAction.ts`, `bulkAction.ts`, `recordPageModel.ts` and `railModel.ts` in `src/lib/studio/`. The others are `StudioRecord.tsx`, and `AppFrame.tsx` and `page.tsx` of `app/studio/package-preview/`.
+
+**The upload.** `routes/studio/files.py` refuses each viewer today. It opens for a member with the write role. It checks the installed field, the write grant and the hidden keys. A member can open a file that they attached.
+
+**Not here:** the dialog (SHARE-1g) and the chat (SHARE-1c). A generated screen gets no new right, because the door decides.
+
+Verify: `uv run pytest tests/unit/test_studio_package_viewer_r8.py tests/unit/test_studio_file_upload_r8.py tests/unit/test_studio_package_routes.py -q` on a database, and `npx tsc --noEmit && npx vitest run` in `workbench/control_plane`.
+
+## Done when
+
+R8: `can` equals what the door allows, for each verb and each role. A writer uploads a file. A reader, a hidden key and a field of a newer version are refused. A vitest covers `can` for each block that writes, and one goes red when a block reads `ctx.owner` again. A member with no role sees the read-only sentence and no write control
