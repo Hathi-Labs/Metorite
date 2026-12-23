@@ -1302,13 +1302,15 @@ def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
                                     else o for o in objects]}
 
 
-def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
+def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
     version and its manifest, with no sample rows. It names no owner, no slug
-    and no draft. The hash is the hash of the installed version."""
+    and no draft. The hash is the hash of the installed version. SHARE-1f: *can*
+    is ``viewer.can_do`` of the session member. With None the answer has no
+    ``can``, as before SHARE-1f."""
     return {"id": app.id, "name": app.name, "description": app.description,
             "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
-            "manifest_hash": manifest_hash(app.manifest)}
+            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can})}
 
 
 def _live_out(package: store.Package, app: viewer.InstalledApp,
@@ -1359,7 +1361,9 @@ async def get_package(
 
     J2a: a member who does not own the package reads the installed version
     that the member sees (``package_host/viewer.py``), while
-    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404."""
+    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
+    ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
+    member may do on each object."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1373,9 +1377,11 @@ async def get_package(
                 raise _not_found()
             names = app.object_names
             # The installed version only: its objects, and their fields and rules (fix round 1).
-            shown = [app.project(o) for o in await objects_store.list_objects(db, pid)
-                     if o.name in names]
-            return {"package": _viewer_out(app), "objects": [_object_out(o) for o in shown]}
+            rows = await objects_store.list_objects(db, pid)
+            shown = [app.project(o) for o in rows if o.name in names]
+            can = viewer.can_do(
+                app, viewer.row_viewer(user.email, app, user.organization_id), rows)
+            return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
@@ -1593,6 +1599,29 @@ def _tree_out(found: store.DraftTree) -> dict[str, Any]:
     return {"files": files, "tree_sha": found.tree_sha}
 
 
+#: STU-MCP S2. The refusal of ``replace`` that is no boolean, or of a null file with it.
+BAD_REPLACE = ("replace is true or false. With true, files is the whole folder, and no file "
+               "is null.")
+
+
+def _take_replace(user: UserContext, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """The body with no ``replace`` key, and its value (STU-MCP S2, §6.9).
+
+    ``STUDIO_MCP_PUBLISH_ORGS`` opens the key. Off, a signed agent gets 404, and
+    a person gets the 422 of an unknown key, as before S2."""
+    if "replace" not in payload:
+        return payload, False
+    if not flags.mcp_publish_allowed(user.organization_id):
+        if user.agent is not None:
+            raise _not_found()
+        return payload, False
+    replace, files = payload["replace"], payload.get("files")
+    if not isinstance(replace, bool) or (
+            replace and isinstance(files, dict) and None in files.values()):
+        raise _unprocessable(BAD_REPLACE, [{"path": "$.replace", "message": BAD_REPLACE}])
+    return {k: v for k, v in payload.items() if k != "replace"}, replace
+
+
 def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
     """The base and the changed files of a folder save. Each other shape is 422."""
     base, files = payload.get("base"), payload.get("files")
@@ -1655,8 +1684,8 @@ async def get_draft_tree(
     async with _tenant_session() as db:
         with _store_errors():
             found = await store.get_draft_tree(db, user.email, pid)
-    if found is None:
-        raise _not_found()
+        if found is None:
+            raise await _no_draft(db, user, pid)
     return _tree_out(found)
 
 
@@ -1670,7 +1699,8 @@ MAX_FOLDER_NAME_CHARS = 120
 
 
 def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
-                  name: str | None = None, stored: Mapping[str, str] | None = None
+                  name: str | None = None, stored: Mapping[str, str] | None = None,
+                  keep_id: str | None = None
                   ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
     """The ONE join and the checks of the four folder routes (ONE-3, STU-ONE-5,
     ``ai_studio.md`` §6.5 rule 1). ``PUT /tree``, ``POST /tree/check``,
@@ -1684,7 +1714,9 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
     folder leaves it as it is, ``check_draft_files`` does not run, as in
     ``store.save_draft_tree``. So a stored file that a newer rule refuses
     does not block a save of the manifest. *name* (the create from a
-    folder) replaces the name of ``app.json`` before the validator.
+    folder) replaces the name of ``app.json`` before the validator. *keep_id*
+    (an overwrite, STU-MCP S2) replaces its id, and drops its ``logo`` and its
+    ``assets``, so the store keeps the stored ones.
 
     Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
     path, message}``, and the manifest is None when a problem exists. A path
@@ -1695,6 +1727,9 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
     def complete(manifest: dict[str, Any]) -> dict[str, Any]:
         if name is not None:
             manifest = {**manifest, "name": name}
+        if keep_id is not None:
+            manifest = {k: v for k, v in manifest.items()
+                        if k not in ("logo", "assets")} | {"id": keep_id}
         # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
         done, added, skipped = complete_record_actions(manifest)
         record.update(added=[a["id"] for a in added], skipped=skipped)
@@ -1746,6 +1781,48 @@ def _changed_folder(current: store.DraftTree, changes: Mapping[str, str | None]
     return folder
 
 
+def _replaced_folder(current: store.DraftTree, files: Mapping[str, str | None]
+                     ) -> tuple[dict[str, str], list[str]]:
+    """The folder of an overwrite, and the stored files that it keeps (STU-MCP
+    S2, §6.9). *files* is the whole folder, so a stored file that it does not
+    name goes. A ``logic/`` file stays, because a module is read-only here."""
+    kept = sorted(p for p in current.folder if p.startswith("logic/") and p not in files)
+    folder = {p: body for p, body in files.items() if body is not None}
+    return {**folder, **{p: current.folder[p] for p in kept}}, kept
+
+
+def _saved_folder(current: store.DraftTree, changes: Mapping[str, str | None], replace: bool
+                  ) -> tuple[dict[str, str], list[str], str | None]:
+    """The folder that a save or a check of the draft joins, the files that an
+    overwrite kept, and the id that the join puts in (:func:`_join_checked`)."""
+    if not replace:
+        return _changed_folder(current, changes), [], None
+    folder, kept = _replaced_folder(current, changes)
+    return folder, kept, current.manifest_id
+
+
+async def _no_draft(db: Any, user: UserContext, pid: str) -> HTTPException:
+    """The refusal of a draft that the member does not own (STU-MCP S2, §6.9).
+
+    A signed agent of an org on ``STUDIO_MCP_PUBLISH_ORGS`` gets 403
+    ``not_app_owner`` with the owner, when its member sees an install of the
+    app (``host_resolve.visible_installs``, the one rule of who sees one).
+    Each other caller gets the one 404 body, so the refusal shows no hidden app."""
+    if (user.agent is None or not flags.mcp_publish_allowed(user.organization_id)
+            or not package_host_allowed(user.organization_id)):
+        return _not_found()
+    for row in await host_resolve.visible_installs(db, viewer=user.email):
+        if row.app_id == pid and row.owner_email:
+            return HTTPException(status_code=403, detail={
+                "code": "not_app_owner", "owner": row.owner_email,
+                "message": NOT_APP_OWNER.format(owner=row.owner_email)})
+    return _not_found()
+
+
+#: STU-MCP S2. Only the owner of an app reads its draft, saves it and publishes it.
+NOT_APP_OWNER = "Only the owner of this app can read or change its draft. The owner is {owner}."
+
+
 def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, dict[str, str]]:
     """The name and the whole folder of a body of ``POST /studio/folder/check``
     (no name) or of ``POST /studio/packages/tree`` (a name). A null file, a
@@ -1781,6 +1858,21 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
     named = store.code_paths(changed) or changed
     return [{"file": folder_path(str(named[0])), "line": None, "path": "$",
              "message": ERROR_CODES[refused], "code": refused}]
+
+
+#: STU-MCP S2. The words of a check for 409 ``module_read_only`` of the save.
+MODULE_KEPT = ("A folder save cannot add, change or remove a logic file. Send it as studio_pull "
+               "gave it, or leave it out.")
+
+
+def _module_problems(files: Mapping[str, str], stored: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each logic file that differs from the draft, as a problem of the check
+    (STU-MCP S2). The save compares the same entries (``store.module_entries``),
+    so a check and a push agree."""
+    now, was = store.module_entries(files), store.module_entries(stored)
+    return [{"file": folder_path(p), "line": None, "path": "$", "message": MODULE_KEPT,
+             "code": store.MODULE_READ_ONLY}
+            for p in sorted({*now, *was}) if now.get(p) != was.get(p)]
 
 
 #: PR 4172 re-review (advisory): at most two import checks of a worker run at
@@ -1840,7 +1932,11 @@ async def save_draft_tree(
     changed (403). A key that the org may not add off its flag is 422, as in
     ``PUT /draft`` (``_dark_keys_open``, STU-LAND). Each refusal writes nothing.
     Only the owner saves, and each other caller gets the one 404 body. Answers
-    the new ``tree_sha``."""
+    the new ``tree_sha``.
+
+    STU-MCP S2 (§6.9): with ``"replace": true``, ``files`` is the whole folder
+    (:func:`_replaced_folder`). The app keeps its id, its logo, its graphics and its logic
+    files, and the answer adds ``kept``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
@@ -1852,21 +1948,24 @@ async def save_draft_tree(
         with _store_errors():
             current = await store.get_draft_tree(db, user.email, pid)
             if current is None:
-                raise _not_found()
-            base, changes = _tree_body(_parse_json(raw))
+                raise await _no_draft(db, user, pid)
+            body, replace = _take_replace(user, _parse_json(raw))
+            base, changes = _tree_body(body)
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder = _changed_folder(current, changes)
-            manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            folder, kept, keep_id = _saved_folder(current, changes, replace)
+            manifest, files, problems = _join_checked(folder, record, stored=current.files,
+                                                      keep_id=keep_id)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
-                    db, user.email, pid, manifest, files, base=base,
+                    db, user.email, pid, manifest, files, base=base, whole=replace,
                     author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
         if saved is None:
             raise _not_found()
-    return {"tree_sha": saved.tree_sha, "record_actions": record}
+    return {"tree_sha": saved.tree_sha, "record_actions": record,
+            **({"kept": kept} if replace else {})}
 
 
 def _check_body(payload: dict[str, Any]) -> tuple[str | None, dict[str, str | None]]:
@@ -1891,7 +1990,7 @@ async def check_draft_tree(
     the stored ``tree_sha`` is 409 ``draft_changed``. The join and the checks
     are those of ``PUT /tree`` (:func:`_join_checked`). Answers ``ok``,
     ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
-    ``record_actions``. Only the owner checks, and each other caller gets the
+    ``record_actions``. ``replace`` is the key of ``PUT /tree`` (STU-MCP S2). Only the owner checks, and each other caller gets the
     one 404 body. The session reads and never writes."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -1904,15 +2003,18 @@ async def check_draft_tree(
         with _store_errors():
             current = await store.get_draft_tree(db, user.email, pid)
             if current is None:
-                raise _not_found()
-            base, changes = _check_body(_parse_json(raw))
+                raise await _no_draft(db, user, pid)
+            body, replace = _take_replace(user, _parse_json(raw))
+            base, changes = _check_body(body)
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder = _changed_folder(current, changes)
-            _manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            folder, _kept, keep_id = _saved_folder(current, changes, replace)
+            _manifest, files, problems = _join_checked(folder, record, stored=current.files,
+                                                       keep_id=keep_id)
+            problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
-                    db, user.email, files, current.files, studio_held=held)
+                    db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
     return await _check_out(folder, problems, record, files, joined=_manifest is not None,
                             code_first=code_first_on(user.organization_id),
@@ -2327,7 +2429,9 @@ async def publish(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     raw = await _raw_body(request)
-    await _require_owned(user.email, pid)
+    async with _tenant_session() as db:
+        if await store.get_package(db, user.email, pid) is None:
+            raise await _no_draft(db, user, pid)
     body = _parse_json(raw, empty_ok=True)
     notes = body.get("notes", "")
     if not isinstance(notes, str):
@@ -3623,7 +3727,9 @@ async def set_install_roles(
     The body is ``{"scope": "org", "group:<slug>" or "private", "role_map":
     {"<role>": ["<subject>", ...]} or null}``. A body never names the org or the
     caller (R5). 200 with the same answer as the GET. The audit row names the
-    roles and the counts of their subjects, and no address."""
+    roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
+    one subject also holds ``place``: its ``role``, and its ``position`` in the
+    list that the caller sent, from 1."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)

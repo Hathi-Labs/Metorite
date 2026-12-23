@@ -17,6 +17,11 @@ export interface ArchiveBar {
   rootId: string;
   /** The root row, when the tree holds it. */
   root: ProjectRow | null;
+  /**
+   * False when a space or project that the member cannot see filed this row
+   * (task 6484). The server refuses that restore, so the bar offers none.
+   */
+  canRestore: boolean;
 }
 
 /** The bar for `node`, or null when it is not archived. */
@@ -25,6 +30,16 @@ export function archiveBar(
   roots: readonly ProjectRow[]
 ): ArchiveBar | null {
   if (!node?.archived_at) return null;
+  if (node.archived_root_hidden === true) {
+    return {
+      text:
+        `Archived on ${shortDate(node.archived_at)} together with a space or ` +
+        "project that you cannot open. Ask a person who can open it to restore it.",
+      rootId: node.id,
+      root: null,
+      canRestore: false,
+    };
+  }
   const rootId = node.archived_root_id || node.id;
   const root =
     rootId === node.id
@@ -37,5 +52,5 @@ export function archiveBar(
     rootId !== node.id && root
       ? `Archived with ${root.name} on ${date}. Restore it to change its work.`
       : `Archived on ${date}. Restore it to change its work.`;
-  return { text, rootId, root };
+  return { text, rootId, root, canRestore: true };
 }

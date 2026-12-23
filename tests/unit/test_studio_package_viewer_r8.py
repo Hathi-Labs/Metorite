@@ -82,7 +82,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import MARK, Viewer
 from fastapi import HTTPException, Response
 from gateway.package_host import resolve, store
 from gateway.package_host import store as host_store
@@ -1155,6 +1155,408 @@ def test_r8_only_the_map_of_the_widest_install_counts(rworld) -> None:
                                  {"id": w.slip, "data": {"text": "x"}})
 
     assert _codes([_run(w, go)]) == [(403, "read_only")]
+
+
+# ── SHARE-1f: `can` is what the door allows ─────────────────────────────────
+
+#: `chief` only reads, so its person field is guarded for a worker.
+_CHIEF = {"role": "chief", "read": {"where": "boss = $me"}}
+_CARD = {"role": "carder", "read": "all", "write": "all", "reveal": ["card"]}
+_POSTER = "test_poster"
+
+
+def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
+    """Each kind of object of `can`. `log` is append-only, `ledger` and `books` are
+    written by a logic module, and `part` declares two verbs only. `card` is
+    sensitive with a grant that reveals it, and `phone` is sensitive on an open
+    object. `site_total` adds the parts, so a write of a part reads its parent.
+
+    The clerk cannot make a `ticket` (the required `code` is hidden), a `quote` (a
+    formula reads the hidden `rate`, so `qty` is blocked) or a `bin` (its total reads
+    crates that the clerk does not see). The initial state of a `job` is filled, so
+    the hidden `state` stops nobody. A worker of `own` cannot name itself."""
+    def cols(*more: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"key": "text", "type": "text"}, *more]
+
+    objects = [
+        {"name": "note", "fields": cols({"key": "phone", "type": "text", "sensitivity": "personal"})},
+        {"name": "slip", "fields": cols(
+            {"key": "who", "type": "person", "hot": True},
+            {"key": "boss", "type": "person", "hot": True}, {"key": "salary", "type": "number"},
+            {"key": "card", "type": "text", "sensitivity": "restricted"}),
+         "access": [_CLERK, _READER, _WORKER, _CHIEF, _CARD]},
+        {"name": "log", "append_only": True, "fields": cols()},
+        {"name": "ledger", "writer": _POSTER, "fields": cols()},
+        {"name": "books", "writer": _POSTER, "fields": cols(), "access": [_READER]},
+        {"name": "site_total", "fields": cols({"key": "n", "type": "number"}), "rules": [
+            {"name": "parts", "kind": "rollup", "target": "n", "source": "part", "via": "site",
+             "agg": "count"}]},
+        {"name": "part", "fields": cols(
+            {"key": "site", "type": "relation", "to": "site_total", "hot": True})},
+        {"name": "ticket", "fields": cols({"key": "code", "type": "text", "required": True}),
+         "access": [{**_all("clerk"), "hide": ["code"]}, _all("carder"), _READER]},
+        {"name": "own", "fields": cols({"key": "who", "type": "person", "hot": True}),
+         "access": [{**_WORKER, "hide": ["who"]}, _all("carder")]},
+        {"name": "job", "fields": cols(
+            {"key": "state", "type": "select", "options": ["open", "shut"], "required": True}),
+         "access": [{**_all("clerk"), "hide": ["state"]}, _all("carder")], "rules": [
+             {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+              "moves": [{"from": "open", "to": "shut"}]}]},
+        {"name": "quote", "fields": cols(
+            {"key": "qty", "type": "number", "required": True}, {"key": "rate", "type": "number"},
+            {"key": "total", "type": "number"}),
+         "access": [{**_all("clerk"), "hide": ["rate"]}, _all("carder")], "rules": [
+             {"name": "total", "kind": "formula", "target": "total",
+              "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"ref": "rate"}]}, "rounding": "half_up"}]},
+        {"name": "crate", "fields": cols(
+            {"key": "bin", "type": "relation", "to": "bin", "hot": True}),
+         "access": [_all("carder")]},
+        {"name": "bin", "fields": cols(
+            {"key": "size", "type": "number", "required": True}, {"key": "held", "type": "number"},
+            {"key": "left", "type": "number"}),
+         "access": [_all("clerk"), _all("carder")], "rules": [
+             {"name": "held", "kind": "rollup", "target": "held", "source": "crate", "via": "bin",
+              "agg": "count"},
+             {"name": "left", "kind": "formula", "target": "left",
+              "expr": {"fn": "sub", "args": [{"ref": "size"}, {"ref": "held"}]}, "rounding": "half_up"}]},
+    ]
+    # `shelf` is an open `bin`: its total reads crates that `+editor` alone does not see.
+    shelf = json.loads(json.dumps({k: v for k, v in objects[-1].items() if k != "access"}))
+    shelf["name"], shelf["rules"][0]["via"] = "shelf", "shelf"
+    objects[-2]["fields"].append({"key": "shelf", "type": "relation", "to": "shelf", "hot": True})
+    objects.append(shelf)
+    verbs = {"part": ("list", "create")}
+    return {"studio": 1, "id": mid, "name": "Slips", "purpose": "Track the slips of a team.",
+            "roles": ["clerk", "reader", "worker", "chief", "carder"], "objects": objects,
+            "actions": [*({"id": f"{o['name']}_{v}", "uses": f"object:{o['name']}.{v}"}
+                          for o in objects for v in verbs.get(o["name"], _VERBS)),
+                        {"id": "post", "uses": f"logic:{_POSTER}"},
+                        *([{"id": "deals", "uses": "crm.list_deals"}] if core else [])]}
+
+
+@pytest.fixture
+def cworld(world, monkeypatch):
+    """Owen installs the app of :func:`_can_manifest` for ``ops``, with one record of
+    each object. The field level flag is on for org A."""
+    from gateway.studio import logic
+
+    from tests.unit.test_studio_append_only_r8 import _poster
+
+    for name, value in (("studio_app_roles_orgs", world.a), ("studio_direct_key", DIRECT_KEY),
+                        ("studio_field_sensitivity_orgs", world.a), ("studio_logic_orgs", world.a),
+                        ("studio_core_reads_orgs", world.a)):
+        monkeypatch.setattr(get_settings(), name, value)
+    monkeypatch.setitem(logic.MODULES, _POSTER, _poster())
+    invoke._IN_FLIGHT.clear()
+
+    async def _event(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(invoke, "emit_record_event", _event)
+
+    async def app(**kind: Any) -> str:
+        world.cmid = _mid()
+        status, got = await _call("create_package", world.a, OWEN,
+                                  payload=_can_manifest(world.cmid, **kind))
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        status, got = await _call("publish", world.a, OWEN, pid, payload={})
+        assert status == 200, got
+        status, got = await _call("install_package", world.a, OWEN, pid,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 201, got
+        return pid
+
+    world.new_app = app
+    yield world
+    invoke._IN_FLIGHT.clear()
+
+
+#: The other keys of a record of each object that needs more than ``text``.
+_MORE: dict[str, dict[str, Any]] = {
+    "slip": {"who": ANA_LOW}, "own": {"who": ANA_LOW}, "ticket": {"code": "c1"},
+    "quote": {"qty": 2}, "bin": {"size": 9}, "shelf": {"size": 9}}
+
+
+async def _seed(w: Any, pid: str, name: str) -> str:
+    """One new record of *name* that each role with a row rule reads."""
+    data: dict[str, Any] = {"text": "a", **_MORE.get(name, {})}
+    if name == "slip":
+        data["boss"] = ANA_LOW
+    async with tenant_session(w.a) as db:
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        assert obj is not None
+        [rec] = await objects_store.apply_writes(
+            db, OWEN, package_id=pid, viewer=Viewer(OWEN), logic_module=obj.writer,
+            writes=[objects_store.Write("create", obj.id, data=data)])
+    return rec.id
+
+
+def _creates(name: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The bodies of a create: with the other keys of the object, and with none of
+    them. The roles of the member decide which of the two the store takes."""
+    more = _MORE.get(name)
+    return [{"data": data}] if more is None else [{"data": {**more, **data}}, {"data": data}]
+
+
+async def _verbs_of_the_door(w: Any, pid: str, email: str, name: str) -> list[str]:
+    """The verbs of *name* that the REAL door runs for *email*, on a record that the
+    owner just made. It copies no rule: it only calls the door."""
+    out = []
+    for verb in ("list", "get", "create", "update", "delete"):
+        rid = await _seed(w, pid, name)
+        bodies = {"list": [{}], "get": [{"id": rid}], "delete": [{"id": rid}],
+                  "create": _creates(name, {"text": "x"}),
+                  "update": [{"id": rid, "data": {"text": "y"}}]}[verb]
+        answers = [await _write_door(w.a, email, pid, f"{name}_{verb}", b) for b in bodies]
+        # A list of a member with no role is an empty page, and it is no read.
+        if any(s == 200 and (verb != "list" or got["records"]) for s, got in answers):
+            out.append(verb)
+    return out
+
+
+async def _closed_of_the_door(w: Any, pid: str, email: str) -> list[str]:
+    """The keys of ``slip`` that the real door takes in no create and no update. A
+    person key also tries the member, because a row rule can allow no other name."""
+    values = {"text": "z", "who": BEN, "boss": BEN, "salary": 7, "card": "4111"}
+    out = []
+    for key, value in values.items():
+        rid = await _seed(w, pid, "slip")
+        status, _ = await _write_door(w.a, email, pid, "slip_update", {
+            "id": rid, "data": {key: value}})
+        made = [(await _write_door(w.a, email, pid, "slip_create", b))[0]
+                for v in ((value, ANA_LOW) if value == BEN else (value,))
+                for b in _creates("slip", {key: v})]
+        if status != 200 and 200 not in made:
+            out.append(key)
+    return sorted(out)
+
+
+async def _can(w: Any, pid: str, email: str = ANA) -> Any:
+    status, got = await _call("get_package", w.a, email, pid)
+    assert status == 200, got
+    return got["package"].get("can")
+
+
+@pytest.mark.parametrize("roles", [
+    (), ("+editor",), ("clerk",), ("reader",), ("worker",), ("chief",), ("carder",),
+    ("clerk", "reader"), ("worker", "chief"), ("clerk", "worker", "+editor")],
+    ids=lambda r: "+".join(r) or "no role")
+def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> None:
+    """SHARE-1f, the key test. Each cell drives the real door, for each object, each
+    verb and each role. Mutations: drop the writer check, the append-only check or
+    the read check of ``viewer.can_do``, and this goes red."""
+    w = cworld
+
+    async def go() -> tuple[Any, dict[str, list[str]], list[str]]:
+        pid = await w.new_app()
+        await _map(w, pid, {r: [ANA] for r in roles})
+        names = [o["name"] for o in _can_manifest("x")["objects"]]
+        for name in names:
+            await _seed(w, pid, name)
+        can = await _can(w, pid)
+        door = {n: await _verbs_of_the_door(w, pid, ANA, n) for n in names}
+        return can, door, await _closed_of_the_door(w, pid, ANA)
+
+    can, door, closed = _run(w, go)
+    assert {n: c["verbs"] for n, c in can.items()} == door
+    if set(door["slip"]) & {"create", "update"}:
+        assert can["slip"]["closed"] == closed
+    else:
+        assert can["slip"]["closed"] == []
+    # A create that can never save is out, and the other two write verbs stay.
+    if roles == ("clerk",):
+        gone = {n for n, v in door.items() if "update" in v and "create" not in v}
+        assert gone == {"ticket", "quote", "bin"} and "create" in door["job"]
+    if roles == ("+editor",):
+        assert door["shelf"] == ["list", "get", "update", "delete"] and "create" in door["note"]
+    if roles == ("worker",):
+        assert door["own"] == ["list", "get", "update", "delete"]
+    if roles == ("carder",):
+        assert all("create" in door[n] for n in ("ticket", "own", "job", "quote", "bin"))
+    # The world is not empty of a difference: the reads and the writes both move.
+    assert door["note"][:2] == ["list", "get"] and ("create" in door["note"]) == ("+editor" in roles)
+    assert "@" not in json.dumps(can) and "group:" not in json.dumps(can)
+    for role in roles:
+        assert f'"{role}"' not in json.dumps(can)
+
+
+def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> None:
+    """The literal answer, for the renderer. ``phone`` of the open ``note`` is
+    sensitive, and the door takes a write of it. So it is not closed. The call has the
+    proof of the app, so its answer shows the value (SHARE-2c)."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA], "worker": [BEN]})
+        made = await _write_door(w.a, ANA, pid, "note_create", {"data": {"phone": "123"}})
+        return await _can(w, pid), await _can(w, pid, BEN), made
+
+    can, ben, made = _run(w, go)
+    assert can["slip"] == {"verbs": ["list", "get", "create", "update", "delete"],
+                           "closed": ["card", "salary"]}
+    assert ben["slip"]["closed"] == ["boss", "card"]
+    assert can["note"]["closed"] == [] and made[0] == 200
+    assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
+    assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
+    assert can["part"]["verbs"] == ["list", "create"]
+    assert can["ledger"] == {"verbs": ["list", "get"], "closed": []}
+
+
+def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
+        cworld, monkeypatch) -> None:
+    """SHARE-1f with SHARE-2c. A carder reads `card` in the app, and the form sends the
+    whole record back. The door takes it, and the value stays. A chat of the same
+    member reads the mark, and each write of it is ``read_only``, with the mark or with
+    a new value. So no card opens (SHARE-1c)."""
+    w = cworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def holds(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "_holds_studio", holds)
+
+    async def go() -> dict[str, Any]:
+        pid = await w.new_app()
+        await _map(w, pid, {"carder": [ANA], "+editor": [ANA]})
+        out: dict[str, Any] = {"can": await _can(w, pid)}
+        for name, key, value in (("slip", "card", "4111"), ("note", "phone", "123")):
+            rid = await _own(w, pid, name, {"text": "a", key: value})
+
+            async def call(verb: str, body: Any, at: str = name, **kw: Any) -> tuple[int, Any]:
+                return await _write_door(w.a, ANA, pid, f"{at}_{verb}", body, **kw)
+
+            seen = (await call("get", {"id": rid}))[1]["record"]["data"]
+            back = await call("update", {"id": rid, "data": {**seen, "text": "b"}})
+            chat = (await call("get", {"id": rid}, direct=False))[1]["record"]["data"]
+            asked = [await call("update", {"id": rid, "data": {key: v}}, query=q, direct=False)
+                     for v in (MARK, "9") for q in (None, {"ask": "1"})]
+            out[name] = (seen[key], back[0], back[1]["record"]["data"][key], chat.get(key),
+                         _codes(asked), _record_data(w, rid))
+        return out
+
+    count = "SELECT count(*) FROM pm_agent_run_activities"
+    cards = _admin(w, count)
+    got = _run(w, go)
+    assert got["can"]["slip"]["closed"] == [] == got["can"]["note"]["closed"]
+    no = [(403, "read_only")] * 4
+    assert got["slip"] == ("4111", 200, "4111", MARK, no, {"text": "b", "card": "4111"})
+    assert got["note"] == ("123", 200, "123", None, no, {"text": "b", "phone": "123"})
+    assert _admin(w, count) == cards, "a card opened"
+
+
+def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld) -> None:
+    """Version 2 closes ``note`` and ``site_total``, and it adds an object, a field
+    and a sensitive field. The install stays at version 1. A write of a part stops too, because the
+    store builds the scope of its roll-up parent. Mutation: drop ``app.field_keys``
+    from ``viewer.can_do``, and `novel` shows."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        for name in ("note", "part", "slip"):
+            await _seed(w, pid, name)
+        doc = _can_manifest(w.cmid)
+        grant = {**_all("clerk"), "reveal": ["phone"]}
+        doc["objects"][0]["access"] = [grant]
+        doc["objects"][5]["access"] = [_all("clerk")]
+        doc["objects"].append({"name": "newer", "fields": [{"key": "text", "type": "text"}]})
+        doc["objects"][2]["fields"].append({"key": "fresh", "type": "text"})
+        # A sensitive field of version 2 on an object with access. Each role of the
+        # scope hides it, and `closed` still names no field of a newer version.
+        doc["objects"][1]["fields"].append(
+            {"key": "novel", "type": "text", "sensitivity": "restricted"})
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+        door = {n: await _verbs_of_the_door(w, pid, ANA, n) for n in ("note", "part", "slip", "log")}
+        return await _can(w, pid), door
+
+    can, door = _run(w, go)
+    assert can["note"] == can["site_total"] == {"verbs": [], "closed": []}
+    assert {n: can[n]["verbs"] for n in door} == door
+    assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
+    assert "newer" not in can and "fresh" not in json.dumps(can)
+    assert can["slip"]["closed"] == ["card", "salary"] and "novel" not in json.dumps(can)
+
+
+def test_r8_a_required_field_of_a_newer_version_takes_create_out(cworld) -> None:
+    """Version 2 adds a required field to an empty object, and the install stays at
+    version 1. The door refuses a create with the key and with no key. A required field
+    that the store fills stops nobody. Mutation: drop *known* from
+    ``objects_store.create_never_saves``."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        before = await _can(w, pid)
+        doc = _can_manifest(w.cmid)
+        by_name = {o["name"]: o for o in doc["objects"]}
+        by_name["slip"]["fields"].append({"key": "must", "type": "text", "required": True})
+        by_name["note"]["fields"].append(
+            {"key": "step", "type": "select", "options": ["a", "b"], "required": True})
+        by_name["note"]["rules"] = [{"name": "steps", "kind": "state_machine", "field": "step",
+                                     "initial": "a", "moves": [{"from": "a", "to": "b"}]}]
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+        made = [(await _write_door(w.a, ANA, pid, f"{name}_create", {"data": {"text": "x", **more}}))[0]
+                for name, more in (("slip", {}), ("slip", {"must": "m"}), ("note", {}))]
+        return before, await _can(w, pid), made
+
+    before, can, made = _run(w, go)
+    assert "create" in before["slip"]["verbs"] and "create" in before["note"]["verbs"]
+    assert made[0] != 200 and made[1] != 200 and made[2] == 200, made
+    assert can["slip"]["verbs"] == ["list", "get", "update", "delete"]
+    assert "create" in can["note"]["verbs"] and "must" not in json.dumps(can)
+
+
+def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
+    """BRAIN-8a at the door, and in ``can``. Mutation: drop ``reads_core`` from
+    ``viewer.may_save``, and this goes red."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app(core=True)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        return await _can(w, pid), {n: await _verbs_of_the_door(w, pid, ANA, n)
+                                    for n in ("note", "slip")}
+
+    can, door = _run(w, go)
+    assert {n: can[n]["verbs"] for n in door} == door == {
+        "note": ["list", "get"], "slip": ["list", "get"]}
+
+
+def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
+        cworld, monkeypatch) -> None:
+    """Flag off, or another org on it: the answer of before, key for key. The owner
+    never gets ``can``. A member of org B still gets 404."""
+    w = cworld
+    keys = {"id", "name", "description", "access", "version", "manifest", "manifest_hash"}
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"+editor": [OPS]})
+        on = await _call("get_package", w.a, ANA, pid)
+        owner = await _call("get_package", w.a, OWEN, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        other = await _call("get_package", w.a, ANA, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        off = await _call("get_package", w.a, ANA, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*")
+        return on, owner, other, off, await _call("get_package", w.b, ZED, pid)
+
+    on, owner, other, off, zed = _run(w, go)
+    assert set(on[1]["package"]) == keys | {"can"}
+    assert set(off[1]["package"]) == keys and off == other
+    assert {k: v for k, v in on[1]["package"].items() if k != "can"} == off[1]["package"]
+    assert on[1]["objects"] == off[1]["objects"]
+    assert owner[0] == 200 and "can" not in owner[1]["package"]
+    assert zed == (404, NOT_FOUND)
 
 
 def test_r8_the_saved_views_read_with_the_roles(rworld, monkeypatch) -> None:
