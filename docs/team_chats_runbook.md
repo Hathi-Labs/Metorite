@@ -47,7 +47,12 @@ The flag reloads with no restart (`docs/flag_reload.md`).
 
 Tell the company first. To keep the messages, do not use this list.
 
-**Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at a release, and it does not know this flag. The company then opens again. So do not use this list on Aroh before task 6472.
+**Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at each boot and each release, from the metadata of the VM. So a flip on the box alone is lost there. Do both steps:
+
+1. Do step 1 above on the box. The company closes now.
+2. Add the org id to `AROH_TEAM_CHATS_OFF_ORGS` in `deploy/gcp/gcp.prod.conf`, with `;` between two ids, and merge it. Then run `infra.sh configure`. From then on, each render writes the id. Until then, a release opens the company again.
+
+To give Team chats back, take the id out of the conf file and run `infra.sh configure`. Then do step 2 of the list above. That is an owner act too.
 
 What the company sees when the flag is off:
 
@@ -171,6 +176,21 @@ A second admin who opens the dialog while a pairing runs sees "A connection is i
 The routes are `/team-chats/whatsapp` and its six sub-paths (`team_chats.md` §7.12.6). Each answer holds `Cache-Control: no-store`. The page writes the line `team_chats.wa_page_control` when the service gave no good answer. It holds the `code` only. The page then says "We cannot reach WhatsApp now" (`wa_unavailable`) or "WhatsApp did not start" (`try_again`). Check that the service runs and that both sides hold the same `WA_GROUP_TRIAL_SECRET`.
 
 The audit rows are `org.team_chat_wa_pairing`, `org.team_chat_linked`, `org.team_chat_unlinked` and `org.team_chat_wa_disconnected`. No row holds a title, a group id or a QR code.
+
+## 6c. Connect WhatsApp: the cap of numbers
+
+The link service of one box holds 20 numbers at most, and one for each company. A pairing that shows its QR code counts too, until it ends. A number that WhatsApp logged out or banned does not count.
+
+Past the cap, the service pairs no more numbers. The admin reads "We cannot connect more numbers now. Try again later." Nothing changes for the companies that are connected. On a box with self-sign-up, any new company can take a place.
+
+**See it.** Each log line `team_chats.wa_control` with `path=/v2/pair` and `status=429` is one refusal. On Aroh, `devices=` of the `AROH-WA` line of a release is the count. On Metorite, count the folders in `/var/lib/acb-wa-group-trial/devices` as root.
+
+**Raise it.** This is a box act, so an operator does it:
+
+1. Read the memory of the unit with `systemctl status acb-wa-group-trial`. `MemoryMax` is 512 MB, about 20 MB for each of 20 connected numbers.
+2. When 20 connected numbers use more than half of `MemoryMax`, raise `MemoryMax` and `GOMEMLIMIT` of the unit first, in a pull request.
+3. Set `WA_GROUP_TRIAL_MAX_DEVICES` in `/etc/acb-wa-group-trial/env`. The value is from 1 to 200.
+4. Restart the unit. On Aroh, the next release restarts it, because that file changed.
 
 ## 7. Common questions from an admin
 

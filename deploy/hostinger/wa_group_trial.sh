@@ -32,12 +32,14 @@
 #   WA_BUILD         `always` (the default) builds at each install.
 #                    `if-changed` builds only when the git tree of the service
 #                    differs from the stamp of the binary (source.tree).
+#   WA_GO_IMAGE      the Go image of the build. The default is the tag below.
+#                    A host can give the same version with its digest.
 #   WA_ROOT          a prefix for each absolute path that the script writes.
 #                    Empty (the default) on a box. A test sets a temp folder.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/acb/app}"
-go_image="golang:1.26.12"
+go_image="${WA_GO_IMAGE:-golang:1.26.12}"
 unit="acb-wa-group-trial"
 user_name="acb-wa-trial"
 root="${WA_ROOT:-}"
