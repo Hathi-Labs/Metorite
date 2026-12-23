@@ -1835,6 +1835,33 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
 
+### Group ART — Graphics of an app (task 6523)
+
+The owner (2026-12-23): "We should also have the ability to create app icons, graphics, etc., using the image tier." STU-ART builds on the STU-LOGO seam: the same Router call, the same daily cap, the same audit and one image path.
+
+**The model.** A graphic is a named asset of one app. The bytes are immutable, and the manifest holds the names.
+
+| Part | Rule |
+|---|---|
+| Store | `studio_app_assets`, one row for each distinct image of a package: package, `stamp` (64 hex, the SHA-256 of the stored bytes), `kind`, `mime` (`image/webp`), the bytes, width, height, `source`, maker, time. FORCE RLS, composite foreign key to `apps`. A row is never updated. A delete of the package removes its rows. |
+| Names | The optional manifest key `assets`: `{ "<name>": { "stamp": "<64 hex>", "kind": "<kind>" } }`. A name matches `[a-z][a-z0-9_]{0,39}`. At most 40 names. It never holds a URL. |
+| Kinds | `icon` 256x256, `illustration` 768x768, `banner` 1536x512, `cover` 1024x1024. Each one is a centre crop of the one picture that the model returns. Each stored image is at most 600 KB. |
+| Caps | At most 40 names and 120 distinct images for each package. |
+| Versions | `manifest_hash` leaves `assets` out, as it leaves `logo` out, so a picture voids no plan card. A save that names no `assets` keeps the stored map. A revert and a rollback copy the map of the old version, so the old pictures come back. An old version with no map keeps the current map. |
+| Money | One picture is one generate of the logo seam: the same `app_audit` op, so the cap of 20 each day counts logos and assets together. One generate of a package runs at a time. The 15 s cooldown is for each package and name. |
+| Flag | `STUDIO_ART_ORGS`, empty by default. It also needs `STUDIO_ORGS`. Off, each asset route answers 404, and the run drops the pack `studio-art`. |
+
+**Not in this group.** A price in words or numbers: the price of a picture is Console data, and the tenant plane does not read it. So each act says that it uses one picture of AI credits.
+
+| Id | Task | Tier | Gate | What | Fence |
+|---|---|---|---|---|---|
+| **ART-1** | 6544 | HIGH | AGENT-SAFE | Store, manifest key, the rules, routes `GET /studio/packages/{id}/assets`, `GET`, `POST`, `PUT` and `DELETE /studio/packages/{id}/assets/{name}`. Flag `STUDIO_ART_ORGS`. A generate reads the logo of the app, so the prompt names one look for the whole app. | `test_studio_assets.py`, `test_studio_assets_r8.py` (R8) |
+| **ART-2** | 6545 | STD, shared | AGENT-SAFE | The kit part `<AppImage name="...">` and the door method `asset(name)`. The preview and the live screen read bytes through the parent, as `FileView` does. A missing name draws the fallback that the screen gives, or nothing. | `kit.test.tsx`, `AppFrame` tests |
+| **ART-3** | 6546 | STD, shared | AGENT-SAFE | Mira's tool `studio_image` in the dark pack `studio-art`, the chat parity rows, and the code rule that an app must look right with no picture. Lane `pc-eval` owns the code rules, so tell task 6522. | `test_studio_art_tool.py`, parity fences |
+| **ART-4** | 6547 | STD, UI | UI gate | The IDE: the graphics of the app in the Files branch. Make, make again, upload, delete, with a confirm that says it uses one picture of AI credits. | `AssetsPanel.test.tsx`, captures |
+| **ART-5** | 6548 | HIGH | AGENT-SAFE | A field type that points to an asset name, so a record can carry a category icon from the set of the app. Never a free URL. | `test_studio_fields.py`, R8 |
+| **ART-6** | 6549 | LOW | AGENT-SAFE | The pc-eval rubric gets a line for graphics, and one reference app shows a logo, three item icons and an empty-state picture. The demo needs the flag on, which is the owner's. | rubric file |
+
 ### Group CF-EX — The reference apps (task 5554)
 
 The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten reference apps, built to the bar of an app that a good designer builds with Claude Code, replace the template gallery. They are also the example library of Mira.
