@@ -2094,15 +2094,19 @@ _APP_NOUN = (
     r"|e-?mail|mail|message|doc|document|contract|proposal|invoice|quote|deal|task|project|ticket|note|brief|budget"
     r"|spec|plan|sheet|report|policy|launch|team|meeting)s?\b"
 )
+_A_TIME = (
+    r"(?:yesterday|today|(?:last|this)\s+(?:night|morning|afternoon|week|month)"
+    r"|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|[0-9]+)\b"
+)
 _AN_APP = (
     r"(?:(?:the|my)\s+draft\s+of\s+)?(?:my|the|this|that|our)\s+(?!" + _NATIVE_APP + r")"
     r"(?:(?!(?:custom|in|on|of|for|from|to|with|and|or|about)\b)[\w&'\u2019-]+\s+){0,4}?app(?![\w-]|\.\w)"
-    r"(?!(?:['\u2019]s)?\s+(?:" + _APP_NOUN + r"|of\s+(?!(?:yesterday|today|last|mine|ours)\b)))"
+    r"(?!(?:['\u2019]s)?\s+(?:" + _APP_NOUN + r"|of\s+(?!" + _A_TIME + r"|(?:mine|ours)\b)))"
 )
 #: "which versions of my claims app do I have?", "an earlier version of the leave app".
 _APP_VERSIONS = re.compile(
     r"(?i)\b(?:versions|revisions?|(?:earlier|older|old|previous|last|saved|yesterday['\u2019]?s)\s+version"
-    r"|(?:(?:version|draft|save)\s+)?history)\s+(?:of|for)\s+" + _AN_APP
+    r"|(?:(?:version|draft|save)\s+)?history)\s+(?:of\s+" + _A_TIME + r"\s+)?(?:of|for)\s+" + _AN_APP
     + r"|\bversions\s+(?:does|do|did)\s+" + _AN_APP
     + r"|\b" + _AN_APP + r"\s+revisions?\b"
 )
@@ -2112,7 +2116,7 @@ _APP_GO_BACK = re.compile(
     r"(?i)\b(?:undo|revert)\s+(?:my|the|that|this)\s+(?:last\s+|latest\s+)?(?:changes?|edits?|saves?)\s+"
     r"(?:(?:you|i|we)\s+made\s+)?(?:to|of|in|on)\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|go|put|bring|take|set|get|return)\s+(?:back\s+)?(?:to\s+)?(?:the\s+)?"
-    r"(?:version|revision)\s+(?:[0-9]+\s+)?of\s+" + _AN_APP
+    r"(?:version|revision)\s+(?:[0-9]+\s+|of\s+" + _A_TIME + r"\s+)?of\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|put|bring|take|set)\s+(?:back\s+)?" + _AN_APP
     + r"\s+(?:back\s+)?to\s+(?:the\s+|an?\s+)?[^.?!\n]{0,30}?\b(?:version|revision|yesterday)\b"
     r"|\b(?:revert|roll\s*back)\s+" + _AN_APP + r"|\broll\s+" + _AN_APP + r"\s+back\b"
