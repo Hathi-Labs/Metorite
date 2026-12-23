@@ -4,7 +4,8 @@ Spec: project-docs/specs/front_office_apps.md §2.7 TR9.
 
 ``wa_accounts.provider`` can still be ``whatsmeow``, because migration 112
 stays (R6). Its driver is gone. So the row must list and read as before, and
-each path that needs a driver refuses in plain words.
+each path that needs a driver refuses in plain words. The routes of the bridge
+and of the calls are gone from the app.
 """
 from __future__ import annotations
 
@@ -176,3 +177,41 @@ def test_the_sweep_takes_cloud_api_rows_only() -> None:
     from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
 
     assert "provider = 'cloud_api'" in LIVE_ACCOUNTS_SQL
+
+
+# ── The routes are gone ─────────────────────────────────────────────────────
+
+_GONE = ("/whatsapp/bridge", "/whatsapp/calls")
+
+
+def test_the_app_serves_no_bridge_and_no_call_route() -> None:
+    from gateway.main import PUBLIC_ROUTES, app
+
+    from tests.unit.test_websocket_routes_skip_get_current_user import _routes
+
+    paths = {getattr(r, "path", "") for r in _routes(app)}
+    assert "/whatsapp/webhook" in paths, "the walk read no route of the app"
+    assert [p for p in sorted(paths) if p.startswith(_GONE)] == []
+    assert [p for p in sorted(PUBLIC_ROUTES) if p.startswith(_GONE)] == []
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/whatsapp/bridge/ingest"), ("POST", "/whatsapp/bridge/reclassify"),
+    ("POST", "/whatsapp/bridge/labels"), ("POST", "/whatsapp/bridge/avatars"),
+    ("POST", "/whatsapp/bridge/paired"), ("POST", "/whatsapp/bridge/call-event"),
+    ("POST", "/whatsapp/bridge/connect"), ("GET", "/whatsapp/bridge/status?account_id=a"),
+    ("GET", "/whatsapp/calls?account_id=a"), ("POST", "/whatsapp/calls"),
+    ("POST", "/whatsapp/calls/hangup"), ("GET", "/whatsapp/calls/diagnostics?account_id=a"),
+    ("GET", "/whatsapp/calls/c1/recording?account_id=a"),
+    ("POST", "/whatsapp/calls/c1/audio-token?account_id=a"),
+])
+def test_an_old_call_gets_no_answer(
+    monkeypatch: pytest.MonkeyPatch, method: str, path: str,
+) -> None:
+    """An old bridge can still run on a box and post with its old secret."""
+    from gateway.main import app
+
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cr3t")
+    got = TestClient(app).request(method, path, json={"account_id": ACC},
+                                  headers={"X-Bridge-Secret": "s3cr3t"})
+    assert got.status_code in (401, 404), got.text

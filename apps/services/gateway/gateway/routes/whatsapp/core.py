@@ -28,10 +28,9 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # `TenantUnbound` rather than defaulting: fail closed, never "the usual org".
 #
 # ⚠️ NOT every site in this package uses it. This surface is ingestion-heavy:
-# the whatsmeow bridge's five push routes, the GET verify fallback and the
-# enrichment scheduler run with NO ambient tenant (the Go bridge authenticates
-# with its own secret, not a member session; `system:internal` binds
-# nothing). Those stay on `_get_db` with an H4/H6 marker at each site until an
+# the tenant discovery of the Meta webhook and the enrichment scheduler run
+# with NO ambient tenant (no member session exists there, and
+# `system:internal` binds nothing). Those stay on `_get_db` with an H4/H6 marker at each site until an
 # explicit tenant is threaded through — deriving it ambiently there is exactly
 # what the H2 runbook forbids.
 #
@@ -50,35 +49,12 @@ router = APIRouter(
     # it arrives from Meta with no session and no internal token, and it
     # authenticates itself via the verify token / signature, so gating it would
     # break inbound message ingestion rather than restrict it.
-    # Exempt: machine entrypoints that arrive with no session and no internal
-    # token, each already authenticated by its own scheme. Gating them would
-    # break inbound ingestion, not restrict it.
     #   /whatsapp/webhook    — Meta verify-token (GET) + signature (POST)
-    #   /whatsapp/bridge/*   — the Go bridge's X-Bridge-Secret (constant-time
-    #                          compare in transport/bridge.bridge_refusal)
-    dependencies=[require_feature_router("whatsapp", exempt=[
-        "/whatsapp/webhook",
-        "/whatsapp/bridge/ingest",
-        "/whatsapp/bridge/reclassify",
-        "/whatsapp/bridge/labels",
-        "/whatsapp/bridge/avatars",
-        "/whatsapp/bridge/paired",
-        "/whatsapp/bridge/call-event",
-    ])],
+    dependencies=[require_feature_router("whatsapp", exempt=["/whatsapp/webhook"])],
 )
-
-#: WebSocket routes live here, NOT on `router`.
-#:
-#: The feature gate's check takes an HTTP ``Request``, and FastAPI never
-#: populates that parameter for a WebSocket route — the dependency raises before
-#: the handler runs, so the socket dies at the handshake with nothing useful
-#: logged. Exempting the path doesn't help: the dependency still executes in
-#: order to read the path. A separate ungated router is the only correct shape.
-#:
-#: Anything added here MUST authenticate itself. Today that is
-#: /whatsapp/calls/audio, which requires a short-lived HMAC token minted by the
-#: gated audio-token route.
-ws_router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
+# A WebSocket route must never go on `router`. The feature gate takes an HTTP
+# ``Request``, and FastAPI gives none to a WebSocket route, so the handshake
+# dies. Fence: test_websocket_routes_skip_get_current_user.py.
 
 
 # ── Pydantic models (the wire shape the Next.js app consumes) ─────────────────
@@ -232,13 +208,13 @@ async def assert_chat_owned(db: Any, chat_id: str, user_email: str) -> str:
     return str(row.account_id)
 
 
-# ── shared post-sync hook runner (used by both inbound transports) ────────────
+# ── shared post-sync hook runner (used by the webhook) ────────────────────────
 
 async def fire_post_sync_hooks(account_id: str, counts: dict[str, int]) -> None:
     """Run the post-sync pipeline after a persisted batch: the new-message hook
     (only when inbound landed) then the chat-status classifier (always — even a
-    status-only echo can flip a chat's state). Shared by the Cloud API webhook and
-    the whatsmeow bridge. Best-effort: a hook failure never turns into a provider
+    status-only echo can flip a chat's state). The Cloud API webhook calls it.
+    Best-effort: a hook failure never turns into a provider
     retry of an already-stored batch."""
     from whatsapp_ingestion.post_sync import hooks, run_hook
     if counts.get("messages"):

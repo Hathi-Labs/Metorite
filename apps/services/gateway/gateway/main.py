@@ -1428,15 +1428,6 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meta webhook — verify-token on GET, signature on POST.
     "/whatsapp/webhook",
 
-    # The Go bridge posts inbound messages with X-Bridge-Secret (constant-time
-    # compare in whatsapp/transport/bridge.bridge_refusal).
-    "/whatsapp/bridge/ingest",
-    "/whatsapp/bridge/reclassify",
-    "/whatsapp/bridge/labels",
-    "/whatsapp/bridge/avatars",
-    "/whatsapp/bridge/paired",
-    "/whatsapp/bridge/avatars",
-
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
@@ -2840,12 +2831,8 @@ except Exception:  # pragma: no cover
 
 try:
     from gateway.routes.whatsapp import router as _whatsapp_router
-    from gateway.routes.whatsapp import ws_router as _whatsapp_ws_router
 
     app.include_router(_whatsapp_router)
-    # Separate router: the feature gate's dependency needs an HTTP Request,
-    # which FastAPI never supplies to a WebSocket route. See core.ws_router.
-    app.include_router(_whatsapp_ws_router)
 except Exception:  # pragma: no cover
     pass
 

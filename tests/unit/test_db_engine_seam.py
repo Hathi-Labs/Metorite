@@ -380,7 +380,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     # Task 4637: 2, after the GET verify fallback left. The two are the
     # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
