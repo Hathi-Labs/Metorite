@@ -10776,9 +10776,10 @@ _STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
         "withheld": {"type": "array", "items": _SHAPED_OR_NULL},
         "files": {"type": "array", "items": _object({
             "id": {"type": "string"}, "record_id": {"type": "string"},
-            "field": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA,
+            "field": _SHAPED_OR_NULL,
+            "name": {"anyOf": [_UNTRUSTED_SCHEMA, {"type": "null"}]},
             "mime": _SHAPED_OR_NULL, "size_bytes": {"type": "integer"},
-            "link": {"type": "string"}})},
+            "withheld": {"type": "boolean"}, "link": {"type": ["string", "null"]}})},
         "download": _object({
             "url": {"type": "string"}, "curl": {"type": "string"},
             "powershell": {"type": "string"}, "expires_at": {"type": "string"}}),
@@ -10833,12 +10834,14 @@ def _backup_files_out(ctx: Context, pid: str, bid: str, name: str, body: Any) ->
         rid = _id(row.get("record_id")) if isinstance(row, dict) else None
         if fid is None or rid is None:
             raise ToolError(TEXT_BUSY)
+        # Only a plain False opens a file: another answer reads as withheld.
+        kept = row.get("withheld") is not False
         files.append({
             "id": fid, "record_id": rid, "field": shaped(row.get("field"), _OBJECT_NAME_RE),
-            "name": untrusted(str(row.get("name") or "")),
+            "name": None if kept else untrusted(str(row.get("name") or "")),
             "mime": shaped(row.get("mime"), _MIME_RE),
             "size_bytes": _whole(row.get("size_bytes")) or 0,
-            "link": download_links.new_link(ctx.key, download_links.FileLink(
+            "withheld": kept, "link": None if kept else download_links.new_link(ctx.key, download_links.FileLink(
                 who.organization_id, who.connection_id, pid, bid, fid), ends)})
     url = f"{agent_oauth.issuer()}{STUDIO_FILE_DOOR_PATH}"
     tail = f" -sS --fail-with-body -H 'Authorization: Bearer LINK' -o ID '{url}'"
@@ -10918,7 +10921,8 @@ STUDIO_EXPORT_DATA = Tool(
         " most 5 unused ones of an app. For the files of a table, send"
         " files true too: each file has a link that works for 10 minutes. Run the curl"
         " command of download, or powershell on Windows, with link in place of LINK and id"
-        " in place of ID, one file at a time. When the command fails, read the file for"
+        " in place of ID, one file at a time. A withheld file has no link: the app made it"
+        " from sensitive values, and it stays in the backup. When the command fails, read the file for"
         " the reason, and delete it. A file without its size_bytes is not whole: get it"
         " again. Keep the"
         " records and the files on the disk of the member only, and send them nowhere"

@@ -37,12 +37,14 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import mark_background, release_background
-from acb_common.studio_fields import NORMAL, stored_level
+from acb_common.studio_fields import NORMAL, FieldSpec, stored_field
+from acb_common.studio_rules import stored_rules
+from acb_common.studio_sensitivity import LevelObject, package_levels, rank
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -226,14 +228,14 @@ _RECORDS_SQL = (
     "ORDER BY row_key LIMIT :n + 1) a) b "
     "WHERE n <= :n AND (n = 1 OR size <= :bytes) ORDER BY row_key"
 )
-_LEVELS_SQL = (
-    "SELECT row_key, body->'spec'->>'sensitivity' FROM studio_backup_rows "
+_SHAPE_SQL = (
+    "SELECT kind, object_id::text, body FROM studio_backup_rows "
     f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
-    "AND kind = 'field' AND object_id = CAST(:oid AS uuid)"
+    "AND kind IN ('object', 'field') ORDER BY kind, object_id, row_key"
 )
 _FILES_SQL = (
     "SELECT id::text, record_id::text, field_key, name, mime, size_bytes, "
-    "count(*) OVER () FROM (SELECT * FROM studio_backup_files "
+    "count(*) OVER (), object_key IS NULL FROM (SELECT * FROM studio_backup_files "
     f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
     "AND object_id = CAST(:oid AS uuid) "
     "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) "
@@ -313,16 +315,39 @@ async def read(db: Any, package_id: str, backup_id: str) -> Backup | None:
     return _backup(row) if row is not None else None
 
 
-async def withheld_keys(db: Any, backup: Backup, object_id: str) -> list[str]:
-    """The fields of one object that no export gives: each one whose level is
-    not ``normal`` (SHARE-2), in the backup or in the app of now. So a level
-    that rises after the copy binds too. An unknown level is ``restricted``.
+async def withheld_keys(db: Any, backup: Backup) -> dict[str, list[str]]:
+    """The fields that no export gives, by object id: each one whose level is
+    not ``normal`` (SHARE-2). An object with no such field is not in it.
+
+    The level of a field starts as the higher one of the backup and of the app
+    of now, so a level that rises after the copy binds too. Then the rules of
+    the BACKUP raise each target, because the app may have dropped a formula
+    whose values the backup still holds. An unknown level is ``restricted``.
     The backup itself keeps each value, because a restore needs it."""
-    rows = (await db.execute(text(_LEVELS_SQL), {"bid": backup.id, "oid": object_id})).all()
-    keys = {str(r[0]) for r in rows if (stored_level(r[1]) or NORMAL) != NORMAL}
-    live = await objects_store.get_object(db, object_id)
-    keys |= {f.key for f in live.fields if f.level != NORMAL} if live is not None else set()
-    return sorted(keys)
+    live: dict[str, dict[str, str]] = {}
+    for o in await objects_store.list_objects(db, backup.package_id):
+        for f in o.fields:
+            if f.level != NORMAL:
+                # By id, and by name for a table that was made again.
+                live.setdefault(o.id, {})[f.key] = f.level
+                live.setdefault(o.name, {})[f.key] = f.level
+    names: dict[str, str] = {}
+    rules: dict[str, Any] = {}
+    fields: dict[str, list[FieldSpec]] = {}
+    for kind, oid, body in (await db.execute(text(_SHAPE_SQL), {"bid": backup.id})).all():
+        if kind == "object":
+            names[oid], rules[oid] = str(body["name"]), stored_rules(body["constraints"])
+        else:
+            fields.setdefault(oid, []).append(stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])))
+    levels = package_levels([
+        LevelObject(name, [replace(f, sensitivity=max(
+            f.level, live.get(oid, {}).get(f.key, NORMAL), live.get(name, {}).get(f.key, NORMAL),
+            key=rank)) for f in fields.get(oid, [])], rules[oid])
+        for oid, name in names.items()])
+    found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
+             for oid, name in names.items()}
+    return {oid: keys for oid, keys in found.items() if keys}
 
 
 async def list_records(db: Any, backup: Backup, object_id: str, *,
@@ -341,14 +366,20 @@ async def list_records(db: Any, backup: Backup, object_id: str, *,
     return records, records[-1]["id"] if rows and int(rows[0][2]) > len(rows) else None
 
 
-async def list_files(db: Any, backup: Backup, object_id: str, *, after: str | None = None,
+async def list_files(db: Any, backup: Backup, object_id: str, *, renders: bool = True,
+                     after: str | None = None,
                      limit: int = PAGE_FILES) -> tuple[list[dict[str, Any]], str | None]:
     """One page of the files of one object of *backup*, in id order, with no
-    byte of a file and no key of the store, and the cursor of the next page."""
+    byte of a file and no key of the store, and the cursor of the next page.
+
+    A render prints the values of a record, of its lines and of the records that
+    it names, and its name is a title. So with *renders* False each render is
+    ``withheld`` and has no name. Its id stays, because a file that no record
+    names leaves the app at a migration (S3b)."""
     rows = (await db.execute(text(_FILES_SQL), {
         "bid": backup.id, "oid": object_id, "after": after, "n": limit})).all()
-    files = [{"id": str(r[0]), "record_id": str(r[1]), "field": str(r[2]), "name": str(r[3]),
-              "mime": str(r[4]), "size_bytes": int(r[5])} for r in rows]
+    files = [{"id": str(r[0]), "record_id": str(r[1]), "field": str(r[2]), "name": None if r[7] and not renders else str(r[3]), "mime": str(r[4]),
+              "size_bytes": int(r[5]), "withheld": bool(r[7]) and not renders} for r in rows]
     return files, files[-1]["id"] if rows and int(rows[0][6]) > len(rows) else None
 
 

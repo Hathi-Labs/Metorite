@@ -40,6 +40,8 @@ NO_BACKUP = "This app has no such backup, or the backup has expired. Make a new 
 NO_OBJECT = "This backup has no table of that name."
 NO_FILE = "This backup has no such file."
 FILE_LOST = "The bytes of this file are gone from the store. A new backup does not help."
+FILE_WITHHELD = ("The app made this PDF from its records, and the app holds a sensitive field. "
+                 "The file stays in the backup.")
 NOT_READY = "This backup is not ready. Read its state first."
 
 
@@ -155,7 +157,7 @@ async def list_backup_records(
     async with _tenant_session() as db:
         backup = await _ready(db, user, pid, bid)
         oid = _object_id(backup, object)
-        withheld = await data_backups.withheld_keys(db, backup, oid)
+        withheld = (await data_backups.withheld_keys(db, backup)).get(oid, [])
         records, after = await data_backups.list_records(
             db, backup, oid, withheld=withheld, after=cursor or "", limit=limit)
         await _audit(db, user, backup)
@@ -172,12 +174,14 @@ async def list_backup_files(
     user: UserContext = Depends(handover_user),
 ) -> dict[str, Any]:
     """One page of the files of one table of the backup, in id order. It gives
-    no byte and no key of the store."""
+    no byte and no key of the store. A PDF that the app made is ``withheld`` when
+    a table of the app holds a sensitive field, because it prints the values."""
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
         backup = await _ready(db, user, pid, bid)
         files, after = await data_backups.list_files(
             db, backup, _object_id(backup, object),
+            renders=not await data_backups.withheld_keys(db, backup),
             after=str(cursor) if cursor is not None else None, limit=limit)
         await _audit(db, user, backup)
     return {"backup_id": backup.id, "object": object, "files": files, "next_cursor": after}
@@ -194,6 +198,10 @@ async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
         found = await data_backups.read_file(db, backup, str(file_id))
         if found is None:
             raise HTTPException(status_code=404, detail={"code": "no_file", "message": NO_FILE})
+        # A link from before the level still names the PDF, so ask again here.
+        if found.object_key is None and await data_backups.withheld_keys(db, backup):
+            raise HTTPException(status_code=422, detail={
+                "code": "file_withheld", "message": FILE_WITHHELD})
         await _audit(db, user, backup)
     # The session is closed. No byte of an upload is read while it is open.
     try:

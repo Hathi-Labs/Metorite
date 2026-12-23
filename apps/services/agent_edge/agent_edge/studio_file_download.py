@@ -69,6 +69,9 @@ TEXT_GONE = (
 TEXT_LOST = (
     "Metorite no longer has the bytes of this file, and a new backup does not bring them back,"
     " so go on without this file and tell the member.")
+TEXT_WITHHELD = (
+    "The app made this PDF from its records and holds a sensitive field, so the file stays in"
+    " Metorite, and you go on without it.")
 
 #: The files that the edge sends now, in the form of ``file_upload._HELD``.
 _HELD: dict[tuple[str, str], int] = {}
@@ -105,6 +108,8 @@ def _refusal(status: int) -> door._Refused:
         return door._Refused(403, TEXT_CONNECTION_OFF)
     if status == 410:
         return door._Refused(410, TEXT_LOST)
+    if status == 422:
+        return door._Refused(422, TEXT_WITHHELD)
     if status in (404, 409):
         return door._Refused(404, TEXT_GONE)
     return door._busy()
@@ -161,4 +166,4 @@ async def download(request: Request) -> Response:
 
 __all__ = ["PATH", "SENDS_AT_ONCE", "SENDS_PER_CONNECTION", "SENDS_PER_ORG", "SEND_TIMEOUT_S",
            "TEXT_BUSY_SENDS", "TEXT_CONNECTION_OFF", "TEXT_GONE", "TEXT_LINK_BAD",
-           "TEXT_LOST", "TEXT_NO_QUERY", "download", "slots_free"]
+           "TEXT_LOST", "TEXT_NO_QUERY", "TEXT_WITHHELD", "download", "slots_free"]

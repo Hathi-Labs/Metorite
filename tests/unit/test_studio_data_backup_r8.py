@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -221,8 +222,8 @@ def test_r8_a_backup_gives_a_file_that_the_app_lost(world, monkeypatch) -> None:
                 break
             cursor = uuid.UUID(page["next_cursor"])
         assert [r["id"] for r in rows] == sorted(want)
-        assert all(set(r) == {"id", "record_id", "field", "name", "mime", "size_bytes"}
-                   for r in rows)
+        assert all(set(r) == {"id", "record_id", "field", "name", "mime", "size_bytes",
+                              "withheld"} and r["withheld"] is False for r in rows)
         for fid, data in want.items():
             assert await body(await _call(world.a, OWEN, routes.get_backup_file,
                                           file_id=uuid.UUID(fid), **kw)) == data
@@ -278,6 +279,70 @@ def test_r8_an_export_gives_no_value_of_a_sensitive_field(world, level) -> None:
                          "AND backup_id = CAST(:b AS uuid) AND object_id = CAST(:o AS uuid)",
                   k=key, b=marked, o=world.inv)
     assert any(r[0] is not None for r in held)
+
+
+def test_r8_a_sensitive_field_of_any_table_withholds_each_pdf_of_the_app(world) -> None:
+    """A PDF prints the lines and the relations of its record, so the level of
+    another table binds too. The list keeps the id, and an upload still opens."""
+    async def go() -> None:
+        _key_of, render = await _files(world)
+        bid = (await _export(world))["backup_id"]
+        kw = {"package_id": world.pid, "backup_id": bid}
+        for level in (None, "personal"):
+            if level:
+                assert _admin(world, "UPDATE studio_object_fields SET spec = jsonb_set(spec, "
+                                     "'{sensitivity}', to_jsonb(CAST(:v AS text))) WHERE "
+                                     "key = 'what' AND object_id = (SELECT id FROM studio_objects "
+                                     "WHERE package_id = CAST(:p AS uuid) AND name = 'claim_line') "
+                                     "RETURNING 1", p=world.pid, v=level)
+            page = await _call(world.a, OWEN, routes.list_backup_files, object="invoice",
+                               cursor=None, limit=100, agent=True, **kw)
+            rows = {r["id"]: r for r in page["files"]}
+            got = await _call(world.a, OWEN, routes.get_backup_file, file_id=uuid.UUID(render), **kw)
+            [upload] = set(rows) - {render}
+            assert rows[upload]["withheld"] is False and rows[upload]["name"]
+            if level is None:
+                assert rows[render]["withheld"] is False and bytes(got.body)
+            else:
+                assert (rows[render]["withheld"], rows[render]["name"]) == (True, None)
+                assert (got.status_code, got.detail["code"]) == (422, "file_withheld")
+
+    _run(world, go)
+
+
+def test_r8_a_formula_that_the_app_dropped_still_binds_its_old_values(world) -> None:
+    """The backup holds ``twice`` = ``pay`` + ``pay``. The app then drops the
+    formula, and ``pay`` gets a level. The old values of ``twice`` stay in."""
+    def field(key: str) -> None:
+        _admin(world, "INSERT INTO studio_backup_rows (organization_id, backup_id, kind, "
+                      "object_id, row_key, body) SELECT organization_id, backup_id, kind, "
+                      "object_id, :k, body || jsonb_build_object('key', CAST(:k AS text), "
+                      "'type', 'number', 'spec', jsonb_build_object('sensitivity', "
+                      "CAST(:v AS text))) FROM studio_backup_rows WHERE backup_id = "
+                      "CAST(:b AS uuid) AND kind = 'field' AND object_id = CAST(:o AS uuid) "
+                      "ORDER BY row_key LIMIT 1 RETURNING 1",
+               k=key, v="restricted" if key == "pay" else "normal", b=bid, o=world.inv)
+
+    bid = _run(world, lambda: _export(world))["backup_id"]
+    field("pay")
+    field("twice")
+    got = _run(world, lambda: _records(world, bid, "invoice"))
+    assert got["withheld"] == ["pay"]
+    rule = [{"name": "sum", "kind": "formula", "target": "twice", "rounding": "half_up",
+             "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "pay"}]}}]
+    _admin(world, "UPDATE studio_backup_rows SET body = jsonb_set(body, '{constraints}', "
+                  "CAST(:r AS jsonb)) WHERE backup_id = CAST(:b AS uuid) AND kind = 'object' "
+                  "AND object_id = CAST(:o AS uuid) RETURNING 1",
+           r=json.dumps(rule), b=bid, o=world.inv)
+    got = _run(world, lambda: _records(world, bid, "invoice"))
+    assert got["withheld"] == ["pay", "twice"]
+
+
+def test_a_system_package_declares_no_sensitive_field() -> None:
+    """A PDF may print the title of a record of a system package. ``withheld_keys``
+    reads the levels of the app alone, so a level there needs a new rule first."""
+    for manifest in packages_store.SYSTEM_MANIFESTS.values():
+        assert "sensitivity" not in json.dumps(manifest, default=str)
 
 
 def test_r8_a_delete_and_a_render_do_not_wait_for_the_copy_of_the_renders(
