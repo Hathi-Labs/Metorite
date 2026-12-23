@@ -4395,7 +4395,7 @@ WS43-F10 holds the image pins.
 
 ```bash
 uv sync --group dev
-uv run pytest tests/unit/test_data_engine.py \
+uv run pytest tests/unit/test_data_engine.py tests/unit/test_data_engine_memory.py \
   tests/unit/test_coding_sandbox_packages.py \
   tests/unit/test_coding_sandbox_image.py -q -rs
 uv run pytest tests/unit/test_data_engine.py -q -rs -m sandbox_docker

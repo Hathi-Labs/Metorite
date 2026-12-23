@@ -62,6 +62,7 @@
     "studio_record_update",
     "studio_reject",
     "studio_request_approval",
+    "studio_revisions",
     "studio_save",
     "studio_skill_list",
     "studio_skill_repair",

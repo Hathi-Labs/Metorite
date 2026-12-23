@@ -84,6 +84,21 @@ describe("projectMenuItems", () => {
     expect(labels(projectMenuItems(filed, handlers()))).not.toContain("Archive");
   });
 
+  it("offers no Unarchive when a hidden space or project filed the row (task 6484, A4)", () => {
+    const filed = project({
+      archived_at: "2026-08-13T00:00:00Z",
+      archived_root_id: null,
+      archived_root_hidden: true,
+    });
+    const items = projectMenuItems(filed, handlers());
+    expect(labels(items)).not.toContain("Unarchive");
+    expect(labels(items)).not.toContain("Archive");
+    // The group is gone with it, so no separator stands alone.
+    const kinds = items.map((i) => i.kind);
+    expect(kinds[kinds.length - 1]).not.toBe("sep");
+    expect(kinds.some((k, i) => k === "sep" && kinds[i + 1] === "sep")).toBe(false);
+  });
+
   // ── Delete (H-8) ─────────────────────────────────────────────
 
   it("does not offer Delete to a surface that supplied no handler", () => {
