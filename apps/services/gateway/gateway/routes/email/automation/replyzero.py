@@ -2606,9 +2606,10 @@ async def _reconcile_labels_bg(
     opens one ``_tenant_session()`` block with that ambient tenant, and the
     seam commits it. ⚠️ Never await it inside an open transaction. The close of
     a task did that until task 6520, and the two connections could wait for
-    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound the block raises ``TenantUnbound``, and the
-    handler below logs it. The provider calls stay inside the block, as they
-    did before, and EM-T4a-4 owns that I/O."""
+    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
+    the block raises ``TenantUnbound``, and the handler below logs it. The
+    provider calls stay inside the block, as they did before, and EM-T4a-4
+    owns that I/O."""
     if not thread_id:
         return
     try:

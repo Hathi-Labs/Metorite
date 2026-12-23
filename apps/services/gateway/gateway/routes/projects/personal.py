@@ -3074,7 +3074,9 @@ async def complete_task(
 
     Task 6520: a task from an email marks its thread Done in this transaction.
     The labels of the thread follow after the commit and after the answer
-    (``email_link.queue_label_step``), so a slow provider cannot hold the tick.
+    (``email_link.queue_label_step``), so the tick makes no provider call. With
+    ``EMAIL_MARK_DONE_ORGS`` off, a rules job can still hold the status row
+    during its own calls, and the tick then waits for that job (§10.4.6).
     """
     from gateway.routes.tasks.email_link import queue_label_step
 
