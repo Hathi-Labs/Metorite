@@ -67,6 +67,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
 from acb_common.studio_manifest import (
     CONNECTION_AS,
     OBJECT_OP_CLASSES,
@@ -74,6 +75,8 @@ from acb_common.studio_manifest import (
     manifest_hash,
     parse_uses,
 )
+from acb_common.studio_rules import stored_rules
+from acb_common.studio_sensitivity import LevelObject, package_levels
 
 #: The runtime kinds, from the least to the most reach (``ai_studio.md`` §19.3).
 RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
@@ -184,6 +187,9 @@ NO_REACH: dict[str, str] = {
     "Shell.jobs": "opens a view, and each view is counted under views",
     "ShellJob.verb": "display text",
     "ShellJob.view": "names a counted view",
+    "Manifest.assets": "names the app's own pictures, so no record, person or outside address",
+    "AssetRef.stamp": "the hash of a picture that the app already holds",
+    "AssetRef.kind": "the size of the picture",
 }
 
 #: The part of the consent that reads each field of each schema model of
@@ -193,13 +199,14 @@ NO_REACH: dict[str, str] = {
 FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
-        "purpose": "none", "team": "app", "connections": "connections", "logo": "app",
+        "purpose": "none", "team": "app", "connections": "connections", "logo": "app", "assets": "none",
         "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
         "shell": "reads", "contributes": "hooks", "extends": "hooks",
         "slots": "hooks", "needs": "hooks", "overrides": "hooks", "runtime": "runtime",
     },
+    "AssetRef": {"stamp": "none", "kind": "none"},
     "ConnectionNeed": {"name": "connections", "as_": "connections", "scopes": "connections"},
     "ObjectDef": {
         "name": "viewers", "label": "none", "fields": "fields links sensitive_fields",
@@ -220,6 +227,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "system": "none",
         # D22b-1: the store writes the author of a note, and each viewer reads it.
         "fill": "fields",
+        "sensitivity": "sensitive_fields",
     },
     "RecordDef": {"tabs": "records"},
     "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
@@ -485,6 +493,20 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
     return app_workflows
 
 
+def _levels(objects: list[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
+    """SHARE-2a. The level of each field, computed fields included. A level that
+    this code does not know counts as ``restricted``. A rule that it cannot read
+    raises no level, and A2 refuses that manifest."""
+    def spec(key: str, level: Any) -> FieldSpec:
+        known = level is None or (isinstance(level, str) and level in SENSITIVITIES)
+        return FieldSpec(key=key, type="text", sensitivity=level if known else RESTRICTED)
+
+    return package_levels([LevelObject(
+        o["name"], [spec(f["key"], f.get("sensitivity")) for f in _list(o, "fields")
+                    if isinstance(f, Mapping) and isinstance(f.get("key"), str)],
+        stored_rules(list(_list(o, "rules")))) for o in objects])
+
+
 def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     """The viewers, the links and the sensitive fields of the objects."""
     objects = [o for o in _list(m, "objects")
@@ -495,6 +517,7 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     access: dict[str, str] = {}
     links: set[str] = set()
     sensitive: list[dict[str, str]] = []
+    levels = _levels(objects)
     for obj in objects:
         name = obj["name"]
         (restricted if obj.get("access") else open_objects).add(name)
@@ -506,8 +529,10 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
             to = fld.get("to")
             if to is not None and to not in own:
                 links.add(to if isinstance(to, str) else _canon(to))
-            if fld.get("sensitive") is True and isinstance(fld.get("key"), str):
-                sensitive.append({"object": name, "field": fld["key"]})
+            key = fld.get("key")
+            if isinstance(key, str) and (fld.get("sensitive") is True
+                                         or levels[name][key] != NORMAL):
+                sensitive.append({"object": name, "field": key})
     return {
         "links": _sorted(links),
         "viewers": {

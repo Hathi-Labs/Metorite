@@ -126,7 +126,12 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     the store as `can_publish`.
 
     SHARE-1a adds one reader in `packages.py`: `_roles_gate`, the one gate of
-    `read_install_roles` and `set_install_roles` (403 for each other caller)."""
+    `read_install_roles` and `set_install_roles` (403 for each other caller).
+
+    BRAIN-8a adds one reader of another right: `list_actions` in `actions.py`
+    reads the feature of a core app, and it hides the core reads of that app
+    from a member without it. It reads no share verb. The test takes out its
+    one entry first."""
     import ast
 
     from gateway.routes.studio import packages
@@ -163,6 +168,10 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
         assert names.count(share_name) == 1 and calls.count(share_call) == 1, (names, calls)
         names.remove(share_name)
         calls.remove(share_call)
+    # BRAIN-8a: the catalog hides a core read from a member without the feature.
+    core_read = ("actions.py", "list_actions", "user.has_permission(f'feature:{app.feature}')")
+    assert calls.count(core_read) == 1, calls
+    calls.remove(core_read)
     # WS-STU J2c: the skill share reads the verb once in each of four handlers.
     # WS-STU J3c-2: the holder path of the skill state reads it once too.
     for handler in ("list_skill_shares", "approve_skill_share", "reject_skill_share",

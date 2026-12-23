@@ -26,7 +26,8 @@ Each command accepts `--json`.
 
 | Command | What it does |
 |---|---|
-| `foreman agents` | Shows each known agent: found or not, path, version, signed in, and what it can do. |
+| `foreman agents` | Shows each known agent: found or not, path, version, signed in, what it can do, how it was installed and the date of the program. On Linux it also shows which versions of a native Claude Code still run. |
+| `foreman agents update claude` | Runs the updater of a native Claude Code, then checks the new program. When a check fails, it installs the version before again. It stops no session. The updater can take 10 minutes. Exit code 0: updated, or no newer version. 1: refused or failed. |
 | `foreman allow <folder>` | Allows agents to edit files in the folder and its sub-folders. |
 | `foreman allow <folder> --commands` | Lets them run commands there too. Only a person can do this. |
 | `foreman allow --list` | Lists the allowed folders. |

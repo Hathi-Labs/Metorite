@@ -50,6 +50,7 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
       to: f.to ?? undefined,
       ...extrasOf(f as unknown as Record<string, unknown>),
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
+      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity } : {}),
     });
   }
   return out;
@@ -156,8 +157,11 @@ export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
   return (fields.find((f) => f.type === "text" && !f.many) ?? fields[0])?.key ?? null;
 }
 
+/** SHARE-2b. True for a personal or a restricted field. The twin of `level != NORMAL` in `record_title`. */
+export const isSensitive = (f: FieldSpec | undefined): boolean => (f?.sensitivity ?? "normal") !== "normal";
+
 /**
- * The words that name a record in a list or a dialog. A relation title reads the names of the
+ * The words that name a record in a list or a dialog. A title never holds a sensitive value. A relation title reads the names of the
  * linked records (REL-R2, `relationText`). A record with no title text is named by its id.
  */
 export function recordTitle(
@@ -165,7 +169,7 @@ export function recordTitle(
 ): string {
   const key = titleKeyOf(fields);
   const field = fields.find((f) => f.key === key);
-  const v = key ? row[key] : undefined;
+  const v = key && !isSensitive(field) ? row[key] : undefined;
   const words = field?.type === "relation" ? displayValue(field, v, names) : typeof v === "string" ? v.trim() : "";
   return words || String(row.id ?? "");
 }

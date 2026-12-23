@@ -870,7 +870,8 @@ async def _claim_call(
     STU-ONE-5 (``ai_studio.md`` §6.5 rule 11): each pair of
     ``agent_oauth.STUDIO_ROUTES``, a read too, needs ``studio:write`` on the
     connection row, else ``"write_scope"``. A write of those pairs needs it
-    IN PLACE of ``projects:write``.
+    IN PLACE of ``projects:write``. STU-MCP S1 (§6.9): the publish pair needs
+    ``studio:release`` in its place (``agent_oauth.studio_scope_of``).
 
     A write of ``MCP_WRITE_ROUTES`` needs ``projects:write``. The ask of
     ``app_write`` (MCP-P1b-2, AD-4) needs any ``<app>:write`` of an app that
@@ -925,16 +926,16 @@ async def _claim_call(
         raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
-    studio = pair in agent_oauth.STUDIO_ROUTES
-    if studio and agent_oauth.STUDIO_WRITE not in connection.scopes:
+    studio = agent_oauth.studio_scope_of(pair)
+    if studio is not None and studio not in connection.scopes:
         # STU-ONE-5: each pair of the Studio folder tools, a read too.
         return "write_scope"
     if nonce is not None:
         scope: str | None = agent_oauth.PROJECTS_WRITE
         if pair == agent_oauth.REQUEST_ASK_ROUTE:
             scope = agent_oauth.request_write_scope(connection.scopes)
-        elif studio:
-            scope = agent_oauth.STUDIO_WRITE
+        elif studio is not None:
+            scope = studio
         if scope is None:
             return "write_scope"
         return await _claim_write(connection, nonce, scope, batch, rows)

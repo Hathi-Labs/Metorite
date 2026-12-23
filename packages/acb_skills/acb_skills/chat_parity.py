@@ -1198,6 +1198,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The member picks an image on the device as the app logo. A model cannot hold the bytes.",
     ),
+    # STU-ART (task 6545): a graphic of an app, which `AppImage` draws in a screen. The tool that makes
+    # one comes with ART-3 (task 6546).
+    "GET /api/studio/packages/{}/assets": (
+        "download",
+        "The WebP of one graphic of an app, as the picture that a screen draws. It reads, and makes no change.",
+    ),
     # STORE-2 (task 5573): "Upload an app folder". The member picks a zip on the device, and the
     # browser sends its files. An outside agent has studio_check and studio_push for the same act.
     "POST /api/studio/folder/check": (
@@ -1652,6 +1658,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/agent-access/box-tokens/{}/rotate": (
         "secret",
         "Gives a box a new token and shows it once. A secret never goes through the chat.",
+    ),
+    # CLD-3b (task 6562, metorite_forge.md section 19.3): the member's Claude cloud place.
+    "POST /api/agent-access/cloud-places": (
+        "member-only",
+        "Adds the member's own Claude cloud place, where an agent can start on the member's paid "
+        "plan. The gateway refuses a signed agent (metorite_forge.md section 19.5).",
+    ),
+    "DELETE /api/agent-access/cloud-places/{}": (
+        "member-only",
+        "Removes the member's own Claude cloud place. The gateway refuses a signed agent "
+        "(metorite_forge.md section 19.5).",
     ),
     "GET /api/integrations/api/salesforce": (
         "oauth",

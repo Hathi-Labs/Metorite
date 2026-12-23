@@ -156,7 +156,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
     // MAPS-1a D4: `cc.maps` follows the map fact of the job too.
     // STU-MAPS MAPS-2 D6: the route marker follows the route fact of the frame job, which needs the map fact.
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })");
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace, art: job.art })");
     expect(SCREEN).toContain("const mapsRoute = maps && mapsRouteFact;");
     // MAPS-3b D1: the place fact needs the maps, and never the routes. Each flip starts a new job.
     expect(SCREEN).toContain("const mapsPlace = maps && mapsPlaceFact;");
@@ -225,7 +225,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toContain("const uploads = codeFirst && fileUpload && !isTestDoor(door);");
     expect(SCREEN).toMatch(/const picker = uploads\s*\? createFramePicker/);
     expect(SCREEN).toMatch(/\{uploads \? <input ref=\{pickInput\}/);
-    expect(SCREEN).toContain("uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })");
+    expect(SCREEN).toContain("uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace, art: job.art })");
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);

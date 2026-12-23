@@ -7113,7 +7113,7 @@ Owner ask in chat, 2026-12-05, and an accepted recommendation, recorded on epic 
 2. **Three panes.** Files are on the left, and Ctrl+B folds them away. The running app is in the middle. Mira is open on the right. A file opens as an editor tab beside the app. The Data, Views, Pages and Code tabs go. The Problems panel shows only when a problem exists.
 3. **The real app in the middle.** The middle pane draws the app in the app frame of D219, on sample rows.
 4. **An app is a folder.** `app.json`, `data/*.json`, `pages/*.page.json` or `pages/*.tsx`, `logic/*`, `workflows/*.json`, `skill/SKILL.md` and `AGENTS.md`. The server joins the folder into the one manifest and splits it again, in `join_folder()` of `acb_common/studio_folder.py`. Studio, the MCP and the CLI use that one join.
-5. **The outside push.** Claude Code or Antigravity pushes the same folder through `studio_pull`, `studio_check` and `studio_push`, as a draft only. A push never publishes. The member previews and publishes in Studio.
+5. **The outside push.** Claude Code or Antigravity pushes the same folder through `studio_pull`, `studio_check` and `studio_push`, as a draft only. A push never publishes. The member previews and publishes in Studio. **Amended by the owner, 2026-12-23 (task 6502):** "an external coding agent can directly publish and edit AI Studio apps if that particular user has the relevant permission". So `studio_publish` publishes when the member asks. It is dark behind `STUDIO_MCP_PUBLISH_ORGS`, and `ai_studio.md` §6.9 owns it.
 6. **The pause.** Until Demo A, a lane finishes only a Studio slice with an open PR. It takes no new Studio slice outside epic 5271. The CE slices do not pause: CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
 7. **Kept.** Data only through the door, as the viewer (D146). Member code in the sandboxed frame, compiled in the browser, source only (D202.4). Server code on the off-box sandbox (D127.2). One UI kit (L4). Prebuilt first (D245).
 
@@ -7775,10 +7775,15 @@ and one thing that cannot be written until a second person exists.
 >
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
-> With the flag on, the "Where to run" picker shows the places in groups. It
-> adds no start and no credential. Off, the default, the read is as before. The
-> flip changes what each member of the org sees, so it is an owner act under
-> `specs/metorite_forge.md` §19, fenced by `tests/unit/test_agent_place.py`.
+> With the flag on, the "Where to run" picker shows the places in groups. A
+> member can also store a Claude cloud place (CLD-3a, task 6562) and hand a
+> task to claude.ai with a prompt (CLD-3b). That record holds no credential, and
+> it opens no run. Off, the default, the read is as
+> before, and `/agent-access/cloud-places` answers 404.
+>
+> The flip changes what each member of the org sees, so it is an owner act under
+> `specs/metorite_forge.md` §19. The fences are `tests/unit/test_agent_place.py`
+> and `tests/unit/test_cloud_places_r8.py`.
 >
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*

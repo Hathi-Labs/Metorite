@@ -17,7 +17,7 @@ from fastapi import BackgroundTasks, Depends, Query
 from gateway import decide_features
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation import approval_ask, mark_done
+from gateway.routes.email.automation import approval_ask, mark_done, stale_labels
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
@@ -84,6 +84,7 @@ async def _upsert_thread_status(
     guard: bool = False, seen_at: Any = None, keep_held: bool = False,
     member_guard: bool = False, member_seen: Any = None,
     member_wins: bool = False, approval: Any = approval_ask.NO_MARK,
+    memory: stale_labels.Memory = stale_labels.Memory(),
 ) -> bool:
     """Write a thread's Reply Zero status. Returns True when it wrote the row.
 
@@ -126,7 +127,11 @@ async def _upsert_thread_status(
     automated write keeps the mark of a HELD row
     (``mark_done.keep_held_expression``). With no ``approval`` the
     statement and its parameters are the old ones. This is the ONE writer
-    of the column."""
+    of the column.
+
+    ``memory`` (task 6501) is for the Fix of the member: the labels that it
+    replaces (``stale_labels.before_act``), in this one statement. It is empty
+    with ``EMAIL_STALE_LABEL_ORGS`` off, and the statement is the old one."""
     automated = preserve_done or guard or keep_held
     marked = approval is not approval_ask.NO_MARK
     mark_col = ", approval_ask" if marked else ""
@@ -154,19 +159,19 @@ async def _upsert_thread_status(
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
     params = {"aid": account_id, "tid": thread_id, "st": status, "mid": msg_id,
-              "mat": msg_at, "reason": reason}
+              "mat": msg_at, "reason": reason, **memory.params}
     if marked:
         params["appr"] = approval
     if guard:
         # The uuid and timestamp values carry a cast, so each one has an
         # explicit type. `:aid` also appears in the guard, with the same cast.
         rows = ("SELECT CAST(:aid AS uuid), :tid, :st, CAST(:mid AS uuid),\n"
-                f"                  CAST(:mat AS timestamptz), :reason, now(){mark_val}\n"
+                f"                  CAST(:mat AS timestamptz), :reason, now(){mark_val}{memory.vals}\n"
                 f"            WHERE {_NO_NEWER_MAIL_SQL}")
         returning = "\n           RETURNING 1"
         params["seen"] = seen_at
     else:
-        rows = f"VALUES (:aid, :tid, :st, :mid, :mat, :reason, now(){mark_val})"
+        rows = f"VALUES (:aid, :tid, :st, :mid, :mat, :reason, now(){mark_val}{memory.vals})"
         returning = ""
     where = ""
     if member_guard:
@@ -177,7 +182,7 @@ async def _upsert_thread_status(
     result = await db.execute(text(
         f"""INSERT INTO email_thread_status
              (account_id, thread_id, status, last_message_id, last_message_at,
-              reason, classified_at{mark_col})
+              reason, classified_at{mark_col}{memory.cols})
            {rows}
            ON CONFLICT (account_id, thread_id) DO UPDATE SET
              status = {status_expr},
@@ -185,7 +190,7 @@ async def _upsert_thread_status(
              last_message_at = {at_expr},
              reason = {reason_expr}, classified_at = {classified_expr},{mark_set}
              -- Re-arm the follow-up reminder whenever the thread changes hands.
-             follow_up_reminded_at = {reminder_expr}{where}{returning}"""
+             follow_up_reminded_at = {reminder_expr}{memory.sets}{where}{returning}"""
     ), params)
     if not (guard or member_guard):
         return True
@@ -2592,6 +2597,7 @@ async def _mark_thread_replied(
 
 async def _reconcile_labels_bg(
     account_id: str, thread_id: str, keep_label: str | None,
+    written_at: Any = None,
 ) -> None:
     """Background: instantiate the provider and collapse a thread's Reply Zero
     labels to ``keep_label`` (None clears all conversation + Follow-up labels).
@@ -2602,13 +2608,17 @@ async def _reconcile_labels_bg(
     Best-effort.
 
     EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the resolve route starts
-    this as a BackgroundTask, and the task-close hop of
-    ``routes/tasks/email_link.py`` awaits it inside its own request. Both run
-    inside the tenant scope of a request, so this opens one
-    ``_tenant_session()`` block with that ambient tenant, and the seam commits
-    it. With no tenant bound the block raises ``TenantUnbound``, and the
-    handler below logs it. The provider calls stay inside the block, as they
-    did before, and EM-T4a-4 owns that I/O."""
+    this as a BackgroundTask, inside the tenant scope of its request. So this
+    opens one ``_tenant_session()`` block with that ambient tenant, and the
+    seam commits it. ⚠️ Never await it inside an open transaction. The close of
+    a task did that until task 6520, and the two connections could wait for
+    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
+    the block raises ``TenantUnbound``, and the handler below logs it. The
+    provider calls stay inside the block, as they did before, and EM-T4a-4
+    owns that I/O.
+
+    *written_at* is the stamp of the act (``stale_labels.before_act``). With
+    it, a whole push is stored on that act after the block (task 6501)."""
     if not thread_id:
         return
     try:
@@ -2625,10 +2635,13 @@ async def _reconcile_labels_bg(
             provider = _instantiate_provider(acc.provider, creds)
             if not await provider.authenticate():
                 return
+            watched = stale_labels.WatchedProvider(provider)
             await _reconcile_thread_labels(
-                db, provider, account_id, thread_id, keep_label)
+                db, watched, account_id, thread_id, keep_label)
             if provider.credentials_dirty():
                 await _persist_rotated_creds(db, store, account_id, provider)
+        await stale_labels.mark_pushed(
+            account_id, thread_id, written_at, watched.report.gone())
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.reconcile_labels_bg_failed",
                      account_id=account_id, error=str(exc)[:160])
@@ -2686,12 +2699,16 @@ async def apply_thread_status_correction(
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "ORDER BY received_at DESC NULLS LAST LIMIT 1"
             ), {"aid": account_id, "tid": thread_id})).fetchone()
+            memory = stale_labels.Memory() if automated else (
+                await stale_labels.before_act(
+                    db, account_id, thread_id, rz_status))
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
                 latest.received_at if latest else None, "Fix correction",
                 keep_held=automated, member_guard=seen is not None,
-                member_seen=(seen or {}).get(thread_id))
+                member_seen=(seen or {}).get(thread_id),
+                memory=memory)
             if not wrote:
                 return {"ok": False, "member": True}
             # The upsert holds the row lock, so this read stays true until
@@ -2708,11 +2725,7 @@ async def apply_thread_status_correction(
     # Best-effort: swap the provider/local labels to the corrected status.
     changed, problem = False, None
     try:
-        async with _tenant_session() as db:
-            acc = (await db.execute(text(
-                "SELECT provider, credentials_encrypted FROM email_accounts "
-                "WHERE id = :id"
-            ), {"id": account_id})).fetchone()
+        acc = await _account_row(account_id)
         if acc:
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
@@ -2726,14 +2739,53 @@ async def apply_thread_status_correction(
             **({"label_problem": problem} if problem else {})}
 
 
+async def settle_closed_task(
+    account_id: str, thread_id: str, written_at: Any,
+) -> None:
+    """Background, after the tick of a task that came from an email: the label
+    "Done" on its thread, here and at the provider (task 6520).
+
+    The status is committed by then (``email_link.propagate_task_done_to_thread``),
+    and *written_at* is its stamp. So a rules job that waited for the status row
+    goes on, and a newer status wins over this step. No member waits for it, so
+    it takes the long waits for a busy row. It never raises, because the tick
+    is done. It reads the ambient tenant of the request."""
+    try:
+        acc = await once_more(lambda: _account_row(account_id))
+        if acc is None:
+            return
+        problem = await _swap_labels(
+            account_id, thread_id, acc, status="DONE", label="Done",
+            written_at=written_at, automated=False, member_waits=False)
+        if problem:
+            _log.warning("email.closed_task_labels_skipped",
+                         account_id=account_id, problem=problem)
+    except Exception as exc:
+        _log.warning("email.closed_task_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+
+
+async def _account_row(account_id: str) -> Any:
+    """The provider and the credentials of the mailbox, in a block of its own."""
+    async with _tenant_session() as db:
+        return (await db.execute(text(
+            "SELECT provider, credentials_encrypted FROM email_accounts "
+            "WHERE id = :id"
+        ), {"id": account_id})).fetchone()
+
+
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
-    written_at: Any, automated: bool,
+    written_at: Any, automated: bool, member_waits: bool | None = None,
 ) -> str | None:
-    """The labels of a status correction. It opens no block across I/O. When
+    """The labels of a status correction, and of a closed task. It opens no
+    block across I/O. *member_waits* defaults to "not automated". When
     the provider refuses the sign-in, no label changes, as before. Returns None
     when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
-    that did not answer the sign-in raises, and that names no cause."""
+    that did not answer the sign-in raises, and that names no cause.
+
+    The act of a member then stores that its push is whole, when no message
+    refused a label (task 6501). The learner is no act, so it stores nothing."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -2744,12 +2796,15 @@ async def _swap_labels(
         return "sign_in"
     changed = await settle_thread(
         mailbox, thread_id, status=status, label=label, written_at=written_at,
-        member_waits=not automated)
+        member_waits=not automated if member_waits is None else member_waits)
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(
             mailbox.provider, account_id, [thread_id])
         await mailbox.keep()
+    elif changed:
+        await stale_labels.mark_pushed(
+            account_id, thread_id, written_at, mailbox.push.gone())
     return None if changed else "busy"
 
 
@@ -3402,17 +3457,22 @@ async def resolve_thread(
             # would lie (nothing was completed — and it would close captured
             # tasks); leaving it NEEDS_REPLY keeps a zombie in the ledger.
             keep_label = "FYI"
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "FYI")
             await db.execute(text(
                 "UPDATE email_thread_status SET status = 'FYI', "
-                "reason = 'Dismissed by the user', classified_at = now() "
+                "reason = 'Dismissed by the user', classified_at = now()"
+                f"{memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
         elif req.done:
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "DONE")
             res = await db.execute(text(
                 "UPDATE email_thread_status SET status = 'DONE', "
-                "classified_at = now() "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
             if res.rowcount == 0:
                 # Heuristic mode (no stored status yet) — create one as DONE.
                 lm = (await db.execute(text(
@@ -3422,11 +3482,11 @@ async def resolve_thread(
                 ), {"aid": req.account_id, "tid": req.thread_id})).fetchone()
                 await db.execute(text(
                     "INSERT INTO email_thread_status (account_id, thread_id, "
-                    "status, last_message_id, last_message_at, reason) "
-                    "VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done') "
+                    f"status, last_message_id, last_message_at, reason{memory.cols}) "
+                    f"VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done'{memory.vals}) "
                     "ON CONFLICT (account_id, thread_id) "
-                    "DO UPDATE SET status = 'DONE', classified_at = now()"
-                ), {"aid": req.account_id, "tid": req.thread_id,
+                    f"DO UPDATE SET status = 'DONE', classified_at = now(){memory.sets}"
+                ), {"aid": req.account_id, "tid": req.thread_id, **memory.params,
                     "lmid": lm.id if lm else None,
                     "lmat": lm.received_at if lm else None})
             # Marking the thread Done closes any OPEN task captured from it (the
@@ -3460,14 +3520,19 @@ async def resolve_thread(
                 lm and (lm.folder or "").lower() == "sent") else "NEEDS_REPLY"
             keep_label = (
                 "Awaiting Reply" if new_status == "AWAITING" else "Needs Reply")
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, new_status)
             await db.execute(text(
-                "UPDATE email_thread_status SET status = :st, classified_at = now() "
+                "UPDATE email_thread_status SET status = :st, "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id})
+            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id,
+                **memory.params})
         # Collapse the provider/local labels to match the new status (clears the
         # stale Reply / Awaiting / Follow-up that the status update alone left).
         background.add_task(
-            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label)
+            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label,
+            memory.written_at)
         return {"ok": True, "thread_id": req.thread_id, "done": req.done}
 
 

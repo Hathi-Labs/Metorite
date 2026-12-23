@@ -117,7 +117,7 @@ class _DB:
         sql, p = str(stmt), dict(params or {})
         self.calls.append((sql, p))
         if sql == store._VIEW_SQL:
-            return _Result([(json.dumps(_RULES), json.dumps(_ACCESS), OWNER)])
+            return _Result([(json.dumps(_RULES), json.dumps(_ACCESS), OWNER, "slip", None)])
         if sql in (store._GET_RECORD_SQL, store._GET_RECORD_SCOPED_SQL):
             if self.record is None or (sql == store._GET_RECORD_SCOPED_SQL and not self.reads):
                 return _Result([])
