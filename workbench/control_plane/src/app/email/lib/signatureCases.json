@@ -150,9 +150,16 @@
     "pasted": "Ravi Kumar",
     "full": "Ravi Kumar\nravi@example.com",
     "short": "Ravi Kumar",
-    "opens": {},
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com"
+    },
     "moves": {
-      "pasted": "-- Ravi, Home will call you at five.",
       "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home"
     }
   },
@@ -164,10 +171,658 @@
     "short": "Ravi Kumar",
     "opens": {},
     "moves": {
-      "pasted": "-- Ravi, Home will call you.\n\nRavi Kumar",
+      "pasted": "Ravi Kumar will call you.\n\n-- Ravi, Home",
       "full": "Ravi Kumar will call you.\n\n-- Ravi, Home",
       "short": "Ravi Kumar will call you.\n\n-- Ravi, Home",
       "none": "Ravi Kumar will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d3: a name in a sentence above a quote",
+    "text": "Ravi Kumar will call you at five.\n\nOn Mon, Lee wrote:\nHi.",
+    "pasted": "",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "full kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "full fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "short kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\n\nOn Mon, Lee wrote:\nHi.",
+      "short fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "none fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi."
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi."
+    }
+  },
+  {
+    "id": "d4: that sentence, signed above a quote with the name in a sentence",
+    "text": "Ravi Kumar will call you at five.\n\nRavi Kumar\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "full": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "short": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi."
+    }
+  },
+  {
+    "id": "d5: the name ends a sentence, a named limit",
+    "text": "Please ask Ravi Kumar.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Please ask -- Ravi, Home.",
+      "none": "Please ask Ravi Kumar.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d6: only a name, after a greeting with no comma",
+    "text": "Hi.\n\nCheers Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nCheers -- Ravi, Home",
+      "none": "Hi.\n\nCheers Ravi Kumar\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d7: only a name, after a comma",
+    "text": "Hi.\n\nThanks, Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nThanks, -- Ravi, Home",
+      "full": "Hi.\n\nThanks, -- Ravi, Home",
+      "short": "Hi.\n\nThanks, -- Ravi, Home",
+      "none": "Hi.\n\nThanks, -- Ravi, Home"
+    }
+  },
+  {
+    "id": "d8: only a name, with a note after it",
+    "text": "Hi.\n\nRavi Kumar (mobile)",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home (mobile)",
+      "full": "Hi.\n\n-- Ravi, Home (mobile)",
+      "short": "Hi.\n\n-- Ravi, Home (mobile)",
+      "none": "Hi.\n\n-- Ravi, Home (mobile)"
+    }
+  },
+  {
+    "id": "d9: only a name, after two dashes",
+    "text": "Hi.\n\n-- Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- -- Ravi, Home",
+      "full": "Hi.\n\n-- -- Ravi, Home",
+      "short": "Hi.\n\n-- -- Ravi, Home",
+      "none": "Hi.\n\n-- -- Ravi, Home"
+    }
+  },
+  {
+    "id": "d10: a phone number after the name",
+    "text": "Hi.\n\nRavi Kumar 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home 98450 12345",
+      "none": "Hi.\n\nRavi Kumar 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d11: a no-break space, then a word",
+    "text": "Ravi Kumar will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d12: a script with no case after the name, a named limit",
+    "text": "Ravi Kumar कल आएंगे.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "-- Ravi, Home कल आएंगे.",
+      "none": "Ravi Kumar कल आएंगे.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d13: the sentence goes on after a line end, a named limit",
+    "text": "Please ask Ravi Kumar\nto call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Please ask -- Ravi, Home\nto call you.",
+      "none": "Please ask Ravi Kumar\nto call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d14: each line has the name in a sentence",
+    "text": "Ravi Kumar will call you.\nRavi Kumar knows the price.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d15: a form of two lines counts before a word",
+    "text": "Hi.\n\nRavi Kumar\nAcme in Pune",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home in Pune",
+      "full": "Hi.\n\n-- Ravi, Home in Pune",
+      "short": "Hi.\n\n-- Ravi, Home in Pune",
+      "none": "Hi.\n\n-- Ravi, Home in Pune"
+    }
+  },
+  {
+    "id": "d16: a contact line that goes on with a capital",
+    "text": "Hi.\n\nRavi Kumar Acme Ltd +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home Acme Ltd +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar Acme Ltd +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d17: a capital goes on in a sentence, a named limit",
+    "text": "Ravi Kumar Singh will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "-- Ravi, Home Singh will call you.",
+      "none": "Ravi Kumar Singh will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d18: a tab, then a word",
+    "text": "Ravi Kumar\twill call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar\twill call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d19: a small letter outside ASCII",
+    "text": "Ravi Kumar évite les appels.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar évite les appels.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d20: a contact line that goes on with a small letter, the named cost",
+    "text": "Hi.\n\nRavi Kumar from Contoso",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar from Contoso\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d21: an address after the name",
+    "text": "Hi.\n\nRavi Kumar ravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ravi@example.com",
+      "none": "Hi.\n\nRavi Kumar ravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d22: a link after the name",
+    "text": "Hi.\n\nRavi Kumar www.example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home www.example.com",
+      "none": "Hi.\n\nRavi Kumar www.example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d23: a domain after the name",
+    "text": "Hi.\n\nRavi Kumar contoso.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home contoso.com",
+      "none": "Hi.\n\nRavi Kumar contoso.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d24: a label after the name",
+    "text": "Hi.\n\nRavi Kumar mobile: +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home mobile: +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar mobile: +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d25: a label with no space after it",
+    "text": "Hi.\n\nRavi Kumar tel:+91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home tel:+91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar tel:+91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d26: a slash in the next word, a named limit",
+    "text": "Hi.\n\nRavi Kumar and/or Lee will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home and/or Lee will call you.",
+      "none": "Hi.\n\nRavi Kumar and/or Lee will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d27: a dot at the end of the word is no inner dot",
+    "text": "Hi.\n\nRavi Kumar will.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d28: a contact word later on the line",
+    "text": "Hi.\n\nRavi Kumar will write to ravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d29: an address with no dot",
+    "text": "Hi.\n\nRavi Kumar ravi@localhost",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ravi@localhost",
+      "none": "Hi.\n\nRavi Kumar ravi@localhost\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d30: dots in a row are no inner dot",
+    "text": "Ravi Kumar will...call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will...call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d31: a contact word on the next line",
+    "text": "Ravi Kumar will\nravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will\nravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d32: a label, then a plus sign",
+    "text": "Hi.\n\nRavi Kumar m +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d33: a label with a dot, then a plus sign",
+    "text": "Hi.\n\nRavi Kumar tel. +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home tel. +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar tel. +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d34: a colon after a space",
+    "text": "Hi.\n\nRavi Kumar mobile : +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home mobile : +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar mobile : +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d35: a colon after a space, then a short number",
+    "text": "Hi.\n\nRavi Kumar ext : 42",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ext : 42",
+      "none": "Hi.\n\nRavi Kumar ext : 42\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d36: a label, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d37: a label, then a phone number in three parts",
+    "text": "Hi.\n\nRavi Kumar t 020 7946 0000",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home t 020 7946 0000",
+      "none": "Hi.\n\nRavi Kumar t 020 7946 0000\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d38: a label, then a phone number with other signs",
+    "text": "Hi.\n\nRavi Kumar t (020) 7946-00.00",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home t (020) 7946-00.00",
+      "none": "Hi.\n\nRavi Kumar t (020) 7946-00.00\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d39: a small number after the next word",
+    "text": "Hi.\n\nRavi Kumar has 3 questions",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar has 3 questions\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d40: a number that ends the sentence",
+    "text": "Hi.\n\nRavi Kumar will call at 5",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call at 5\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d41: five digits are no phone number",
+    "text": "Hi.\n\nRavi Kumar owes 12345 rupees",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar owes 12345 rupees\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d42: a phone number later on the line",
+    "text": "Hi.\n\nRavi Kumar will call +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d43: a phone number on the next line",
+    "text": "Hi.\n\nRavi Kumar will call\n+91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d44: an underscore is no letter at an inner dot",
+    "text": "Hi.\n\nRavi Kumar will_.call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will_.call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d45: a label with a colon, then a short number",
+    "text": "Hi.\n\nRavi Kumar ext: 42",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ext: 42",
+      "none": "Hi.\n\nRavi Kumar ext: 42\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d46: six digits are a phone number",
+    "text": "Hi.\n\nRavi Kumar m 984501",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 984501",
+      "none": "Hi.\n\nRavi Kumar m 984501\n\n-- Ravi, Home"
     }
   },
   {

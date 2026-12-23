@@ -13,6 +13,7 @@ import { invalidate } from "@/lib/dataCache";
 
 import { doorPrefix } from "./dataDoor";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "./draftFrame";
+import { draftAsset } from "./realDoor";
 import { makeTestDoor, type TestDoor } from "./sampleRows";
 
 /** A short stable hash of a string, so the scope of a door names its tables. */
@@ -38,9 +39,10 @@ export interface TestDoorHandle {
 export function useTestDoor(pkg: string, manifest: unknown, codeFirst: boolean): TestDoorHandle {
   const key = useMemo(() => testDoorKey(pkg, manifest, codeFirst), [pkg, manifest, codeFirst]);
   const door = useMemo(
-    () => makeTestDoor(`${pkg}:${shortHash(key)}`, frameDoorFields(manifest), {
+    // STU-ART: the rows are samples, and the pictures are the graphics of the draft, a read of the app itself.
+    () => Object.assign(makeTestDoor(`${pkg}:${shortHash(key)}`, frameDoorFields(manifest), {
       samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
-    }),
+    }), { asset: draftAsset(pkg) }),
     // The key stands for the manifest: a save that keeps the tables keeps the door.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key],
