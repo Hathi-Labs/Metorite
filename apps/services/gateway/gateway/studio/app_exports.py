@@ -36,7 +36,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from acb_common import studio_query
-from acb_common.studio_access import AccessChanged, Viewer
+from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
 from acb_common.studio_fields import NORMAL, RESTRICTED
 from acb_common.studio_manifest import EXPORT_OPS, exported_fields
 from acb_common.studio_rules import stored_rules
@@ -99,7 +99,9 @@ async def reach(db: Any, *, member: str, org: str, package_id: str,
     if not fields:
         return None
     # The roles of A only, from the install of A. The app that asks gives none.
-    viewer = Viewer(member) if install is None else _viewer.row_viewer(member, install, org)
+    # SHARE-2c: the answer goes to another app, so it takes the strictest surface.
+    viewer = (Viewer(member, surface=SURFACE_EXPORT) if install is None
+              else _viewer.row_viewer(member, install, org, surface=SURFACE_EXPORT))
     return Export(package_id=package_id, version=version, object=object_name, fields=fields,
                   viewer=viewer, manifest=manifest, install=install)
 
