@@ -43,7 +43,7 @@ import {
 import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
 import { useSortRuns } from "./hooks/useSortRuns";
-import { sortSignInStep } from "./lib/sortRun";
+import { endRun, RUN_KINDS, runKey, runKindOf, sortSignInStep } from "./lib/sortRun";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
 import { AutoRunNotice } from "./components/AutoRunNotice";
@@ -405,14 +405,16 @@ export default function EmailPage() {
   // EM-S11: the rules step draws the run of its own mailbox.
   const rulesStepFor = setupStage === "rules" ? selectedAccountId : null;
   const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });
-  // A run of the rules over older mail polls too, so its row counts up.
+  // A run of the rules or a sweep polls too, so its row counts up.
   const sortingPending = accounts.some((a) => a.rulesJob);
-  const { ends: sortEnds, dismiss: dismissSortEnd } = useSortRuns(accounts, refreshAccounts);
-  const sortEndsShown = accounts.flatMap((account) => {
-    const end = sortEnds.get(account.id);
-    // A new run of the same mailbox hides its old end.
-    return end && !account.rulesJob ? [{ account, end }] : [];
-  });
+  const { ends: sortEnds, dismiss: dismissSortEnd, expect: expectRun } = useSortRuns(accounts, refreshAccounts);
+  const sortEndsShown = accounts.flatMap((account) =>
+    RUN_KINDS.flatMap((run) => {
+      const end = sortEnds.get(runKey(account.id, run));
+      // A new run of the same kind hides its old end.
+      return end && runKindOf(account.rulesJob) !== run ? [{ account, end }] : [];
+    }),
+  );
   // ── The mail history (HIST-3, task 5264, §14.4.5b) ──
   // The gate and the stored count of each mailbox. The extend act is on for
   // a mailbox only when HIST-2's route says so (`useMailHistory`).
@@ -1154,6 +1156,10 @@ export default function EmailPage() {
             openHistory={sortHistory}
             onHistoryOpened={() => setSortHistory(false)}
             onPastRunStarted={() => void refreshAccounts()}
+            onSweepStarted={(id) => {
+              expectRun(id, "sweep");
+              void refreshAccounts();
+            }}
             signInStep={selectedAccount ? sortSignInStep(reconnectAction(selectedAccount, liveConnect)) : undefined}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
@@ -1368,8 +1374,8 @@ export default function EmailPage() {
           onDismissEnd={(a) => setHistoryEndRows((rows) => rows.filter((r) => r.id !== a.id))}
           sortEnds={sortEndsShown}
           onSortHistory={openSortHistory}
-          onDismissSortEnd={(a) => dismissSortEnd(a.id)}
-          signInStepFor={(a) => sortSignInStep(reconnectAction(a, liveConnect))}
+          onDismissSortEnd={(a, end) => dismissSortEnd(a.id, endRun(end))}
+          signInStepFor={(a, end) => sortSignInStep(reconnectAction(a, liveConnect), endRun(end))}
         />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──
@@ -1434,7 +1440,7 @@ export default function EmailPage() {
               replaceAccount(updated);
               void refreshAccounts();
             }}
-            sorting={sortingRow(selectedAccount)}
+            sorting={runKindOf(selectedAccount.rulesJob) === "rules" ? sortingRow(selectedAccount) : null}
             mailboxes={accounts}
           />
         )}

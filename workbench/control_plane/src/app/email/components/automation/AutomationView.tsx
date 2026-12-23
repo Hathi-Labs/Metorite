@@ -56,6 +56,8 @@ interface AutomationViewProps {
   onHistoryOpened?: () => void;
   /** EM-S11: a run of Process past emails started in AI settings. */
   onPastRunStarted?: () => void;
+  /** EM-S11b: a sweep of the Email Cleaner started on this mailbox. */
+  onSweepStarted?: (accountId: string) => void;
   /** EM-S11: the step after a refused sign-in of the mailbox in view. */
   signInStep?: string;
 }
@@ -193,6 +195,7 @@ export function AutomationView({
   openHistory,
   onHistoryOpened,
   onPastRunStarted,
+  onSweepStarted,
   signInStep,
 }: AutomationViewProps) {
   return (
@@ -238,7 +241,7 @@ export function AutomationView({
           />
         )}
         {feature === "unsubscribe" && (
-          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} />
+          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} onSweepStarted={onSweepStarted} />
         )}
         {feature === "analytics" && (
           <AnalyticsView accountId={accountId} onNavigate={onNavigate} />

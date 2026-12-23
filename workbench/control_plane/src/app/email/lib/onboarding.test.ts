@@ -44,7 +44,9 @@ import {
 } from "./onboarding";
 import {
   SORT_REREAD_MAX,
+  endRun,
   pastJobEnd,
+  SWEEP_RECONNECT,
   sortEndLine,
   sortEndOf,
   sortRunWatcher,
@@ -620,7 +622,18 @@ describe("email-sync-banner-polls: every row keeps the page polling", () => {
       initialSyncDone: true,
       rulesJob: { phase: "processing", processed: 1, total: 2 },
     };
-    const covered = [...FIRST_IMPORT.map(([p]) => p), rowPhase(RESYNC), rowPhase(HISTORY), rowPhase(SORTING)].sort();
+    // EM-S11b: a cleaner sweep gives the `cleaning` row.
+    const CLEANING: Partial<EmailAccount> = {
+      initialSyncDone: true,
+      rulesJob: { kind: "sweep", phase: "processing", processed: 1, total: 0 },
+    };
+    const covered = [
+      ...FIRST_IMPORT.map(([p]) => p),
+      rowPhase(RESYNC),
+      rowPhase(HISTORY),
+      rowPhase(SORTING),
+      rowPhase(CLEANING),
+    ].sort();
     expect(covered).toEqual(Object.keys(SYNC_BANNER_LINES).sort());
   });
 
@@ -907,14 +920,15 @@ describe("email-sorting-watch: the one read at the end", () => {
 
   function watch(answers: Array<Partial<ProcessPastStatus> | Error>, atMount?: EmailAccount[]) {
     let ends: ReadonlyMap<string, unknown> = new Map();
-    const status = vi.fn(async () => {
+    const status = vi.fn(async (_id: string, _run: string) => {
       const next = answers.shift() ?? { status: "idle" as const };
       if (next instanceof Error) throw next;
       return next;
     });
     const reread = vi.fn();
     const watcher = sortRunWatcher({ status, reread, emit: (e) => (ends = e), atMount });
-    return { watcher, status, reread, ends: () => [...ends.keys()] };
+    // A rules end reads as its mailbox. A sweep end keeps its `:sweep`.
+    return { watcher, status, reread, ends: () => [...ends.keys()].map((k) => k.replace(/:rules$/, "")) };
   }
   const settled = () => new Promise((done) => setTimeout(done, 0));
   const on = [contoso("a", { rulesJob: job(1, 2) })];
@@ -1125,12 +1139,204 @@ describe("email-sorting-screen: the end line and the wiring", () => {
   it("the gateway field reaches the mailbox, and a start reads the list at once", () => {
     const PAGE = codeOnly(read("page.tsx"));
     expect(PAGE).toContain("onPastRunStarted={() => void refreshAccounts()}");
-    expect(PAGE).toContain("sorting={sortingRow(selectedAccount)}");
+    expect(PAGE).toContain(
+      'sorting={runKindOf(selectedAccount.rulesJob) === "rules" ? sortingRow(selectedAccount) : null}',
+    );
+    // EM-S11b: the start of a sweep tells the watcher, then reads the list.
+    expect(PAGE).toMatch(/onSweepStarted=\{\(id\) => \{\s*expectRun\(id, "sweep"\);\s*void refreshAccounts\(\);/);
+    expect(codeOnly(read("components/automation/AutomationView.tsx"))).toContain("onSweepStarted={onSweepStarted}");
+    expect(codeOnly(read("components/automation/BulkUnsubscribeView.tsx")).match(/onSweepStarted\?\.\(accountId\)/g)).toHaveLength(2);
     expect(codeOnly(read("lib/api.ts"))).toContain("rulesJob: mapRulesJob(raw.rules_job),");
     expect(codeOnly(read("components/automation/AISettingsView.tsx"))).toContain("onPastRunStarted?.();");
     // The one status read sits behind the watcher. The page starts no new poll.
     expect(PAGE).not.toContain("getProcessPastStatus");
     // The two intervals of before: the soft refresh and the account poll.
     expect(PAGE.match(/setInterval\(/g)).toHaveLength(2);
+  });
+});
+
+// ── EM-S11b: the cleaner sweep in the same row ──
+
+const sweep = (processed: number, phase: RulesJob["phase"] = "processing"): RulesJob => ({
+  kind: "sweep",
+  phase,
+  processed,
+  total: 0,
+});
+const sweeping = (n: number) => contoso("a", { rulesJob: sweep(n) });
+const sorting = contoso("a", { rulesJob: { kind: "rules", phase: "processing", processed: 1, total: 2 } });
+const idle = contoso("a");
+
+describe("email-sweep-row: a cleaner sweep in the sync banner", () => {
+  const rowsOf = (account: EmailAccount, opts: { rulesStep?: string } = {}) =>
+    syncBanners([account], null, { locale: "en-US", ...opts }).map((r) => [r.phase, r.line, r.detail, r.percent]);
+
+  it("reads as a clean, with a count and no bar", () => {
+    expect(rowsOf(sweeping(1200))).toEqual([["cleaning", "Cleaning up old mail", "1,200 emails labelled", null]]);
+    expect(rowsOf(sweeping(1))[0][2]).toBe("1 email labelled");
+    expect(rowsOf(sweeping(0))[0][2]).toBe("0 emails labelled");
+  });
+
+  it("names the download of a clean of older mail", () => {
+    expect(rowsOf(contoso("a", { rulesJob: sweep(0, "downloading") }))).toEqual([
+      ["cleaning", "Getting older mail to clean up", "", null],
+    ]);
+  });
+
+  it("the order is the import or the Resync, then the rules run, then the sweep", () => {
+    // One field: the gateway names the rules run before the sweep
+    // (`test_email_rules_job.py`). The import wins over both here.
+    for (const rulesJob of [sweep(5), sorting.rulesJob]) {
+      expect(rowsOf(contoso("a", { rulesJob, importPhase: "resyncing" }))[0][0]).toBe("resyncing");
+    }
+    expect(rowsOf(sorting)[0][0]).toBe("sorting");
+  });
+
+  it("stays in the header while the rules step shows, because the step draws no sweep", () => {
+    expect(rowsOf(sweeping(5), { rulesStep: "a" })).toHaveLength(1);
+    expect(rowsOf(sorting, { rulesStep: "a" })).toHaveLength(0);
+  });
+
+  it("a job with no kind, from an old gateway, reads as a rules run", () => {
+    expect(rowsOf(contoso("a", { rulesJob: job(1, 2) }))[0][0]).toBe("sorting");
+  });
+});
+
+describe("email-sweep-end: how a sweep ended", () => {
+  const line = (status: Parameters<typeof sortEndOf>[0], last = sweep(120)) => {
+    const end = sortEndOf(status, last);
+    return end && end !== "running" ? sortEndLine(end, { locale: "en-US" }) : end;
+  };
+
+  it("counts labelled mail only", () => {
+    expect(line({ status: "done", categorized: 312, failed: 0, no_evidence: 0 })).toBe(
+      "Cleaning finished. Labelled 312 emails.",
+    );
+    expect(line({ status: "done", categorized: 2, no_evidence: 1 })).toBe(
+      "Cleaning finished. Labelled 2 emails. 1 email had no match, so it has no label.",
+    );
+    expect(line({ status: "done", categorized: 2, failed: 3 })).toBe(
+      "Cleaning finished. Labelled 2 emails. 3 emails could not be labelled. Run it again in the Email Cleaner.",
+    );
+    expect(line({ status: "done", categorized: 0, no_evidence: 9 })).toBe(
+      "Cleaning finished. It found no label to add.",
+    );
+  });
+
+  it("a failed sweep names its cause and a step in the Email Cleaner", () => {
+    expect(line({ status: "error", error: "x@contoso.example", error_cause: "your mailbox sign-in failed", error_code: "sign_in" })).toBe(
+      `Cleaning stopped: your mailbox sign-in failed. ${SWEEP_RECONNECT}`,
+    );
+    expect(line({ status: "error", error: "x@contoso.example" })).toBe(
+      "Cleaning stopped: something went wrong while it ran. Run it again in the Email Cleaner.",
+    );
+    expect(sortSignInStep({ kind: "unavailable", text: "Ask your admin." }, "sweep")).toBe(
+      "Ask your admin. After that, run it again in the Email Cleaner.",
+    );
+  });
+
+  it.each([{ status: "idle" as const }, {}, null])("a sweep that is gone (%o) never reads as done", (status) => {
+    expect(line(status)).toBe(
+      "Cleaning stopped. It labelled at least 120 emails. Run it again in the Email Cleaner. " +
+        "It skips the mail that already has a label.",
+    );
+    expect(line(status, sweep(0, "downloading"))).not.toContain("at least");
+    expect(endRun(sortEndOf(status, sweep(1)) as SortEnd)).toBe("sweep");
+  });
+
+  it("the link shows only when the sweep labelled mail", () => {
+    const html = (end: SortEnd) =>
+      renderToStaticMarkup(
+        createElement(SyncBanner<EmailAccount>, {
+          rows: [],
+          sortEnds: [{ account: contoso("a"), end }],
+          onSortHistory: () => {},
+        }),
+      );
+    expect(html({ kind: "swept", labelled: 3, noMatch: 0, failed: 0 })).toContain("See what changed");
+    expect(html({ kind: "swept", labelled: 0, noMatch: 4, failed: 0 })).not.toContain("See what changed");
+    expect(html({ kind: "stopped", processed: 3, total: 0, sweep: true })).not.toContain("See what changed");
+  });
+});
+
+describe("email-sweep-watch: a rules run and a sweep on one mailbox", () => {
+  const settled = () => new Promise((done) => setTimeout(done, 0));
+  function watch(answers: { rules?: object; sweep?: object[] } = {}) {
+    let ends: ReadonlyMap<string, SortEnd> = new Map();
+    const sweeps = [...(answers.sweep ?? [])];
+    const status = vi.fn(async (_id: string, run: string) =>
+      run === "sweep"
+        ? (sweeps.shift() ?? { status: "idle" })
+        : (answers.rules ?? { status: "done", processed: 2, total: 2, applied: 1 }),
+    );
+    const reread = vi.fn();
+    const watcher = sortRunWatcher({ status, reread, emit: (e) => (ends = e) });
+    const asked = () => status.mock.calls.map(([, run]) => run);
+    return { watcher, reread, asked, ends: () => [...ends.keys()].sort(), end: (k: string) => ends.get(k) };
+  }
+
+  it("a sweep that the rules run hides is no stop, and both ends show once", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([sweeping(1)]);
+    // The member starts a rules run. It takes the field. The sweep still runs.
+    w.watcher.observe([sorting]);
+    await settled();
+    expect(w.asked()).toEqual([]);
+    expect(w.ends()).toEqual([]);
+    // The rules run ends. The sweep still runs, so it takes the field back.
+    w.watcher.observe([sweeping(3)]);
+    await settled();
+    expect(w.asked()).toEqual(["rules"]);
+    expect(w.ends()).toEqual(["a:rules"]);
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.asked()).toEqual(["rules", "sweep"]);
+    expect(w.ends()).toEqual(["a:rules", "a:sweep"]);
+    w.watcher.dismiss("a", "rules");
+    expect(w.ends()).toEqual(["a:sweep"]);
+    w.watcher.observe([contoso("a")]);
+    await settled();
+    expect(w.asked()).toEqual(["rules", "sweep"]);
+    expect(w.ends()).toEqual(["a:sweep"]);
+  });
+
+  it("a sweep that ends behind a rules run shows its end when the field is free", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([sorting]);
+    w.watcher.expect("a", "sweep");
+    w.watcher.observe([contoso("a", { rulesJob: sorting.rulesJob })]);
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.asked().sort()).toEqual(["rules", "sweep"]);
+    expect(w.ends()).toEqual(["a:rules", "a:sweep"]);
+    expect(w.end("a:sweep")?.kind).toBe("swept");
+  });
+
+  it("a sweep that ends before the first read of the list still shows its end", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.expect("a", "sweep");
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.end("a:sweep")?.kind).toBe("swept");
+  });
+
+  it("a second sweep removes the line of the first", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([sweeping(1)]);
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.ends()).toEqual(["a:sweep"]);
+    w.watcher.expect("a", "sweep");
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("a mailbox that leaves the list takes both runs with it", async () => {
+    const w = watch();
+    w.watcher.observe([sweeping(1)]);
+    w.watcher.observe([sorting]);
+    w.watcher.observe([]);
+    await settled();
+    expect(w.asked()).toEqual([]);
+    expect(w.ends()).toEqual([]);
   });
 });

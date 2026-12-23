@@ -18,6 +18,7 @@ import {
   cleanOlderMailSince,
   cleanOlderMailTitle,
 } from "../../lib/cleanOlderMail";
+import { sortEndLine, sortEndOf } from "../../lib/sortRun";
 import { keptSendersTitle } from "../../lib/keptSenders";
 import { FixDialog } from "./ai-settings/fixDialog";
 import { useViewMode } from "@/components/ViewModeProvider";
@@ -28,6 +29,8 @@ interface BulkUnsubscribeViewProps {
   accountId: string | null;
   /** Called after a bulk archive/cleanup so the parent can refresh the inbox. */
   onArchived?: () => void;
+  /** EM-S11b: a sweep started, so the inbox reads the mailboxes now. */
+  onSweepStarted?: (accountId: string) => void;
 }
 
 // How far back "Clean older mail" fetches before sweeping lives in
@@ -133,6 +136,7 @@ function openUnsubscribe(link: string) {
 export function BulkUnsubscribeView({
   accountId,
   onArchived,
+  onSweepStarted,
 }: BulkUnsubscribeViewProps) {
   const { isMobile } = useViewMode();
   const toast = useToast();
@@ -602,32 +606,20 @@ export function BulkUnsubscribeView({
       // limit 0 = the whole mailbox. The sweep pages until it runs dry, so on a
       // large mailbox this is minutes, not seconds — hence the live progress
       // below and the much longer ceiling.
-      await runAutoCategorize(accountId, 0);
+      if ((await runAutoCategorize(accountId, 0)).scheduled) onSweepStarted?.(accountId);
       // Poll to completion, with a hard ceiling so a stalled job can't leave the
       // spinner running forever.
+      let last = { phase: "processing" as const, processed: 0, total: 0 };
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
-        if (st.status === "done") {
-          const n = st.categorized ?? st.applied ?? 0;
-          const failed = st.failed ?? 0;
-          setNotice(
-            `Categorized ${n} email${n === 1 ? "" : "s"} from patterns you've ` +
-              `already taught the assistant.` +
-              (failed
-                ? ` ${failed} couldn't be written to the mailbox and were left as-is.`
-                : "")
-          );
+        // EM-S11b: the same words as the line of the inbox.
+        const end = sortEndOf(st, { kind: "sweep", ...last });
+        if (end && end !== "running") {
+          (end.kind === "swept" ? setNotice : setError)(sortEndLine(end));
           break;
         }
-        if (st.status === "error") {
-          setError(
-            st.error
-              ? `Auto-categorize failed: ${st.error}`
-              : "Auto-categorize failed — see the assistant history."
-          );
-          break;
-        }
+        last = { ...last, processed: st.applied ?? last.processed };
         // Show real progress rather than an opaque spinner: a whole-mailbox
         // sweep runs long enough that silence reads as "stuck".
         if (st.scanned) {
@@ -671,26 +663,26 @@ export function BulkUnsubscribeView({
         );
         return;
       }
+      onSweepStarted?.(accountId);
       setNotice("Fetching older mail from your mailbox…");
       // Downloading months of mail is minutes, not seconds, so the phase has to
       // be visible — silence on a long job reads as "stuck", and the user
       // presses the button again.
+      let last = { phase: "processing" as const, processed: 0, total: 0 };
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
-        if (st.status === "error") {
-          setError(`Cleanup failed: ${st.error ?? "unknown error"}`);
+        const end = sortEndOf(st, { kind: "sweep", ...last });
+        if (end && end !== "running") {
+          if (end.kind === "swept") {
+            const fetched = st.synced ?? 0;
+            setNotice(`Fetched ${fetched} older email${fetched === 1 ? "" : "s"} with no AI call. ${sortEndLine(end)}`);
+          } else {
+            setError(sortEndLine(end));
+          }
           break;
         }
-        if (st.status === "done") {
-          const fetched = st.synced ?? 0;
-          const n = st.categorized ?? st.applied ?? 0;
-          setNotice(
-            `Fetched ${fetched} older email${fetched === 1 ? "" : "s"} and ` +
-              `categorized ${n} of them — no AI calls used.`
-          );
-          break;
-        }
+        last = { ...last, processed: st.applied ?? last.processed };
         if (st.phase === "downloading") {
           setNotice("Fetching older mail from your mailbox…");
         } else if (st.phase === "cleaning") {

@@ -109,7 +109,14 @@ export function importPanelShows(account: StageFields & Pick<EmailAccount, "impo
  *  `connect.ts` needs `initialSyncDone` false, and a Resync keeps it true, so
  *  until then a `resyncing` row does not refresh. The fence is
  *  `email-sync-banner-polls` in `onboarding.test.ts`. */
-export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing" | "history" | "sorting";
+export type SyncBannerPhase =
+  | "starting"
+  | "counting"
+  | "importing"
+  | "resyncing"
+  | "history"
+  | "sorting"
+  | "cleaning";
 
 /** The words of each phase. Each one says that the sync still runs. */
 export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
@@ -122,7 +129,12 @@ export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
   history: "Importing older mail",
   // EM-S11 (D-EM-73, §14.4.6b): a run of the rules over older mail.
   sorting: "Sorting with your rules",
+  // EM-S11b: a sweep of the Email Cleaner.
+  cleaning: "Cleaning up old mail",
 };
+
+/** The line of a sweep row while the run fetches the older mail. */
+export const SWEEP_DOWNLOADING_LINE = "Getting older mail to clean up";
 
 /** The line of a sorting row while the run fetches the older mail. */
 export const SORT_DOWNLOADING_LINE = "Getting older mail to sort";
@@ -184,10 +196,12 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
 }
 
 /**
- * The row of a run of the rules over older mail (EM-S11, §14.4.6b), or null.
+ * The row of a run of the rules over older mail (EM-S11, §14.4.6b), or of a
+ * cleaner sweep (EM-S11b), or null.
  *
  * An import or a Resync row wins, so the mailbox has one row at most. The
- * header and the rules step both draw from this.
+ * gateway names the rules run before the sweep. The header and the rules step
+ * both draw from this.
  */
 export function sortingRow<A extends BannerFields>(
   account: A,
@@ -195,6 +209,16 @@ export function sortingRow<A extends BannerFields>(
 ): SyncBannerRow<A> | null {
   const job = account.rulesJob;
   if (!job || bannerPhase(account)) return null;
+  if (job.kind === "sweep") {
+    const phase = "cleaning" as const;
+    if (job.phase === "downloading") {
+      return { account, phase, line: SWEEP_DOWNLOADING_LINE, percent: null, detail: "" };
+    }
+    // A sweep has no known total, so the row draws a count and no bar.
+    const n = new Intl.NumberFormat(opts.locale).format(job.processed);
+    const detail = `${n} ${job.processed === 1 ? "email" : "emails"} labelled`;
+    return { account, phase, line: SYNC_BANNER_LINES[phase], percent: null, detail };
+  }
   const phase = "sorting" as const;
   if (job.phase === "downloading") {
     return { account, phase, line: SORT_DOWNLOADING_LINE, percent: null, detail: "" };
@@ -236,8 +260,9 @@ export function sortingRow<A extends BannerFields>(
  * shows the count.
  *
  * EM-S11: a mailbox with no import row and a run of the rules in flight gets
- * a `sorting` row (`sortingRow`). The mailbox of the rules step
- * (`rulesStep`) gets none, because the step draws it.
+ * a `sorting` or `cleaning` row (`sortingRow`). The mailbox of the rules step
+ * (`rulesStep`) gets no row for a run of the rules, because the step draws it.
+ * The step draws no sweep, so a sweep row stays.
  */
 export function syncBanners<A extends BannerFields & StageFields>(
   accounts: ReadonlyArray<A>,
@@ -249,7 +274,8 @@ export function syncBanners<A extends BannerFields & StageFields>(
   for (const account of accounts) {
     const phase = bannerPhase(account);
     if (!phase) {
-      const sorting = account.id === opts.rulesStep ? null : sortingRow(account, opts);
+      const inStep = account.id === opts.rulesStep && account.rulesJob?.kind !== "sweep";
+      const sorting = inStep ? null : sortingRow(account, opts);
       if (sorting) rows.push(sorting);
       continue;
     }

@@ -163,6 +163,7 @@ function mapRulesJob(v: unknown): EmailAccount["rulesJob"] {
   if (!v || typeof v !== "object") return undefined;
   const job = v as Record<string, unknown>;
   return {
+    ...(job.kind === "sweep" ? { kind: "sweep" as const } : {}),
     phase: job.phase === "downloading" ? "downloading" : "processing",
     processed: optionalCount(job.processed) ?? 0,
     total: optionalCount(job.total) ?? 0,
@@ -2630,6 +2631,9 @@ export async function getCleanupStatus(
     /** History stamped rules-processed so it never reaches the model-driven
      *  rule run. This is what keeps a big backfill from costing anything. */
     held_back?: number;
+    /** EM-S11b: the plain cause of a failed run, and its code. */
+    error_cause?: string | null;
+    error_code?: string | null;
   }
 > {
   return gatewayFetch(

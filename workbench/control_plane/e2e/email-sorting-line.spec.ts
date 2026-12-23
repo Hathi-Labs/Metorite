@@ -9,15 +9,19 @@ import { ACCOUNT, IDS, installEmailMocks } from "./email-message-fixtures";
  * vitest here runs in node, so it cannot click. This spec holds the wiring of
  * the page: the watcher, the end line, its close button, and "See what
  * changed" that opens the History of AI settings.
+ *
+ * EM-S11b: the same row for a sweep of the Email Cleaner.
  */
 
 interface World {
-  job: { phase: string; processed: number; total: number } | null;
+  job: { kind?: string; phase: string; processed: number; total: number } | null;
   status: Record<string, unknown>;
 }
 
-async function open(page: Page): Promise<World> {
-  const world: World = { job: { phase: "processing", processed: 340, total: 900 }, status: { status: "idle" } };
+const RULES_JOB = { phase: "processing", processed: 340, total: 900 };
+
+async function open(page: Page, job: World["job"] = RULES_JOB, row = "340 of 900 emails"): Promise<World> {
+  const world: World = { job, status: { status: "idle" } };
   await installEmailMocks(page, [IDS.text]);
   const json = (route: Route, body: unknown) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -25,9 +29,10 @@ async function open(page: Page): Promise<World> {
     json(r, [{ ...ACCOUNT, ...(world.job ? { rules_job: world.job } : {}) }]),
   );
   await page.route(/.*\/api\/email\/rules\/process-past\/status.*/, (r) => json(r, world.status));
+  await page.route(/.*\/api\/email\/cleanup\/status.*/, (r) => json(r, world.status));
   await page.route(/.*\/api\/email\/rules\?.*/, (r) => json(r, { rules: [] }));
   await page.goto("/email");
-  await expect(page.locator(`[data-sync-row="${ACCOUNT.id}"]`)).toContainText("340 of 900 emails", {
+  await expect(page.locator(`[data-sync-row="${ACCOUNT.id}"]`)).toContainText(row, {
     timeout: 90_000,
   });
   return world;
@@ -55,5 +60,17 @@ test.describe("the end of a run of the rules", () => {
     await expect(line).toContainText("Sorting stopped at 340 of 900.", { timeout: 30_000 });
     await line.getByRole("button", { name: `Dismiss, ${ACCOUNT.email_address}` }).click();
     await expect(page.locator("[data-sort-end]")).toHaveCount(0);
+  });
+
+  test("a sweep draws its row, and then its own end line", async ({ page }) => {
+    const sweep = { kind: "sweep", phase: "processing", processed: 120, total: 0 };
+    const world = await open(page, sweep, "120 emails labelled");
+    await expect(page.locator(`[data-sync-row="${ACCOUNT.id}"]`)).toContainText("Cleaning up old mail");
+    world.status = { status: "done", categorized: 312, failed: 0, no_evidence: 0 };
+    world.job = null;
+    const line = page.locator('[data-sort-end="swept"]');
+    await expect(line).toContainText("Cleaning finished. Labelled 312 emails.", { timeout: 30_000 });
+    await expect(line.getByRole("button", { name: "See what changed" })).toBeVisible();
+    await expect(page.locator("[data-sync-row]")).toHaveCount(0);
   });
 });
