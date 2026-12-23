@@ -1417,11 +1417,19 @@ The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
 and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
+While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
+(MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
+says "check this". It costs up to 2 more model calls for a mail with one scan,
+and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark
+(`mail_intelligence.md` §5.1).
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
 A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
-MIQ-1 gain (R-MIQ-1).
+MIQ-1 gain (R-MIQ-1). It also waits for task 6595 (a wrong total from a scan)
+and for task 6500. Until task 6500 lands, a body with no number and a scan with
+a number count twice.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
