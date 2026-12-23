@@ -1329,11 +1329,18 @@ export function orgKeyConfigured(
   fallback: boolean,
 ): boolean {
   if (rows === null) return fallback;
+  return rows.some((r) => ofTile(r, service) && LIVE.has(r.status));
+}
+
+/** Whether `row` is the row of a tile. The GitHub App gives an `oauth` row, and an old token a key row. */
+function ofTile(row: Connection, service: string): boolean {
   const owned = appOwnedTile(service);
-  if (owned) {
-    return rows.some(
-      (r) => r.provider === owned.provider && r.owning_app === owned.owningApp && LIVE.has(r.status),
-    );
-  }
-  return rows.some((r) => r.kind === "api_key" && r.provider === service && LIVE.has(r.status));
+  if (owned) return row.provider === owned.provider && row.owning_app === owned.owningApp;
+  if (row.provider !== service) return false;
+  return row.kind === "api_key" || (service === "github" && row.kind === "oauth");
+}
+
+/** Whether the account of an app tile or of GitHub needs a new sign-in. */
+export function accountNeedsReconnect(rows: readonly Connection[] | null, service: string): boolean {
+  return rows !== null && rows.some((r) => ofTile(r, service) && r.status === "needs_reconnect");
 }

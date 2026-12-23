@@ -30,7 +30,7 @@ import {
 import { guideKindOf, type GuideEntry, type GuideKind } from "./connectGuide";
 import { isLinkRow } from "./connectorLink";
 import { BC_KIND } from "./connectorPairing";
-import { keyRowState, SAVED_NOT_IN_CHAT } from "./honest";
+import { keyRowState, NO_KEY_NEEDED, SAVED_NOT_IN_CHAT } from "./honest";
 import { operatorOnly, type KeyService } from "./keyServices";
 import { KINDS, SERVICE_PARAM, viewHref, type CardKind, type KindFilter } from "./views";
 
@@ -283,10 +283,10 @@ export function serverNames(entry: McpCatalogEntry): string[] {
 
 // ── The state of a card ───────────────────────────────────────────────────
 
-export type CardState = "connected" | "needs_reconnect" | "configured" | "saved" | "untested" | "failed" | "added";
+export type CardState = "connected" | "needs_reconnect" | "configured" | "saved" | "no_key" | "untested" | "failed" | "added";
 
 /** The order of the states of a card with more than one row. */
-const STATE_ORDER: readonly CardState[] = ["connected", "needs_reconnect", "failed", "untested", "configured", "saved", "added"];
+const STATE_ORDER: readonly CardState[] = ["connected", "needs_reconnect", "failed", "untested", "configured", "saved", "no_key", "added"];
 
 /** An enabled server with no proof. It says the word of its row in Connected. */
 function unproven(row: Connection): CardState {
@@ -404,7 +404,8 @@ export function cardState(
     states.push(...rows.filter((r) => r.kind === "api_key" && r.provider === service && r.status !== "disconnected").map(appRowState));
   }
   if (card.service?.configured) {
-    states.push(keyRowState(card.service).word === SAVED_NOT_IN_CHAT ? "saved" : "configured");
+    const { word } = keyRowState(card.service);
+    states.push(word === SAVED_NOT_IN_CHAT ? "saved" : word === NO_KEY_NEEDED ? "no_key" : "configured");
   }
   if (card.guide) {
     const mine = rows.filter((r) => isLinkRow(r) && r.status !== "disconnected" && guideKindOf(r) === card.guide);

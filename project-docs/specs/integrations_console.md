@@ -2696,6 +2696,10 @@ and removes the key. It never shows a stored value.
   OAuth has no card, and its address still opens it.
 - The owner of a WhatsApp number sees "Manage numbers" with no manage right.
 - A stored key reads "Key saved" on each screen. "Connected" needs a proof.
+- A public API that needs no key never reads "Key saved", and it shows no form.
+- A second read of the services never empties a half-typed key.
+- A failed read of the WhatsApp numbers says so, and it offers "Try again".
+- No view lists the agents that use a key, because D99 made one assistant.
 - The old API keys view stays while `INTEGRATIONS_CATALOG_ORGS` does not hold
   the organization.
 

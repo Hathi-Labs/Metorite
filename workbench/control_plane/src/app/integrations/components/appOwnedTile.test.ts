@@ -87,7 +87,7 @@ describe("the WhatsApp tile offers no new connection (D241.14, QW-4)", () => {
   it("the view filters its tiles by it, and its panel has no connect link", () => {
     const read = readFileSync(join(__dirname, "../lib/keyServices.ts"), { encoding: "utf-8" });
     const view = readFileSync(join(__dirname, "ApiKeysView.tsx"), { encoding: "utf-8" });
-    expect(read).toContain(".filter((a) => tileDrawn(a.service, a.configured))");
+    expect(read).toContain(".filter((a) => a.read_failed === true || tileDrawn(a.service, a.configured))");
     expect(view).not.toContain("/whatsapp/connect");
     expect(view).not.toContain("Connect a number");
   });

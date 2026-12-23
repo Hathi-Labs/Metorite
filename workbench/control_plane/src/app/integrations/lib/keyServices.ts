@@ -5,7 +5,7 @@
 
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 
-import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "./connections";
+import { accountNeedsReconnect, appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "./connections";
 import { needsNoKey } from "./honest";
 
 /** Under `integrations:`, so a write that wakes the connections list wakes it too. */
@@ -16,7 +16,22 @@ export type KeyService = IntegrationStatus & {
   domain?: string;
   /** The app's registry row of an app-owned tile (`APP_OWNED_TILES`), or null. */
   appConnection?: Connection | null;
+  /** The read of the numbers failed. The panel stays, and it says so. */
+  read_failed?: boolean;
+  /** The account needs a new sign-in. */
+  reconnect?: boolean;
 };
+
+/**
+ * The WhatsApp numbers of this member, or null when the read failed. A 401, a
+ * 403 and a 404 are an answer: this member has no numbers here.
+ */
+export async function readWhatsAppNumbers<T>(): Promise<T[] | null> {
+  const r = await fetch("/api/whatsapp/accounts").catch(() => null);
+  if (r !== null && [401, 403, 404].includes(r.status)) return [];
+  const body: unknown = r?.ok ? await r.json().catch(() => null) : null;
+  return Array.isArray(body) ? body : null;
+}
 
 /** `prospecting` is "Prospecting", and `crm` is "CRM". */
 const GROUP_LABEL: Record<string, string> = { crm: "CRM" };
@@ -47,15 +62,13 @@ export function operatorOnly(api: Pick<KeyService, "is_custom" | "env_vars" | "o
 /** Every service, with the state of this company. It throws when the list does not load. */
 export async function getKeyServices(): Promise<KeyService[]> {
   // WhatsApp holds many numbers. Its state comes from `wa_accounts`, not from a key.
-  const [sRes, waRes, cRes] = await Promise.all([
+  const [sRes, numbers, cRes] = await Promise.all([
     fetch("/api/integrations/status"),
-    fetch("/api/whatsapp/accounts").catch(() => null),
+    readWhatsAppNumbers(),
     fetch("/api/integrations/connections").catch(() => null),
   ]);
   const list: unknown = await sRes.json().catch(() => null);
   if (!sRes.ok || !Array.isArray(list)) throw new Error("The services did not load.");
-  const numbers: unknown = waRes?.ok ? await waRes.json().catch(() => []) : [];
-  const whatsappCount = Array.isArray(numbers) ? numbers.length : 0;
   // The state reads the company's own rows. With no rows, the server's answer stands.
   let orgRows: Connection[] | null = null;
   let unavailable: string[] = [];
@@ -67,13 +80,18 @@ export async function getKeyServices(): Promise<KeyService[]> {
   return (list as KeyService[])
     .map((a): KeyService => {
       const base = { ...a, category: a.category ?? "custom" };
-      if (a.service === "whatsapp") return { ...base, configured: whatsappCount > 0 };
+      if (a.service === "whatsapp") return { ...base, configured: (numbers?.length ?? 0) > 0, read_failed: numbers === null };
       const rows = rowsForTile(orgRows, unavailable, a.service);
+      // With no rows, a key in the company's own store still counts as saved.
+      const configured = serverAnswers(a)
+        ? a.configured
+        : orgKeyConfigured(rows, a.service, a.configured || a.storage === "encrypted-db");
       return {
         ...base,
-        configured: serverAnswers(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured),
+        configured,
+        reconnect: !configured && accountNeedsReconnect(rows, a.service),
         appConnection: appConnection(rows, a.service),
       };
     })
-    .filter((a) => tileDrawn(a.service, a.configured));
+    .filter((a) => a.read_failed === true || tileDrawn(a.service, a.configured));
 }

@@ -16,7 +16,7 @@ import type { GitHubAccount } from "@/lib/githubConnect";
 import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
-import { getKeyServices, groupLabel, operatorOnly, type KeyService } from "../lib/keyServices";
+import { getKeyServices, groupLabel, readWhatsAppNumbers, type KeyService } from "../lib/keyServices";
 import { productName } from "@/lib/brand";
 import ZohoInCrm, { ZOHO_SERVICE } from "@/components/ZohoInCrm";
 import OperatorEnvVars from "../OperatorEnvVars";
@@ -140,6 +140,14 @@ export function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry;
   );
 }
 
+/**
+ * The `key` of the form. A second read of the same service gives a new list
+ * with the same fields, and it must never empty a half-typed key.
+ */
+export function fieldsKey(fields: readonly { key: string }[]): string {
+  return fields.map((f) => f.key).join(" ");
+}
+
 function CredentialForm({ api, onSaved }: {
   api: {
     env_vars: { key: string; label: string; sensitive: boolean }[];
@@ -154,11 +162,6 @@ function CredentialForm({ api, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [done, setDone]     = useState(false);
   const [err, setErr]       = useState<string | null>(null);
-
-  useEffect(() => {
-    setValues(Object.fromEntries(api.env_vars.map((v) => [v.key, ""])));
-    setErr(null); setDone(false);
-  }, [api.env_vars]);
 
   const save = async () => {
     const empty = emptyFieldNote(api.env_vars, values);
@@ -231,15 +234,14 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await fetch("/api/whatsapp/accounts");
-      const d = r.ok ? await r.json() : [];
-      setAccounts(Array.isArray(d) ? d : []);
-    } catch {
-      /* non-fatal */
+      const d = await readWhatsAppNumbers<WaAccountLite>();
+      setFailed(d === null);
+      if (d !== null) setAccounts(d);
     } finally {
       setLoading(false);
     }
@@ -281,6 +283,21 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" /> Loading…
+          </div>
+        ) : failed ? (
+          <div className="space-y-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
+            <p>Your WhatsApp numbers did not load.</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="RefreshCw"
+              onClick={() => {
+                void load();
+                onChange?.();
+              }}
+            >
+              Try again
+            </Button>
           </div>
         ) : accounts.length === 0 ? (
           <div className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
@@ -338,6 +355,8 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
   onClose: () => void; onRefresh: () => void;
 }) {
   const state = keyRowState(api);
+  // With no field to fill, no form and no "Update" show.
+  const hasFields = (api.env_vars?.length ?? 0) > 0;
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
@@ -442,7 +461,7 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
           // WhatsApp is multi-account too (wa_accounts); connecting is a guided
           // wizard in the app, so the panel just lists + disconnects numbers.
           <WhatsAppConnector onChange={onRefresh} />
-        ) : operatorOnly(api) && !api.configured ? (
+        ) : !hasFields && !api.configured ? (
           <OperatorEnvVars api={api} />
         ) : mode === "info" ? (
           <div className="space-y-4">
@@ -460,7 +479,7 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
                 {testing ? <Icon name="Loader2" className="w-3 h-3 animate-spin" /> : <Icon name="RefreshCw" className="w-3 h-3" />}
                 {testing ? "Testing…" : "Test"}
               </button>
-              {operatorOnly(api) ? null : (
+              {!hasFields ? null : (
                 <Button size="none" layout="" onClick={() => setMode("edit")} className="flex-1 py-2 text-xs">
                   {api.configured ? "Update" : "Configure"}
                 </Button>
@@ -483,7 +502,7 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
                 <pre className="mt-2 text-xs text-muted-foreground bg-secondary/60 rounded-lg p-3 whitespace-pre-wrap leading-relaxed">{api.instructions}</pre>
               </details>
             )}
-            <CredentialForm api={api} onSaved={() => { setMode("info"); onRefresh(); }} />
+            <CredentialForm key={fieldsKey(api.env_vars)} api={api} onSaved={() => { setMode("info"); onRefresh(); }} />
             {api.configured && (
               <button onClick={() => setMode("info")} className="w-full py-2 rounded-lg border border-border text-xs text-muted-foreground hover:bg-secondary transition-colors">Cancel</button>
             )}
@@ -838,7 +857,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           {loading
             ? "Loading…"
             : [
-                gate.showStatus ? `${connectedCount} of ${apis.length} connected` : null,
+                gate.showStatus ? `${connectedCount} of ${apis.length} set up` : null,
                 gate.canWrite ? null : ONLY_A_MANAGER,
               ]
                 .filter(Boolean)

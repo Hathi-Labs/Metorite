@@ -49,6 +49,9 @@ export const SAVED_NOT_IN_CHAT = "Saved, not in chat";
 /** No Test ran, so a stored key never reads "Connected". Connected says the same word. */
 export const KEY_SAVED = "Key saved";
 
+/** A public API that the company added. Nothing is stored for it. */
+export const NO_KEY_NEEDED = "No key needed";
+
 const ACCOUNT_SERVICES: ReadonlySet<string> = new Set(["github", "whatsapp", "zoho-crm"]);
 
 export interface KeyRowState {
@@ -63,11 +66,23 @@ export interface KeyRowState {
  * chat cannot use (`chat_use.usable` false) never reads Connected, also when
  * its keys are saved. The panel shows the gateway's note under the word.
  */
-export function keyRowState(api: { service?: string; configured: boolean; chat_use?: { usable: boolean } }): KeyRowState {
+export function keyRowState(api: {
+  service?: string;
+  configured: boolean;
+  chat_use?: { usable: boolean };
+  is_custom?: boolean;
+  env_vars?: readonly unknown[];
+  read_failed?: boolean;
+  reconnect?: boolean;
+}): KeyRowState {
+  if (api.read_failed) return { connected: false, word: "Could not check" };
+  // The same word as the row in Connected (`STATUS_LABEL`).
+  if (api.reconnect) return { connected: false, word: "Needs reconnect" };
   if (!api.configured) return { connected: false, word: "Not set up" };
   if (api.chat_use && !api.chat_use.usable) {
     return { connected: false, word: SAVED_NOT_IN_CHAT };
   }
+  if (needsNoKey(api)) return { connected: true, word: NO_KEY_NEEDED };
   // The service of an app or of an account is connected. A stored key is only saved.
   return { connected: true, word: ACCOUNT_SERVICES.has(api.service ?? "") ? "Connected" : KEY_SAVED };
 }

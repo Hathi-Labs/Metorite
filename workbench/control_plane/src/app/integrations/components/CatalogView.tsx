@@ -60,7 +60,7 @@ import {
 } from "../lib/catalog";
 import type { GuideEntry, GuideKind } from "../lib/connectGuide";
 import { actsAsLine, mcpName, rowLabel, type Connection } from "../lib/connections";
-import { SAVED_NOT_IN_CHAT } from "../lib/honest";
+import { NO_KEY_NEEDED, SAVED_NOT_IN_CHAT } from "../lib/honest";
 import { KEY_SERVICES_KEY, getKeyServices, type KeyService } from "../lib/keyServices";
 import { kindHref, viewHref, type KindFilter } from "../lib/views";
 import { ConnectApiModal } from "./ApiConnect";
@@ -85,6 +85,7 @@ export const ONLY_A_MANAGER_CONNECTS = "Only an admin who manages integrations c
 function StateChip({ state }: { state: CardState | "disconnected" | null }) {
   if (state === null) return null;
   if (state === "added") return <Badge size="md">{ADDED_LABEL}</Badge>;
+  if (state === "no_key") return <Badge size="md">{NO_KEY_NEEDED}</Badge>;
   if (state === "saved") return <Badge size="md">{SAVED_NOT_IN_CHAT}</Badge>;
   if (state === "untested" || state === "failed") return <ConnectionState status="connected" test={state} />;
   return <ConnectionState status={state} />;
