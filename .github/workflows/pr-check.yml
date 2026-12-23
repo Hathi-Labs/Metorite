@@ -1049,9 +1049,12 @@ jobs:
 
       # tsc used 2,256 MB on main on 2026-11-02 (--extendedDiagnostics). That
       # is over Node's default heap, so a small PR ran out of memory here.
+      # Task 6683: 4,760 MB on 2026-12-23, so PR 4906 died at 4096. The type
+      # check of deploy.yml and scripts/premerge.sh use the same value.
+      # Fence: test_deploy_next_build_swap.py.
       - name: Typecheck
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
+          NODE_OPTIONS: --max-old-space-size=6144
         # `next typegen` writes .next/types (routes.d.ts, validator.ts). Without it
         # a bad route type passes here and fails the deploy "Workbench type check".
         run: |
