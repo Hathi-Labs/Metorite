@@ -1363,3 +1363,43 @@ def test_r8_the_bell_reads_each_app_with_the_roles_of_its_own_install(world, mon
 
     rid, (none, mapped, changed) = _run(w, go)
     assert (none, mapped, changed) == ([], [rid], [])
+
+
+def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypatch) -> None:
+    """BRAIN-8a and BRAIN-8b: the owner decided on 2026-12-23 that an app that reads
+    CRM records or tasks saves nothing for another member. An upgrade that takes the
+    read out opens no write, because an old tab can hold what the old version read.
+    The same app with no such read in any version saves."""
+    w = rworld
+    core = {"id": "deal", "uses": "crm.get_deal"}
+    for flag in ("studio_door_ops_orgs", "studio_core_reads_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+
+    async def saves() -> tuple[list[tuple[int, Any]], int]:
+        got = [await _write_door(w.a, ANA, w.app, action, body) for action, body in (
+            ("note_create", {"data": {"text": "copy"}}),
+            ("note_update", {"id": w.note, "data": {"text": "copy"}}))]
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "note", package_id=w.app)
+            assert obj is not None
+            n = (await db.execute(text(
+                "SELECT count(*) FROM studio_records WHERE object_id = CAST(:o AS uuid)"),
+                {"o": obj.id})).scalar_one()
+        return _codes(got), int(n)
+
+    async def go() -> list[tuple[list[tuple[int, Any]], int]]:
+        await _map(w, w.app, {"+editor": [ANA]})
+        out = [await saves()]
+        await _publish_v2(w, lambda doc: doc["actions"].append(core))
+        out.append(await saves())
+        await _publish_v2(w, lambda doc: None)
+        out.append(await saves())
+        owner = await _write_door(w.a, OWEN, w.app, "note_create", {"data": {"text": "own"}})
+        assert owner[0] == 200, owner
+        return out
+
+    plain, with_core, after = _run(w, go)
+    assert [s for s, _ in plain[0]] == [200, 200]
+    refused = [(403, invoke.READ_ONLY)] * 2
+    assert with_core == (refused, plain[1])
+    assert after == (refused, plain[1])

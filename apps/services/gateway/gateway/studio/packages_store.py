@@ -332,6 +332,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
     manifest_hash,
+    reads_core,
     validate_manifest,
 )
 
@@ -555,6 +556,16 @@ _VERSION_COPY_SQL = (
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
+
+#: BRAIN-8b. The distinct ``uses`` of the actions of each version of one
+#: package of the bound org.
+_VERSION_USES_SQL = (
+    "SELECT DISTINCT a.one ->> 'uses' FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
+    "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+)
 
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
@@ -1769,6 +1780,17 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         bound = (await db.execute(text(_CREATE_LOCK_SQL), {"m": m, "mid": manifest_id})).first()
     if bound is None or not bound[0]:
         raise PackageStoreError("A create needs a session bound to a tenant")
+
+
+async def ever_reads_core(db: Any, package_id: str) -> bool:
+    """BRAIN-8b. True when some version of the package *package_id* of the
+    bound org declares a core read (``studio_manifest.reads_core``).
+
+    A tab can stay open on an old version after an upgrade, and the door gets
+    no version from it that it can trust. So the no-save rule of a viewer asks
+    each version, and not only the one that is installed now."""
+    rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
+    return reads_core({"actions": [{"uses": str(r[0])} for r in rows]})
 
 
 async def get_package(db: Any, member: str, package_id: str, *,
