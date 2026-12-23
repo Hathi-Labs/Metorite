@@ -127,27 +127,56 @@ CREATE INDEX IF NOT EXISTS studio_backup_files_key_idx
     ON studio_backup_files (organization_id, object_key) WHERE object_key IS NOT NULL;
 
 DO $rls$
-DECLARE
-    t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY[
-        'studio_data_backups', 'studio_backup_rows', 'studio_backup_files'] LOOP
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_class
-             WHERE oid = to_regclass(t)
-               AND relrowsecurity
-               AND relforcerowsecurity
-        ) THEN
-            EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
-            EXECUTE format('ALTER TABLE %I FORCE  ROW LEVEL SECURITY', t);
-            EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
-            EXECUTE format(
-                'CREATE POLICY %I ON %I '
-                'USING      (organization_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid) '
-                'WITH CHECK (organization_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)',
-                t || '_tenant_isolation', t);
-        END IF;
-    END LOOP;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid = to_regclass('studio_data_backups')
+           AND relrowsecurity
+           AND relforcerowsecurity
+    ) THEN
+        ALTER TABLE studio_data_backups ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE studio_data_backups FORCE  ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS studio_data_backups_tenant_isolation ON studio_data_backups;
+        CREATE POLICY studio_data_backups_tenant_isolation ON studio_data_backups
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+    END IF;
+END
+$rls$;
+
+DO $rls$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid = to_regclass('studio_backup_rows')
+           AND relrowsecurity
+           AND relforcerowsecurity
+    ) THEN
+        ALTER TABLE studio_backup_rows ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE studio_backup_rows FORCE  ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS studio_backup_rows_tenant_isolation ON studio_backup_rows;
+        CREATE POLICY studio_backup_rows_tenant_isolation ON studio_backup_rows
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+    END IF;
+END
+$rls$;
+
+DO $rls$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class
+         WHERE oid = to_regclass('studio_backup_files')
+           AND relrowsecurity
+           AND relforcerowsecurity
+    ) THEN
+        ALTER TABLE studio_backup_files ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE studio_backup_files FORCE  ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS studio_backup_files_tenant_isolation ON studio_backup_files;
+        CREATE POLICY studio_backup_files_tenant_isolation ON studio_backup_files
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+    END IF;
 END
 $rls$;
 

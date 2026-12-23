@@ -110,7 +110,8 @@ async def get_backup(package_id: str, backup_id: str,
 @router.get("/packages/{package_id}/backups/{backup_id}/records")
 async def list_backup_records(
     package_id: str, backup_id: str,
-    object: str = Query(min_length=1, max_length=48),
+    # Optional for the parser only: a dark route answers 404 before it names a parameter.
+    object: str = Query(default="", max_length=48),
     cursor: str | None = Query(default=None, max_length=36),
     limit: int = Query(default=data_backups.PAGE_RECORDS, ge=1, le=data_backups.PAGE_RECORDS),
     user: UserContext = Depends(get_current_user),

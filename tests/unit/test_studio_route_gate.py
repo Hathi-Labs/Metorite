@@ -211,6 +211,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),
+    # STU-MCP S3a, the backup of the data (behind STUDIO_DATA_HANDOVER_ORGS).
+    ("POST", "/studio/packages/{package_id}/backups"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
@@ -256,6 +260,7 @@ _PARAMS = {
     # D13b, the file of one record.
     "record_id": str(uuid.uuid4()),
     "file_id": str(uuid.uuid4()),
+    "backup_id": str(uuid.uuid4()),
     "proposal_id": str(uuid.uuid4()),
 }
 

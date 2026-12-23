@@ -2289,6 +2289,17 @@ class FlagRegistry(BaseSettings):
     # change. A flip is gate `enforcement-flip`.
     # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
     graph_search_orgs: str = ""
+    # WS-STU BRAIN-7 (ai_studio.md §14, knowledge_graph.md §4.1). The
+    # organization ids whose nightly graph sweep writes a `studio_relation`
+    # edge from a relation field of a Studio record to the core record that it
+    # names, and whose company search opens such a record as the member. `*` is
+    # each org. Empty, the default, means no organization: no edge, no read. It
+    # needs `graph_sweep_orgs` to write, and `graph_search_orgs`, `studio_orgs`
+    # and `studio_search_orgs` to show. The one reader is
+    # `gateway.kb_entities.graph.studio_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE dark: the owner approves the flip (D218.5). Fences:
+    # tests/unit/test_kg_studio_records.py, test_kg_studio_records_r8.py.
+    graph_studio_orgs: str = ""
 
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
@@ -3255,6 +3266,16 @@ class FlagRegistry(BaseSettings):
     # ai_studio_rows/REL-R4a.md.
     studio_core_names_orgs: str = ""
 
+    # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
+    # the owner of a Studio app may back up its records and files, and where an
+    # outside agent of that owner reads the records with `studio_export_data`.
+    # `*` opens every org. Empty opens none: the edge hides the tool, and each
+    # backup route answers 404. Reader: `acb_auth.agent_oauth.studio_handover_allowed`,
+    # which also needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
+    studio_data_handover_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
@@ -3348,16 +3369,6 @@ class FlagRegistry(BaseSettings):
     # an agent then changes an app that other members use. Spec: ai_studio.md
     # section 6.9.
     studio_mcp_publish_orgs: str = ""
-
-    # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
-    # the owner of a Studio app may back up its records and files, and where an
-    # outside agent of that owner reads the records with `studio_export_data`.
-    # `*` opens every org. Empty opens none: the edge hides the tool, and each
-    # backup route answers 404. Reader: `acb_auth.agent_oauth.studio_handover_allowed`,
-    # which also needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a
-    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
-    # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
-    studio_data_handover_orgs: str = ""
 
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
