@@ -334,10 +334,15 @@ Re-verify each column name at dispatch, because the code is the fact.
   that platform as its website gets a wrong `domain_company` edge. This is
   a known limit. A holder of `knowledge:manage` removes the wrong edge
   (§4.4), and the list grows when one is found.
-- **`CONSUMER_DOMAINS` must grow.** It does not hold `rediffmail.com`,
-  `yahoo.in` or `yahoo.co.uk`. The email app owns the list
-  (`routes/email/mailbox_identity.py`), so add them there and never copy it
-  here.
+- **`CONSUMER_DOMAINS` is a floor too, and it can grow.** Task 6468 added
+  the common hosts, such as `rediffmail.com`, `yahoo.in` and `yahoo.co.uk`.
+  It leaves out the mail of internet providers, relays, and each host with no
+  proof. The email app owns the list (`routes/email/mailbox_identity.py`), so
+  add a host there and never copy it here. A new host needs no migration.
+  No key of `email_insights` reads the list. The next sweep deletes the
+  `domain_company` edges of the host, and the next pass of
+  `email.thread_counterparts` rewrites the key of each thread in its own row.
+  Fence: `tests/unit/test_free_mail_hosts.py`.
 - **An identifier row follows the data.** Its `created_by` is
   `system:identifier`. Each sweep sets its provenance and confidence to 1/n
   of today. It deletes the row when the match no longer holds. A row with

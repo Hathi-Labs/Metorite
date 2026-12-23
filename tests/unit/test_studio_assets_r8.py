@@ -162,6 +162,32 @@ def test_r8_a_generate_stores_a_webp_names_it_and_keeps_the_hash(
     assert [tuple(r) for r in rows] == [("icon", "generated", world.a)]
 
 
+def test_r8_a_generate_holds_the_busy_slot_until_the_picture_is_stored(
+        world: Any, _art_on: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    # Mutation: move ``_keep`` after the ``finally`` of ``generate_asset`` -> red.
+    who = _who(world)
+    seen: list[bool] = []
+    real = art._keep
+
+    async def watched(user: Any, pid: str, *args: Any) -> Any:
+        seen.append((user.organization_id, pid) in logo._busy)
+        if len(seen) == 2:
+            raise HTTPException(status_code=422, detail="full")
+        return await real(user, pid, *args)
+
+    monkeypatch.setattr(art, "_keep", watched)
+
+    async def go() -> tuple[str, Any]:
+        pid = await _new_app(who.ana)
+        await _generate(who.ana, pid, "one")
+        assert (who.ana.organization_id, pid) not in logo._busy
+        return pid, await _generate(who.ana, pid, "two")
+
+    pid, refused = _run(world, go)
+    assert seen == [True, True] and isinstance(refused, HTTPException)
+    assert (who.ana.organization_id, pid) not in logo._busy
+
+
 def test_r8_another_org_and_another_member_get_404_and_cost_no_picture(
         world: Any, _art_on: Any) -> None:  # noqa: F811
     who = _who(world)

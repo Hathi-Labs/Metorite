@@ -139,7 +139,7 @@ describe("why a member cannot save", () => {
   it("a project needs the write floor of a lead", () => {
     expect(writeRefusal({ projectId: "p1", canManageOrg: true, node: { can_write_grants: true } })).toBeNull();
     expect(writeRefusal({ projectId: "p1", canManageOrg: true, node: { can_write_grants: false } })).toMatch(
-      /project lead or a Projects admin/,
+      /project lead or a project admin/,
     );
   });
 

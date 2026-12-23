@@ -32,6 +32,9 @@ files of the draft of an app. They are the pack ``studio-code``, and only a
 member with the code right gets them.
 The look tool (WS-STU LOOK-4c-1, task 5074) checks the look of the first page
 of the draft of an app. It is the one tool of the pack ``studio-look``.
+The version tool (WS-STU BRAIN-4a, task 6662) lists the saved versions of the
+draft of an app and restores one after one card. It is the one tool of the
+pack ``studio-history``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the
@@ -52,7 +55,9 @@ from acb_common.brand import branded
 from acb_skills.custom_app_tools import CUSTOM_APP_TOOLS
 from acb_skills.studio_tools import (
     STUDIO_APPROVAL_TOOLS,
+    STUDIO_ART_TOOLS,
     STUDIO_CODE_TOOLS,
+    STUDIO_HISTORY_TOOLS,
     STUDIO_LOGO_TOOLS,
     STUDIO_LOOK_TOOLS,
     STUDIO_PACKAGE_TOOLS,
@@ -80,7 +85,8 @@ _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_REC
           *STUDIO_WORKFLOW_LEVEL_TOOLS,
           *STUDIO_SHARE_TOOLS,
           *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS,
-          *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS]
+          *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS, *STUDIO_ART_TOOLS,
+          *STUDIO_HISTORY_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:
