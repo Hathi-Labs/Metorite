@@ -1931,7 +1931,9 @@ class FlagRegistry(BaseSettings):
     # (mail_intelligence.md §5.1). The text route reads the stored text first.
     # `*` lists each org. Empty means off, the default: no job and no row, and
     # the route is as before. Only the storage meter reads the empty table.
-    # The job also needs `JOB_QUEUE`.
+    # The job also needs `JOB_QUEUE`. The flag also opens the operator script
+    # `scripts/backfill_email_attachment_texts.py`, the pass over the files of
+    # older mail (§5.2, MIQ-3), which reads it at its start only.
     # The one reader is
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
