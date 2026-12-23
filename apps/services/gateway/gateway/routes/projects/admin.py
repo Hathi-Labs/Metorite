@@ -74,6 +74,7 @@ from gateway.routes.projects.core import (
     validate_choice,
     vocabulary_scope,
 )
+from gateway.routes.projects.tree import visible_parent_ids
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -159,6 +160,38 @@ async def _root_for(db: Any, vis: Any, project_id: str) -> str:
     """
     await load_visible_project(db, vis, project_id)
     return await root_project_id(db, project_id)
+
+
+#: Task 3885 (``project_management_app.md`` §14.9 rule 4). The name of a
+#: status-set owner, or of an inherit target, that the member cannot see. The
+#: id goes null, and ``owner_hidden`` or ``inherit_from_hidden`` says so.
+HIDDEN_SPACE_NAME = "a space you cannot see"
+
+
+async def _hidden_ids(db: Any, vis: Any, project_id: str, *ids: str | None) -> set[str]:
+    """The ids in *ids* that the member may not see (task 3885). The node
+    itself was loaded as visible, so it needs no read. One read, or none."""
+    asked = {str(i) for i in ids if i and str(i) != str(project_id)}
+    if not asked:
+        return set()
+    return asked - await visible_parent_ids(db, vis, asked)
+
+
+async def _shown_lanes(db: Any, vis: Any, project_id: str, lanes: list[Any]) -> list[dict]:
+    """Lane rows as the member may see them (task 3885, review P1 of PR 4794).
+
+    A lane carries the id of the node that owns its set. When that node is a
+    space that the member cannot see, the lane goes out with ``project_id:
+    null``. The preview of a switch and the echo of a new lane use it.
+    """
+    shown = [row_to_dict(lane, StatusModel) for lane in lanes]
+    hidden = await _hidden_ids(
+        db, vis, project_id, *{str(lane["project_id"]) for lane in shown},
+    )
+    for lane in shown:
+        if str(lane["project_id"]) in hidden:
+            lane["project_id"] = None
+    return shown
 
 
 async def _status_owner_for(db: Any, vis: Any, project_id: str) -> str:
@@ -361,11 +394,20 @@ async def list_statuses(
                 {"scope": scope},
             )).fetchall()
         }
+        # Task 3885. The lanes of a node can come from a space above it that
+        # the member cannot see. The lanes show, and the owner's id does not:
+        # each lane row carries it too.
+        owner_hidden = bool(await _hidden_ids(db, vis, project_id, root))
+        shown = [row_to_dict(r, StatusModel) for r in rows]
+        if owner_hidden:
+            for lane in shown:
+                lane["project_id"] = None
         return {
-            "rows": [row_to_dict(r, StatusModel) for r in rows],
+            "rows": shown,
             "total": len(rows),
             "counts": counts,
-            "owner_id": root,
+            "owner_id": None if owner_hidden else root,
+            "owner_hidden": owner_hidden,
         }
 
 
@@ -405,7 +447,8 @@ async def create_status(
                 "category": category,
             },
         )).fetchone()
-        return row_to_dict(row, StatusModel)
+        # Task 3885: the set can belong to a space that the writer cannot see.
+        return (await _shown_lanes(db, vis, project_id, [row]))[0]
 
 
 @router.patch("/statuses/{status_id}")
@@ -973,11 +1016,18 @@ async def describe_status_set(
         # ones that broke away from THAT. PST-1 (projects_settings.md §9.4)
         # adds the counts, the paths and the hidden count.
         reach = await _status_set_reach(db, vis, owner)
+        # Task 3885 (§14.9 rule 4). The owner, or the node that inheriting
+        # takes the lanes from, can be a space above that the member cannot
+        # see. Neither is named, by id or by name.
+        hidden = await _hidden_ids(db, vis, project_id, owner, inherit_from)
+        owner_hidden = owner in hidden
+        inherit_hidden = inherit_from in hidden
         return {
             "project_id": project_id,
             "owns": bool(getattr(node, "owns_statuses", False)),
-            "owner_id": owner,
-            "owner_name": owner_row.name,
+            "owner_id": None if owner_hidden else owner,
+            "owner_name": HIDDEN_SPACE_NAME if owner_hidden else owner_row.name,
+            "owner_hidden": owner_hidden,
             # A space is a root. Migration 196's CHECK makes it own its set.
             "owner_kind": (
                 "space" if owner_row.parent_project_id is None else "project"
@@ -988,8 +1038,9 @@ async def describe_status_set(
             # its own board shows lanes (`core.holds_lanes`). A team space
             # shows none. The N of "A change here changes the lanes of N".
             "reach": reach["used_by"] + (1 if holds_lanes(owner_row) else 0),
-            "inherit_from_id": inherit_from,
-            "inherit_from_name": inherit_name,
+            "inherit_from_id": None if inherit_hidden else inherit_from,
+            "inherit_from_name": HIDDEN_SPACE_NAME if inherit_hidden else inherit_name,
+            "inherit_from_hidden": inherit_hidden,
             "overrides": reach["overrides"],
             "hidden_overrides": reach["hidden_overrides"],
             # A space has nothing above it, so "inherit" is not a choice it can
@@ -1027,7 +1078,9 @@ async def preview_status_set(
         _source, lanes = await _resolve_set_choice(db, project_id, payload)
         moves = await _moves_for(db, project_id, lanes)
         return {
-            "lanes": [row_to_dict(lane, StatusModel) for lane in lanes],
+            # Task 3885: "inherit" shows the lanes of the space above, which
+            # the member may not see. The lanes show, and its id does not.
+            "lanes": await _shown_lanes(db, vis, project_id, lanes),
             "moves": moves,
             "moving": sum(m["tasks"] for m in moves if not m["unchanged"]),
             "completing": sum(

@@ -743,7 +743,7 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 1. An admin of an org on both flags sees **Connect WhatsApp** in Team chats. A member who is not an admin sees no button.
 2. The page shows the words of the risk first. The admin ticks that they read them, and then the QR shows. A new QR replaces the old one when it ends. On success the page shows "Connected" and the name of the number.
 3. A second admin of the same org sees "A connection is in progress", and no QR.
-4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link.
+4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link. A group that goes on from an earlier link or a file keeps its readers, so the notice names them too (task 6470).
 5. A group whose title matches a group from a file offers "Join the history from the file". The two sources then fill one record. The read shows one row for a message of both (§5, `chat_messages._first`).
 6. An admin unlinks a group. The history stays until the group is removed.
 7. The status shows Connected, Not connected, "WhatsApp logged this device out" and "WhatsApp blocked or banned this number". It shows the time of the last message and each open hole. A logged-out device says what to do: connect again.
