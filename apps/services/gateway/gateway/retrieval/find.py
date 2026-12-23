@@ -484,6 +484,15 @@ def ref_of(hit: Any) -> str:
     return f"{hit.kind}:{hit.id}"
 
 
+def same_refs(hit: Any) -> tuple[str, ...]:
+    """The refs that name the record of *hit*. A Studio hit of the words holds
+    ``<package>/<object>/<record>``, and the graph names the same record
+    ``studio_record:<record>`` (BRAIN-7). So one record never shows twice."""
+    if hit.kind != "studio":
+        return (ref_of(hit),)
+    return ref_of(hit), f"studio_record:{str(hit.id).rpartition('/')[2]}"
+
+
 def related_chosen(hits: Iterable[Any], most: int) -> list[str]:
     """The refs of the first *most* hits that are a deal, lead, contact,
     person or company, in the order of the answer: the words, then the rung,

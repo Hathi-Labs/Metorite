@@ -826,15 +826,20 @@ def test_the_render_refuses_a_star_or_a_bad_chat_summary_entry(tmp_path: Path, v
     assert "OUT=" not in r.stdout
 
 
+# The orgs that a named approver put on the list, on task 6305. Add an id here
+# only with that record. The repository is public, so name no customer.
+APPROVED_SUMMARY_ORGS = ("02c40b56-9155-4ab2-a94a-2fdb753f26e7",)
+
+
 @needs_bash
-@pytest.mark.parametrize("conf", ["gcp.conf", "gcp.prod.conf"])
-def test_infra_always_writes_the_chat_summary_key(tmp_path: Path, conf: str):
-    """Empty in both settings files: the plan writes `none`, which clears an
-    old list. Ishaan's org goes on only after the approval on task 6305."""
-    assert _names(_read(GCP / "gcp.prod.conf"))["AROH_CHAT_SUMMARY_ORGS"] == ""
-    assert "AROH_CHAT_SUMMARY_ORGS" not in _names(_read(GCP / "gcp.conf"))
+@pytest.mark.parametrize("conf, orgs", [("gcp.conf", ()), ("gcp.prod.conf", APPROVED_SUMMARY_ORGS)])
+def test_infra_always_writes_the_chat_summary_key(tmp_path: Path, conf: str, orgs: tuple[str, ...]):
+    """The plan writes the approved orgs and no other. An empty setting writes
+    `none`, which clears an old list."""
+    assert _names(_read(GCP / conf)).get("AROH_CHAT_SUMMARY_ORGS", "").strip("'\"") == ";".join(orgs)
     out = _plan(tmp_path, conf)
-    assert "aroh-chat-summary-orgs=none" in out
+    written = re.findall(r"aroh-chat-summary-orgs=([0-9a-z;-]+)", out)
+    assert written and set(written) == {";".join(orgs) or "none"}
 
 
 def _plan_with(tmp_path: Path, line: str) -> subprocess.CompletedProcess[str]:
