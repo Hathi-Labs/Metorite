@@ -884,7 +884,9 @@ DEVICE_ROWS = (
 WAIT_FOR_AP10 = ("GET /api/shell/waiting", "GET /api/shell/waiting/count")
 #: STU-MAPS MAPS-2 slice A (task 6250): the road route of a screen. The chat
 #: route tool `map_route` of MAPS-2b (task 6297) paid it: it is a COVERED row.
-PAID_BY_MAPS_2B = {"POST /api/maps/route": ("map_route", "POST /maps/route")}
+PAID_BY_MAPS_2B = {"POST /api/maps/route": ("map_route", "POST /maps/route"),
+                   # MAPS-3b (task 6452): the place search of a screen. `map_place` of MAPS-3a covers it.
+                   "POST /api/maps/place": ("map_place", "POST /maps/place")}
 
 
 def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:

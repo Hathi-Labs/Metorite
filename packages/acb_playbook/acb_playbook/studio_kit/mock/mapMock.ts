@@ -4,6 +4,57 @@
 
 var BOUNDARY_NAMES = ["india-outline", "india-states", "india-districts", "countries"];
 var ROUTE_PROFILES = ["car", "bike", "walk"];
+var PLACE_QUERY_MAX = 200;
+var SAMPLE_PLACE_ATTRIBUTION = "Sample place. The preview does not look up a real place.";
+var PLACE_WORDS = {
+  off: "Place search is not turned on for this company. An admin can turn it on.",
+  failed: "The place search did not answer. Try again in a minute.",
+  bad: "Type a city or a PIN code, in one line of 1 to 200 characters.",
+  noPlace: "This page gets no place search.",
+  busy: "Place search is busy. Wait a moment, then try again.",
+  none: "No city or PIN code matches this text. Check the spelling, or type a 6-digit PIN code.",
+  several: "More than one place has this name. Pick the right one.",
+  offer: "No place has exactly this name. Pick one of these if it is the right one.",
+  abroad: "No place in India has this name. Pick one of these if it is the right one.",
+  city: "The point is the centre of the city.",
+  district: "The point is the centre of the district."
+};
+var MapPlaceError = class extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = "MapPlaceError";
+    this.status = status;
+    this.code = code;
+  }
+};
+function placeRequestOf(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const q = raw.q;
+  if (typeof q !== "string" || q.length > PLACE_QUERY_MAX * 2 || [...q].length > PLACE_QUERY_MAX) return null;
+  if (/[\p{Cc}\p{Cs}]/u.test(q)) return null;
+  const line = q.split(/\s+/).filter(Boolean).join(" ");
+  return line ? { q: line } : null;
+}
+async function samplePlaces(request, now = /* @__PURE__ */ new Date()) {
+  if (!placeRequestOf(request)) throw new MapPlaceError(400, "bad_map_request", PLACE_WORDS.bad);
+  const match = {
+    lat: 12.97194,
+    lng: 77.59369,
+    label: "Sample place",
+    road: null,
+    area: null,
+    city: "Sample city",
+    state: null,
+    postcode: null,
+    country: "IN",
+    kind: "city",
+    provider: "sample",
+    at: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
+    approximate: true,
+    attribution: SAMPLE_PLACE_ATTRIBUTION
+  };
+  return { matches: [match], exact: true, country_named: false, names: ["sample place"], longer: [] };
+}
 var TILE_MAX_ZOOM = 15;
 var FONT_STACKS = [
   "Noto Sans Devanagari Regular v1",
@@ -135,7 +186,7 @@ var MAP_CREDITS = [
 ];
 var MOCK_CREDIT_REASON = "A map opens only one of its own credit links.";
 var refused = (reason) => Object.assign(new Error(reason), { code: "door_refused", reason });
-function createMockMaps(route) {
+function createMockMaps(route, place = false) {
   return {
     async tile(request) {
       if (!request || !validRequest(request)) throw refused(MAP_REQUEST_REASON);
@@ -150,6 +201,13 @@ function createMockMaps(route) {
         const checked = routeRequestOf(request);
         if (!checked) throw refused(ROUTE_WORDS.bad);
         return straightRoute(checked);
+      }
+    } : {},
+    ...place ? {
+      async place(request) {
+        const checked = placeRequestOf(request);
+        if (!checked) throw refused(PLACE_WORDS.bad);
+        return samplePlaces(checked);
       }
     } : {}
   };
