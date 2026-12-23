@@ -97,14 +97,20 @@ export async function getSignatureText(
 const NEXT_WORD = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+([^ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\r\n]+)/uy;
 /** A word of a contact line: an address, a link, a domain or a label. */
 const CONTACT_WORD = /[@:/]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
+/** What makes the word before it a label: "+", ":" or a phone number of six
+ *  digits or more, as in "m +91 98..." and "t 020 7946 0000". */
+const AFTER_LABEL = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+(?:[+:]|\(?[0-9](?:[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000.()-]*[0-9]){5})/uy;
 
 /** True when the sentence goes on at `end`: the next word has a small first
- *  letter and is no contact word. "Ravi Kumar Acme Ltd" and "Ravi Kumar
- *  ravi@example.com" can be contact lines, so they stay signed. */
+ *  letter, is no contact word, and is no label of a phone number. "Ravi Kumar
+ *  Acme Ltd", "Ravi Kumar ravi@example.com" and "Ravi Kumar m 98450 12345" can
+ *  be contact lines, so they stay signed. */
 function goesOn(body: string, end: number): boolean {
   NEXT_WORD.lastIndex = end;
   const word = NEXT_WORD.exec(body)?.[1] ?? "";
-  return /^\p{Ll}/u.test(word) && !CONTACT_WORD.test(word);
+  // Read after the `exec`, which moves `lastIndex` to the end of the word.
+  AFTER_LABEL.lastIndex = NEXT_WORD.lastIndex;
+  return /^\p{Ll}/u.test(word) && !CONTACT_WORD.test(word) && !AFTER_LABEL.test(body);
 }
 
 /** The index of the first match of `sig` that counts, or -1. A signature can

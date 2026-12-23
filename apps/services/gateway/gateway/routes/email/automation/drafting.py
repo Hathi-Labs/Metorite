@@ -159,9 +159,11 @@ def held_form(
     keeps its digest, and its send does not answer 409. It gives the form that
     each seal took before SG-5b part 2.
 
-    The strips compare two texts of one draft. A compact, a full and an
-    unsigned text fold the same, so a draft never reads as edited because of
-    its signature. ``spaced`` is the keyword of :func:`draft_form`.
+    The strips compare two texts of one draft (:func:`_fold_own`). A compact,
+    a full and an unsigned text fold the same, and so does a copy with other
+    white space, so a draft does not read as edited because of its signature.
+    A name inside a sentence is a word of the member, and it stays in the fold.
+    ``spaced`` is the keyword of :func:`draft_form`.
 
     ``seal`` True is for the three seals (task 6608). A digest that a card or
     a schedule holds took out the first match of the form, also a name inside
@@ -642,8 +644,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
             def _fold(body: str) -> str:
                 # SG-5a: each text drops the form that it holds.
-                return _normalize_text(
-                    strip_signature_text(held_form(forms, body), body or ""))
+                return _fold_own(forms, body)
 
             wrote = {_fold(r.draft_text) for r in records
                      if (r.draft_text or "").strip()}
@@ -3751,8 +3752,10 @@ _CHAT_RECORD_SQL = (
 
 def _fold_draft(sig: str, body: str, *, seal: bool = False) -> str:
     """A draft body, less the signature, with its whitespace folded.
-    ``seal`` is the keyword of :func:`held_form`."""
-    return _normalize_text(strip_signature_text(sig, body or "", in_sentence=seal))
+    ``seal`` is the keyword of :func:`held_form`. A compare of drafts folds the
+    white space before the strip too (``folded``), and a seal never does."""
+    return _normalize_text(
+        strip_signature_text(sig, body or "", in_sentence=seal, folded=not seal))
 
 
 def _fold_own(forms: SignatureForms, body: str | None) -> str:

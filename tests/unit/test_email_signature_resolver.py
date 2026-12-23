@@ -604,7 +604,6 @@ def test_the_two_wrappers_call_the_resolver() -> None:
 #: reaches it: a call of a resolver-backed function, or a parameter whose
 #: callers are such functions. A new caller fails until it is added here.
 STRIP_CALLERS: dict[str, str] = {
-    "_cleanup_thread_drafts": "calls _account_forms",
     "_learn_from_sent": "calls _account_forms",
     "_compose_assist_run": "step.signature, from _ComposeStep.block_1",
     "_compose_draft": "a parameter of _compose_assist_run",
@@ -1866,7 +1865,9 @@ def test_6608_a_sentence_goes_out_unchanged_with_one_signature(
     f"{_NAME} Acme Ltd +91 98450 12345", f"{_NAME} \u0915\u0932", f"{_NAME} \u7530\u4e2d",
     f"{_NAME} \u01c5", f"{_NAME} ravi@example.com", f"{_NAME} www.example.com",
     f"{_NAME} contoso.com", f"{_NAME} mobile: +91 98450", f"{_NAME} tel:+91", f"{_NAME} m/98450",
-    f"{_NAME} ravi@localhost", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
+    f"{_NAME} ravi@localhost", f"{_NAME} m +91 98", f"{_NAME} tel. +91 98",
+    f"{_NAME} mobile : 98", f"{_NAME} m 98450 12345", f"{_NAME} t 020 7946 0000",
+    f"{_NAME} t (020) 7946-0000", f"{_NAME} t 0.2.0.7.9.4", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
     f"Please ask {_NAME}.",  # a named limit, as on main
     f"{_NAME}'s team will call.",  # a named limit, as on main
     f"{_NAME} Singh will call.",  # a named limit, as on main
@@ -1890,7 +1891,9 @@ def test_6608_a_form_of_two_lines_counts_before_a_word() -> None:
 
 @pytest.mark.parametrize("rest", [
     "will.", "will...", "will, a.b", "will write to ravi@example.com", "from Contoso: Pune",
-    "will\n@home", "calls\u00a0at 5:30", "will\r\nx.y",
+    "will\n@home", "calls\u00a0at 5:30", "will\r\nx.y", "will_.call you.",
+    "has 3 questions", "will call at 5", "paid 12345 rupees", "will call +91 98450 12345",
+    "will\n+91 98450 12345", "has 3 of 98450 parts",
 ])
 def test_6608_only_the_next_word_can_be_a_contact_word(rest: str) -> None:
     """A dot at the end of a word is no inner dot, and a contact word later on
@@ -1901,6 +1904,8 @@ def test_6608_only_the_next_word_can_be_a_contact_word(rest: str) -> None:
         html = f"<p>{body.replace(chr(10), '<br>')}</p>"
         assert sig.sign_html(_NAME, html) != html
     contact = f"<p>{_NAME} <a href='mailto:ravi@example.com'>ravi@example.com</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
+    contact = f"<p>{_NAME} m <a href='tel:+9198450'>98450&nbsp;12345</a></p>"
     assert sig.sign_html(_NAME, contact) == contact
 
 
@@ -1936,6 +1941,14 @@ def test_6608_the_html_of_a_gmail_draft_takes_the_rule() -> None:
         for html in (f"<div>Thanks, {_NAME}</div>", f"<div>{_CALL}</div><div>{_NAME}</div>",
                      f"<div>{_NAME}</div><div>Acme</div>", f"<p>{_NAME} (mobile)</p>"):
             assert sig.sign_html(signature, html) == html
+    # The start of a block and a table cell end the line, as a reader sees it.
+    for html in (f"<div>Thanks,<br>{_NAME} <div>founder, Acme</div></div>",
+                 f"<table><tr><td>{_NAME}</td> <td>sales lead</td></tr></table>",
+                 f"<table><tr><th>{_NAME}</th> <TD style='x'>sales lead</TD></tr></table>",
+                 f"<div>{_NAME} <p>founder</p></div>", f"<div>{_NAME} <hr/>founder</div>"):
+        assert sig.sign_html(_NAME, html) == html
+    for html in (f"<div>{_NAME} <b>will</b> call.</div>", f"<div>{_NAME} <time>today</time></div>"):
+        assert sig.sign_html(_NAME, html) != html
     # A picture has no text, and a form of two lines counts as before.
     logo = '<img src="https://example.com/l.png">'
     assert sig.sign_html(logo, f"<p>Hi {logo} there</p>") == f"<p>Hi {logo} there</p>"
@@ -1951,6 +1964,44 @@ def test_6608_a_strip_leaves_the_sentence_and_takes_the_signature() -> None:
     assert sig.strip_signature_text(_NAME, _CALL) == _CALL
     for forms in _NAME_BOXES.values():
         assert drafting._fold_own(forms, signed) == drafting._fold_own(forms, _CALL)
+        # Another text of the member stays another text. Main read these two as
+        # one, because it took the name of the sentence out.
+        gone = f"will call you at five.\n\n{_NAME}"
+        assert drafting._fold_own(forms, gone) != drafting._fold_own(forms, _CALL)
+
+
+@pytest.mark.parametrize("sentence", ["so {} will call you at five.", "{} will call you."])
+def test_6608_a_wrapped_copy_of_a_draft_folds_the_same(sentence: str) -> None:
+    """The live HTML of Outlook wraps a line straight after the name."""
+    flat, wrapped = sentence.format(_NAME), sentence.format(f"{_NAME}\n").replace("\n ", "\n")
+    for forms in _NAME_BOXES.values():
+        folds = {drafting._fold_own(forms, f"Hi,\n\n{text_}{end}")
+                 for text_ in (flat, wrapped, sentence.format("Ravi\nKumar"))
+                 for end in ("", f"\n\n{_NAME}")}
+        assert folds == {f"hi, {flat.lower()}"}
+
+
+async def test_6608_draft_with_ai_gives_a_sentence_the_full_form(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a seal counts the name in a sentence. The step of "Draft with AI"
+    takes the form of new mail for it, and the strip keeps each word."""
+    forms = _NAME_BOXES["short"]
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    for body, want in ((_CALL, _CARD), (f"{_CALL}\n\n{_NAME}", _NAME)):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        assert step.signature == want
+        assert sig.strip_signature_text(step.signature, body) == _CALL
 
 
 def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
@@ -1960,7 +2011,8 @@ def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
 
     rnd = random.Random(6608)
     parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will.", "\u00e9vite",
-             " ravi@example.com", " contoso.com", " tel:", " and/or",
+             " ravi@example.com", " contoso.com", " tel:", " and/or", " m +91",
+             " m 98450 12345", " has 3",
              "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
              "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
     forms, differ = _NAME_BOXES["pasted"], 0
@@ -1973,7 +2025,8 @@ def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
             continue
         differ += 1
         goes_on = (r"[ \u00a0]+(?=[a-z\u00e9])"
-                   r"(?![^ \u00a0\r\n]*(?:[@:/]|[^\W_]\.[^\W_]))")
+                   r"(?![^ \u00a0\r\n]*(?:[@:/]|[^\W_]\.[^\W_]))"
+                   r"(?![^ \u00a0\r\n]+[ \u00a0]+(?:[+:]|\(?\d(?:[ \u00a0.()-]*\d){5}))")
         assert re.search(_NAME + goes_on, body), body
         if now[0] != body:  # signed now: no match of the form counted
             assert not re.search(f"{_NAME}(?!{goes_on})", body), body

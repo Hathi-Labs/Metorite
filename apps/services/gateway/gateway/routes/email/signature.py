@@ -103,6 +103,10 @@ _LINE_SPACE = " \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _NEXT_WORD = re.compile(f"[{_LINE_SPACE}]++([^{_LINE_SPACE}\\r\\n]++)")
 #: A word of a contact line: an address, a link, a domain or a label.
 _CONTACT_WORD = re.compile(r"[@:/]|[^\W_]\.[^\W_]")
+#: What makes the word before it a label: "+", ":" or a phone number of six
+#: digits or more, as in "m +91 98...", "mobile : 98..." and "t 020 7946 0000".
+_AFTER_LABEL = re.compile(
+    f"[{_LINE_SPACE}]++(?:[+:]|\\(?[0-9](?:[{_LINE_SPACE}.()-]*+[0-9]){{5}})")
 
 
 def _goes_on(text_: str, end: int) -> bool:
@@ -110,13 +114,15 @@ def _goes_on(text_: str, end: int) -> bool:
     ``Ll``) follow place *end* on its line, so the words before *end* are part
     of a sentence. "Ravi Kumar Acme Ltd" can be a contact line, so a capital
     does not count, and no letter of a script with no case. A contact word does
-    not count either: "ravi@example.com", "contoso.com", "tel:". A second
+    not count either: "ravi@example.com", "contoso.com", "tel:". Nor does a
+    label with a phone number directly after it: "m 98450 12345". A second
     signature is worse than a missing one."""
     after = _NEXT_WORD.match(text_, end)
     if after is None:
         return False
     word = after.group(1)
-    return unicodedata.category(word[0]) == "Ll" and not _CONTACT_WORD.search(word)
+    return (unicodedata.category(word[0]) == "Ll" and not _CONTACT_WORD.search(word)
+            and not _AFTER_LABEL.match(text_, after.end()))
 
 
 def _first_held(sig_text: str, body: str, *, in_sentence: bool = False) -> int:
@@ -145,11 +151,18 @@ def _first_held(sig_text: str, body: str, *, in_sentence: bool = False) -> int:
 
 def strip_signature_text(
     signature: str, body_text: str, *, spaced: bool = False, in_sentence: bool = False,
+    folded: bool = False,
 ) -> str:
     """Remove the signature's plain-text block from a body (the first match
     that counts, :func:`_first_held`), collapsing the blank run it leaves
     behind. Returns the body unchanged when there's no signature or it isn't
     present. ``in_sentence`` is the keyword of :func:`_first_held`.
+
+    ``folded`` True is for a compare of two copies of one draft. It reads a
+    form of one line, and the body, with each run of white space as one space,
+    before the strip. Outlook can wrap a live text straight after the name.
+    The name in a sentence then ends a line in one copy only, and the strip
+    would take another match out of each copy.
 
     Used where the signature must NOT take part: the compose-assist AI sees the
     owner's words only (a signature-only body is an EMPTY draft, not text to
@@ -159,6 +172,8 @@ def strip_signature_text(
     body = body_text or ""
     if spaced and sig_text:
         sig_text = _spaced_form(signature, body, sig_text)
+    if folded and sig_text and "\n" not in sig_text:
+        sig_text, body = _squash(sig_text), _squash(body)
     idx = _first_held(sig_text, body, in_sentence=in_sentence)
     if idx < 0:
         return body
@@ -172,23 +187,32 @@ def _squash(s: str) -> str:
     return " ".join((s or "").split())
 
 
+#: A tag that starts a new line for a reader, or a table cell. ``html_text``
+#: ends a line at the CLOSE of a block only, and never at a cell.
+_LINE_TAG = re.compile(
+    r"(?i)<(?=/?+(?:address|article|aside|blockquote|center|dd|div|dl|dt|footer|form"
+    r"|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)"
+    r"[\s/>])")
+
+
 def _holds_signature(signature: str, html: str) -> bool:
     """True when ``html`` already holds the signature, as HTML or as text.
 
     The text compare ignores white space, because Gmail can write the HTML
     of a draft again with other spaces or tags. When each match is a name of
     one line inside a sentence, the HTML holds no signature, by the rule of
-    :func:`_first_held`."""
+    :func:`_first_held`. For that rule only, the start of a block and a table
+    cell end the line (:data:`_LINE_TAG`)."""
     sig_text = signature_text(signature)
-    text_ = html_to_text(html)
-    if sig_text and "\n" not in sig_text:
-        ends = [m.end() for m in re.finditer(
-            r"\s++".join(map(re.escape, sig_text.split())), text_)]
-        if ends:
-            return not all(_goes_on(text_, end) for end in ends)
-    if signature_html(signature) in html:
+    if signature_html(signature) not in html and not (
+            sig_text and _squash(sig_text) in _squash(html_to_text(html))):
+        return False
+    if not sig_text or "\n" in sig_text:
         return True
-    return bool(sig_text) and _squash(sig_text) in _squash(text_)
+    lines = html_to_text(_LINE_TAG.sub("\n<", html))
+    ends = [m.end() for m in re.finditer(
+        r"\s++".join(map(re.escape, sig_text.split())), lines)]
+    return not ends or not all(_goes_on(lines, end) for end in ends)
 
 
 def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
