@@ -132,6 +132,29 @@ function send(plan: SubmitPlan, submitter: Element | null, win: Window & typeof 
   form.dispatchEvent(ev);
 }
 
+/**
+ * The submit buttons of the clicks in flight, taken when each click STARTS (the capture phase on the window,
+ * before any listener of the screen). Task 6671, round 5: Mira drew "Edit" (type="button") and, in its place, a
+ * Save button (type="submit") once the editor opened. React reused the same <button>, so when the click reached
+ * the window in the bubble phase it was a submit button in a form, and the shim saved the quote the member only
+ * meant to open. A browser does the same with allow-forms (it reads the type after the listeners), but the shim
+ * is the only submit path of the frame, so it keeps to what the member pressed: a control submits only when it was
+ * a submit control at the start of the click.
+ */
+export function createClickGate(): { start: (el: ControlLike | null | undefined) => void; pressed: (el: ControlLike | null | undefined) => boolean } {
+  const armed = new WeakSet<object>();
+  return {
+    start(el) {
+      if (el && isSubmitControl(el)) armed.add(el);
+    },
+    pressed(el) {
+      if (!el || !armed.has(el)) return false;
+      armed.delete(el);
+      return true;
+    },
+  };
+}
+
 const INSTALLED = "__ccFrameSubmit";
 
 /**
@@ -142,9 +165,16 @@ export function installFrameSubmit(win: Window & typeof globalThis): () => void 
   const flags = win as unknown as Record<string, unknown>;
   if (flags[INSTALLED]) return () => undefined;
   flags[INSTALLED] = true;
-  const onClick = (e: MouseEvent) => {
+  const gate = createClickGate();
+  const controlOf = (e: Event) => {
     const target = e.target instanceof win.Element ? e.target : null;
-    const el = target?.closest("button, input") as (HTMLButtonElement | HTMLInputElement) | null;
+    return target?.closest("button, input") as (HTMLButtonElement | HTMLInputElement) | null;
+  };
+  const onClickStart = (e: MouseEvent) => gate.start(controlOf(e));
+  const onClick = (e: MouseEvent) => {
+    const el = controlOf(e);
+    // A control that became a submit button during this click (the screen swapped it) does not submit.
+    if (!gate.pressed(el)) return;
     const plan = submitOfClick(el, e.defaultPrevented);
     if (!plan) return;
     e.preventDefault();
@@ -157,9 +187,11 @@ export function installFrameSubmit(win: Window & typeof globalThis): () => void 
     e.preventDefault();
     send(plan, null, win);
   };
+  win.addEventListener("click", onClickStart, true);
   win.addEventListener("click", onClick);
   win.addEventListener("keydown", onKey);
   return () => {
+    win.removeEventListener("click", onClickStart, true);
     win.removeEventListener("click", onClick);
     win.removeEventListener("keydown", onKey);
     flags[INSTALLED] = false;
