@@ -114,16 +114,33 @@ describe("a compact form that is only a name", () => {
   const TEXT = `${NAME} will call you at five.\nAsk for ${NAME}`;
   const QUOTE = `On Mon, Lee wrote:\nHi\n${NAME}`;
 
-  it("counts as signed in a sentence, as on the server, and the words stay", () => {
+  it("counts as signed at the end of a line, as on the server, and the words stay", () => {
     for (const box of [f, one(NAME)]) {
       expect(heldSignature(TEXT, box)).toBe(NAME);
       expect(openingBody(TEXT, box, true)).toBe(TEXT);
     }
     expect(stripSignature(TEXT, f)).toBe(TEXT);
     expect(moveSignature(TEXT, f, home)).toBe(TEXT);
-    // One form: the first match goes, as before the kinds (task 6608).
-    expect(moveSignature(TEXT, one(NAME), home)).toBe(TEXT.replace(NAME, home.new));
-    expect(stripSignature(TEXT, one(NAME))).toBe(TEXT.replace(NAME, "").trim());
+    // One form: the first match that counts goes, and the sentence stays.
+    const [call] = TEXT.split("\n");
+    expect(moveSignature(TEXT, one(NAME), home)).toBe(`${call}\nAsk for ${home.new}`);
+    expect(stripSignature(TEXT, one(NAME))).toBe(`${call}\nAsk for`);
+  });
+
+  it("is not a signature when the sentence goes on after it (task 6608)", () => {
+    const call = `${NAME} will call you at five.`;
+    for (const box of [f, one(NAME)]) {
+      expect(heldSignature(call, box)).toBe("");
+      expect(openingBody(call, box, true)).toBe(`${call}\n\n${NAME}`);
+      expect(openingBody(call, box, false)).toBe(`${call}\n\n${box.new}`);
+      expect(stripSignature(call, box)).toBe(call);
+      // No old signature is there, so a change of From changes no word.
+      expect(moveSignature(call, box, home)).toBe(call);
+      // The composer opened with a signature, so that one goes, and only that.
+      expect(moveSignature(openingBody(call, box, true), box, home))
+        .toBe(`${call}\n\n${home.new}`);
+    }
+    expect(appendSignature(call, NAME)).toBe(`${call}\n\n${NAME}`);
   });
 
   it("counts the last match on whole lines, so the words of the member stay", () => {
@@ -154,7 +171,8 @@ describe("a compact form that is only a name", () => {
 
 /** Each row holds a text, what the composer opens with (`opens`), and what a
  *  change of From gives (`moves`). A missing key is the text unchanged. The
- *  `pasted` moves are literals from `swapSignature` of main (89e977b598).
+ *  `pasted` moves are literals from `swapSignature` of main (89e977b598), but
+ *  for d1 and d2, where a name in a sentence stays (task 6608).
  *  `test_email_signature_resolver.py` proves `opens` with `_signed_draft`. */
 describe.each(cases)("the table of the server: $id", (row) => {
   const layout = (reply: string): SignatureForms =>

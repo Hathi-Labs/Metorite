@@ -197,6 +197,24 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
     await expect(box).toHaveValue(`${TEXT}\n\n${SHORT}`);
   });
 
+  // Task 6608: the signature is only a name, and the draft names that person.
+  for (const [name, first] of [
+    ["a pasted name", { signature_text: "Asha Rao" }],
+    ["a layout with a compact name", {
+      signature_text: "Asha Rao\nasha@example.com", signature_text_reply: "Asha Rao",
+      signature_text_forward: "Asha Rao",
+      signature_texts_held: ["Asha Rao\nasha@example.com", "Asha Rao"],
+    }],
+  ] as const) {
+    test(`${name}: a name in a sentence stays, and one signature is under it`, async ({ page }) => {
+      const { box, puts, text } = await openPoppedOut(page, "Asha Rao will call you at five.", first);
+      const want = `${text}\n\nAsha Rao`;
+      await expect(box).toHaveValue(want);
+      await box.fill(`Dear Ravi. ${want}`);
+      await expect.poll(() => puts.at(-1)?.body, { timeout: 15_000 }).toBe(`Dear Ravi. ${want}`);
+    });
+  }
+
   // One pasted signature: the case that main has too.
   const ONE = { signature_text: FULL };
 

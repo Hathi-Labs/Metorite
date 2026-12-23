@@ -355,7 +355,10 @@ MEMBERS_UP_SQL = """up AS (
 #: who is only a lead: the ``lead`` column opens nothing by itself, so rule 8
 #: does not count it.
 PROJECT_ADMINS_SQL = f"""
-WITH RECURSIVE {MEMBERS_UP_SQL}, roles AS (
+WITH RECURSIVE {MEMBERS_UP_SQL}, own_groups AS (
+    SELECT id, 'group:' || slug AS subject FROM org_group
+    WHERE organization_id = CAST(:org AS uuid)
+), roles AS (
     SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
     WHERE g.organization_id = CAST(:org AS uuid) AND g.role = 'admin'
 ), who AS (
@@ -367,8 +370,7 @@ WITH RECURSIVE {MEMBERS_UP_SQL}, roles AS (
     UNION
     SELECT lower(gu.email), true
     FROM roles r
-    JOIN org_group og ON 'group:' || og.slug = r.subject
-                     AND og.organization_id = CAST(:org AS uuid)
+    JOIN own_groups og ON og.subject = r.subject
     JOIN org_group_member ogm ON ogm.group_id = og.id
     JOIN app_user gu ON gu.id = ogm.user_id
     WHERE r.owned_by IS NULL OR lower(gu.email) = r.owned_by
