@@ -1,0 +1,15 @@
+# 10 min after each release slot (05:30, 13:30 and 21:30 UTC, D194).
+# metorite-nightly-release.timer on the home box starts the slot itself.
+# Persistent=true: after a stop, the timer fires at the next start, and the
+# script refuses outside the window of each slot.
+[Unit]
+Description=Metorite release slots, backup at 05:40, 13:40 and 21:40 UTC (task 5669)
+
+[Timer]
+OnCalendar=*-*-* 05:40:00 UTC
+OnCalendar=*-*-* 13:40:00 UTC
+OnCalendar=*-*-* 21:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

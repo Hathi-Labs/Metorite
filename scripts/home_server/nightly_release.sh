@@ -15,8 +15,15 @@
 # shipped in that slot. The crons stay in deploy.yml as the backup. The
 # names keep "nightly" from the time of one slot.
 #
-#   nightly_release.sh run       dispatch, then log the URL of the new run
-#   nightly_release.sh install   install the timer for this user (dev)
+#   nightly_release.sh run              dispatch, then log the URL of the new run
+#   nightly_release.sh backup           dispatch only when the slot has no run yet
+#   nightly_release.sh install          install the timer for this user (dev)
+#   nightly_release.sh install-backup   install the backup timer on a SECOND box
+#
+# The backup (task 5669). On 2026-12-22 the home box did not start the 13:30
+# slot, and production waited 16 h. So a second, always-on box asks GitHub 10
+# min after each slot. When no slot run started, it starts one. Two starts in
+# one slot are safe: deploy.yml ships a slot once.
 #
 # `run` refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00
 # UTC. The tests take about 20 min in 8 shards (CIV-4d, task 4065), and the windows of deploy.yml close at
@@ -32,6 +39,7 @@ set -Eeuo pipefail
 
 REPO="Hathi-Labs/Metorite"
 UNIT="metorite-nightly-release"
+REASON="nightly release (home box)"
 # The poll for the new run. Tests make it short.
 POLL_SECONDS="${NIGHTLY_POLL_SECONDS:-60}"
 POLL_INTERVAL="${NIGHTLY_POLL_INTERVAL:-5}"
@@ -64,6 +72,61 @@ auth_guard() {
   fi
 }
 
+# Print the start of the current slot as Unix time. The clock guard ran, so
+# the hour is in the window of one slot. Before the slot starts, exit 3: a run
+# that picks its commit before the slot publishes nothing (CIV-30c).
+slot_start() {
+  local now h day slot
+  now="$(date -u +%s)"
+  day=$(( now - now % 86400 ))
+  h=$(( now % 86400 / 3600 ))
+  if [ "$h" -ge 21 ]; then slot=$(( day + 77400 ))
+  elif [ "$h" -ge 13 ]; then slot=$(( day + 48600 ))
+  elif [ "$h" -ge 5 ]; then slot=$(( day + 19800 ))
+  else slot=$(( day - 86400 + 77400 )); fi
+  [ "$now" -ge "$slot" ] || die "the slot starts at $(date -u -d "@$slot" +%H:%M) UTC. The backup runs after it, so it did not dispatch." 3
+  printf '%s' "$slot"
+}
+
+# Print the URL of a slot run that started at or after $1: a nightly dispatch
+# or a run of GitHub's cron. Print nothing when there is none. Fail when
+# GitHub gives no list.
+slot_run() {
+  gh run list -R "$REPO" --workflow deploy.yml --created ">=$1" --limit 100 \
+    --json url,createdAt,displayTitle,event \
+  | python3 -c '
+import json, sys
+runs = json.load(sys.stdin)
+if not isinstance(runs, list):
+    sys.exit(1)
+for r in runs:
+    nightly = r["event"] == "workflow_dispatch" and "nightly" in str(r.get("displayTitle", ""))
+    if str(r["createdAt"]) >= sys.argv[1] and (nightly or r["event"] == "schedule"):
+        print(r["url"])
+        break
+' "$1"
+}
+
+run_backup() {
+  clock_guard
+  auth_guard
+  local slot since url
+  slot="$(slot_start)"
+  since="$(date -u -d "@$slot" +%Y-%m-%dT%H:%M:%SZ)"
+  if url="$(slot_run "$since" 2>/dev/null)"; then
+    if [ -n "$url" ]; then
+      log "the slot of ${since} has a run, so the backup does nothing: ${url}"
+      return 0
+    fi
+    log "WARNING: no run started for the slot of ${since}. The first box did not start it. The backup starts it now."
+  else
+    # A second run costs one test run. A lost slot costs 8 h.
+    log "WARNING: GitHub gave no list of runs for the slot of ${since}. The backup starts a run. deploy.yml ships a slot once."
+  fi
+  REASON="slot backup ($(uname -n))"
+  run_release
+}
+
 # Print the URL of the newest nightly dispatch created at or after $1.
 find_run() {
   gh run list -R "$REPO" --workflow deploy.yml --event workflow_dispatch --limit 20 \
@@ -92,7 +155,7 @@ run_release() {
   # older one. The slack covers a box clock that runs fast.
   since="$(date -u -d "@$(( $(date -u +%s) - CLOCK_SLACK ))" +%Y-%m-%dT%H:%M:%SZ)"
   log "dispatch deploy.yml on main with nightly=true"
-  gh workflow run deploy.yml -R "$REPO" --ref main -f nightly=true -f reason="nightly release (home box)" \
+  gh workflow run deploy.yml -R "$REPO" --ref main -f nightly=true -f reason="$REASON" \
     || die "gh workflow run failed. Production does not move in this slot unless GitHub's cron runs in the window." 5
   deadline=$(( SECONDS + POLL_SECONDS ))
   while :; do
@@ -132,8 +195,10 @@ install_timer() {
 main() {
   case "${1:-}" in
     run) run_release ;;
+    backup) run_backup ;;
     install) install_timer ;;
-    *) echo "usage: $0 run|install" >&2; exit 2 ;;
+    install-backup) UNIT="metorite-release-backup"; install_timer ;;
+    *) echo "usage: $0 run|backup|install|install-backup" >&2; exit 2 ;;
   esac
 }
 

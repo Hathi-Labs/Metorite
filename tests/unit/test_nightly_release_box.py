@@ -19,6 +19,8 @@ What this file fences, in ``scripts/home_server/``:
 5. It logs the URL of THIS dispatch's run, not of an older one, or it exits
    non-zero.
 6. ``install`` turns on linger and enables the timer.
+7. The backup of a second box (task 5669) starts a run only when the slot has
+   none. A list that GitHub does not give never loses the slot.
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ case "$1 $2" in
   "workflow run")
     [ "${FAKE_DISPATCH:-ok}" = ok ] ;;
   "run list")
+    case "$*" in *--created*) [ "${FAKE_LIST:-ok}" = ok ] || exit 1 ;; esac
     cat "$FAKE_DIR/runs.json" ;;
   *) exit 1 ;;
 esac
@@ -116,7 +119,8 @@ def _epoch(iso: str) -> int:
 
 
 def _run(tmp_path: pathlib.Path, *, now: str = "2026-11-05T21:30:00Z", runs: list | None = None,
-         auth: str = "ok", dispatch: str = "ok", poll: str = "0") -> tuple[subprocess.CompletedProcess, list[str]]:
+         auth: str = "ok", dispatch: str = "ok", poll: str = "0",
+         verb: str = "run", listing: str = "ok") -> tuple[subprocess.CompletedProcess, list[str]]:
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
     for name, body in (("gh", _FAKE_GH), ("date", _FAKE_DATE)):
@@ -125,10 +129,10 @@ def _run(tmp_path: pathlib.Path, *, now: str = "2026-11-05T21:30:00Z", runs: lis
         f.chmod(0o755)
     (fake / "runs.json").write_text(json.dumps(runs or []), encoding="utf-8")
     env = {**os.environ, "FAKE_DIR": str(fake), "FAKE_NOW": str(_epoch(now)),
-           "REAL_DATE": _DATE, "FAKE_AUTH": auth, "FAKE_DISPATCH": dispatch,
+           "REAL_DATE": _DATE, "FAKE_AUTH": auth, "FAKE_DISPATCH": dispatch, "FAKE_LIST": listing,
            "NIGHTLY_POLL_SECONDS": poll, "NIGHTLY_POLL_INTERVAL": "0",
            "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"}
-    done = subprocess.run([_BASH, str(_SCRIPT), "run"], env=env, capture_output=True,
+    done = subprocess.run([_BASH, str(_SCRIPT), verb], env=env, capture_output=True,
                           text=True, timeout=60)
     log = fake / "calls.log"
     return done, (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
@@ -230,3 +234,110 @@ def test_the_script_is_executable_in_git() -> None:
     out = subprocess.run(["git", "ls-files", "-s", str(_SCRIPT.relative_to(_ROOT))],
                          cwd=_ROOT, capture_output=True, text=True, check=True).stdout
     assert out.startswith("100755"), "the service runs the installed copy, and install keeps the mode"
+
+
+# ── 7. The backup on a second box (task 5669) ────────────────────────────────
+
+_BACKUP_SERVICE = _DIR / "metorite-release-backup.service"
+_BACKUP_TIMER = _DIR / "metorite-release-backup.timer"
+
+
+def _row(created: str, title: str = "deploy (nightly)", event: str = "workflow_dispatch") -> dict:
+    return {"url": _URL + "7", "createdAt": created, "displayTitle": title, "event": event}
+
+
+def _dispatches(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("workflow run")]
+
+
+def test_the_backup_units_fire_10_minutes_after_each_slot() -> None:
+    lines = _BACKUP_TIMER.read_text(encoding="utf-8").splitlines()
+    fires = [ln.split("=", 1)[1] for ln in lines if ln.startswith("OnCalendar=")]
+    assert fires == [f"*-*-* {s[:3]}40:00 UTC" for s in _SLOTS]
+    assert _unit(_BACKUP_TIMER)["Timer"]["Persistent"] == "true"
+    assert _unit(_BACKUP_TIMER)["Install"]["WantedBy"] == "timers.target"
+    service = _unit(_BACKUP_SERVICE)["Service"]
+    assert service["ExecStart"] == "%h/.local/lib/metorite/nightly_release.sh backup"
+    assert _BACKUP_TIMER.stem == _BACKUP_SERVICE.stem != _TIMER.stem
+
+
+@needs_bash
+@pytest.mark.parametrize(("now", "row"), [
+    ("2026-12-22T13:40:00Z", _row("2026-12-22T13:30:04Z")),
+    ("2026-12-22T13:40:00Z", _row("2026-12-22T13:30:00Z")),
+    # GitHub's cron, on time for once.
+    ("2026-12-22T13:40:00Z", _row("2026-12-22T13:35:00Z", "deploy", "schedule")),
+    # After midnight, the slot is of the day before.
+    ("2026-12-23T00:20:00Z", _row("2026-12-22T21:30:03Z")),
+])
+def test_the_backup_does_nothing_when_the_slot_has_a_run(tmp_path: pathlib.Path, now: str, row: dict) -> None:
+    done, calls = _run(tmp_path, now=now, runs=[row], verb="backup")
+    assert done.returncode == 0, done.stderr
+    assert _dispatches(calls) == []
+    assert f"the backup does nothing: {_URL}7" in done.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize(("now", "since", "row"), [
+    # The lost slot of 2026-12-22: only a cron run of 12:52, before the slot.
+    ("2026-12-22T13:40:00Z", "2026-12-22T13:30:00Z", _row("2026-12-22T12:52:21Z", "deploy", "schedule")),
+    ("2026-12-22T13:40:00Z", "2026-12-22T13:30:00Z", _row("2026-12-22T13:29:59Z")),
+    # A push or a plain dispatch is no slot run.
+    ("2026-12-22T05:40:00Z", "2026-12-22T05:30:00Z", _row("2026-12-22T05:35:00Z", "nightly fix", "push")),
+    ("2026-12-22T21:40:00Z", "2026-12-22T21:30:00Z", _row("2026-12-22T21:35:00Z", "deploy")),
+    ("2026-12-23T00:20:00Z", "2026-12-22T21:30:00Z", _row("2026-12-22T13:30:04Z")),
+])
+def test_the_backup_starts_a_slot_with_no_run(tmp_path: pathlib.Path, now: str, since: str, row: dict) -> None:
+    done, calls = _run(tmp_path, now=now, runs=[row], verb="backup")
+    # The fake GitHub never shows the new run, so the poll ends with 6.
+    assert done.returncode == 6, done.stderr
+    [call] = _dispatches(calls)
+    assert call.startswith("workflow run deploy.yml -R Hathi-Labs/Metorite --ref main -f nightly=true "
+                           "-f reason=slot backup (")
+    assert f"no run started for the slot of {since}" in done.stdout
+    assert any(f"--created >={since}" in c for c in calls)
+
+
+@needs_bash
+def test_the_backup_starts_a_run_when_github_gives_no_list(tmp_path: pathlib.Path) -> None:
+    done, calls = _run(tmp_path, now="2026-12-22T13:40:00Z", verb="backup", listing="bad")
+    assert len(_dispatches(calls)) == 1
+    assert "gave no list of runs" in done.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("now", ["2026-12-22T13:10:00Z", "2026-12-22T21:29:59Z", "2026-12-22T05:00:00Z",
+                                 "2026-12-22T10:00:00Z", "2026-12-22T01:00:00Z"])
+def test_the_backup_refuses_before_the_slot_and_outside_it(tmp_path: pathlib.Path, now: str) -> None:
+    done, calls = _run(tmp_path, now=now, verb="backup")
+    assert done.returncode == 3, done.stdout
+    assert _dispatches(calls) == []
+
+
+@needs_bash
+def test_a_signed_out_backup_stops(tmp_path: pathlib.Path) -> None:
+    done, calls = _run(tmp_path, now="2026-12-22T13:40:00Z", verb="backup", auth="bad")
+    assert done.returncode == 4
+    assert _dispatches(calls) == []
+
+
+@needs_bash
+@pytest.mark.parametrize(("verb", "unit"), [("install", "metorite-nightly-release"),
+                                            ("install-backup", "metorite-release-backup")])
+def test_each_install_enables_its_own_timer_only(tmp_path: pathlib.Path, verb: str, unit: str) -> None:
+    bin_, home = tmp_path / "bin", tmp_path / "home"
+    bin_.mkdir()
+    home.mkdir()
+    for name, body in (("systemctl", 'echo "systemctl $*" >> "$LOG"'), ("loginctl", "echo Linger=yes"),
+                       ("sudo", "exit 9")):
+        (bin_ / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bin_ / name).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "LOG": str(tmp_path / "log"),
+           "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("XDG_CONFIG_HOME", None)
+    done = subprocess.run([_BASH, str(_SCRIPT), verb], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    units = home / ".config/systemd/user"
+    assert sorted(p.name for p in units.iterdir()) == [f"{unit}.service", f"{unit}.timer"]
+    assert (home / ".local/lib/metorite/nightly_release.sh").stat().st_mode & 0o111
+    assert f"systemctl --user enable --now {unit}.timer" in (tmp_path / "log").read_text(encoding="utf-8")
