@@ -82,6 +82,7 @@ const CASES = JSON.parse(readFileSync(
   support_desk_rows: Record<string, string[]>;
   shows_web: Record<string, string>;
   core_reads: { consent: Record<string, unknown>; reads: string[]; sends: string[] };
+  core_writes: { consent: Record<string, unknown>; reads: string[]; changes: string[]; sends: string[] };
   support_desk_detail: Record<string, string[]>;
   support_desk_screen_off: [string, string | null, string][];
 };
@@ -100,6 +101,13 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     const found = rows(CASES.core_reads.consent);
     expect(found.reads).toEqual(CASES.core_reads.reads);
     expect(found.sends).toEqual(CASES.core_reads.sends);
+  });
+
+  it("says what the app changes in CRM and Projects, and never under what it sends (BRAIN-8c)", () => {
+    const found = rows(CASES.core_writes.consent);
+    expect(found.reads).toEqual(CASES.core_writes.reads);
+    expect(found.changes).toEqual(CASES.core_writes.changes);
+    expect(found.sends).toEqual(CASES.core_writes.sends);
   });
 
   it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {

@@ -62,7 +62,7 @@ import { fetchPlace, fetchRoute } from "@/lib/maps/host";
 import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
-import { WAITING_SENTENCE } from "./doorWords";
+import { RESULT_UNKNOWN_SENTENCE, WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
@@ -72,8 +72,8 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { isCoreRead, unknownActionMessage } from "./doorVet";
-import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
+import { isCoreRead, isCoreWrite, unknownActionMessage } from "./doorVet";
+import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
   FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
   type FileBytes, type FileRef, type UploadedFile,
@@ -99,7 +99,8 @@ const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|rend
 /**
  * STU-L1c D3 (audit H2). The one shape of a write that a screen may ask for: a create, an update or a
  * delete of an object. No declared id, no `render` and no door op, because a declared id can name a
- * class A door op, which runs with no proof and no card.
+ * class A door op, which runs with no proof and no card. BRAIN-8c adds the two core writes by their exact
+ * names ({@link isCoreWrite}), and no other door op.
  */
 const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
 /** STU-L1c D3. The canonical text of a request id (a UUID). */
@@ -139,6 +140,9 @@ export const CORE_DENIED_SENTENCE = "You do not have access to these records. As
 /** BRAIN-8b. The arguments of a core read hold a key of a write. */
 export const CORE_ARGS_SENTENCE = "This screen asks for these records in a way that is not open. Ask Mira to fix the screen.";
 
+/** BRAIN-8c. The arguments of a core write hold a key or a value that is not open. */
+export const CORE_WRITE_ARGS_SENTENCE = "This screen asks for a change that is not open. Ask Mira to fix the screen.";
+
 /**
  * What a failed read means for the member, from the sentence of `mapAnswer` (a cached read keeps
  * the sentence only). A 401 is `sign-in`. A 403 is `forbidden`. Any other failure is `null`.
@@ -174,7 +178,7 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
     if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
     if (a.set !== undefined && a.set !== null) continue;
     if (!ACTION_ID.test(a.id)) continue;
-    if (!isReadSource(a.uses) && !WRITE_ACTION.test(a.uses)) continue;
+    if (!isReadSource(a.uses) && !WRITE_ACTION.test(a.uses) && !isCoreWrite(a.uses)) continue;
     if (!(a.uses in out)) out[a.uses] = a.id;
   }
   return out;
@@ -187,6 +191,15 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
   return (actions ?? []).filter((a) => !!a && isReadSource(a.uses));
+}
+
+/**
+ * BRAIN-8c. The actions of the door of a viewer: the reads, and the core writes. A core write is never a write of
+ * the app's own store, and it runs only after an approval card, with the access of the viewer (owner answer of
+ * 2026-12-23, task 6612). A write of an object stays out, so a viewer still changes no record of the app.
+ */
+export function viewerActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
+  return (actions ?? []).filter((a) => !!a && (isReadSource(a.uses) || isCoreWrite(a.uses)));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -540,7 +553,29 @@ export function draftAsset(
 
 /** STU-L1c D3. Is `action` a write that a screen may ask for? */
 export function isAskAction(action: unknown): action is string {
-  return typeof action === "string" && ASK_ACTION.test(action);
+  return typeof action === "string" && (ASK_ACTION.test(action) || isCoreWrite(action));
+}
+
+/** BRAIN-8c. The codes that the gateway gives itself on a core write. Their words are for an agent. */
+const GATEWAY_CODES: ReadonlySet<string> = new Set([
+  "approval_required", "not_declared", "not_in_catalog", "read_only", "outside_agent", "no_person_present",
+  "class_x", "source_not_open", "bad_input", "body_too_large", "not_found",
+  "request_awaiting", "request_expired", "request_spent", "request_closed", "request_mismatch",
+]);
+
+/**
+ * BRAIN-8c. The answer of an ask or a spend of a core write. The CRM or Projects refuses with a sentence of its
+ * own, and the member reads that sentence. A result that nobody knows gets {@link RESULT_UNKNOWN_SENTENCE}.
+ */
+function coreAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
+  const out = doorAnswer(status, body, retryAfter);
+  if (out.ok) return out;
+  if (out.code === "result_unknown") return { ...out, message: RESULT_UNKNOWN_SENTENCE };
+  if (out.code === "bad_args") return { ...out, message: CORE_WRITE_ARGS_SENTENCE };
+  const words = text(detailOf(body).message);
+  const own = status >= 400 && status < 500 && status !== 401 && status !== 429
+    && out.code !== undefined && !GATEWAY_CODES.has(out.code) && !out.code.startsWith("request_");
+  return own && words ? { ...out, message: words } : out;
 }
 
 /** STU-L1c D3. The `mapAnswer` of an answer, with its status and the refusal code of the door. */
@@ -717,6 +752,11 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
       if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
+      // BRAIN-8c: a core write runs only after a card (`ask`, then `spend`). So `run` sends nothing for one, by
+      // its name or by the id of the action that uses it.
+      if (isCoreWrite(action) || (opts.actions ?? []).some((a) => a?.id === action && isCoreWrite(a.uses))) {
+        return { ok: false, message: NOT_OPEN_SENTENCE };
+      }
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
       else if (declared.has(action)) id = action;
@@ -739,7 +779,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
       const id = verbs[action];
       if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      const core = isCoreWrite(action);
       try {
+        if (core && holdsBytes(args)) throw new BytesInWriteError();
         const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, "ask=1");
         if (out.status === 202) {
           const b = isObject(out.body) ? out.body : {};
@@ -748,7 +790,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
           }
           return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
         }
-        return doorAnswer(out.status, out.body, out.wait);
+        return (core ? coreAnswer : doorAnswer)(out.status, out.body, out.wait);
       } catch (err) {
         if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 0 };
         return { ok: false, message: ACTION_FAILED, status: 0 };
@@ -764,7 +806,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return { ok: false, message: ACTION_FAILED, status: 0 };
       try {
         const out = await post(id, null, undefined, `request_id=${requestId}`);
-        return doorAnswer(out.status, out.body, out.wait);
+        return (isCoreWrite(action) ? coreAnswer : doorAnswer)(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }

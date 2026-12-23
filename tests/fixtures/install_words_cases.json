@@ -5,6 +5,12 @@
     "reads": ["With the access of the person who uses it: CRM contacts, CRM deals, CRM leads, CRM companies, project tasks."],
     "sends": ["Uses actions of other apps: knowledge.get page."]
   },
+  "core_writes": {
+    "consent": {"sends": {"door_ops": ["crm.get_deal", "crm.update_deal", "projects.create_task", "knowledge.get_page"]}},
+    "reads": ["With the access of the person who uses it: CRM deals."],
+    "changes": ["Changes CRM deals, after an approval each time, with the access of the person who uses it.", "Adds project tasks, after an approval each time, with the access of the person who uses it."],
+    "sends": ["Uses actions of other apps: knowledge.get page."]
+  },
   "support_desk": {
     "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
     "writes": [{"object": "ticket", "ops": ["create", "update"]}, {"object": "ticket_reply", "ops": ["create"]}],

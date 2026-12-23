@@ -303,6 +303,65 @@ def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, An
     return out
 
 
+#: BRAIN-8c. The most characters of a text of a record on a card: the name of
+#: the record and an old value. A longer one shows its start, and the entry says
+#: so (``cut``). A NEW value is never cut: ``open_request`` refuses a call that
+#: is too large.
+MAX_CARD_NAME = 300
+MAX_CARD_OLD = 2000
+#: A change names at most this many fields.
+MAX_CARD_ROWS = 40
+CARD_CHANGE_KINDS = frozenset({"update", "create"})
+_CARD_LABEL = re.compile(r"[A-Za-z][A-Za-z ()%]{0,47}", re.ASCII)
+
+
+def _record_text(value: Any, limit: int) -> tuple[Any, bool]:
+    """A value of a record as the card may draw it, and True when it was cut.
+    The record holds it, so the store cannot refuse it as it refuses a new
+    value. A character with no glyph becomes U+FFFD, so it hides no word."""
+    if not isinstance(value, str):
+        return (value if value is None or isinstance(value, (bool, int, float))
+                else None), False
+    shown = "".join("\ufffd" if is_invisible(ch) and ch not in JOINERS else ch for ch in value)
+    return shown[:limit], len(shown) > limit
+
+
+def _card_label(value: Any) -> str:
+    if not isinstance(value, str) or not _CARD_LABEL.fullmatch(value):
+        raise ValueError("a label of a card is the server's")
+    return value
+
+
+def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
+    """BRAIN-8c. The change of a core write as the card draws it: its kind, the
+    ``place`` (the label of the server and the name that the record holds), and
+    one row for each field: ``key``, ``label``, ``new`` and, for an update,
+    ``old``. The server builds it from reads as the member, so a bad shape is a
+    fault of the server. It is in no digest: the digest covers the call."""
+    place = change.get("place")
+    rows = change.get("rows")
+    if change.get("kind") not in CARD_CHANGE_KINDS or not isinstance(place, Mapping) \
+            or not isinstance(rows, Sequence) or not 0 < len(rows) <= MAX_CARD_ROWS:
+        raise ValueError("a change of a card has a kind, a place and its rows")
+    name, cut = _record_text(place.get("name"), MAX_CARD_NAME)
+    where: dict[str, Any] = {"label": _card_label(place.get("label")), "name": name or "No name"}
+    if cut:
+        where["cut"] = True
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        new = row.get("new")
+        if not isinstance(new, (str, int, float, bool)):
+            raise ValueError("a row of a change has a plain new value")
+        entry: dict[str, Any] = {"key": str(row["key"])[:64],
+                                 "label": _card_label(row.get("label")), "new": new}
+        if change["kind"] == "update":
+            entry["old"], cut = _record_text(row.get("old"), MAX_CARD_OLD)
+            if cut:
+                entry["old_cut"] = True
+        out.append(entry)
+    return {"kind": change["kind"], "place": where, "rows": out}
+
+
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
     """The call as the request stores it: the method, the template, the path,
     the sorted query pairs, the body and ``if_match``. A call of another
@@ -345,7 +404,8 @@ _REQUEST_SELECT = (
     "       d.decision, d.created_at AS decided_at,"
     "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
     "                WHERE u.run_id = e.run_id AND u.type = 'action'"
-    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun,"
+    f"       {store.UNSURE_SQL.format(run='e.run_id')} AS unsure"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("
@@ -362,13 +422,17 @@ _REQUEST_SELECT = (
 
 
 def _state(row: Any) -> str:
-    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused`` or
-    ``expired``. ``refused`` (task 5937) is an approved request that closed
-    because its write was refused: nothing was saved, so it is never ``done``."""
+    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused``,
+    ``unknown`` or ``expired``. ``refused`` (task 5937) is an approved request
+    that closed because its write was refused: nothing was saved, so it is never
+    ``done``. ``unknown`` (BRAIN-8c) is a core write that was sent, and no answer
+    of the app is on record."""
     if row.decision == store.DECLINE:
         return "declined"
     if row.decision == store.APPROVE and row.status == "completed":
-        return "refused" if getattr(row, "unrun", False) else "done"
+        if getattr(row, "unrun", False):
+            return "refused"
+        return "unknown" if getattr(row, "unsure", False) else "done"
     if not row.live:
         return "expired"
     return "approved" if row.decision == store.APPROVE else "awaiting"
@@ -827,6 +891,8 @@ async def open_request(
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
     files: Sequence[Mapping[str, Any]] | None = None,
+    change: Mapping[str, Any] | None = None,
+    undo_in: str = "",
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -849,6 +915,10 @@ async def open_request(
     each other request stays the same. The card shows each name as a value
     under the mark of the agent, and no id. The digest covers the call and the
     binding only.
+
+    BRAIN-8c: *change* is the change of a core write (:func:`clean_change`),
+    with names in place of ids. It goes in ``request.card.change``. *undo_in* is
+    the server's name of the app that holds the record, for the class line.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -871,6 +941,7 @@ async def open_request(
         raise ValueError("the org is not the org of the bound session")
 
     card_files = _clean_files(files)
+    card_change = clean_change(change) if change is not None else None
     stored = _clean_call(call)
     if _unshowable(stored):
         raise _refuse(422, BAD_ARGS,
@@ -929,9 +1000,10 @@ async def open_request(
         "card": {
             "app_name": name,
             "title": title or op,
-            "class_line": CLASS_LINES[cls].format(app=name),
+            "class_line": CLASS_LINES[cls].format(app=undo_in or name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
             **({"files": card_files} if card_files else {}),
+            **({"change": card_change} if card_change is not None else {}),
         },
         "expires_at": expires,
     }
@@ -1055,6 +1127,49 @@ async def close_unrun(db: Any, *, org: str, member: str, request_id: str, code: 
     return True
 
 
+# ── A write that leaves after its spend (BRAIN-8c) ──────────────────────────
+
+
+async def _note(db: Any, *, org: str, member: str, request_id: str, action: str,
+                code: str | None = None) -> bool:
+    """Write one ``action`` activity on the run of a SPENT request of *member*.
+    False when the member has no such request, or when it is not spent."""
+    me, rid = _member(member), _uuid_or_none(request_id)
+    if rid is None or not me:
+        return False
+    found = (await db.execute(
+        text(f"{_REQUEST_SELECT} AND e.id = CAST(:rid AS uuid)"),
+        {"org": org, "me": me, "rid": rid})).fetchone()
+    if found is None or found.status != "completed" or found.decision != store.APPROVE:
+        return False
+    parameters = {"request_id": rid, **({"code": str(code)[:64]} if code else {})}
+    await db.execute(text(store._SPEND_ACTIVITY_SQL), {
+        "run": str(found.run_id), "app": str(found.app),
+        "content": json.dumps({"body": None, "action": action, "parameters": parameters},
+                              ensure_ascii=False),
+        "member": me, "via": str(found.client_via or "studio")})
+    return True
+
+
+async def mark_sending(db: Any, *, org: str, member: str, request_id: str) -> None:
+    """Say, in the transaction of the spend, that the write of this request
+    leaves after the commit. Until :func:`settle_sent` runs, the state is
+    ``unknown``. So a crash of the gateway between the two never reads as
+    ``done``. It raises when the request is not the spent one."""
+    if not await _note(db, org=org, member=member, request_id=request_id,
+                       action=store.SENDING_ACTION):
+        raise ValueError("only a spent request sends a write")
+
+
+async def settle_sent(db: Any, *, org: str, member: str, request_id: str,
+                      ran: bool, code: str | None = None) -> bool:
+    """Record the answer of the app to the write of a spent request: it *ran*,
+    or the app refused it with *code* (the state is then ``refused``). A caller
+    with no answer calls nothing, so the state stays ``unknown``."""
+    return await _note(db, org=org, member=member, request_id=request_id,
+                       action=store.DONE_ACTION if ran else UNRUN_ACTION, code=code)
+
+
 __all__ = [
     "ASKING_CLASSES",
     "CLASS_LINES",
@@ -1076,11 +1191,14 @@ __all__ = [
     "Decided",
     "OpenList",
     "Opened",
+    "clean_change",
     "close_unrun",
     "decide",
     "list_open",
     "list_waiting",
+    "mark_sending",
     "open_request",
     "open_studio_request",
     "read_request",
+    "settle_sent",
 ]

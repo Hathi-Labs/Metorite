@@ -8867,10 +8867,22 @@ _CORE_READ_WORDS = {
 }
 
 
-def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
-    """The words of the core reads of *ops*, each once, and the other ops."""
+#: BRAIN-8c: what a core write of another app does, in words. The twin is
+#: ``CORE_WRITE_WORDS`` in ``installWords.ts``.
+_CORE_WRITE_WORDS = {
+    "crm.update_deal": "Changes CRM deals",
+    "projects.create_task": "Adds project tasks",
+}
+_CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it."
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The words of the core reads and of the core writes of *ops*, each once,
+    and the other ops."""
     reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
-    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+    writes = dict.fromkeys(_CORE_WRITE_WORDS[o] for o in ops if o in _CORE_WRITE_WORDS)
+    return list(reads), list(writes), [
+        o for o in ops if o not in _CORE_READ_WORDS and o not in _CORE_WRITE_WORDS]
 
 
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
@@ -8910,7 +8922,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         read_lines.append(f"{_pand([plural(o) for o in reads])}.")
     if _pnames(consent.get("links")):
         read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
-    core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
+    core, core_writes, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
     if core:
         read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
     if _pnames(consent.get("knowledge")):
@@ -8921,6 +8933,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         if isinstance(row, dict) and isinstance(row.get("object"), str):
             verbs = list(dict.fromkeys(_PLAIN_VERBS.get(o, _pname(o)) for o in _plist(row.get("ops"))))
             changes.append(f"{_pcap(_pand(verbs or ['changes']))} {noun(row['object'])}.")
+    changes.extend(f"{words}, {_CORE_WRITE_HOW}" for words in core_writes)
     if not _consent_empty(get("hooks")):
         changes.append("Adds parts to the shell or to other apps.")
 

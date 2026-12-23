@@ -248,6 +248,22 @@ def core_reads_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def core_writes_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_WRITES_ORGS`` holds the org, or holds ``*``
+    (BRAIN-8c), and the three flags that a write needs hold it too: the core
+    reads, the door ops and the approval cards. Default OFF. The one reader of
+    the setting. The org comes from the session, never from request input
+    (R5)."""
+    from gateway.app_requests import requests_allowed
+
+    if not organization_id or not (core_reads_allowed(organization_id)
+                                   and door_ops_allowed(organization_id)
+                                   and requests_allowed(organization_id)):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_writes_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def logic_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_LOGIC_ORGS`` holds the org, or holds ``*`` (B4a).
     Default OFF. The one reader of the setting. The org comes from the

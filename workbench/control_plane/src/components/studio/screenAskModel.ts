@@ -29,6 +29,11 @@
  * them to member sentences (audit H5, {@link askRefusalSentence}). Fence:
  * `screenAskModel.test.ts`.
  *
+ * BRAIN-8c (task 6612): a core write changes a CRM deal or adds a project task, so the host never guesses its
+ * result. A spend with no clear answer reads the state of the request, and it sends nothing by itself. A change
+ * that was refused, or whose result nobody knows, leaves the card with its state and one sentence, outside the
+ * frame, so the code of the screen cannot hide it. A click never stores a core write.
+ *
  * STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores a create or an update at once.
  * The dispatcher decides that a real click started the call (`clicked`), and {@link runClickWrite} then
  * runs it through `run` of the door with one new key, with no card.
@@ -36,6 +41,8 @@
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
 import type { DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { isCoreWrite } from "@/lib/studio/doorVet";
+import { RESULT_UNKNOWN_SENTENCE } from "@/lib/studio/doorWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 /** D4. The reason of a declined card. */
@@ -47,6 +54,9 @@ export const NO_CARD_SENTENCE = "This app cannot ask for an approval here.";
 
 /** Task 5937. The words on the card after a spend that did not run and can run again. */
 export const RETRY_SENTENCE = "The change did not run. Try again.";
+
+/** BRAIN-8c. A core write that the request says was refused, when the sentence of the refusal was lost. */
+export const NOT_SAVED_SENTENCE = "This change was not saved. Look at the record, then make the change again.";
 
 /** The codes of a 409 that mean the request can no longer run. */
 const STALE_CODES: ReadonlySet<string> = new Set(["request_expired", "request_spent", "request_mismatch"]);
@@ -73,6 +83,34 @@ export interface OpenAskCard {
   retry?: () => void;
   /** The retry on its way. */
   retrying?: boolean;
+  /**
+   * BRAIN-8c. Set only on a core write that ended with no save, or with a result that nobody knows. The card
+   * then shows the state, this sentence and "Close", and it can send nothing.
+   */
+  end?: { sentence: string; close: () => void };
+}
+
+/** BRAIN-8c. What one spend of a core write came to. */
+export type CoreEnd =
+  | { kind: "ran"; answer: DoorAnswer }
+  | { kind: "retry" }
+  | { kind: "refused" | "unknown"; sentence: string };
+
+/**
+ * BRAIN-8c. The end of one spend of a core write. A clear answer stands. A lost answer, a 429, a 5xx and a 409
+ * `request_spent` are read back from the request (`state`): `done` ran, `approved` was never spent, so the member may
+ * try again, and `refused` was not saved. Each other state, and a read that fails, is unknown.
+ */
+export async function coreEnd(spent: DoorAnswer, state: () => Promise<AppRequestState | null>): Promise<CoreEnd> {
+  if (spent.ok) return { kind: "ran", answer: spent };
+  const unknown: CoreEnd = { kind: "unknown", sentence: RESULT_UNKNOWN_SENTENCE };
+  if (spent.code === "result_unknown") return unknown;
+  if (!retryable(spent) && spent.code !== "request_spent") return { kind: "refused", sentence: askRefusalSentence(spent) };
+  const now = await state().catch(() => null);
+  if (now === "done") return { kind: "ran", answer: { ok: true, status: 200 } };
+  if (now === "approved") return { kind: "retry" };
+  if (now === "refused") return { kind: "refused", sentence: NOT_SAVED_SENTENCE };
+  return unknown;
 }
 
 /** Task 5937. A spend that can work on a second try: a busy store (5xx), a limit (429) or a lost call. */
@@ -204,6 +242,27 @@ export async function runScreenAsk(
       throw stop();
     }
     const shown: AppRequest = request;
+    const core = isCoreWrite(action);
+    /** BRAIN-8c. One spend of a core write, and its end. It never throws. */
+    const spendCore = async (): Promise<CoreEnd> => {
+      let spent: DoorAnswer;
+      try {
+        spent = await limited(door.spend!(action, requestId), callMs);
+      } catch {
+        spent = { ok: false, message: ACTION_FAILED, status: 0 };
+      }
+      return coreEnd(spent, async () => (await limited(deps.readRequest(requestId), callMs))?.state ?? null);
+    };
+    /** BRAIN-8c. Leave the card with the state and the sentence of a core write that did not save. */
+    const leave = (end: { kind: "refused" | "unknown"; sentence: string }): BridgeCallError => {
+      if (!gone.aborted) {
+        deps.show({
+          request: { ...shown, state: end.kind }, busy: null, error: null, decide: () => undefined,
+          end: { sentence: end.sentence, close: () => deps.show(null, requestId) },
+        });
+      }
+      return new BridgeCallError("door_refused", end.sentence);
+    };
     // Task 5937. The member approved this request before, and the spend did not run. The card has no
     // Approve. "Try again" spends the request once. A refusal of a rule closes it on the server.
     if (shown.state === "approved") {
@@ -232,6 +291,15 @@ export async function runScreenAsk(
           error = null;
           draw();
           void (async () => {
+            if (core) {
+              const end = await spendCore();
+              if (end.kind === "ran") return finish(() => resolve(ran(end.answer)));
+              if (end.kind !== "retry") return finish(() => reject(leave(end)));
+              retrying = false;
+              error = RETRY_SENTENCE;
+              draw();
+              return;
+            }
             let spent: DoorAnswer;
             try {
               spent = await limited(door.spend!(action, requestId), callMs);
@@ -333,6 +401,12 @@ export async function runScreenAsk(
             await limited(deps.decideRequest(requestId, "approve", approveKey), callMs);
           } catch (err) {
             if (!settled) missed(err);
+            return;
+          }
+          if (core) {
+            const end = await spendCore();
+            finish(() => (end.kind === "ran" ? resolve(ran(end.answer))
+              : reject(end.kind === "retry" ? new BridgeCallError("door_refused", RETRY_SENTENCE) : leave(end))));
             return;
           }
           let spent: DoorAnswer;

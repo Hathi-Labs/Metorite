@@ -2516,6 +2516,17 @@ and the door answers as before. Its one reader is
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
 
+`STUDIO_CORE_WRITES_ORGS` opens the core writes of a Studio app
+(`ai_studio_rows/BRAIN-8c.md`). For each listed org, a package asks to change a
+CRM deal or to add a project task (`crm.update_deal`, `projects.create_task`).
+The member who uses it approves a card each time, and the write runs as that
+member. `*` lists every org, and the default is empty. Empty means the catalog
+lists none, and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_writes_allowed`, and each request asks it. The
+reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
+`APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.

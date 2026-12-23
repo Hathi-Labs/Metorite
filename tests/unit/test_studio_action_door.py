@@ -1367,12 +1367,14 @@ class TestTheTables:
         (``run_workflow_write``) each run the same check once. I11a adds one:
         ``_run_live`` runs the same second check after the body read of a
         live preview read. D13c adds two: ``_render_steps`` runs the same check
-        in session A, after the body read, and in session B, after the render."""
+        in session A, after the body read, and in session B, after the render.
+        BRAIN-8c adds one: ``_check_core_write`` is the second check of the ask
+        and of the spend of a core write."""
         from pathlib import Path
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 7
+        assert src.count("await _check(") == 8
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):
@@ -2728,7 +2730,7 @@ class TestTheDoorOpFences:
             assert name not in src, name
         run = ast.get_source_segment(src, next(
             n for n in ast.walk(ast.parse(src))
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == "run"))
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "call_app"))
         assert run is not None and run.index("asyncio.create_task(") < run.index("wait_for(")
 
 

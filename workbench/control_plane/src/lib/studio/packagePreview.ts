@@ -9,7 +9,7 @@ import type { FieldSpec } from "./fieldCheck";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
-import { readActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
+import { viewerActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
 
 /** The most columns that the Table draws. The Form and the Detail show every field. */
 export const MAX_TABLE_COLUMNS = 8;
@@ -18,7 +18,8 @@ export const MAX_TABLE_COLUMNS = 8;
  * What the page offers to who reads it (J2a). The owner gets every control, as
  * before. A viewer reads an app that another member owns, through an install, and
  * gets only the reads: no cell edit, no drag, no form, no record delete, no IDE and
- * no app delete. The door of a viewer holds the read actions only.
+ * no app delete. The door of a viewer holds the read actions, and the core writes (BRAIN-8c), which run only after
+ * an approval card and with the access of the viewer.
  */
 export interface PreviewControls {
   /** The owner's controls: the Form, Edit in form, Delete record, the IDE and Delete app. */
@@ -29,7 +30,7 @@ export interface PreviewControls {
 
 export function previewControls(access: PackageAccess, actions: readonly DeclaredAction[] | undefined): PreviewControls {
   if (access === "owner") return { owner: true, actions: [...(actions ?? [])] };
-  return { owner: false, actions: readActions(actions) };
+  return { owner: false, actions: viewerActions(actions) };
 }
 
 /** The empty state of a viewer when the installed version has no object. */

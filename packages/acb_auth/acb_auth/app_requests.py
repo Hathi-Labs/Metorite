@@ -66,11 +66,27 @@ SOURCES: tuple[str, ...] = ("mcp", "studio")
 #: member has not decided yet.
 REFUSALS: tuple[str, ...] = (
     "not_found", "declined", "spent", "expired", "awaiting", "mismatch", "signed_out",
-    "refused",
+    "refused", "unknown",
 )
 
 #: The action of the activity that a spend writes (D7 of the audit).
 SPEND_ACTION = "app_request_spent"
+
+#: BRAIN-8c. A core write of a Studio app leaves AFTER the commit of its spend.
+#: The first action says that it leaves, and the second one that it ran.
+SENDING_ACTION = "app_request_sending"
+DONE_ACTION = "app_request_done"
+
+#: True when a write left and no answer of the app is on record. ``{run}`` is a
+#: column of the caller's statement, never a value.
+UNSURE_SQL = (
+    "(EXISTS (SELECT 1 FROM pm_agent_run_activities s"
+    " WHERE s.run_id = {run} AND s.type = 'action'"
+    " AND s.content->>'action' = 'app_request_sending')"
+    " AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities s"
+    " WHERE s.run_id = {run} AND s.type = 'action'"
+    " AND s.content->>'action' = 'app_request_done'))"
+)
 
 #: How many characters of the digest the spend activity keeps.
 DIGEST_SHOWN = 12
@@ -361,7 +377,8 @@ _CLASSIFY_SQL = (
     "         ORDER BY p.seq DESC LIMIT 1) AS decision,"
     "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
     "                WHERE u.run_id = r.id AND u.type = 'action'"
-    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun,"
+    f"       {UNSURE_SQL.format(run='r.id')} AS unsure"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     " WHERE e.id = CAST(:rid AS uuid) AND e.type = 'elicitation'"
@@ -416,7 +433,10 @@ async def classify_refusal(
         return "declined"
     if row.decision == APPROVE and row.status == "completed":
         # Task 5937: a request that closed on a refused write never ran.
-        return "refused" if getattr(row, "unrun", False) else "spent"
+        if getattr(row, "unrun", False):
+            return "refused"
+        # BRAIN-8c: the write left, and nobody knows if it ran.
+        return "unknown" if getattr(row, "unsure", False) else "spent"
     if not row.live:
         return "expired"
     if row.decision != APPROVE:
@@ -433,11 +453,14 @@ __all__ = [
     "DECLINE",
     "DIGEST_SHOWN",
     "DIGEST_VERSION",
+    "DONE_ACTION",
     "REFUSALS",
     "REQUEST_KIND",
+    "SENDING_ACTION",
     "SOURCES",
     "SPEND_ACTION",
     "SPEND_SQL",
+    "UNSURE_SQL",
     "Spent",
     "binding_connection",
     "body_bytes",

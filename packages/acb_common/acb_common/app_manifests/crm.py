@@ -347,8 +347,12 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("POST", "/crm/deals/{record_id}/activities", "log_activity", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
+        # BRAIN-8c: no owner, company, pipeline or custom field from a Studio app.
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
-              sandbox_write=True),
+              sandbox_write=True, studio_write="update_deal", studio_write_title="Change a CRM deal",
+              studio_write_keys=("name", "status_id", "amount", "currency", "probability",
+                                 "expected_close_date", "lost_reason_id", "lost_note",
+                                 "next_step", "description")),
         # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
         Route("DELETE", "/crm/deals/{record_id}", "crm_delete_record", "C",
               off_door=_DOOR_WRITE),

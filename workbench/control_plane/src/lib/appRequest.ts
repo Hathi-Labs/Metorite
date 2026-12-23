@@ -22,7 +22,7 @@ import { withoutBidi } from "@/lib/bidi";
 import { fieldSpec } from "@/lib/cardFields";
 
 /** The states of a request, as the gateway reads them. */
-export type AppRequestState = "awaiting" | "approved" | "declined" | "done" | "refused" | "expired";
+export type AppRequestState = "awaiting" | "approved" | "declined" | "done" | "refused" | "expired" | "unknown";
 
 export type AppRequestDecision = "approve" | "decline";
 
@@ -80,6 +80,23 @@ export interface AppRequestCardWords {
   client?: string;
   /** STU-FILE Q3. The files that the write attaches. Absent on each other card. */
   files?: AppRequestFile[];
+  /** BRAIN-8c. What a Studio app changes in the CRM or in Projects, by name. Absent on each other card. */
+  change?: AppRequestChange;
+}
+
+/** BRAIN-8c. A value of the card: a value of the call, or a name of a record. */
+export type ChangeValue = string | number | boolean | null;
+
+/**
+ * BRAIN-8c. The change that a card shows in place of the raw call, as the gateway reads it with the access of the
+ * member (`core_write.prepare`). Each name and each value is text of a record or of the app, so each one is a value
+ * under the mark, and never a part of the title. `cut` and `old_cut` say that the gateway cut a long text of a
+ * RECORD. A new value is never cut: the gateway opens no card for a call that is too large to show.
+ */
+export interface AppRequestChange {
+  kind: "update" | "create";
+  place: { label: string; name: string; cut?: boolean };
+  rows: { key: string; label: string; new: ChangeValue; old?: ChangeValue; old_cut?: boolean }[];
 }
 
 /** One request, as `GET /agent-access/requests` gives it. */
@@ -136,6 +153,50 @@ export interface PayloadRow {
   value: string;
   /** STU-FILE Q3. The bullets of a file row: one for each file. `value` holds the same lines as text. */
   items?: FileItem[];
+  /** BRAIN-8c. The value of the record now, for a row that changes a value. */
+  old?: string;
+  /** BRAIN-8c. Server words under the value: a text of the record that the gateway cut. */
+  hint?: string;
+}
+
+/** BRAIN-8c. The words of a value of a record that is empty now. */
+export const EMPTY_WORD = "Empty";
+/** BRAIN-8c. The line under a name or an old value that is too long to show whole. */
+export const CUT_NAME_LINE = "This name is longer. Only its start shows here.";
+export const CUT_OLD_LINE = "The old text is longer. Only its start shows here.";
+/** BRAIN-8c. The line of a card that puts text into a project (the accepted risk of the row). */
+export const PROJECT_READERS_LINE = "Each person who can open this project can read this text.";
+
+const isValue = (v: unknown): v is ChangeValue =>
+  v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+
+/** BRAIN-8c. The change of a card when it has the right shape, or null. The card then shows the raw call. */
+export function cardChange(request: Pick<AppRequest, "source" | "card">): AppRequestChange | null {
+  const c: unknown = request.card.change;
+  if (request.source !== "studio" || !c || typeof c !== "object") return null;
+  const { kind, place, rows } = c as Partial<AppRequestChange>;
+  if (kind !== "update" && kind !== "create") return null;
+  if (!place || typeof place.label !== "string" || typeof place.name !== "string") return null;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const whole = rows.every((r) => !!r && typeof r.key === "string" && typeof r.label === "string" && isValue(r.new)
+    && (r.old === undefined || isValue(r.old)));
+  return whole ? { kind, place, rows } : null;
+}
+
+const changeText = (v: ChangeValue | undefined): string =>
+  v === null || v === undefined || v === "" ? EMPTY_WORD : valueText(v);
+
+/** BRAIN-8c. The rows of a change: the deal or the project by name, then each value, with the old one first. */
+export function changeRows(change: AppRequestChange): PayloadRow[] {
+  const { place } = change;
+  return [
+    { key: "place", label: place.label, value: valueText(place.name), ...(place.cut === true ? { hint: CUT_NAME_LINE } : {}) },
+    ...change.rows.map((r): PayloadRow => ({
+      key: `change:${r.key}`, label: r.label, value: changeText(r.new),
+      ...(change.kind === "update" ? { old: changeText(r.old) } : {}),
+      ...(r.old_cut === true ? { hint: CUT_OLD_LINE } : {}),
+    })),
+  ];
 }
 
 /**
@@ -312,6 +373,7 @@ const STATE_WORDS: Record<AppRequestState, string> = {
   done: "Done",
   refused: "Not saved",
   expired: "Expired",
+  unknown: "Not known",
 };
 
 /** The state as a member reads it. */

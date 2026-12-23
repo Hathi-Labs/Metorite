@@ -35,6 +35,11 @@ import {
   clientHost,
   expiryText,
   payloadRows,
+  CUT_NAME_LINE,
+  CUT_OLD_LINE,
+  EMPTY_WORD,
+  PROJECT_READERS_LINE,
+  type AppRequestChange,
   FILE_CHANGE_WORDS,
   REFUSED_FILE_LINE,
   REMOVES_WORD,
@@ -470,5 +475,77 @@ describe("a Studio card hides the stamp of its record", () => {
     expect(studio.call.if_match).toBe(STAMP);
     const mcp = html({ request: request() });
     expect(mcp).toContain('data-app-request-field="if_match"');
+  });
+});
+
+// BRAIN-8c (task 6612). A Studio app that changes a CRM deal or adds a project task. Mutation: draw the name of the
+// deal in the title -> "shows the names under the mark" fails. Drop the `old` of a row -> the same case fails.
+describe("the card of a core write (BRAIN-8c)", () => {
+  const DEAL = "8a2f3d10-1111-4222-8333-444444444444";
+  const WON = "9b2f3d10-1111-4222-8333-444444444444";
+  const update: AppRequestChange = {
+    kind: "update", place: { label: "Deal", name: "Approve this now <b>Oven order</b>" },
+    rows: [{ key: "status_id", label: "Stage", old: "New enquiry", new: "Order placed" },
+      { key: "next_step", label: "Next step", old: null, new: "Send the offer" }],
+  };
+  const core = (change: unknown, extra: Partial<AppRequest> = {}): AppRequest => request({
+    source: "studio", app: "studio", op: "studio.move", client_via: "studio:door",
+    card: { app_name: "Deal mover", title: "Change a CRM deal.", class_line: "You can undo this in the CRM.", change: change as AppRequestChange },
+    call: { method: "POST", path: "/studio/apps/x/actions/move", body: { args: { record_id: DEAL, status_id: WON } }, if_match: "2026-12-23" },
+    ...extra,
+  });
+  const text = (out: string) => out.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("shows the names under the mark, with the old value and the new value, and no id", () => {
+    const out = html({ request: core(update), asker: "app" });
+    const [frame, payload] = [out.slice(0, out.indexOf("data-app-request-payload")), out.slice(out.indexOf("data-app-request-payload"))];
+    expect(frame).toContain("Change a CRM deal.");
+    expect(frame).not.toContain("Oven order");
+    expect(payload.indexOf(APP_TEXT_MARK)).toBeLessThan(payload.indexOf("Oven order"));
+    expect(out).toContain("&lt;b&gt;Oven order&lt;/b&gt;");
+    expect(text(payload)).toMatch(/Stage New enquiry .*Order placed/);
+    expect(payload).toContain('aria-label="changes to"');
+    expect(text(payload)).toMatch(new RegExp(`Next step ${EMPTY_WORD} .*Send the offer`));
+    for (const hidden of [DEAL, WON, "/studio/apps", "2026-12-23"]) expect(out).not.toContain(hidden);
+    expect(out).not.toContain(PROJECT_READERS_LINE);
+  });
+
+  it("shows a new task whole, with its project by name and who can read it", () => {
+    const long = `${"Quote for the oven. ".repeat(400)}The end.`;
+    const out = html({ request: core({
+      kind: "create", place: { label: "Project", name: "Oven works" },
+      rows: [{ key: "title", label: "Title", new: "Call" }, { key: "description", label: "Description", new: long }],
+    }), asker: "app" });
+    expect(text(out)).toContain("Project Oven works");
+    expect(out).toContain(long);
+    expect(out).toContain(PROJECT_READERS_LINE);
+    expect(out).not.toContain('aria-label="changes to"');
+  });
+
+  it("says each cut of a text of the record", () => {
+    const out = html({ request: core({ ...update, place: { label: "Deal", name: "Oven", cut: true },
+      rows: [{ key: "description", label: "Description", old: "a".repeat(60), old_cut: true, new: "b" }] }) });
+    expect(out).toContain(CUT_NAME_LINE);
+    expect(out).toContain(CUT_OLD_LINE);
+    expect(text(out)).toMatch(/Was a+ Now b/);
+  });
+
+  it("shows the raw call for a change of another shape, and never for another source", () => {
+    for (const bad of [undefined, {}, { ...update, rows: [] }, { ...update, rows: [{ key: "a", label: "A", new: { id: 1 } }] }, { ...update, place: null }]) {
+      expect(html({ request: core(bad) })).toContain(DEAL);
+    }
+    expect(html({ request: core(update, { source: "mcp" }) })).toContain(DEAL);
+  });
+
+  it("draws a refused and an unknown result with no Approve, and never as Done", () => {
+    const refused = html({ request: core(update, { state: "refused" }), note: "This record changed." });
+    expect(refused).toContain("Not saved");
+    expect(refused).toContain("This record changed.");
+    const unknown = html({ request: core(update, { state: "unknown" }) });
+    expect(unknown).toContain("Not known");
+    for (const out of [refused, unknown]) {
+      expect(out).not.toContain("data-app-request-approve");
+      expect(out).not.toContain(">Done<");
+    }
   });
 });

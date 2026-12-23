@@ -540,7 +540,11 @@ PROJECTS_DOOR = App(
               studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
-        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
+        # BRAIN-8c: no assignee (an `agent:` one starts a run) and no Check from a Studio app.
+        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True,
+              studio_write="create_task", studio_write_title="Add a project task",
+              studio_write_keys=("project_id", "title", "description", "importance",
+                                 "estimate_mins", "start_date", "due_at")),
         Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED,
               sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED,
