@@ -827,8 +827,8 @@ def test_the_render_refuses_a_star_or_a_bad_chat_summary_entry(tmp_path: Path, v
 
 
 # The orgs that a named approver put on the list, on task 6305. Add an id here
-# only with that record.
-APPROVED_SUMMARY_ORGS = ("02c40b56-9155-4ab2-a94a-2fdb753f26e7",)  # Bjain Pharma, Ishaan 2026-12-23
+# only with that record. The repository is public, so name no customer.
+APPROVED_SUMMARY_ORGS = ("02c40b56-9155-4ab2-a94a-2fdb753f26e7",)
 
 
 @needs_bash
@@ -836,8 +836,8 @@ APPROVED_SUMMARY_ORGS = ("02c40b56-9155-4ab2-a94a-2fdb753f26e7",)  # Bjain Pharm
 def test_infra_always_writes_the_chat_summary_key(tmp_path: Path, conf: str, orgs: tuple[str, ...]):
     """The plan writes the approved orgs and no other. An empty setting writes
     `none`, which clears an old list."""
-    assert _names(_read(GCP / conf)).get("AROH_CHAT_SUMMARY_ORGS", "") == ";".join(orgs)
-    out = _plan(tmp_path, conf).replace(r"\;", ";")
+    assert _names(_read(GCP / conf)).get("AROH_CHAT_SUMMARY_ORGS", "").strip("'\"") == ";".join(orgs)
+    out = _plan(tmp_path, conf)
     written = re.findall(r"aroh-chat-summary-orgs=([0-9a-z;-]+)", out)
     assert written and set(written) == {";".join(orgs) or "none"}
 
