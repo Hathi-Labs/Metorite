@@ -944,7 +944,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
 | CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
 | CLI-2b (6663) | The daily check in the Foreman, off by default (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
-| CLI-3 (6654) | The machine row shows the version, with "Update now" and the chat act (§20) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-2 | none |
+| CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, not merged (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
+| CLI-3 (6654) | "Update now" on the machine row, and the chat act (§20) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
 | CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
@@ -1583,6 +1584,39 @@ We read this in the texts of the program, and we did not see it happen.
 
 Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
+### 20.5 The versions on the machine row (CLI-3a, task 6676)
+
+A member opens the Machines panel and reads each coding CLI of a machine with
+its version, such as "Claude Code 2.1.357".
+
+- The data is in `agent_box_health.agents`, which the sync of the Foreman
+  writes. No migration.
+- While `FORGE_CLI_ORGS` holds the org, each row of `GET /agent-machines` and
+  of `list_agent_machines` has `clis`: `[{agent, version}]`, or null for no
+  stored list. Off, the key is absent.
+- The server takes the number from the version line of the CLI. It drops each
+  control and format character and clips the text. The tool wraps the key and
+  the version as untrusted text.
+- The page names a known key, such as `claude`. It shows each other key as it is.
+- Each reader of a row is as before. `AGENT_ACCOUNT_PRIVACY_ORGS` does not hide
+  `clis`, because a version is not account data.
+- The row makes no claim that a version is the newest one. Metorite has no
+  source for that. "Update now" is task 6654.
+- Known limit: the list is the last report of the Foreman. When the Foreman
+  stops and another reporter keeps the machine online, the list stays.
+
+| Check | Fence |
+|---|---|
+| With the flag off, a row has no `clis` key | `tests/unit/test_forge_cli_versions.py` |
+| The flag holds one org and not another | The same file |
+| The number comes from the version line, a control character goes, and a bad key drops | The same file |
+| The tool gives the same list, each string as untrusted text, and no key when the gateway sends none | The same file |
+| The SQL reads the stored column on a real database | `tests/unit/test_agent_box_health_r8.py` |
+| The row shows a label for a known key and the key for another, and nothing with no list | `workbench/control_plane/src/app/projects/lib/agentMachines.test.ts` |
+
+Verify: `uv run pytest tests/unit/test_forge_cli_versions.py tests/unit/test_agent_box_health_r8.py -q`,
+then §16 items 3 and 4.
+
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -1605,3 +1639,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-23. CLD-3b (task 6562): the hand-off to claude.ai, the "Claude cloud" block on the "AI agents" page and the Claude cloud row of the picker, dark behind `FORGE_PLACES_ORGS`. §19.4 says what was built.
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
 - 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.
+- 2026-12-23. CLI-3a (task 6676): §20.5, the versions on the machine row, dark behind `FORGE_CLI_ORGS`. "Update now" stays in task 6654.

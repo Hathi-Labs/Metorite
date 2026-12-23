@@ -2163,6 +2163,18 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_foreman_map_door.py.
     foreman_map_orgs: str = ""
 
+    # ── Metorite Forge: the CLI versions on the machine row (CLI-3a, task
+    #    6676, metorite_forge.md §20.5) ──────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-machines` and `list_agent_machines` answer as before. On,
+    # each row also has `clis`: each CLI that the Foreman of the machine
+    # reported, with its version. It adds no reader of a row. The one reader
+    # is `gateway.routes.projects.forge_checks.forge_cli_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_forge_cli_versions.py.
+    forge_cli_orgs: str = ""
+
     # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
     #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
     #
@@ -3984,6 +3996,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs
+    forge_cli_orgs
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
