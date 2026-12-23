@@ -2547,7 +2547,8 @@ OWNER-GATE (`enforcement-flip`).
 
 ⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
 level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
-value may go. Until then a `restricted` field reads as a normal field. Code from
+value may go. Until SHARE-2c, the chat, the search and the export give a value to
+each viewer with the right. Code from
 before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
@@ -2689,7 +2690,10 @@ OWNER-GATE (`enforcement-flip`).
 `STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
 (`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
 a Studio app, and she opens one record by its id. The door runs each read as the
-member. `*` lists every org, and the default is empty, so a call with a new
+member. The door also sums a declared list, and it gives the names
+of the groups (`ai_studio_rows/BRAIN-2b.md`). The name of a CRM customer also
+needs `STUDIO_CORE_NAMES_ORGS`. Flip it only after both slices are on
+production. `*` lists every org, and the default is empty, so a call with a new
 argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
 The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).

@@ -3326,7 +3326,8 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c is on each box: until then no reader hides a value.
+    # before SHARE-2c is on each box: until then the chat and the search give a
+    # value to each viewer with the right.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
@@ -3451,9 +3452,10 @@ class FlagRegistry(BaseSettings):
     # records of a Studio app, and opens one record. `*` opens every org. Empty
     # opens none, and a call with a new argument reads nothing. Reader:
     # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
-    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # and the pack `studio-more`. BRAIN-2b: the action door reads it too, and a
+    # declared list then answers a sum. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md and BRAIN-2b.md.
     studio_record_sums_orgs: str = ""
 
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
