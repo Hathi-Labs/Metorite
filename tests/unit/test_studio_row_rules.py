@@ -980,7 +980,9 @@ def test_a_create_stops_when_a_tainted_rule_reads_the_initial_state(raw: dict[st
         obj = row("job", (worker,), rules)
         viewer = sa.Viewer(ME, frozenset({"worker"}), {"job": (worker,), "card": card.access})
         scope = store.object_scope(viewer, obj)
-        assert store.create_never_saves(viewer, obj, scope, [obj, card]) is stops
+        found = store.source_scopes(viewer, [obj, card])
+        known = frozenset(f.key for f in obj.fields)
+        assert store.create_never_saves(obj, scope, [obj, card], found, known) is stops
 
 
 @pytest.mark.parametrize(("raw", "want"), [

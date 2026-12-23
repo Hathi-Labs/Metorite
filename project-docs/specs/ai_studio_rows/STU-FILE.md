@@ -219,7 +219,7 @@ The rate does not count live file rows. A loop that claims and replaces a file d
 - The gateway reads no seat count today. Seats live in the Customer Console (`customer_console/seats.py`).
 - The meter of AM-5 and its settings `ARTIFACT_SEAT_QUOTA_MB` are not built.
 - So until PLN-15 gives the gateway the storage limit of the org, the count takes one seat: 5 GB for each org.
-- When AM-5 builds the one meter, the meter adds the Studio bytes through `files_store.org_bytes`. One pooled sum then holds artifacts and Studio files. No second meter is built.
+- When AM-5 builds the one meter, the meter adds the Studio bytes through `files_store.used_bytes`. One pooled sum then holds artifacts and Studio files. No second meter is built.
 
 **PLN-14.** The smallest plan of a seat allows a file of 100 MB, so the 10 MB cap of this row never goes past a plan. A later rung raises the cap with PLN-14. That needs a new CHECK and a put in parts (`object_store.put_file`).
 
@@ -449,7 +449,7 @@ Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
   - `claim_staged` and `release_files` serve Q3. `held_files` skips a released row.
   - `read_file` splits the metadata read from the bytes.
   - `describe` gives the type, the size and the name for the card.
-  - `staged_count` and `org_bytes` serve Q5.
+  - `staged_count` and `used_bytes` serve Q5.
   - `held_keys`, `drop_stale_staged` and `drop_released` serve the sweep, with the SQL of Q9.
   - `put_file` writes `source = 'render'`.
   - `RecordFile` gets `object_key`, `source`, `sha256` and `released_at`, and its `content` becomes optional.

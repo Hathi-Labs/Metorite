@@ -1220,6 +1220,11 @@ def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
              {"name": "left", "kind": "formula", "target": "left",
               "expr": {"fn": "sub", "args": [{"ref": "size"}, {"ref": "held"}]}, "rounding": "half_up"}]},
     ]
+    # `shelf` is an open `bin`: its total reads crates that `+editor` alone does not see.
+    shelf = json.loads(json.dumps({k: v for k, v in objects[-1].items() if k != "access"}))
+    shelf["name"], shelf["rules"][0]["via"] = "shelf", "shelf"
+    objects[-2]["fields"].append({"key": "shelf", "type": "relation", "to": "shelf", "hot": True})
+    objects.append(shelf)
     verbs = {"part": ("list", "create")}
     return {"studio": 1, "id": mid, "name": "Slips", "purpose": "Track the slips of a team.",
             "roles": ["clerk", "reader", "worker", "chief", "carder"], "objects": objects,
@@ -1270,7 +1275,7 @@ def cworld(world, monkeypatch):
 #: The other keys of a record of each object that needs more than ``text``.
 _MORE: dict[str, dict[str, Any]] = {
     "slip": {"who": ANA_LOW}, "own": {"who": ANA_LOW}, "ticket": {"code": "c1"},
-    "quote": {"qty": 2}, "bin": {"size": 9}}
+    "quote": {"qty": 2}, "bin": {"size": 9}, "shelf": {"size": 9}}
 
 
 async def _seed(w: Any, pid: str, name: str) -> str:
@@ -1363,6 +1368,8 @@ def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> N
     if roles == ("clerk",):
         gone = {n for n, v in door.items() if "update" in v and "create" not in v}
         assert gone == {"ticket", "quote", "bin"} and "create" in door["job"]
+    if roles == ("+editor",):
+        assert door["shelf"] == ["list", "get", "update", "delete"] and "create" in door["note"]
     if roles == ("worker",):
         assert door["own"] == ["list", "get", "update", "delete"]
     if roles == ("carder",):
@@ -1474,6 +1481,38 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
     assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
     assert "newer" not in can and "fresh" not in json.dumps(can)
     assert can["slip"]["closed"] == ["card", "salary"] and "novel" not in json.dumps(can)
+
+
+def test_r8_a_required_field_of_a_newer_version_takes_create_out(cworld) -> None:
+    """Version 2 adds a required field to an empty object, and the install stays at
+    version 1. The door refuses a create with the key and with no key. A required field
+    that the store fills stops nobody. Mutation: drop *known* from
+    ``objects_store.create_never_saves``."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        before = await _can(w, pid)
+        doc = _can_manifest(w.cmid)
+        by_name = {o["name"]: o for o in doc["objects"]}
+        by_name["slip"]["fields"].append({"key": "must", "type": "text", "required": True})
+        by_name["note"]["fields"].append(
+            {"key": "step", "type": "select", "options": ["a", "b"], "required": True})
+        by_name["note"]["rules"] = [{"name": "steps", "kind": "state_machine", "field": "step",
+                                     "initial": "a", "moves": [{"from": "a", "to": "b"}]}]
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+        made = [(await _write_door(w.a, ANA, pid, f"{name}_create", {"data": {"text": "x", **more}}))[0]
+                for name, more in (("slip", {}), ("slip", {"must": "m"}), ("note", {}))]
+        return before, await _can(w, pid), made
+
+    before, can, made = _run(w, go)
+    assert "create" in before["slip"]["verbs"] and "create" in before["note"]["verbs"]
+    assert made[0] != 200 and made[1] != 200 and made[2] == 200, made
+    assert can["slip"]["verbs"] == ["list", "get", "update", "delete"]
+    assert "create" in can["note"]["verbs"] and "must" not in json.dumps(can)
 
 
 def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:

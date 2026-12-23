@@ -514,7 +514,7 @@ def test_r8_org_b_cannot_read_claim_release_describe_count_or_sweep_a_row_of_org
                 db, OWEN, package_id=world.pid, object_id=world.inv, wanted=[("pdf", fid)])
             out["keys"] = await files_store.held_keys(db, [key])
             out["staged"] = await files_store.staged_count(db, OWEN)
-            out["bytes"] = await files_store.org_bytes(db)
+            out["bytes"] = (await files_store.used_bytes(db, OWEN))[0]
             out["stale"] = await files_store.drop_stale_staged(db, cutoff=later)
         return out
 
@@ -528,7 +528,7 @@ def test_r8_org_b_cannot_read_claim_release_describe_count_or_sweep_a_row_of_org
         async with tenant_session(world.a) as db:
             return (await files_store.held_keys(db, [key]),
                     await files_store.staged_count(db, OWEN),
-                    await files_store.org_bytes(db))
+                    (await files_store.used_bytes(db, OWEN))[0])
 
     assert _run(world, as_a) == ({key}, 1, len(PDF))
 
@@ -577,7 +577,7 @@ def test_r8_describe_and_the_counts_bind_the_member(world) -> None:
             other_obj = await files_store.describe(
                 db, ANA, package_id=world.pid, object_id=world.tic, wanted=[("pdf", f1)])
             return (f1, f2, mine, other_obj, await files_store.staged_count(db, ANA),
-                    await files_store.staged_count(db, BEN), await files_store.org_bytes(db))
+                    await files_store.staged_count(db, BEN), (await files_store.used_bytes(db, OWEN))[0])
 
     f1, f2, mine, other_obj, ana, ben, total = _run(world, go)
     assert [(i.field_key, i.id, i.name, i.mime, i.size_bytes) for i in mine] == [
@@ -1961,7 +1961,7 @@ def test_r8_two_uploads_past_a_limit_give_one_refusal(
     ``lock_package``, and both answer 201."""
     async def held() -> int:
         async with tenant_session(world.a) as db:
-            return await files_store.org_bytes(db)
+            return (await files_store.used_bytes(db, OWEN))[0]
 
     if limit == "total":
         monkeypatch.setattr(files, "ORG_FILE_BYTES", _run(world, held) + len(PDF))
@@ -2410,7 +2410,7 @@ def _member_room(w: Any, monkeypatch: Any, room: int, email: str = ANA) -> None:
     limit of the org stays far away."""
     async def held() -> int:
         async with tenant_session(w.a) as db:
-            return await files_store.member_bytes(db, email)
+            return (await files_store.used_bytes(db, email))[1]
 
     limit = _run(w, held) + room
     monkeypatch.setattr(files, "ORG_FILE_BYTES", limit * 1_000_000)
@@ -2421,7 +2421,7 @@ def test_r8_the_byte_limit_of_a_member_who_does_not_own_the_app(shared, monkeypa
     """At the limit, then one byte over. The staged file of another app and the
     attached file count. Ben, Owen (the owner) and org B are not affected.
     Mutations: drop the test of ``shared``, or drop the member from
-    ``_MEMBER_BYTES_SQL``, or count the staged rows only."""
+    ``_USED_BYTES_SQL``, or count the staged rows only."""
     w = shared
 
     async def first() -> None:

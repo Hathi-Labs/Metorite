@@ -88,6 +88,7 @@ from gateway.studio.objects_store import (
     StudioObject,
     create_never_saves,
     object_scope,
+    source_scopes,
 )
 from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill
 
@@ -275,12 +276,14 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
     return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
 
 
-def may_save(app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
+def may_save(app: InstalledApp, viewer: Viewer, object_name: str,
+             core: bool | None = None) -> bool:
     """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks
     (``reads_core``): the door saves nothing for a viewer of such an app
     (BRAIN-8a). The action door (``invoke._check``), the upload and
-    :func:`can_do` ask it, so a new condition here binds the three. Pure."""
-    return may_write(viewer, object_name) and not reads_core(app.manifest)
+    :func:`can_do` ask it, so a new condition here binds the three.
+    *core* is ``reads_core`` of the manifest, when the caller asks for many objects. Pure."""
+    return may_write(viewer, object_name) and not (reads_core(app.manifest) if core is None else core)
 
 
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:
@@ -318,7 +321,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
       that the door runs for some record. The row rule still decides each record.
       An object that a logic module writes has no write verb, and an append-only
       object has no ``update`` and no ``delete``. ``create`` is out when the store
-      refuses each create (``objects_store.create_never_saves``).
+      refuses each create (``objects_store.create_never_saves``), also because a
+      newer version added a required field.
     * ``closed``: the installed keys that no write of the member sets
       (``Scope.closed_keys``). Empty with no write verb.
 
@@ -340,9 +344,12 @@ def can_do(app: InstalledApp, viewer: Viewer,
     if viewer.installed is None:
         return None
     declared, out = _declared_verbs(app), {}
+    # Read once, so the cost grows with the objects and not with their square.
+    sources, core, names = source_scopes(viewer, rows), reads_core(app.manifest), app.object_names
     for obj in rows:
-        if obj.name not in app.object_names:
+        if obj.name not in names:
             continue
+        known = app.field_keys(obj.name)
         mine = declared.get(obj.name, set())
         verbs: list[str] = []
         closed: frozenset[str] = frozenset()
@@ -352,14 +359,14 @@ def can_do(app: InstalledApp, viewer: Viewer,
             scope = Scope(viewer.email, False)
         if scope.reads:
             verbs += [v for v in READ_VERBS if v in mine]
-        if scope.writes and obj.writer is None and may_save(app, viewer, obj.name) \
+        if scope.writes and obj.writer is None and may_save(app, viewer, obj.name, core) \
                 and not _write_stops(viewer, obj.name, rows):
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]
-            if "create" in writes and create_never_saves(viewer, obj, scope, rows):
+            if "create" in writes and create_never_saves(obj, scope, rows, sources, known):
                 writes.remove("create")
             verbs += writes
-            closed = scope.closed_keys() & app.field_keys(obj.name) if writes else closed
+            closed = scope.closed_keys() & known if writes else closed
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed)}
     return out
 

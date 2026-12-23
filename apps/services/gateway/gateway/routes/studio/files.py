@@ -294,7 +294,7 @@ DAY_TEXT = (
 QUOTA_TEXT = "This workspace is at its storage limit. Remove old files, then try again."
 MEMBER_QUOTA_TEXT = (
     "Your files are at the storage limit of one member. Remove old files that you added, "
-    "then try again tomorrow.")
+    "then try again tomorrow, or ask the owner of the app.")
 GONE_TEXT = "The upload stopped before its end, so send the file again."
 
 #: The uploads in flight, by org, and by ``<org>/<member>``.
@@ -803,10 +803,10 @@ async def _over_limit(db: Any, up: _Upload, size: int, *, shared: bool) -> _Fail
         return _answer(429, UPLOAD_RATE, DAY_TEXT)
     if await files_store.staged_count(db, up.member) >= MAX_STAGED:
         return _answer(429, TOO_MANY_STAGED, STAGED_TEXT)
-    if await files_store.org_bytes(db) + size > ORG_FILE_BYTES:
+    used, mine = await files_store.used_bytes(db, up.member)
+    if used + size > ORG_FILE_BYTES:
         return _answer(429, STORAGE_QUOTA, QUOTA_TEXT)
-    if shared and await files_store.member_bytes(db, up.member) + size \
-            > ORG_FILE_BYTES // MEMBER_FILE_SHARE:
+    if shared and mine + size > ORG_FILE_BYTES // MEMBER_FILE_SHARE:
         return _answer(429, STORAGE_QUOTA, MEMBER_QUOTA_TEXT)
     return None
 
