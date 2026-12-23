@@ -2328,7 +2328,7 @@ function ProjectsWorkspace() {
     membersOn && !app && selected && !selected.personal && !isPersonalRoot(selected)
       ? selected
       : null;
-  const members = useProjectMembers(sharing?.id ?? shareTarget?.id ?? null);
+  const members = useProjectMembers(sharing?.id ?? shareTarget?.id ?? null, `${treeKey}:${Boolean(sharing)}`);
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -6424,11 +6424,13 @@ function ProjectsWorkspace() {
         }
       />
 
-      {sharing && members.read ? (
+      {sharing ? (
         <MembersDialog
           key={`members:${sharing.id}`}
           project={sharing}
           read={members.read}
+          readError={members.error}
+          onRetry={members.reload}
           onClose={() => setSharing(null)}
           onRead={members.put}
           onChanged={() => setTreeKey((k) => k + 1)}

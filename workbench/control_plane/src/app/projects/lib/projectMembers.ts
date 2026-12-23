@@ -32,6 +32,10 @@ export interface ProjectMember {
   /** The active people of a group. */
   people: number | null;
   source: MemberSource | null;
+  /** The reader loses sight of the project when this grant goes. */
+  last_sight?: boolean;
+  /** The reader is no longer a project admin when this grant goes. */
+  last_admin?: boolean;
 }
 
 /** `GET /nodes/{id}/members`. With members off, `members_on` is the only key. */
@@ -41,6 +45,8 @@ export interface MembersRead {
   company?: string;
   rows?: ProjectMember[];
   open_here?: string | null;
+  /** The reader loses sight of the project when it is for members only. */
+  open_last_sight?: boolean;
   open_above?: MemberSource | null;
   may_write?: boolean;
   refusal?: string;
@@ -156,9 +162,49 @@ export const readOnlyNote = (read: MembersRead): string =>
   `${read.refusal || "Only a project admin can add or remove people."} ${askLine(read)}`;
 
 /** The confirm of a removal. Only the removal of your own access asks. */
-export function leaveCopy(projectName: string): { title: string; body: string } {
+export interface AskFirst {
+  title: string;
+  body: string;
+  confirmLabel: string;
+}
+
+const LOSE_SIGHT = "You will no longer see this project. Only a project admin can add you again.";
+const LOSE_ADMIN = "You will no longer be a project admin here. Another project admin can change it back.";
+
+/** The question before a removal, or null when it takes nothing from the reader. */
+export function askBeforeRemove(m: ProjectMember, projectName: string): AskFirst | null {
+  if (!m.you && !m.last_sight && !m.last_admin) return null;
   return {
-    title: `Remove yourself from ${projectName}?`,
-    body: "You may lose sight of this project. A project admin can add you again.",
+    title: m.you ? `Remove yourself from ${projectName}?` : `Remove ${memberName(m)}?`,
+    body: m.last_sight
+      ? LOSE_SIGHT
+      : m.last_admin
+        ? LOSE_ADMIN
+        : "You can still open it, because another access lets you in.",
+    confirmLabel: m.you ? "Remove me" : "Remove",
+  };
+}
+
+/** The question before a new role. Only giving up your own admin role asks. */
+export function askBeforeRole(
+  m: ProjectMember, role: MemberRole, projectName: string,
+): AskFirst | null {
+  if (role === "admin" || !m.last_admin) return null;
+  return {
+    title: `Stop being a project admin of ${projectName}?`,
+    body: LOSE_ADMIN,
+    confirmLabel: "Change the role",
+  };
+}
+
+/** The question before "Only members", when only the company lets the reader in. */
+export function askBeforeAudience(
+  read: MembersRead, next: "members" | "company", projectName: string,
+): AskFirst | null {
+  if (next === "company" || !read.open_last_sight) return null;
+  return {
+    title: `Show ${projectName} to members only?`,
+    body: `You are not a member of it. ${LOSE_SIGHT} Add yourself first to keep it.`,
+    confirmLabel: "Only members",
   };
 }

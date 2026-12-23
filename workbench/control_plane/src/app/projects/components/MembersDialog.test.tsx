@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MembersRead } from "../lib/projectMembers";
-import { MembersView } from "./MembersDialog";
+import { MembersView, MembersWait } from "./MembersDialog";
 
 const SRC = fileURLToPath(new URL("../../..", import.meta.url));
 const source = (rel: string) => readFileSync(join(SRC, rel), "utf8").replace(/\r\n/g, "\n");
@@ -40,7 +40,7 @@ const draw = (over: Partial<MembersRead> = {}, error: string | null = null) =>
       error={error}
       search={async () => []}
       onAudience={vi.fn()}
-      onAdd={vi.fn()}
+      onAdd={async () => true}
       onRole={vi.fn()}
       onRemove={vi.fn()}
     />,
@@ -75,6 +75,15 @@ describe("MembersView", () => {
   });
 });
 
+describe("MembersWait", () => {
+  it("offers Try again when the read failed, and says why", () => {
+    const html = renderToStaticMarkup(<MembersWait error="No connection." onRetry={vi.fn()} />);
+    expect(html).toContain("The members did not load. No connection.");
+    expect(html).toContain("Try again");
+    expect(renderToStaticMarkup(<MembersWait error={null} onRetry={vi.fn()} />)).toContain('role="status"');
+  });
+});
+
 describe("the page and the client", () => {
   const page = source("app/projects/page.tsx");
   const api = source("app/projects/lib/api.ts");
@@ -82,6 +91,10 @@ describe("the page and the client", () => {
     expect(page).toContain("const membersOn = Boolean(tree.data?.members_on);");
     expect(page).toContain("canShare(members.read)");
     expect(page).toMatch(/\.\.\.\(membersOn\s+\? \{\s+onShare:/);
+  });
+  it("opens the dialog before its answer, and reads again on each open", () => {
+    expect(page).not.toContain("sharing && members.read");
+    expect(page).toContain("`${treeKey}:${Boolean(sharing)}`");
   });
   it("holds the shortcuts of the page while the dialog is open", () => {
     expect(page).toContain("Boolean(sharing) ||");

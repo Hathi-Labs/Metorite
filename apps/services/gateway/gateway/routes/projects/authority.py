@@ -311,27 +311,40 @@ WITH RECURSIVE named AS (
 SELECT id, bool_or(is_admin) AS is_admin FROM named GROUP BY id
 """
 
+#: The walk from one project up to the top, for a read that names its members.
+#: It keeps the lines of :data:`MEMBER_PROJECTS_SQL`, seen from below. It stops
+#: at a sealed project. ``owned_by`` is the owner of a personal project on the way:
+#: from there up, a grant opens the project to that person and to nobody else.
+#: So a stray grant on a personal tree never reads as a member.
+MEMBERS_UP_SQL = """up AS (
+    SELECT id, parent_project_id, name, lead, 0 AS depth,
+           lower(personal_owner) AS owned_by
+    FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+      AND sealed_at IS NULL
+    UNION ALL
+    SELECT p.id, p.parent_project_id, p.name, p.lead, up.depth + 1,
+           coalesce(up.owned_by, lower(p.personal_owner))
+    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
+    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL
+)"""
+
 #: The active people of the organization who are a project admin of one
 #: project, on it or above it. ``granted`` is true for a person with the role
 #: ``admin``, or a member of a group with that role. It is false for a person
 #: who is only a lead: the ``lead`` column opens nothing by itself, so rule 8
 #: does not count it.
-PROJECT_ADMINS_SQL = """
-WITH RECURSIVE up AS (
-    SELECT id, parent_project_id, lead, 0 AS depth FROM pm_projects
-    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
-    UNION ALL
-    SELECT p.id, p.parent_project_id, p.lead, up.depth + 1
-    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
-    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
-), roles AS (
-    SELECT g.subject FROM pm_project_grants g JOIN up ON up.id = g.project_id
+PROJECT_ADMINS_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}, roles AS (
+    SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
     WHERE g.organization_id = CAST(:org AS uuid) AND g.role = 'admin'
 ), who AS (
     SELECT lower(btrim(lead)) AS email, false AS granted FROM up
     WHERE nullif(btrim(lead), '') IS NOT NULL
     UNION
-    SELECT lower(subject), true FROM roles WHERE subject NOT LIKE 'group:%'
+    SELECT lower(subject), true FROM roles
+    WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned_by)
     UNION
     SELECT lower(gu.email), true
     FROM roles r
@@ -339,6 +352,7 @@ WITH RECURSIVE up AS (
                      AND og.organization_id = CAST(:org AS uuid)
     JOIN org_group_member ogm ON ogm.group_id = og.id
     JOIN app_user gu ON gu.id = ogm.user_id
+    WHERE r.owned_by IS NULL OR lower(gu.email) = r.owned_by
 )
 SELECT lower(au.email) AS email, bool_or(who.granted) AS granted
 FROM app_user au JOIN who ON who.email = lower(au.email)

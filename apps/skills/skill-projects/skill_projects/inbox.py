@@ -99,7 +99,9 @@ async def project_access(project_id: str) -> str:
     got = (await get(f"/projects/nodes/{pid}/grants")) or {}
     rows = got.get("rows") or []
     if isinstance(got.get("admins"), list):
-        return await _project_members(pid, node, rows)
+        said = await _project_members(pid, node, rows)
+        if said:
+            return said
     out = [legend(), f"Access to {data(node.get('name'))} ({len(rows)} grants):"]
     for row in rows:
         out.append(
@@ -117,10 +119,15 @@ async def _project_members(
     """The members of a project with their roles (WS-64 PJM-2, D-OP-18).
 
     Only an organization with project members reads this. The gateway says who
-    is a member and who may change it, and this only writes it down.
+    is a member and who may change it, and this only writes it down. ``""`` for
+    a personal project.
     """
     pid = uuid_of(pid, "project_id")
     got = (await get(f"/projects/nodes/{pid}/members")) or {}
+    if got.get("personal"):
+        # Nobody is a member of a personal project. The grants list stays, so a
+        # stray grant can still be found and removed.
+        return ""
     rows = got.get("rows") or []
     out = [legend(), f"Members of {data(node.get('name'))} ({len(rows)}):"]
     for row in rows:
