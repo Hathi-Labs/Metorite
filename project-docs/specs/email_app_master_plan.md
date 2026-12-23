@@ -24961,9 +24961,9 @@ holds items a, b and d.
 - c. R8: the migration runs two times with no error. The CHECK refuses any other value. The
   upsert writes the kind, and a save with no kind keeps it. `_move_local_draft` and a sync
   upsert keep it.
-- d. Rule 7 holds, as in SG-5a item e. A mailbox with no row, with the flag off, or with a
-  `custom` row in `full` or `short` keeps the bytes of main. A `custom` row in `none` does not:
-  its replies and forwards carry no signature (answer b).
+- d. Rule 7 holds, as in SG-5a item e. A mailbox with no row, or with the flag off, keeps the
+  bytes of main. So does a `custom` row in `full` or `short`. A `custom` row in `none` does not.
+  Its replies and forwards carry no signature (answer b).
 - e. The GET answers the two new fields of decision 11.
 
 **SG-5c done when.**
