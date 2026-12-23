@@ -83,7 +83,7 @@ Section 9, a read that is older than the push (task 6501):
 * an act writes the columns in a second UPDATE ->
   ``test_an_act_waits_for_no_new_row``;
 * the verdict, an act, or a mark runs with the flag off ->
-  ``test_with_the_flag_off_the_learner_acts_as_before`` and
+  ``test_with_the_flag_off_again_an_open_act_judges_nothing`` and
   ``test_with_the_flag_off_an_act_sends_nothing_new``. The flag fails open ->
   ``test_the_flag_fails_closed``;
 * the repair ignores a newer write ->
@@ -2783,6 +2783,24 @@ async def test_with_the_flag_off_the_learner_acts_as_before(
     assert w.state() == ("FYI", {"FYI"}, {"FYI"})
 
 
+async def test_with_the_flag_off_again_an_open_act_judges_nothing(
+    db, monkeypatch,
+):
+    """(6501) The act stored its labels, and its push was refused. Then the
+    flag went off. The next sync acts as on main."""
+    from acb_common import get_settings
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        assert w.opinion() == (["FYI"], False)
+        w.server.refuse_labels = False
+        monkeypatch.setattr(get_settings(), "email_stale_label_orgs", "")
+        await w.sync()
+    assert w.state() == ("FYI", {"FYI"}, {"FYI"})
+
+
 #: Each act, with ``EMAIL_MARK_DONE_ORGS`` on and off.
 _ACTS = [*[(f, a) for f in ("on", "off")
            for a in ("fix", "tick", "done", "dismiss", "reopen")],
@@ -2899,7 +2917,14 @@ async def test_with_the_flag_off_an_act_sends_nothing_new(
     db, monkeypatch, flag, act,
 ):
     """(6501) With the flag off no statement names the two columns, and no act
-    opens one more transaction than on main. The row keeps NULL in both."""
+    opens one more transaction than on main. The label job reads no stamp. The
+    row keeps NULL in both."""
+    from gateway.routes.email.automation import mark_done
+
+    async def no_stamp(*_a):
+        raise AssertionError("a read of task 6501 with its flag off")
+
+    monkeypatch.setattr(mark_done, "_stamp", no_stamp)
     w = _fix_world(db, monkeypatch, flag=flag, stale=False)
     async with _as_member(db, db.org_b):
         await _start(db, w, act)
@@ -2974,7 +2999,10 @@ async def test_a_stale_label_keeps_the_follow_up_of_a_move_back(
     db, monkeypatch,
 ):
     """(6501) A move back that keeps "Follow-up" does not list it, and the
-    repair of the app after a stale read puts it back."""
+    repair of the app after a stale read puts it back. The hold owns a new move
+    back and repairs it too, so the repair here also runs on its own."""
+    from gateway.routes.email.automation import stale_labels
+
     w = _fix_world(db, monkeypatch, flag="on")
     _set_labels(db, w.mail, ["Awaiting Reply", "Follow-up"])
     w.server.remote[w.pmid] = {"Awaiting Reply", "Follow-up"}
@@ -2988,6 +3016,10 @@ async def test_a_stale_label_keeps_the_follow_up_of_a_move_back(
         _set_labels(db, w.mail, ["Done", "Follow-up"])
         await _in_a_sync(w, move_back, before_read=False)
         assert w.opinion() == (["Done"], True)
+        assert _labels(db, w.mail) == {"Awaiting Reply", "Follow-up"}
+        _set_labels(db, w.mail, ["Done"])
+        await stale_labels._put_back(
+            w.box, w.thread, _row(db, w.box, w.thread).classified_at)
     assert _labels(db, w.mail) == {"Awaiting Reply", "Follow-up"}
 
 

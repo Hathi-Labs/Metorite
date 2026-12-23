@@ -734,16 +734,16 @@ are true. It is in `labels_before` of the last status write. And the push did no
 finish, or it ended after the start of the sync.
 The start is `email_sync_log.started_at`. Each time comes from the database clock.
 
-A third conversation label always wins. So does the old label in a sync that starts after the
-push. A stale label teaches nothing, and the local labels go right again. The
+A third conversation label always wins. So does the old label in a
+sync that starts after the push. A stale label teaches nothing, and the local labels go right again. The
 verdict sends nothing to the mail server.
 
 Limits of part 1:
 
 - ⚠️ When the push never came, the mail server keeps the old label. The status and
   the app are right. The old label can then not be set again from the mail client,
-  until the next act or a third label. A restart between a whole push and its mark
-  has the same end. **So the flag waits for part 2**, which pushes again.
+  until the next act or a third label. A restart, or a flip off, between a whole push
+  and its mark has the same end. **So the flag waits for part 2**, which pushes again.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
   sweep reads it again. Gmail does so only after another change of that mail.
