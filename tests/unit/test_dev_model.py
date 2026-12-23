@@ -372,6 +372,85 @@ class TestSpendLog:
         assert spend.replace("\\", "/").endswith(".dev_up/model-spend.jsonl")
 
 
+class TestBudgetCap:
+    """Task 6522: DEV_MODEL_MAX_BUDGET_USD caps the local router. LiteLLM's
+    local price map has no price for gemini-4-hydrogen, so a cap with no price
+    would count each call as free and never bind. The runner gives each model
+    the price of the one rate table of the repo."""
+
+    def test_the_rates_come_from_answer_limits(self):
+        """Mutation: rename _FALLBACK_RATES → the runner cannot price a call, and says so."""
+        rates = _runner().read_rates()
+        assert rates["gemini-4-hydrogen"] == (1.5e-06, 7.5e-06, 7.5e-08)
+
+    def test_each_text_model_gets_a_price_and_the_cap(self):
+        """Mutation: skip a model with no rate → the cap counts its calls as free."""
+        runner = _runner()
+        rates = {"gemini-4-hydrogen": (1.0, 2.0, 0.5)}
+        data = {"model_list": [
+            {"model_name": "tier2", "litellm_params": {"model": "gemini/gemini-4-hydrogen"}},
+            {"model_name": "tier-fast", "litellm_params": {"model": "gemini/gemini-3.5-flash"}},
+            {"model_name": "own", "litellm_params": {"model": "x/y", "input_cost_per_token": 9.0}},
+            {"model_name": "tier-image", "litellm_params": {"model": "gemini/img"},
+             "model_info": {"mode": "image_generation"}},
+        ], "litellm_settings": {"drop_params": True}}
+        out = runner.apply_budget(data, 10.0, rates)
+        assert out["litellm_settings"] == {"drop_params": True, "max_budget": 10.0, "budget_duration": "30d"}
+        hyd, flash, own, img = (m["litellm_params"] for m in out["model_list"])
+        assert (hyd["input_cost_per_token"], hyd["output_cost_per_token"], hyd["cache_read_input_token_cost"]) == (
+            1.0, 2.0, 0.5)
+        assert flash["input_cost_per_token"] == 1.0  # no rate: the ceiling, never 0
+        assert own["input_cost_per_token"] == 9.0 and own["output_cost_per_token"] == 2.0
+        assert "input_cost_per_token" not in img
+
+    @pytest.mark.parametrize("text,want", [("", None), (" ", None), ("10", 10.0), ("2.5", 2.5)])
+    def test_the_budget_text(self, text, want):
+        assert _runner().budget_from(text) == want
+
+    @pytest.mark.parametrize("text", ["0", "-1", "ten", "nan"])
+    def test_a_bad_budget_is_refused(self, text):
+        with pytest.raises(ValueError):
+            _runner().budget_from(text)
+
+    def test_a_start_with_a_cap_writes_it_into_the_keyed_config(self, tmp_path):
+        """Mutation: drop the budget from keyed_config → the router runs with no cap."""
+        fake = tmp_path / "fake"
+        (fake / "litellm" / "proxy").mkdir(parents=True)
+        (fake / "litellm" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import sys, yaml\n"
+            "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
+            "    data = yaml.safe_load(open(cfg, encoding='utf-8'))\n"
+            "    print('CAP', data['litellm_settings']['max_budget'], data['litellm_settings']['budget_duration'])\n"
+            "    hyd = [m for m in data['model_list'] if m['model_name'] == 'tier2'][0]['litellm_params']\n"
+            "    print('PRICE', hyd['input_cost_per_token'], hyd['output_cost_per_token'])\n",
+            encoding="utf-8")
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8473",
+               "DEV_MODEL_MAX_BUDGET_USD": "7.5",
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "CAP 7.5 30d" in res.stdout and "PRICE 1.5e-06 7.5e-06" in res.stdout
+        assert "the budget cap: USD 7.5" in res.stdout
+        bad = subprocess.run([sys.executable, RUNNER.as_posix(), "--dry-run"], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env={**env, "DEV_MODEL_MAX_BUDGET_USD": "ten"})
+        assert bad.returncode == 2 and "not a positive number" in bad.stderr
+
+    @needs_bash
+    def test_dev_up_passes_the_cap_to_the_router(self, tmp_path):
+        """Mutation: drop DEV_MODEL_MAX_BUDGET_USD from model_env → the env -i launch loses the cap."""
+        res = _run(tmp_path / "repo", "--print-env", "--model", extra={"DEV_MODEL_MAX_BUDGET_USD": "10"})
+        assert res.returncode == 0, res.stderr
+        assert _sections(res.stdout)["model"]["DEV_MODEL_MAX_BUDGET_USD"] == "10"
+
+
 class TestDevUpModel:
     def test_print_env_names_the_key_file_and_never_the_key(self, tmp_path):
         f = _key_file(tmp_path)

@@ -37,6 +37,15 @@ It writes no key, no prompt and no answer. ``dev_up.sh`` names
 ``.dev_up/model-spend.jsonl`` of the stack. ``evals/studio_builds/spend.py``
 reads it, so an eval that spends YOUR key counts every call of the stack.
 
+**The budget cap (task 6522).** When ``DEV_MODEL_MAX_BUDGET_USD`` holds a
+number, the runner puts ``max_budget`` and ``budget_duration: 30d`` in the
+keyed tier map, and gives each model its token price, so LiteLLM prices each
+call and refuses a call past the cap. The prices come from ``_FALLBACK_RATES``
+of ``answer_limits.py``, the one rate table of the repo, READ from its source.
+A model with no rate gets the rate of gemini-4-hydrogen, so the cap never
+counts a call as free. LiteLLM keeps the count in memory: a restart of the
+router starts it at 0 again. An eval therefore also counts the spend log.
+
 ``--dry-run`` prints the plan (the provider, the config, the argv) and starts
 nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
 """
@@ -132,13 +141,68 @@ def apply_gemini4_patch() -> str:
     return str(module.apply())
 
 
-def keyed_config(config: Path, key: str) -> Path:
+#: The one rate table of the repo. It is READ with ``ast``, never imported.
+RATES_FILE = REPO / "apps/services/orchestrator/orchestrator/answer_limits.py"
+#: The rate of a model that the table does not name: the most costly model of the tier maps.
+CEILING_MODEL = "gemini-4-hydrogen"
+
+
+def read_rates(path: Path | None = None) -> dict[str, tuple[float, float, float]]:
+    """``_FALLBACK_RATES`` (USD per input, output and cache-read token) of
+    answer_limits.py, read from its source."""
+    import ast
+
+    tree = ast.parse((path or RATES_FILE).read_text(encoding="utf-8"))
+    for node in tree.body:
+        target = node.target if isinstance(node, ast.AnnAssign) else (
+            node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else None)
+        if isinstance(target, ast.Name) and target.id == "_FALLBACK_RATES" and node.value is not None:
+            return {str(k): tuple(v) for k, v in ast.literal_eval(node.value).items()}
+    raise RuntimeError(f"no _FALLBACK_RATES in {path or RATES_FILE}")
+
+
+def budget_from(text: str | None) -> float | None:
+    """The cap of ``DEV_MODEL_MAX_BUDGET_USD``: None when it is empty. A value
+    that is not a positive number raises ValueError, so a typo never runs with
+    no cap."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    value = float(text)
+    if not value > 0:
+        raise ValueError(text)
+    return value
+
+
+def apply_budget(data: dict, budget: float, rates: dict[str, tuple[float, float, float]]) -> dict:
+    """Put the cap and the token prices into a tier map (LiteLLM proxy config).
+    A price that the map already gives stays. An image model is priced per
+    image, so it keeps its own price."""
+    settings = data.setdefault("litellm_settings", {})
+    settings["max_budget"] = budget
+    settings["budget_duration"] = "30d"
+    for model in data.get("model_list") or []:
+        if (model.get("model_info") or {}).get("mode") == "image_generation":
+            continue
+        params = model.setdefault("litellm_params", {})
+        name = str(params.get("model") or "").rsplit("/", 1)[-1].strip().lower()
+        rate_in, rate_out, rate_cached = rates.get(name) or rates[CEILING_MODEL]
+        params.setdefault("input_cost_per_token", rate_in)
+        params.setdefault("output_cost_per_token", rate_out)
+        params.setdefault("cache_read_input_token_cost", rate_cached)
+    return data
+
+
+def keyed_config(config: Path, key: str, budget: float | None = None) -> Path:
     """A copy of *config* with *key* as the ``api_key`` of each model, in a new
     temp file of mode 0600. LiteLLM then sends the key per call, and the key is
-    in no environment. The caller deletes the file (:func:`delete_when_up`)."""
+    in no environment. The caller deletes the file (:func:`delete_when_up`).
+    With *budget*, the copy also holds the cap (:func:`apply_budget`)."""
     import yaml  # LiteLLM's environment has it. The dry run needs no yaml.
 
     data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    if budget is not None:
+        apply_budget(data, budget, read_rates())
     for model in data.get("model_list") or []:
         model.setdefault("litellm_params", {})["api_key"] = key
     fd, name = tempfile.mkstemp(prefix="dev-model-", suffix=".yaml")  # mode 0600
@@ -265,6 +329,11 @@ def main(argv: list[str]) -> int:
     if not port.isdigit():
         print("run_model_router: DEV_MODEL_PORT is not a port number", file=sys.stderr)
         return 2
+    try:
+        budget = budget_from(os.environ.get("DEV_MODEL_MAX_BUDGET_USD"))
+    except ValueError:
+        print("run_model_router: DEV_MODEL_MAX_BUDGET_USD is not a positive number of USD", file=sys.stderr)
+        return 2
     keys = read_keys(key_file)
     provider = provider_for(keys)
     if provider is None:
@@ -291,7 +360,9 @@ def main(argv: list[str]) -> int:
     # process with no atexit, and the keyed config would stay on disk. This
     # handler exits through atexit. uvicorn installs its own handler later.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    keyed = keyed_config(config, key)
+    keyed = keyed_config(config, key, budget)
+    if budget is not None:
+        print(f"run_model_router: the budget cap: USD {budget:g} (in memory, from 0 at each start)", flush=True)
     delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
     spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
