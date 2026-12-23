@@ -21,6 +21,10 @@
  *    while the store is dark. It comes last, so its arrival after a cold
  *    fetch moves nothing above it (DESIGN_SYSTEM.md M1).
  *
+ * Between 2 and 3, the "Claude cloud" block (CLD-3b, `ClaudeCloudPlace.tsx`),
+ * only while the server sends `cloud_places`. It comes with the answer of
+ * part 2 and sits after it, so it moves nothing above it.
+ *
  * Each row headlines the VERIFIED host and shows the claimed name second, as
  * the consent page does (§10.5). `last_used_at` is stamped on a token issue
  * or refresh only, so the row calls it "Last token refresh". A box token
@@ -49,6 +53,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import AgentKitDownload from "./AgentKitDownload";
 import AgentAccessPanel from "./AgentAccessPanel";
+import ClaudeCloudPlace from "./ClaudeCloudPlace";
 import WaitingRequests from "./WaitingRequests";
 import { AGENT_SETUP_TEXT } from "../lib/agentSetupText";
 import { BoxBadges, BoxTokenModal, ConnectBoxButton, NewAddressMark, RevokeAllBoxes } from "./BoxConnect";
@@ -567,6 +572,8 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
 
   const off = mine.data === null;
   const changeAccess = mine.data?.changeAccess === true;
+  const cloudPlaces = mine.data?.cloudPlaces;
+  const copyText = useCopy();
   const copy = asking ? revokeCopy(asking.row, asking.admin) : null;
 
   async function rotate(row: AgentConnection, now: boolean): Promise<void> {
@@ -671,6 +678,8 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         onRotate={askRotate}
         rotatingId={rotatingId}
       />
+
+      {cloudPlaces ? <ClaudeCloudPlace places={cloudPlaces} onCopy={copyText} /> : null}
 
       {canManageOrg && !off ? (
         <AgentList

@@ -268,8 +268,10 @@ never falls through to a live write.
   lines) in a SAVEPOINT that ALWAYS rolls back (:func:`_run_preview_write`).
   So the answer shows what the write would give, and no row of the object
   store changes. Each other session sees nothing at any time, because the
-  write never commits. The call needs no proof and no card: it opens no
-  request and spends none.
+  write never commits. The call opens no request and spends none. SHARE-2c:
+  it needs the direct proof, as a write does, because a refusal of a rule
+  tells a bit of a sensitive value. With no proof it is 403
+  ``approval_required``, and so is the preview of a logic module.
 * A class B or C action of another source (a workflow, a door op such as a
   send, an integration) runs NO executor. The answer is 200
   ``{preview, simulated: {action, uses, class}}``. No sender, no workflow
@@ -286,7 +288,7 @@ a first-party module of ``gateway/studio/logic`` and applies the writes that it
 proposes in ONE ``apply_writes`` call, all or none. It is dark behind
 ``STUDIO_LOGIC_ORGS`` (``flags.logic_allowed``): a dark org gets 403
 ``source_not_open``. The class is B (:data:`gateway.studio.logic.LOGIC_CLASS`).
-Only a DIRECT call runs it, and a preview (G4). Each other call gets 403
+Only a DIRECT call runs it, also as a preview (G4). Each other call gets 403
 ``approval_required``, and the door builds NO card, because the card of a batch
 is B4b. A viewer gets 403 ``read_only``. The module reads as the caller (C8a),
 and it has no session. One audit row for each write holds the object name, the
@@ -487,7 +489,15 @@ from acb_common.app_manifests.base import OP_PATTERN, DoorOp
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
-from acb_common.studio_access import AccessChanged, Viewer
+from acb_common.studio_access import (
+    SURFACE_APP,
+    SURFACE_CHAT,
+    SURFACE_EXPORT,
+    SURFACE_LOGIC,
+    AccessChanged,
+    Viewer,
+    holds_mark,
+)
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
     NAME_PATTERN,
@@ -497,8 +507,14 @@ from acb_common.studio_fields import (
     core_kind_of,
     title_key_of,
 )
-from acb_common.studio_flags import connection_gate_on, live_preview_on
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
+from acb_common.studio_flags import connection_gate_on, live_preview_on, record_sums_on
+from acb_common.studio_manifest import (
+    OBJECT_OP_CLASSES,
+    RENDER_OP,
+    UsesRef,
+    parse_uses,
+    reads_core,
+)
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
     HIERARCHY,
@@ -1013,6 +1029,10 @@ class _Outcome:
     refusal: str | None = None
     #: WS-STU I9a. The connection need behind a ``needs_connection`` refusal.
     unmet: _Unmet | None = None
+    #: SHARE-2c. Where the answer goes, for each viewer of the call. Only
+    #: :func:`invoke_action` sets it. None (a workflow, a run with no viewer)
+    #: shows no sensitive value.
+    surface: str | None = None
     record: objects_store.Record | None = None
     page: objects_store.RecordPage | None = None
     #: REL-R1. The titles of the records that the relation cells of a get or a list
@@ -1028,6 +1048,11 @@ class _Outcome:
     core_pending: _CorePending | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
+    #: BRAIN-2b. True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, so an
+    #: aggregate gives the names of its relation groups. :func:`_run_executor` sets it.
+    sums: bool = False
+    #: BRAIN-2b. True when a declared list ran as an aggregate.
+    summed_list: bool = False
     #: One page of the history of a record (C4a-2).
     history: objects_store.ChangePage | None = None
     #: One page of the runs of a record (D22c-1). Typed loosely, because the
@@ -1246,10 +1271,13 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     :data:`DIRECT_EXECUTORS`.
     For a *preview* (G4), each class B or C action passes: an object write
     runs and rolls back, and each other source gets a simulated result.
+    SHARE-2c: an object write and a logic module need a *direct* call too. A
+    rule over a sensitive value answers each try, so a preview with no proof
+    would tell the value, one try at a time, with no card.
     Class X and an id outside the catalog stay refused. A class A door op
     runs only with *door_ops*, the switch of B2b-2b. A logic module (B4a) runs
     only with *logic*, the switch of ``STUDIO_LOGIC_ORGS``. It is class B, and
-    it needs a *direct* call or a *preview*. It is never delegated.
+    it needs a *direct* call, also in a *preview*. It is never delegated.
     An MCP tool (B1b-1) gets :data:`SOURCE_NOT_OPEN` for each class but X.
     A preview of it is never simulated, so it sends nothing. One exception
     (I11a): a class A tool in a *preview* of a member who is no viewer, with
@@ -1269,7 +1297,7 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
             return None
         return SOURCE_NOT_OPEN
     if ref.source == "logic":
-        return _switched_refusal(logic, viewer, direct, preview)
+        return _switched_refusal(logic, viewer, direct, False)
     if ref.source == "object" and ref.op == RENDER_OP:
         return _switched_refusal(documents, viewer, direct, preview)
     if cls in ("B", "C") and viewer:
@@ -1277,7 +1305,7 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return None if mine else READ_ONLY
     if cls in ("B", "C"):
         key = (ref.source, ref.op)
-        if preview and (ref.source != "object" or key in DIRECT_EXECUTORS):
+        if preview and ref.source != "object":
             return None
         if (direct and key in DIRECT_EXECUTORS) or (delegated and key in DELEGATED_EXECUTORS):
             return None
@@ -1291,7 +1319,8 @@ def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> st
     """The refusal of a class B action behind its own switch: a logic module
     (B4a) and a render (D13c). With the switch *on* off it is
     :data:`SOURCE_NOT_OPEN`. A viewer gets :data:`READ_ONLY`. A direct call
-    and a preview pass, and each other call gets :data:`APPROVAL_REQUIRED`."""
+    and a *preview* that runs nothing (the render) pass, and each other call
+    gets :data:`APPROVAL_REQUIRED`."""
     if not on:
         return SOURCE_NOT_OPEN
     if viewer:
@@ -1311,6 +1340,9 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
     if user.agent is not None:
         return OUTSIDE_AGENT, None
     door = app_manifests.door_op(ref.app, ref.op)
+    if door is None and flags.core_reads_allowed(user.organization_id):
+        # BRAIN-8a: a CRM record or a project task, as the caller.
+        door = app_manifests.studio_read_op(ref.app, ref.op)
     if door is None:
         return NOT_IN_CATALOG, None
     path = door.route.path
@@ -1380,7 +1412,8 @@ def _list_input(raw: bytes) -> dict[str, Any]:
     return payload
 
 
-def _row_viewer(member: str, package: _App | None = None, org: str | None = None) -> Viewer:
+def _row_viewer(member: str, package: _App | None = None, org: str | None = None,
+                surface: str | None = None) -> Viewer:
     """The viewer of a call (C8a): the session's member, and never a body.
 
     The store reads the owner from the ``apps`` row, and the owner passes every
@@ -1392,10 +1425,13 @@ def _row_viewer(member: str, package: _App | None = None, org: str | None = None
 
     B6a: a run with no viewer (:func:`run_as_read`) calls it too, with the
     ``run_as`` member and the install that the row names. So the rules, and the
-    roles of that install, bind the run."""
+    roles of that install, bind the run.
+
+    SHARE-2c: *surface* is ``out.surface`` for a call at the door
+    (:func:`invoke_action`). A caller that passes none gets no sensitive value."""
     if isinstance(package, _viewer.InstalledApp):
-        return _viewer.row_viewer(member, package, org)
-    return Viewer(member)
+        return _viewer.row_viewer(member, package, org, surface=surface)
+    return Viewer(member, surface=surface)
 
 
 def _installed_object(package: _App, name: str) -> bool:
@@ -1860,8 +1896,36 @@ async def _run_object_aggregate(db: Any, package: _App, ref: UsesRef,
         return
     if result is None:
         out.object_missing = True
-    else:
-        out.aggregate = result
+        return
+    out.aggregate = result
+    if out.sums:
+        core = _CorePending() if out.core_names else None
+        out.names = await _relation_names(
+            db, package, obj, _group_records(body.get("group_by"), result), viewer, core=core) or None
+        out.core_pending = core
+
+
+def _group_records(group_by: Any, result: objects_store.AggregateResult) -> list[Any]:
+    """BRAIN-2b. The group keys of *result* as records with a cell for each
+    group field, so :func:`_relation_names` reads their names under the rules
+    of a list page. A key of a field that is no relation gives no name."""
+    specs = group_by if isinstance(group_by, list) else [group_by]
+    fields = [g["field"] for g in specs if isinstance(g, dict) and isinstance(g.get("field"), str)]
+    keys = ([(c.key, c.key2) for c in result.cells] if result.cells
+            else [(g.key,) for g in result.groups])
+    return [SimpleNamespace(data={f: {"id": k} for f, k in zip(fields, row, strict=False)})
+            for row in keys]
+
+
+def _wants_sums(ref: UsesRef, raw: bytes, out: _Outcome) -> bool:
+    """BRAIN-2b. True when a call of a declared list asks for an aggregate: the
+    flag holds the org, and the body has ``measures`` or ``group_by``. A list
+    gives the same rows under the same rules, so it needs no new right. Only
+    :func:`_run_read` of the door asks this, so a run with ``run_as`` never sums a list."""
+    if not out.sums or ref.op != "list" or not raw:
+        return False
+    body = _json_object(raw)
+    return body is not None and ("measures" in body or "group_by" in body)
 
 
 def _history_input(raw: bytes) -> tuple[str, int | None, int | None] | None:
@@ -2285,6 +2349,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                                   logic=opened)
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
+    if (out.viewer and out.refusal is None and out.cls in ("B", "C")
+            and reads_core(package.manifest)):
+        # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
+        # CRM records or tasks as the viewer never saves for that viewer. A
+        # saved copy would reach the owner of the app.
+        out.refusal = READ_ONLY
     return package, ref
 
 
@@ -2653,7 +2723,7 @@ async def _do_object_write(db: Any, member: str, package: _App,
     write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data)
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
-    viewer = _row_viewer(member, package, org)
+    viewer = _row_viewer(member, package, org, out.surface)
     # C4a-1: a direct write names no via, so its call stays as it was. A
     # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
@@ -2774,7 +2844,8 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
     elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_LOGIC_INPUT)
     else:
-        viewer = _row_viewer(member)
+        # SHARE-2c: a module could write a value that it reads into any field.
+        viewer = _row_viewer(member, surface=SURFACE_LOGIC)
 
         async def audit(row: dict[str, Any]) -> None:
             await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
@@ -3155,7 +3226,7 @@ async def _record_before(db: Any, member: str, package: packages_store.Package, 
         return {}, None
     try:
         rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
-                                             viewer=_row_viewer(member))
+                                             viewer=_row_viewer(member, surface=SURFACE_CHAT))
     except objects_store.StoreBusy:
         return _busy()
     except objects_store.ObjectStoreError:
@@ -3297,6 +3368,27 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
+async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
+                    split: tuple[Any, list[_Line]] | None) -> _Fail | None:
+    """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
+    value, from the check of the store (``objects_store.refuse_mark``). The write
+    would fail after the approval, so no card opens. It reads the object of a line
+    only when that line holds the mark. *split* is the answer of :func:`_split_lines`."""
+    data, lines = split or (None, [])
+    for line in (None, *lines):
+        target, sent = (obj, data) if line is None else (None, line.data)
+        if not holds_mark(sent):
+            continue
+        if line is not None:
+            target = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
+        try:
+            objects_store.refuse_mark(() if target is None else target.fields, sent)
+        except FieldError as exc:
+            return _refused(FIELD_INVALID, _at(line, exc.message),
+                            field=exc.field if line is None else line.key)
+    return None
+
+
 def _ask_refused(exc: HTTPException) -> _Fail:
     """A refusal of ``open_request`` in the shape of the door: ``code`` and
     ``message``. A call over 32 KiB of JSON is 413 ``payload_too_large``."""
@@ -3348,6 +3440,8 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     elif isinstance(split, _Fail):
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
+    elif (marked := await _ask_mark(db, package, obj, split)) is not None:
+        out.fail = marked
     else:
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
@@ -4023,7 +4117,7 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
         out.fail = _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
             "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": exc.field}))
         return
-    answer = await door_op.run(request, call, lowered)
+    answer = await door_op.run(request, call, lowered, door_op.size_of(door, call))
     out.door_status = answer.status
     if answer.reply is not None:
         out.door_reply = answer.reply
@@ -4033,6 +4127,8 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
             "code": APP_UNAVAILABLE, "message": APP_DOWN}, headers=headers))
     else:
         out.door_result = {"result": answer.result, "truncated": answer.truncated}
+        if answer.page_size_fits is not None:
+            out.door_result["page_size_fits"] = answer.page_size_fits
 
 
 #: I11a. The codes of a live read that failed, with their status and one
@@ -4218,9 +4314,12 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
     """One read of an object. SHARE-1a: the grants of the newest publish that
     differ from the installed ones give a viewer 409 ``app_changed``. The error
     comes from a check of the store and not from a statement, so the session
-    stays usable."""
+    stays usable. BRAIN-2b: a sum on a declared list runs the aggregate with
+    the SAME viewer, so the roles of the install bind the sum too."""
+    out.summed_list = _wants_sums(ref, raw, out)
+    run = _run_object_aggregate if out.summed_list else _READS[str(ref.op)]
     try:
-        await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member, package, org))
+        await run(db, package, ref, raw, out, _row_viewer(member, package, org, out.surface))
     except AccessChanged:
         out.fail = _access_changed()
 
@@ -4261,6 +4360,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # task, a person and a project) while the flag holds the org. Their names
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
+    out.sums = mode == "read" and record_sums_on(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
     reads = mode in ("read", DOOR_OP_MODE) and out.viewer
@@ -4593,7 +4693,7 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     if refused is not None:
         _set_write_error(out, refused)
         return None
-    viewer = _row_viewer(member)
+    viewer = _row_viewer(member, surface=SURFACE_EXPORT)
     rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id, viewer=viewer)
     if rec is None:
         out.missing = True
@@ -4689,8 +4789,8 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     a viewer the file only at that version."""
     try:
         rec = await objects_store.lock_record(
-            db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
-            updated_at=read.record.updated_at)
+            db, obj.id, read.record.id, package_id=package.id,
+            viewer=_row_viewer(member, surface=SURFACE_EXPORT), updated_at=read.record.updated_at)
     except objects_store.RecordChanged:
         out.fail = _record_changed()
         return
@@ -5010,6 +5110,8 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
                               "class": _cap(out.cls), "outcome": outcome}
     if out.preview:
         detail["preview"] = True
+    if out.summed_list:
+        detail["mode"] = "aggregate"  # BRAIN-2b: ``uses`` stays the declared list
     if reason is not None:
         detail["reason"] = reason
     if out.record_id is not None:
@@ -5159,7 +5261,7 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
     if out.page is not None:
         return {**dataclasses.asdict(out.page), **_names_of(out)}
     if out.aggregate is not None:
-        return _aggregate_answer(out.aggregate)
+        return {**_aggregate_answer(out.aggregate), **_names_of(out)}
     if out.tree is not None:
         return _tree_answer(out.tree)
     if out.history is not None:
@@ -5207,7 +5309,8 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
-    """REL-R1. The ``names`` key of a get or a list answer, or nothing."""
+    """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
+    answer, or nothing."""
     return {} if out.names is None else {"names": out.names}
 
 
@@ -5233,6 +5336,10 @@ async def invoke_action(
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
+    # SHARE-2c: the ONE place of the door that gives a surface. With no proof the
+    # answer may go to a model, so the call is a chat: Mira, an outside agent, an
+    # internal bearer, and each call on a box with no key for the proof.
+    out.surface = SURFACE_APP if direct else SURFACE_CHAT
     # E3-2a: the form view that the v2 proof binds, while STUDIO_PRESS_ORGS holds the org.
     out.form_view = _bound_view(request, user) if direct else None
     # B2c-2a: a call that is not direct is delegated only when it asks for a

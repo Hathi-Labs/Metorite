@@ -1417,11 +1417,19 @@ The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
 and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
+While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
+(MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
+says "check this". It costs up to 2 more model calls for a mail with one scan,
+and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark
+(`mail_intelligence.md` §5.1).
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
 A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
-MIQ-1 gain (R-MIQ-1).
+MIQ-1 gain (R-MIQ-1). It also waits for task 6595 (a wrong total from a scan)
+and for task 6500. Until task 6500 lands, a body with no number and a scan with
+a number count twice.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
@@ -1508,6 +1516,24 @@ Its one reader is `acb_common.email_search_meaning_flag.email_search_meaning_on`
 Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
+
+`EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
+sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
+For each listed org, such a label teaches the label learner nothing. That holds
+when the sync started before the label push of the act ended. `*` lists every
+org, and the default is empty. Empty keeps the learner as before.
+
+With the flag off, no act reads or writes the two columns of the rule. An act
+from before a flip on has no protection. A flip off and on again is safe: each
+status write between the two ends the older act.
+
+⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+a label again that the mail server refused.
+
+Its one reader is
+`gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
 (`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
@@ -1649,8 +1675,11 @@ as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
-(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
-as before. `*` lists every org. Its one reader is
+(`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
+Claude cloud place (CLD-3a), and start a task there with a prompt that they
+send on claude.ai (CLD-3b). That record holds no credential and opens no run.
+Off, the default, the read and the picker are as before, and
+`/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
@@ -2495,6 +2524,15 @@ Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
+(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
+and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
+lists every org, and the default is empty. Empty means the catalog lists none,
+and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
+change. The owner approves the flip.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -2524,10 +2562,18 @@ A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
-⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
-level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
-value may go. Until then a `restricted` field reads as a normal field. Code from
-before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
+⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
+decides who may read a value, and SHARE-2c-1 decides where the value may go.
+Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
+from before SHARE-2c-2 can title a card with a value. Code from before SHARE-2a
+ignores the level, and it drops a grant that has `reveal`.
+
+⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
+direct proof. The app then reads `[restricted]`, and an open object shows no
+`personal` value.
+
+⚠️ A PDF from before a raise keeps the old value. The owner still opens it. Make the
+PDF again after the raise, and the new file replaces the old one.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
@@ -2668,7 +2714,10 @@ OWNER-GATE (`enforcement-flip`).
 `STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
 (`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
 a Studio app, and she opens one record by its id. The door runs each read as the
-member. `*` lists every org, and the default is empty, so a call with a new
+member. The door also sums a declared list, and it gives the names
+of the groups (`ai_studio_rows/BRAIN-2b.md`). The name of a CRM customer also
+needs `STUDIO_CORE_NAMES_ORGS`. Flip it only after both slices are on
+production. `*` lists every org, and the default is empty, so a call with a new
 argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
 The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
