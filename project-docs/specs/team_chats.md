@@ -648,7 +648,7 @@ D272 (task 6218) replaces the pairing in a server terminal. An admin of any org 
 | The record of a group | A picked group is a `team_channels` row of kind `whatsapp_group`, with `provider_id` `wal:<org id>:<group JID>`. The index `uq_team_channels_provider` holds across tenants. A bare JID would collide when two companies sit in one group, and the error would tell one company of the other |
 | A hole | `team_channel_gaps` holds one row for each hole of one channel (§7.10 item 12) |
 | Each new table | FORCE ROW LEVEL SECURITY, on the pattern of migration 647. Migration 780 makes all three |
-| The cap | The service holds 20 devices at most (`WA_GROUP_TRIAL_MAX_DEVICES`). TC-WA-2 measures one idle device and 20, and sets the number and the memory of the unit |
+| The cap | The service holds 20 devices at most (`WA_GROUP_TRIAL_MAX_DEVICES`). Past it, the page says that it cannot connect more numbers now. A box with self-sign-up keeps the same cap, and an operator raises it with the steps of the runbook §6c (task 6406). TC-WA-2 measures one idle device and 20, and sets the number and the memory of the unit |
 | The flood cap | The door takes 1,200 messages for each org in each minute. Past it, the door answers a signed 503. The service then holds the line of that device and tries again later. Nothing is lost. The counter is a Redis key through the prefix wrapper (R5), so each worker counts the same. When Redis does not answer, the door takes the message |
 
 **The store writers.** `store.py` stays the one writer of `team_channels`. TC-WA-1 adds two functions there:
@@ -981,7 +981,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 ## 10. Owner acts
 
 - The flip of `TEAM_CHATS_ORGS` on production, with the box named.
-- To take a company off `TEAM_CHATS_OFF_ORGS` (TC-L8, task 6174). That list closes Team chats for one company while `TEAM_CHATS_ORGS` is `*`. It wins, also for Connect WhatsApp. To add a company closes, so support does it (`docs/team_chats_runbook.md` §4).
+- To take a company off `TEAM_CHATS_OFF_ORGS` (TC-L8, task 6174). That list closes Team chats for one company while `TEAM_CHATS_ORGS` is `*`. It wins, also for Connect WhatsApp. To add a company closes, so support does it (`docs/team_chats_runbook.md` §4). On Aroh, the metadata key `aroh-team-chats-off-orgs` holds the list, so a render keeps it (task 6472). To take an id out of `AROH_TEAM_CHATS_OFF_ORGS` is the same owner act.
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
