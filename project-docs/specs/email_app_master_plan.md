@@ -800,7 +800,8 @@ Limits that stay:
   until a third label, or a later status of a rule. A restart, or a flip off, between
   a whole push and its mark has the same end. So has a rule that keeps the Done
   while the push still runs.
-- **An act can stay open although nobody refused it.** Two acts come quickly. The push of the first one still runs when the second
+- **An act can stay open although nobody refused it.** Two acts come quickly, or a
+  second Fix comes while the late label job of the first one waits (task 6488). The push of the first one still runs when the second
   one commits. Both pushes end whole, and the second act stays open. The end of the
   first push cannot say so, because nothing stored tells if the second one ended.
   **So the flag waits for part 2b**, which pushes again.

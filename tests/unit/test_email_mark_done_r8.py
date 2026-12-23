@@ -4673,8 +4673,9 @@ async def test_the_later_label_job_of_a_busy_fix_ends_the_act(
     async with _as_member(db, db.org_b):
         if open_before:
             w.server.refuse_pmids = {other}
-            await w.fix("AWAITING_REPLY")
+            await w.fix()
             w.server.refuse_pmids = set()
+            await w.fix("FYI")
         jobs = BackgroundTasks()
         with db.admin_engine.connect() as c:
             tx = c.begin()
@@ -4687,4 +4688,6 @@ async def test_the_later_label_job_of_a_busy_fix_ends_the_act(
         assert w.opinion()[1] is False
         await jobs()
     assert w.state() == _FIXED
+    # The message that refused wears "FYI" there, and the job did not know it.
+    assert ("FYI" in w.server.remote[other]) is open_before
     assert w.opinion()[1] is not open_before
