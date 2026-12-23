@@ -27,5 +27,36 @@ describe("archiveBar", () => {
     );
     expect(bar?.rootId).toBe("p");
     expect(bar?.root?.id).toBe("p");
+    expect(bar?.canRestore).toBe(true);
+  });
+
+  it("offers no Restore when a hidden space or project filed the row (task 6484, A4)", () => {
+    const c = row("c", {
+      archived_at: "2026-11-08T10:00:00Z",
+      archived_root_id: null,
+      archived_root_hidden: true,
+    });
+    const bar = archiveBar(c, [c]);
+    expect(bar?.text).toBe(
+      "Archived on 8 Nov 2026 together with a space or project that you cannot open. " +
+        "Ask a person who can open it to restore it."
+    );
+    expect(bar?.canRestore).toBe(false);
+    expect(bar?.root).toBeNull();
+  });
+
+  it("keeps Restore for a null root with no flag, because the root is gone", () => {
+    const c = row("c", { archived_at: "2026-11-08T10:00:00Z", archived_root_id: null });
+    expect(archiveBar(c, [c])?.canRestore).toBe(true);
+  });
+
+  it("the page draws the button only when the bar can restore", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
+    const bar = page.slice(page.indexOf('data-archive-bar=""'));
+    expect(bar.slice(0, bar.indexOf("</Button>"))).toMatch(
+      /archiveBarNow\.canRestore \? \(\s*<Button/
+    );
   });
 });

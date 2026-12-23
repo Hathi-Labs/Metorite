@@ -727,7 +727,9 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     # The files with real words, then the body (§13.9.2 item 5), then the
     # scans (MIQ-9f). The FIRST write of a dedupe key keeps it, and an equal
     # fact of a later source is only counted in ``kept``. So a guess of OCR
-    # never takes the key from the words of the body.
+    # never takes the key from the words of the body. ⚠️ This holds for one
+    # key only. A scan with a number takes the equal body fact that has none
+    # (MIQ-9e, ``insights_store``).
     found.append((None, body_facts))
     for att_id, facts in found:
         await _write(account_id, mid, att_id, facts, stats)
