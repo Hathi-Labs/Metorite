@@ -313,12 +313,14 @@ export function indiaToday(now: Date = new Date()): string {
  * Today for the range check and the inputs' max (ORG-USAGE-2d fix round 1).
  * The tab reads it at each use, never once at mount, so a tab open past
  * midnight in India takes the new day. It is the later of the clock's day and
- * the end day of the report on screen, so a clock that runs behind the server
- * does not refuse the day that the server calls today.
+ * the end day of the default report, so a clock that runs behind the server
+ * does not refuse the day that the server calls today. The end day of a chosen
+ * range is not the server's today: a link can name a later day. So a chosen
+ * range gives the clock's day.
  */
-export function rangeToday(now: Date, report: UsageReport | null): string {
+export function rangeToday(now: Date, report: UsageReport | null, chosen: boolean): string {
   const today = indiaToday(now);
-  const end = report?.window.end ?? "";
+  const end = chosen ? "" : (report?.window.end ?? "");
   return /^\d{4}-\d{2}-\d{2}$/.test(end) && end > today ? end : today;
 }
 
@@ -337,8 +339,10 @@ function dayNumber(iso: string): number | null {
 /**
  * The range that a link names with `start` and `end` (ORG-USAGE-4b), or null.
  * Both must be present and real days, with `start` on or before `end`. The
- * 365-day rule and the "no end after today" rule stay with the server, which
- * answers 422 with its reason. Fence: `usageRangeFromSearch.test.ts`.
+ * other rules stay with the server (`usage.py`, `requested_window`), which
+ * answers 422 with its reason: a range of at most 365 days, a start on or
+ * after 2000-01-01, and an end at most 365 days after today. So the server
+ * takes an end after today. Fence: `usageRangeFromSearch.test.ts`.
  */
 export function usageRangeFromSearch(search: string): UsageRange | null {
   const params = new URLSearchParams(search);
@@ -347,6 +351,16 @@ export function usageRangeFromSearch(search: string): UsageRange | null {
   const a = dayNumber(start);
   const b = dayNumber(end);
   return a === null || b === null || b < a ? null : { start, end };
+}
+
+/**
+ * The `key` of the tab: the last good range that a link named, or `last` when
+ * the query names none. So only a new range in a link remounts the tab, and
+ * the sort and the filter stay when the query drops its range.
+ */
+export function usageTabKey(search: string, last: string): string {
+  const linked = usageRangeFromSearch(search);
+  return linked ? `${linked.start}/${linked.end}` : last;
 }
 
 /**

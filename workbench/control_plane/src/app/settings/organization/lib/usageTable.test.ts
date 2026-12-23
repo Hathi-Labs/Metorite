@@ -260,7 +260,7 @@ describe("who sees the tab (h)", () => {
     expect(hook).not.toMatch(/!hasReport\.current\)\s*\{[\s\S]{0,80}setClosed/);
     // Try again is `refresh`, which reads again with no `asked` guard.
     // ORG-USAGE-2d fix round 1: Refresh reads the wanted range.
-    expect(hook).toContain("refresh: () => load(wanted.current)");
+    expect(hook).toContain("hasReport.current || wanted.current === null ? load(wanted.current) : follow(wanted.current)");
     expect(hook).toContain("refresh: () => void reader.refresh(),");
   });
 
@@ -376,12 +376,21 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
   it("today of the range follows the clock past midnight, and never falls behind the report", () => {
     const shown = report({ window: { start: "2026-12-16", end: "2026-12-22", days: 7, tz: "Asia/Kolkata" } });
     // 18:31 UTC on 22 Dec is 00:01 on 23 Dec in India.
-    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), shown)).toBe("2026-12-23");
+    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), shown, false)).toBe("2026-12-23");
     // A clock that runs behind the server takes the end day of the report.
-    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), shown)).toBe("2026-12-22");
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), null)).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), shown, false)).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), null, false)).toBe("2026-12-22");
     const bad = report({ window: { start: "x", end: "not a day", days: 7, tz: "Asia/Kolkata" } });
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), bad)).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), bad, false)).toBe("2026-12-22");
+  });
+
+  // Task 6574: a link can name a range that ends after today.
+  it("a chosen range that ends after today does not move today", () => {
+    const linked = report({ window: { start: "2026-12-21", end: "2026-12-27", days: 7, tz: "Asia/Kolkata" } });
+    const now = new Date("2026-12-22T10:00:00Z");
+    expect(rangeToday(now, linked, true)).toBe("2026-12-22");
+    // So the check refuses a day after today that the admin picks.
+    expect(checkUsageRange("2026-12-21", "2026-12-23", rangeToday(now, linked, true)).range).toBeNull();
   });
 
   it("a 422 shows the server's reason", () => {

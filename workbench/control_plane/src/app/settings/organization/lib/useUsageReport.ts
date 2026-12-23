@@ -27,7 +27,8 @@
  *    with no good range reads nothing over a report that was asked for. "Last
  *    7 days" leaves the URL alone, and the same query does not read it again.
  *    A 422 of a link with no report on screen reads the default 7 days under
- *    the reason, so the tab does not wait for ever.
+ *    the reason, so the tab does not wait for ever. Try again after a failed
+ *    first read of a link does the same.
  *
  * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
  * other fault keeps the tab, and it says what happened, with Try again (fix
@@ -80,7 +81,10 @@ export interface UsageReaderSink {
 export interface UsageReader {
   /** Read one range, or the default 7 days for null. */
   load: (want: UsageRange | null) => Promise<void>;
-  /** Refresh and Try again: read the wanted range again. */
+  /**
+   * Refresh and Try again: read the wanted range again. With no report on
+   * screen, a 422 reads the default, as the first read of a link does.
+   */
   refresh: () => Promise<void>;
   /** A new range from the tab: an old 422 reason goes at once, then it reads. */
   setRange: (range: UsageRange | null) => Promise<void>;
@@ -192,7 +196,12 @@ export function createUsageReader(
     if (!asked.current) await follow(linked.current);
   };
 
-  return { load, refresh: () => load(wanted.current), setRange, link, open, asked };
+  // With no report on screen, the wanted range is the range of a link. A range
+  // that the admin typed needs the inputs, and they draw with a report only.
+  const refresh = () =>
+    hasReport.current || wanted.current === null ? load(wanted.current) : follow(wanted.current);
+
+  return { load, refresh, setRange, link, open, asked };
 }
 
 /**

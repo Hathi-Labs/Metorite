@@ -169,12 +169,12 @@ export default function UsageTab({
 
   // The inputs show the draft, else the days of the report on screen. Today
   // is read at each use, so a tab open past midnight takes the new day.
-  const today = rangeToday(now(), report);
+  const today = rangeToday(now(), report, chosen);
   const inputs = draft ?? { start: report.window.start, end: report.window.end };
   const checked = draft ? checkDraft(draft.start, draft.end, today) : null;
   const current = checked ? checked.range : inputs;
   const onEdit = (field: "start" | "end", value: string) => {
-    const at = rangeToday(now(), report);
+    const at = rangeToday(now(), report, chosen);
     const edit = editRange(inputs, field, value, at);
     setDraft(edit.draft);
     setDownload(NO_DOWNLOAD_FAULT);

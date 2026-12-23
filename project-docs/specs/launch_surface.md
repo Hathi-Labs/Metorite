@@ -1386,7 +1386,11 @@ opens the Usage tab on that week.
 - A query with no good range does not change a report that was read.
 - "Last 7 days" reads the default, and the URL stays as it is.
 - The server can refuse the range of a link with a 422. With no report on
-  screen, the tab then reads the default 7 days and shows the reason.
+  screen, the tab then reads the default 7 days and shows the reason. Try
+  again after a failed first read does the same (task 6574).
+- A linked range can end after today. The date inputs still take no day after
+  today in India (task 6574).
+- A query that drops its range keeps the sort and the filter (task 6574).
 - Fence: `lib/usageRangeFromSearch.test.ts`.
 
 **Done when:**

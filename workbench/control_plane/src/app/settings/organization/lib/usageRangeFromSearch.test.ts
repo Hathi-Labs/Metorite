@@ -6,10 +6,20 @@
 //     of a link here.
 // (b) The first-open effect of the hook calls `reader.load(null)`. Red: 2 of
 //     229, the source fence here and "the default sends no params".
+//
+// Task 6574, each run on 2026-12-23, then restored with the reverse edit:
+// (c) `rangeToday` reads the end day of a chosen range. Red: 2 of 235, one
+//     here and one in usageTable.test.ts.
+// (d) `refresh` calls `load(wanted.current)` only. Red: 1 of 235.
+// (e) `usageTabKey` gives "" for a query with no range. Red: 1 of 235.
+// (f) The page keys the tab on `usageTabKey(search, "")`. Red: 1 of 235.
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { usageRangeFromSearch, type UsageReport } from "./usageTable";
+import UsageTab from "../UsageTab";
+import { usageRangeFromSearch, usageTabKey, type UsageReport } from "./usageTable";
 import { createUsageReader, type UsageReaderSink } from "./useUsageReport";
 
 const BASE = "/api/admin/usage/members";
@@ -25,7 +35,7 @@ describe("usageRangeFromSearch", () => {
     expect(usageRangeFromSearch(`?${LINK}`)).toEqual(WEEK);
   });
 
-  it("takes one day, and leaves the 365-day and after-today rules to the server", () => {
+  it("takes one day, and leaves the length and date-bound rules to the server", () => {
     expect(usageRangeFromSearch("start=2026-12-14&end=2026-12-14")).toEqual({
       start: "2026-12-14",
       end: "2026-12-14",
@@ -84,7 +94,7 @@ function harness(refused: string[] = []) {
       ok: !bad,
       json: async () =>
         bad
-          ? { detail: "The end day is after today." }
+          ? { detail: "'end' is more than 365 days after today" }
           : report(q.get("start") ?? "2026-12-17", q.get("end") ?? "2026-12-23"),
     };
   }) as unknown as typeof fetch;
@@ -180,6 +190,94 @@ describe("the reads of a link with a range", () => {
     expect(urls).toEqual([WEEK_URL, NEXT_URL]);
     expect(state.report?.window.start).toBe(WEEK.start);
     expect(state.rangeError).toContain("after today");
+  });
+});
+
+describe("Try again after a failed first read of a link (task 6574)", () => {
+  /** A reader whose answers come from a list, in order. */
+  function queued(statuses: number[]) {
+    const state = { report: null as UsageReport | null, rangeError: "", error: "" };
+    const sink: UsageReaderSink = {
+      setLoading: () => {},
+      setReport: (v) => (state.report = v),
+      setShownRange: () => {},
+      setRangeError: (v) => (state.rangeError = v),
+      setError: (v) => (state.error = v),
+      setClosed: () => {},
+    };
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      const status = statuses.shift() ?? 200;
+      return {
+        status,
+        ok: status === 200,
+        json: async () =>
+          status === 422
+            ? { detail: "a range is at most 365 days" }
+            : report("2026-12-17", "2026-12-23"),
+      };
+    }) as unknown as typeof fetch;
+    return { state, urls, reader: createUsageReader(sink, fetchImpl) };
+  }
+
+  it("a 422 on Try again reads the default 7 days and shows the reason", async () => {
+    const { reader, urls, state } = queued([500, 422, 200]);
+    await reader.link(WEEK);
+    await reader.open();
+    expect(state.error).toContain("busy or restarting");
+    await reader.refresh();
+    expect(urls).toEqual([WEEK_URL, WEEK_URL, BASE]);
+    expect(state.report?.window.start).toBe("2026-12-17");
+    expect(state.rangeError).toContain("at most 365 days");
+    expect(state.error).toBe("");
+  });
+
+  it("a 200 on Try again reads the linked week only", async () => {
+    const { reader, urls, state } = queued([500, 200]);
+    await reader.link(WEEK);
+    await reader.open();
+    await reader.refresh();
+    expect(urls).toEqual([WEEK_URL, WEEK_URL]);
+    expect(state.error).toBe("");
+    expect(state.rangeError).toBe("");
+  });
+});
+
+describe("the key of the tab (task 6574)", () => {
+  it("changes only when the query names a new good range", () => {
+    const first = usageTabKey(LINK, "");
+    expect(first).toBe("2026-12-14/2026-12-20");
+    expect(usageTabKey("tab=usage", first)).toBe(first);
+    expect(usageTabKey("tab=seats", first)).toBe(first);
+    expect(usageTabKey("tab=usage&start=2026-12-20&end=2026-12-14", first)).toBe(first);
+    expect(usageTabKey("start=2026-12-07&end=2026-12-13", first)).toBe("2026-12-07/2026-12-13");
+    expect(usageTabKey("tab=usage", "")).toBe("");
+  });
+
+  it("the page keys the tab on the last linked range", () => {
+    const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
+    expect(page).toContain("const nextUsageKey = usageTabKey(search, usageKey);");
+    expect(page).toContain("if (nextUsageKey !== usageKey) setUsageKey(nextUsageKey);");
+    expect(page).toContain("key={usageKey}");
+  });
+});
+
+describe("the inputs of a linked range that ends after today (task 6574)", () => {
+  const shown = report("2026-12-21", "2026-12-27");
+  const props = {
+    report: shown,
+    loading: false,
+    error: "",
+    onRefresh: () => {},
+    rangeError: "",
+    onRange: () => {},
+    now: () => new Date("2026-12-22T10:00:00Z"),
+  };
+
+  it("take no day after today in India", () => {
+    const html = renderToStaticMarkup(createElement(UsageTab, { ...props, range: WEEK }));
+    expect(html.match(/max="2026-12-22"/g)).toHaveLength(2);
   });
 });
 
