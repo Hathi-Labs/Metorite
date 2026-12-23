@@ -10566,7 +10566,7 @@ _MIGRATE_CODES: Mapping[str, str] = {
                        " old version. The old version cannot run on the new tables. Ask the member"
                        " to remove these installs in Studio first." + _NOTHING,
     "too_large": "This app holds too much data for one migration." + _NOTHING,
-    "too_slow": "The migration took too long, so Metorite stopped it. Try once more later. When it"
+    "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
                 " stops again, the app holds too many records for one migration." + _NOTHING,
     "migration_runs": "Another migration of this backup runs now. Try again in a minute.",
     "not_published": "The new version breaks a limit of the organization or a rule of the tables."
