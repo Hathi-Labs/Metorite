@@ -1045,6 +1045,10 @@ def test_the_mcp_map_never_raises(monkeypatch) -> None:
 
 
 def _mcp_gate(monkeypatch) -> tuple[Any, Any]:
+    # Task 6646: these two take ``session_is_marked`` by name at their import.
+    # Import them before the patch, or they keep ``clear`` for the worker.
+    import acb_skills.tool_result_spill  # noqa: F401
+    import orchestrator._tool_injection  # noqa: F401
     from acb_skills import egress
     from agent_framework import FunctionTool
     from orchestrator import _maf_mcp

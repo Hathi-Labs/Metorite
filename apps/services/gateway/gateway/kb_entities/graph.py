@@ -48,6 +48,13 @@ id field of a CRM company (:func:`tax_id_keys`, :func:`company_tax_keys`).
 That match runs in the pass of KG-20, because only that pass holds the keys
 of a Books customer.
 
+**The Studio records (WS-STU BRAIN-7).** Behind ``GRAPH_STUDIO_ORGS``
+(:func:`studio_allowed`), :data:`STUDIO_FORMS` write ``studio_relation``: a
+relation field of a Studio record to the core record that it names. The rows
+hold the two ids only. ``gateway/studio/graph_records.py`` opens a node as the
+member, and ``visibility.shown_links`` keeps the link only while the record,
+as the member reads it, still names the other end.
+
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
@@ -121,6 +128,7 @@ from acb_common.edge_vocabulary import (
     RELATIONS,
     Relation,
 )
+from acb_common.studio_fields import CORE_RELATION_TARGETS, core_record_kind
 from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
@@ -129,6 +137,7 @@ from gateway.kb_entities import probable
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
+from gateway.studio import objects_store
 
 _log = get_logger("gateway.kb_entities.graph")
 
@@ -713,12 +722,64 @@ def keys_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+# ── The Studio forms: a relation field that names a core record (BRAIN-7) ───
+#
+# The relation field of a Studio record holds the id of the core record, so
+# the record is the evidence (§4.3). A form reads the id and nothing else of
+# the record. Each form is an identifier form, so its rows follow the data: a
+# changed relation moves the edge, and a deleted record loses it. A form has no
+# ambiguous row, because a stored id names one record.
+
+def _studio_form(target: str) -> EdgeForm:
+    """The form of the core target *target* (``studio_fields``). The store owns
+    the SQL on the Studio tables (``objects_store.relation_links_sql``)."""
+    return EdgeForm(
+        "studio_relation", "studio_record", core_record_kind(target),
+        objects_store.relation_links_sql(target), identifier=True)
+
+
+#: One form for each core target, because the reconcile of a form owns every
+#: row of its ends and its relation.
+STUDIO_FORMS: tuple[EdgeForm, ...] = tuple(_studio_form(t) for t in CORE_RELATION_TARGETS)
+
+
+def studio_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_STUDIO_ORGS`` holds the org, or holds ``*``. Default
+    OFF. The one reader of the setting. It reads the setting on each call, so
+    a reload takes effect with no restart. Off, the sweep runs no Studio form
+    and the ``studio`` source opens no node."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_studio_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+#: The most seconds that the Studio forms of one sweep take together.
+STUDIO_SWEEP_MAX_S = 60.0
+#: The seconds of the worker's limit that they leave to the rest of the job.
+STUDIO_MARGIN_S = 30.0
+#: With less time than this left, a Studio form does not run.
+STUDIO_MIN_S = 3.0
+#: The statements of one identifier form: the update, the delete, the insert.
+_FORM_STATEMENTS = 3
+
+
+def studio_budget(elapsed: float, spent: float) -> float:
+    """The seconds that the next Studio form may take, after *elapsed* seconds
+    of the sweep and *spent* seconds of its Studio forms. The worker cancels a
+    job at ``worker.HANDLER_TIMEOUT``, and that rolls back every edge of the
+    night, so the forms stop :data:`STUDIO_MARGIN_S` before it."""
+    return min(STUDIO_SWEEP_MAX_S - spent, worker.HANDLER_TIMEOUT - elapsed - STUDIO_MARGIN_S)
+
+
 def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     """The forms of the sweep of one org. With the org off
-    ``GRAPH_KEYS_ORGS`` it is :data:`SWEEP_FORMS`, the same tuple."""
-    if not keys_allowed(organization_id):
-        return SWEEP_FORMS
-    return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+    ``GRAPH_KEYS_ORGS`` and ``GRAPH_STUDIO_ORGS`` it is :data:`SWEEP_FORMS`,
+    the same tuple."""
+    forms = SWEEP_FORMS
+    if keys_allowed(organization_id):
+        forms = tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+    return (*forms, *STUDIO_FORMS) if studio_allowed(organization_id) else forms
 
 # ── The KG-20 forms: the customers of a Books connection ────────────────────
 #
@@ -1220,17 +1281,38 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
     session bound to *org*. :func:`sweep_forms` picks the forms (KG-21).
     Each form runs in a savepoint, so a form whose
     source table is absent or fails loses its own rows only.
+
+    BRAIN-7: a Studio form reads whole objects, so it runs only in the time of
+    :func:`studio_budget`, with a ``statement_timeout``. A big app then loses
+    its own edges of one night, and never the sweep.
     """
     result = SweepResult()
+    started, studio_from = time.monotonic(), 0.0
     for form in sweep_forms(org):
         check_form(form)  # a bad form is a code defect: it raises, never logs
+        studio, left = form.relation == "studio_relation", 0.0
+        if studio:
+            now = time.monotonic()
+            studio_from = studio_from or now
+            left = studio_budget(now - started, now - studio_from)
+            if left < STUDIO_MIN_S:
+                _log.warning("graph.sweep.studio_skipped", target_kind=form.target_kind)
+                result.failed.add(form.relation)
+                continue
         try:
+            old = (str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
+                   if studio else "")
             async with db.begin_nested():
+                if studio:
+                    ms = max(1, int(left * 1000 / _FORM_STATEMENTS))
+                    await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
                 updated = deleted = 0
                 extra = await _calling_params(db, org) if form.calling else None
                 if form.identifier:
                     updated, deleted = await _reconcile(db, org, form, extra)
                 made = await _write_edges(db, org, form, extra)
+                if studio:  # a LOCAL setting outlives a released savepoint
+                    await db.execute(text(_TIMEOUT_SQL), {"ms": old})
         except Exception as exc:  # one form must not stop the others
             _log.warning("graph.sweep.form_failed", relation=form.relation,
                          source_kind=form.source_kind, target_kind=form.target_kind,

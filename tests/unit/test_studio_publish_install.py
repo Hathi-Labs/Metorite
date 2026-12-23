@@ -427,7 +427,7 @@ def test_the_publish_reads_the_origin_from_the_body_and_no_date_org_or_member() 
             if isinstance(n, ast.Call) and ast.unparse(n.func) == "body.get"
             and n.args and isinstance(n.args[0], ast.Constant)}
     # G8b adds files_based_on: a hash of the draft files, never an org or a member.
-    assert keys == {"notes", "based_on", "files_based_on", "origin"}
+    assert keys == {"notes", "based_on", "files_based_on", "origin", "tree_sha"}
     keep = ast.unparse(_function("_keep_install"))
     assert "datetime.now(UTC) + host_store.CHAT_ENDS" in keep
     # The docstring may say "request input". Only a real name would read it.

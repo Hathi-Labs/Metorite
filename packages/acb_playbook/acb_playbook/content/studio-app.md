@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 5
+version: 6
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -8,7 +8,7 @@ audience: agent
 
 # Rules for a Studio app folder
 
-This folder is one Metorite Studio app. You edit it with a coding agent, such as Claude Code or Antigravity. You push it to Studio as a private draft. A member of the organization opens the draft in Studio and publishes it there. You never publish.
+This folder is one Metorite Studio app. You edit it with a coding agent, such as Claude Code or Antigravity. You push it to Studio as a private draft. A push never publishes. A member of the organization opens the draft in Studio and publishes it there. When you have the tool `studio_publish`, the member can also ask you to publish.
 
 Get this kit as a zip: open the app in the Studio IDE and click **Build outside Studio**. The same text is the playbook topic `studio-app`.
 
@@ -146,9 +146,9 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 
 ## Plug it in
 
-The Metorite MCP server gives three tools for this folder. Send only the paths of the folder table, not the files of this kit.
+The Metorite MCP server gives these tools for this folder. Send only the paths of the folder table, not the files of this kit.
 
 1. Call `studio_check` with the whole folder. It joins the files and runs the validator of Studio. It also checks the imports of each screen. Each problem names its file and its line. Fix each one, then check again.
 2. Call `studio_push` with `new_name`, the whole folder and a new `idempotency_key`. Send a new key for each push, and the same key again only when you send the same push again. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.
-3. Give the member `studio_url`. The member opens the draft in Studio, looks at each screen, and publishes the app there. Then the member installs it or shares it.
+3. Give the member `studio_url`. The member opens the draft in Studio, looks at each screen, and publishes the app there. Then the member installs it or shares it. When the member asks you to publish and you have `studio_publish`, call it with `package_id` and the newest `tree_sha`. First run `npm run check`, because Metorite has no compiler for the screens. Never publish when the member did not ask.
 4. Coming: an upload of this folder as a zip in Studio, with **Upload an app folder**.
