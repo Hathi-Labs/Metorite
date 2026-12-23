@@ -395,6 +395,22 @@ async def project_reach(db: Any, user: Any) -> ProjectReach:
     return ProjectReach(admin=admin, member=admin | {str(r.id) for r in rows})
 
 
+#: The lead of one project and of each project above it, nearest first.
+LEADS_ABOVE_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}
+SELECT lower(btrim(lead)) AS lead, id AS project_id, name AS project_name, depth
+FROM up WHERE nullif(btrim(lead), '') IS NOT NULL ORDER BY depth
+"""
+
+
+async def leads_above(db: Any, organization_id: Any, project_id: Any) -> list[Any]:
+    """The rows of :data:`LEADS_ABOVE_SQL`, for the members read (rule 3)."""
+    return list((await db.execute(text(LEADS_ABOVE_SQL), {
+        "pid": str(project_id), "org": str(organization_id),
+        "max_depth": APP_WALK_MAX_DEPTH,
+    })).fetchall())
+
+
 async def project_admins(
     db: Any, organization_id: Any, project_id: Any, *, granted_only: bool = False,
 ) -> list[str]:
