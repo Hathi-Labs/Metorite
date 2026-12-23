@@ -27,6 +27,7 @@ import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import structlog
 from acb_auth.member_proof import PUBLIC_DEFAULT_SECRETS
 from acb_auth.roles import UserContext, UserRole
 from acb_common import get_settings
@@ -495,6 +496,64 @@ async def test_a_save_failure_redirects_and_does_not_raise(spy, monkeypatch) -> 
     monkeypatch.setattr(oauth, "_save_account", _boom)
     resp = await _callback(_state())
     assert _error_of(resp) == "account_save_failed"
+
+
+@pytest.fixture()
+def lines(monkeypatch):
+    """The log lines of the callback. The logger is a fresh proxy, because one
+    that an earlier test used is cached and does not see ``capture_logs``."""
+    monkeypatch.setattr(oauth, "_log", structlog.get_logger("test.oauth"))
+    with structlog.testing.capture_logs() as caught:
+        yield caught
+
+
+async def _raises(*_a, **_kw):
+    raise RuntimeError("the provider said no to dana@contoso.test")
+
+
+async def _full(**_kw):
+    raise HTTPException(status_code=409, detail="mailbox limit")
+
+
+@pytest.mark.parametrize(
+    ("broken", "kwargs", "reason"),
+    [
+        (None, {"state": "junk"}, "invalid_state"),
+        (None, {"state": None, "code": None, "error": "access_denied"}, "consent_declined"),
+        (("_exchange_msft_token", _raises), {}, "token_exchange_failed"),
+        (("_get_provider_email", _raises), {}, "email_fetch_failed"),
+        (("_save_account", _full), {}, "mailbox_limit"),
+        (("_save_account", _raises), {}, "account_save_failed"),
+    ],
+)
+async def test_a_try_that_adds_no_mailbox_logs_its_reason(
+    spy, lines, monkeypatch, broken, kwargs, reason,
+) -> None:
+    """Task 4546: a callback bounced on production, and no line said why.
+
+    The line holds the provider and the reason, and nothing else. So it can
+    hold no token, no state, no member and no address.
+    """
+    if broken:
+        monkeypatch.setattr(oauth, *broken)
+    resp = await _callback(**{"state": _state(), **kwargs})
+
+    assert _error_of(resp) == reason
+    assert [line for line in lines if line["event"] == "email.oauth_bounced"] == [{
+        "event": "email.oauth_bounced", "log_level": "warning",
+        "provider": "microsoft", "reason": reason,
+    }]
+
+
+async def test_an_unknown_provider_never_reaches_the_log(spy, lines) -> None:
+    await _callback("junk", provider="dana@contoso.test")
+    (line,) = [x for x in lines if x["event"] == "email.oauth_bounced"]
+    assert (line["provider"], line["reason"]) == ("unknown", "unknown_provider")
+
+
+async def test_a_good_callback_logs_no_bounce(spy, lines) -> None:
+    assert _error_of(await _callback(_state())) is None
+    assert not [x for x in lines if x["event"] == "email.oauth_bounced"]
 
 
 def test_the_callback_writes_inside_one_tenant_session() -> None:

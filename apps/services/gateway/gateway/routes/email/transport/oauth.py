@@ -477,8 +477,17 @@ async def oauth_callback(
         # Each failure names its provider (EM-G7 item 6), so the page never
         # takes Microsoft for a Gmail try. Only a known provider rides on it.
         query = {"error": reason}
-        if provider in CONNECT_PROVIDERS:
+        known = provider in CONNECT_PROVIDERS
+        if known:
             query["provider"] = provider
+        # Task 4546: a try that adds no mailbox leaves one line that says why.
+        # It names no member, no address and no token. The path segment of an
+        # unknown provider stays out of it too.
+        _log.warning(
+            "email.oauth_bounced",
+            provider=provider if known else "unknown",
+            reason=reason if known else "unknown_provider",
+        )
         return RedirectResponse(
             f"{callback_page}?{urlencode(query)}", status_code=302,
         )
