@@ -356,6 +356,20 @@
     }
   },
   {
+    "id": "d15: a form of two lines counts before a word",
+    "text": "Hi.\n\nRavi Kumar\nAcme India",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home India",
+      "full": "Hi.\n\n-- Ravi, Home India",
+      "short": "Hi.\n\n-- Ravi, Home India",
+      "none": "Hi.\n\n-- Ravi, Home India"
+    }
+  },
+  {
     "id": "e: a quote mark above new text",
     "text": "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nAcme",

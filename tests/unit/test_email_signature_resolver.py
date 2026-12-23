@@ -1829,6 +1829,7 @@ _WROTE = "On Mon, Lee wrote:\nHi."
 #: A pasted name, and a layout whose compact form is only a name.
 _NAME_BOXES = {
     "pasted": sig.SignatureForms(_NAME, _NAME),
+    "pasted none": sig.SignatureForms(_NAME, _NAME, reply_mode="none"),
     **{mode: sig.SignatureForms("", _CARD, _NAME, mode, rendered=True)
        for mode in sig.REPLY_MODES},
 }
@@ -1894,6 +1895,14 @@ def test_6608_a_live_text_and_a_reflowed_name_take_the_rule() -> None:
             alone = f"{name} will call you."
             assert drafting._signed_draft(forms, alone, "new", spaced=True) == (
                 f"{alone}\n\n{forms.full}")
+        # The name in the sentence hides no other spacing of the signature.
+        mixed = f"{_CALL}\n\nRavi  Kumar"
+        assert drafting._signed_draft(forms, mixed, "new", spaced=True) == mixed
+        # A name on its own line of the quote does not sign the new text.
+        quoted = f"{_WROTE}\nRavi  Kumar"
+        assert drafting._signed_draft(
+            forms, f"Ravi  Kumar will call.\n\n{quoted}", "new", spaced=True) == (
+            f"Ravi  Kumar will call.\n\n{forms.full}\n\n{quoted}")
 
 
 def test_6608_the_html_of_a_gmail_draft_takes_the_rule() -> None:
