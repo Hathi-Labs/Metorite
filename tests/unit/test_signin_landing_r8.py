@@ -10,7 +10,8 @@ zero rows, and each member then reads as "nobody"
 The Console is a real ``httpx`` client over a mock transport, so each test can
 count the calls. A call of the resolve is a seat, so "no call" is a claim.
 
-Mutations (each one was run, and the named test went red):
+Mutations to run, and the test that must go red for each one. ⚠️ They are NOT
+run yet: the build of SGN-1 got no scratch database. Change this line when they are:
 
 | # | Mutation | Test that fails |
 |---|---|---|
