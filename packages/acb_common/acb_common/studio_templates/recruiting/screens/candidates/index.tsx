@@ -458,7 +458,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (w.part === "note" && own) setBoxVersion((n) => n + 1);
       showAfter(next, w.kind, id, at, w.opened, w.part === "note");
       setTried(false);
-      setNotice(res.edited ? { tone: "error", title: ["Check", w.what].join(" "), text: FIRST_SAVE_TEXT } : next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
+      setNotice(res.edited ? { tone: "error", title: "Check the record", text: FIRST_SAVE_TEXT } : next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
         own ? notKept(partsOf(drafts).filter((p) => p !== w.part)) : ""].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);

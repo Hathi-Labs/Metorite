@@ -9,7 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   SAMPLE_PEOPLE, isSample, leaveOf, isRequest, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, sendOnce, type LostWrites } from "./lost";
+import { FIRST_SAVE_TEXT, LOOK_FAILED, findLost, sendOnce, type LostWrites } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
 import {
   addDays, balanceOf, clashes as findClashes, clashesWith, dayText, daysText, isActive, kindOf, monthDays, monthTitle, rangeText,
@@ -48,6 +48,9 @@ function notSaved(message: string | undefined, what: string): Notice {
 
 const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/** The fields that name one leave request. The first one has an index. */
+const REQUEST_KEYS = ["starts_on", "ends_on", "kind", "teammate"];
+
 export default function Screen({ door }: { door: StudioDataDoor }) {
   const me = useMe();
   const today = localDay(new Date());
@@ -76,7 +79,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const personRun = useRef(0);
   const run = (action: string, args: Record<string, unknown>) => {
     const request = action.startsWith("object:leave.");
-    return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email", "team"],
+    return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? REQUEST_KEYS : ["name", "email", "team"],
       (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
   };
   // The data of a request whose answer was lost. When the list shows it, it is no clash with itself, so "Send request" can look for it.
@@ -176,17 +179,26 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     try {
+      const at = `request-${requestRun.current}`;
       const res = await run("object:leave.create", { data: requestData(draft) });
       if (res.unsure) {
-        setLostRequest(lost.current.get(`request-${requestRun.current}`)?.data ?? null);
-        return await unsure("The request", res.message);
+        const mark = lost.current.get(at);
+        // The first look can fail and the lists still load. Look once more then, so the words never deny what the calendar shows.
+        const read = res.message !== LOOK_FAILED && await load();
+        const id = read && mark?.data ? await findLost(door, mark, REQUEST_KEYS).catch(() => null) : null;
+        if (!id) {
+          setLostRequest(mark?.data ?? null);
+          return await unsure("The request", res.message);
+        }
+        lost.current.delete(at);
+        res.ok = true;
       }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
       }
       setRequesting(false);
-      setNotice(res.edited ? { tone: "error", title: `Check the request of ${name(draft.person)}`, text: FIRST_SAVE_TEXT } : { tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
+      setNotice(res.edited ? { tone: "error", title: "Check the request", text: FIRST_SAVE_TEXT } : { tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
       await load();
     } finally {
       setBusy(false);
@@ -208,7 +220,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return;
       }
       setEditing(null);
-      setNotice(res.edited ? { tone: "error", title: `Check ${draft.name.trim()}`, text: FIRST_SAVE_TEXT } : { tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
+      setNotice(res.edited ? { tone: "error", title: "Check the person", text: FIRST_SAVE_TEXT } : { tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
       await load();
     } finally {
       setBusy(false);
