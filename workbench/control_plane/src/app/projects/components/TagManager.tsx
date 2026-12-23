@@ -191,7 +191,11 @@ export function TagManager({
             {byUsage(tags).map((t) => (
               <li
                 key={t.id}
-                className="flex items-center gap-2 rounded-md border border-border px-2 py-1.5"
+                // A row with a scope badge has no room for the name on a
+                // phone, so its controls go to a second line there.
+                className={`flex items-center gap-2 rounded-md border border-border px-2 py-1.5 ${
+                  orgWide(t) || ownerHidden(t) ? "max-sm:flex-wrap" : ""
+                }`}
               >
                 {editing === t.id ? (
                   <form
@@ -273,7 +277,11 @@ export function TagManager({
                       </Badge>
                     ) : null}
                     <OwnerHiddenBadge row={t} />
-                    <span className="flex-1" />
+                    <span
+                      className={
+                        orgWide(t) || ownerHidden(t) ? "flex-1 max-sm:basis-full" : "flex-1"
+                      }
+                    />
                     {/* The number this screen is opened for: which of two
                         near-duplicates should absorb the other. */}
                     <Badge>{t.task_count ?? 0}</Badge>

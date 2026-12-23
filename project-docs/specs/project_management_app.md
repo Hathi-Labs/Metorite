@@ -31,8 +31,9 @@
 > `move_node` refuses a move to the top level of a node with a hidden parent. No table and no flag.
 > 🟢 **Task 3885 (slice 2) MERGED 2026-12-23** (PR 4794, row HP-2 of §14.9). The gateway sends no id of a hidden parent.
 > The status set masks a hidden owner. No table and no flag. Verified against the code on 2026-12-23.
-> 📋 **Task 6484 (row HP-3a of §14.9) SPEC 2026-12-23, build in progress.** No body names a hidden archive root, or the
-> hidden owner of a type, a tag or a field. Row HP-3b (task 6656) does the same for the root of a task. No table and no flag.
+> 🟢 **Task 6484 (row HP-3a of §14.9) BUILT 2026-12-23, not merged.** No node body names a hidden archive root. No list or
+> create echo of a type, a tag or a field names a hidden owner. No table and no flag.
+> 📋 **Task 6656 (row HP-3b of §14.9) SPEC 2026-12-23.** The same rule for the root of a task and of a move preview.
 > 🟢 **WS-39 task 2886, part 1 MERGED** (PR 2715, §14.9). No group may take the slug `all`.
 > `routes/admin/groups.py` refuses it with 400, and `RESERVED_GROUP_SLUGS` holds the word once. No table and no flag.
 > The T-1 team filter must import that set. Part 2, a hidden parent id in `/projects/tree` and `/projects/nodes`,
@@ -10363,6 +10364,10 @@ A team node under the personal root of another member has no one above it who ca
 The status set (`admin.describe_status_set`, `admin.list_statuses`) masks an owner and an inherit target that the member cannot see. The id goes null, the name reads "a space you cannot see", and `owner_hidden` or `inherit_from_hidden` is true. Each lane row of a hidden owner has `project_id: null`. The preview of a switch and the echo of a new lane mask a lane the same way (`admin._shown_lanes`). The project rows of `GET /projects/summary` send no `parent_id` of a hidden parent. The chat's same-name check skips a node with a hidden parent, so the node is no top-level twin.
 
 Task 6484 (HP-3) masks the echo of a status-set change in the same way (`owner_hidden`). A preview with `copy_from` loads that node through the visibility seam, so a hidden node is 404. The other ids go in two slices. Row HP-3a masks `archived_root_id` of a node, and the owner of a type, a tag and a field. Row HP-3b masks `root_project_id` of a task and the two roots of a move preview.
+
+**The two null ids of row HP-3a (task 6484).** `tree.attach_parent_hidden` nulls `archived_root_id` and stamps `archived_root_hidden`. A null id with no true flag means that the root is gone, because the foreign key is `SET NULL`. `core.attach_owner_hidden` nulls the `project_id` of a type, a tag or a field and stamps `owner_hidden`. A null `project_id` with no true flag means organization-wide. So each reader checks the flag first. The chat reads it in `writes._org_wide`, and the app in `lib/vocabOwner.ts`.
+
+**Two gaps that stay open after row HP-3a.** The first is a leak. A single move into a space with a missing required field answers 422. That body holds each missing field, with the `project_id` of the destination root (`custom_fields.assert_required_fields_present`). Row HP-3b takes it, because it is a move body. The second is a dead end. A member can still make a type, a tag or a field under a hidden root, and then cannot change it.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|

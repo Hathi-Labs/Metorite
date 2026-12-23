@@ -516,8 +516,8 @@ class TestTheTeamsOfAMember:
         """Task 6484 (§14.9, row HP-3a, A1). The archive of Gannet space filed
         Tern project, and team A holds the project only. The top names no
         archive root for a member who cannot read the space, and it has the
-        flag. The mutation: ``teams._team_row`` stamps the flag after the
-        loop that nulls the ids, so the flag is false."""
+        flag. The mutation: ``teams._team_row`` reads no archive root for
+        the flag, so the flag is false."""
         gannet = live.spaces["G"]
 
         def file_it(root: str | None) -> None:

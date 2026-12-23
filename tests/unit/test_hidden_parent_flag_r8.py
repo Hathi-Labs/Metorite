@@ -70,7 +70,31 @@ Run (one private ladder database)::
   ``copy_from``. ``test_r8_hp3_a_preview_copies_no_hidden_project``.
 * M13. ``admin.set_status_set``: echo the owner as it is.
   ``test_r8_hp3_the_change_echo_names_no_hidden_owner``.
-@@MUT@@"""
+* M14. ``tree.attach_parent_hidden``: drop the null of ``archived_root_id``.
+  ``test_r8_hp3a_no_node_body_names_the_hidden_archive_root``.
+* M15. ``tree.attach_parent_hidden``: copy ``parent_hidden`` into
+  ``archived_root_hidden``. ``test_r8_hp3a_a_hidden_middle_project_...`` and
+  ``test_r8_hp3a_a_node_archived_by_itself_keeps_its_own_id``.
+* M16. ``tree.attach_parent_hidden``: hide each archive root that is not the
+  node. ``test_r8_hp3a_a_member_who_sees_the_archive_root_keeps_the_id``.
+* M17. ``tree.unarchive_node``: drop the refusal of a hidden root.
+  ``test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name``.
+* M18. ``core.attach_owner_hidden``: drop the null of the id.
+  ``test_r8_hp3a_no_vocabulary_body_names_the_hidden_owner``.
+* M19. ``core.attach_owner_hidden``: flag an org-wide row too. The same test.
+* M20 to M25. Each of the six routes sends its rows with no mask: the list
+  and the create echo of the types, the tags and the fields. The same test,
+  in the case of that kind.
+* M26. ``core.visible_parent_ids``: drop the agent from the visibility.
+  ``test_r8_hp3a_a_pin_that_leaves_out_the_root_masks_it``.
+* M27. ``skill_projects.writes.owner_refusal``: answer "" always.
+  ``test_r8_hp3a_the_chat_refuses_an_edit_before_its_card``.
+* M28. ``skill_projects.guarded.unarchive_project``: drop the flag check.
+  ``test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name`` (the chat).
+
+The mask of the reach is M6 of ``test_shared_vocab_reach_r8.py``. The mask of
+the team view is in ``test_teams_read_model_r8.py``.
+"""
 
 from __future__ import annotations
 
