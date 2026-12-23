@@ -217,7 +217,8 @@ class _FakeDB:
             # C8a: the rules, the grants (an open object) and the owner of the package.
             for o in w.objects:
                 if (o["org"], o["package"], o["id"]) == (self.org, p["pid"], p["oid"]):
-                    return _Result([([], None, w.packages[o["package"]]["owner"].lower())])
+                    return _Result([([], None, w.packages[o["package"]]["owner"].lower(), o["name"],
+                                     None)])
             return _Result()
         if sql == objects_store._FIELDS_SQL:
             return _Result([("site", "text", {}, False), ("notes", "text", {}, False)])

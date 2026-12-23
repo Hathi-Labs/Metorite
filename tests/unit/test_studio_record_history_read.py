@@ -117,7 +117,7 @@ class _DB:
         sql, p = str(stmt), dict(params or {})
         self.calls.append((sql, p))
         if sql == store._VIEW_SQL:
-            return _Result([(json.dumps(_RULES), json.dumps(_ACCESS), OWNER)])
+            return _Result([(json.dumps(_RULES), json.dumps(_ACCESS), OWNER, "slip", None)])
         if sql in (store._GET_RECORD_SQL, store._GET_RECORD_SCOPED_SQL):
             if self.record is None or (sql == store._GET_RECORD_SCOPED_SQL and not self.reads):
                 return _Result([])
@@ -449,7 +449,7 @@ def test_a_history_is_class_a_and_it_runs(hw: Any) -> None:
                    "changes": {"site": {"old": "a", "new": "b"}}}
     [call] = hw.history_calls
     assert call == {"object_id": oid, "record_id": rid, "package_id": pid,
-                    "viewer": Viewer(ANA), "limit": 2, "after": 3, "only": None}
+                    "viewer": Viewer(ANA, surface="chat"), "limit": 2, "after": 3, "only": None}
     assert hw.audits[0]["detail"] == {**_H_OUTCOME, "outcome": "ran"}
 
 

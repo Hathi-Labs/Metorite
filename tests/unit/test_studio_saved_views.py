@@ -432,7 +432,8 @@ def test_the_hidden_keys_of_a_viewer(row: Any, viewer: tuple[str, tuple[str, ...
     from acb_common.studio_access import Viewer
     from gateway.studio import objects_store
 
-    db = _HiddenDB(row, _FIELDS)
+    # The name of the object and its stored levels (SHARE-2b) close the row.
+    db = _HiddenDB(None if row is None else [*row, "site", None], _FIELDS)
     got = asyncio.run(objects_store.query_hidden_keys(
         db, package_id=PID, object_id=VID, viewer=Viewer(viewer[0], frozenset(viewer[1]))))
     assert got == want
@@ -499,7 +500,8 @@ def test_each_statement_of_the_store_names_the_bound_org() -> None:
                  "_UPDATE_SQL", "_DELETE_SQL"):
         sql = getattr(views_store, name)
         assert f"organization_id = {views_store._BOUND_ORG}" in sql, name
-    assert "organization_id" not in views_store._INSERT_SQL
+    # SHARE-2c: only the RETURNING part names the org, for the level of each field.
+    assert "organization_id" not in views_store._INSERT_SQL.split("RETURNING")[0]
     assert "(shared OR owner_email = :me)" in views_store._LIST_SQL
     assert "(shared OR owner_email = :me)" in views_store._GET_SQL
 

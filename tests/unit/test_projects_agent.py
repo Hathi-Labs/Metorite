@@ -199,7 +199,7 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-64 OP-6c — the filtered list as a CSV file of the chat.
     "export_tasks": [{}, {"project_id": UUID, "overdue": True, "shown_fields": "status"}],
     # S5 — the rest of the reads
-    "project_access": [{"project_id": UUID}],
+    "project_access": [{"project_id": UUID}, {"project_id": OTHER}],
     # WS-ALN ALN-4 — the pins of a project, and its removed pins
     "project_authorities": [{"project_id": UUID}, {"project_id": UUID, "include_removed": True}],
     # WS-39 LP-1a — the updates of a project, and an older page of them
@@ -548,6 +548,9 @@ def _dataset_payload(
 def _s5_detail(call: dict) -> Any:
     """The S5 reads: grants, views, the calendars, contexts, watchers, intake, the bell."""
     path = call["path"]
+    if path.endswith(f"/{OTHER}/grants"):
+        # WS-64 PJM-2: `admins` says that this organization has project members.
+        return {"rows": [], "admins": []}
     if path.endswith("/grants"):
         return {"rows": [{"subject": "group:ops", "created_by": "pm@fracktal.in"}], "total": 1}
     if path.endswith("/views"):

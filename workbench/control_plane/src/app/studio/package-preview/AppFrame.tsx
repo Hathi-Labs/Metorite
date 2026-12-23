@@ -824,7 +824,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
       <div className="flex h-full flex-col" onClickCapture={onLinkClick}>
       {above ? <div className="shrink-0 px-3 pt-3 empty:hidden sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
-      <StudioPage bare title={detail.name.trim() || "App"}
+      <StudioPage bare codeFirst={codeFirst} title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}
         renderCount={(c) => {
           const o = detail.objects.find((x) => x.name === c.object);

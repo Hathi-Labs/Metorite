@@ -1426,6 +1426,28 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU STU-ART (task 6546): the tool that makes a graphic of an app with the same picture
+    # tier. A dark pack as studio-logo: no surface and NOT in tool_packs.FOLLOWS.
+    # Fence: test_studio_art_tool.py.
+    "studio-art": {
+        "label": "AI Studio app graphics",
+        "summary": (
+            "Make a graphic of a Studio app with the picture service."
+        ),
+        "description": (
+            "A tool pack: the one tool that makes a graphic of an app of the member, such as "
+            "an icon or a banner, with the picture tier of the Console. Each picture is "
+            "charged. A run loads a pack only where tool packs are on, so until then this "
+            "switch has no effect."
+        ),
+        "tools": (
+            "studio_image",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
