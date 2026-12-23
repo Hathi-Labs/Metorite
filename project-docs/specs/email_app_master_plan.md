@@ -24924,7 +24924,8 @@ the kind of each draft. SG-5c makes the composers ask by kind.
    round 2 of SG-5a narrowed the boundary to the trailing quote block (the SG-5a limits below).
 3. **Rule 7 and the quote rule.** The quote rule applies only to a rendered form: `template`,
    and `company` after SG-4. SG-5a adds a `rendered` flag to `SignatureForms` to mark it. A `custom` form keeps the
-   search of main, so its bytes do not change.
+   search of main, so its bytes do not change. Task 6608 later added one exception to both: a
+   name inside a sentence (23.6, "Task 6608 as built").
 4. **The kind of a draft is a column.** `email_messages.draft_kind` holds `new`, `reply` or
    `forward`. It is nullable, and NULL reads as `new`. No stored header records the kind. Two
    subject rules already disagree: `LIKE 'fw%'` in `drafting.py` and the pattern in
@@ -25457,8 +25458,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   composer holds, so a compact draft gets one signature and not two.
 - **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
   call. `heldSignature` answers "is this text signed?" as the server does. A pasted form counts
-  anywhere in the text, and a layout form counts above the trailing quote only. So a name inside
-  a sentence counts as signed on both sides (task 6608).
+  anywhere in the text, and a layout form counts above the trailing quote only. Task 6608 below
+  adds one condition for a name inside a sentence.
 - **One table holds both sides.** `signatureCases.json` gives what the composer opens with, for a
   pasted form and for each `reply_mode`. `_signed_draft` and `openingBody` give the same text.
 - **Each form in any mode.** The settings answer names each form that a stored draft can hold, in
@@ -25477,7 +25478,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   session knows. A read that ends after a change of From, or after the window opened again, signs
   nothing.
 - A change of From swaps the signature for the `new` form of the new mailbox (decision 8). A mailbox
-  with one form swaps the first match, with the rule of main for every text. The new form goes in as
+  with one form swaps the first match that counts (task 6608 below). The new form goes in as
   plain text, so `$$` in a signature stays.
 - A layout swaps one match, the last one of the first step that finds one. Step 1 is a form on whole
   lines above the trailing quote. Step 2 is a form there after a greeting ("Thanks, <form>") or
@@ -25501,8 +25502,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   text are equal, it reads the mailbox as one pasted form.
 - **Known limit, as on main.** A change of From swaps one match. A text that holds the form two
   times keeps the other one, as in an earlier mail with no `>` marks.
-- **Known limit, as on main.** With one form, a From change also swaps a name inside a sentence, or
-  a form in the quote (task 6608).
+- **Known limit, as on main.** With one form, a From change also swaps a form in the quote. A name
+  inside a sentence stays when a word follows it (task 6608 below).
 - **Known limit.** With a layout, a name inside a sentence stays, and so does a form in a `>` quote.
   A form beside other words under a pasted mail stays too. The save then adds the signature of the
   new mailbox, and the window does not show it.
@@ -25518,6 +25519,35 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   as before (the first known limit of SG-5a).
 - Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8),
   `test_email_draft_kind_calls.py` (the scans), and the two files of the Email app in 23.7.
+
+**Task 6608 as built (2026-12-23): a name inside a sentence.** A signature can be only a name.
+The text "Ravi Kumar will call you at five." then held the signature, so the mail went out with
+none, and the HTML had the signature block inside the sentence.
+
+- **The rule.** A match of a form of ONE line does not count when white space and then a letter
+  follow it on the same line. Each other match counts as before. A form of two or more lines counts
+  everywhere. The text is signed when any match counts, and the HTML swap takes the first one.
+- `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
+  copy. `signatureCases.json` runs both.
+- **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
+  signed, and that rule gives them two signatures.
+- The HTML of a Gmail draft takes the same rule (`_holds_signature`). The strips take it too, so
+  "Draft with AI" gets the whole sentence.
+- **A change of From** takes the first match that counts. A sentence that holds only the name stays.
+- **The seals keep the rule of main.** `held_form(seal=True)` and `_fold_draft(seal=True)` count each
+  match, so a card or a schedule from before the release keeps its digest and sends. The mail
+  holds the approved words. An unsigned text gets the signature at its end, as each unsigned draft
+  does. A seal accepts no text that it did not accept before.
+- **Known limit, as on main.** The digest takes the first match of the name out. So an edit that only
+  removes the first name after the card keeps the digest.
+- **Known limit, as on main.** "Please ask Ravi Kumar.", "Ravi Kumar's team will call" and a
+  sentence that goes on after a line end still count as signed. Such a mail has no signature.
+- **Known limit, new.** A contact line that starts with the form and goes on with a word, such as
+  "Ravi Kumar Acme Ltd", counts as unsigned when the form is only the name. The mail then gets a
+  second signature. An edited signature gives such a draft (SG-3d).
+- Fences: section 12 of `test_email_signature_resolver.py`, and
+  `test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence` in `test_email_draft_kind_r8.py`
+  (R8).
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -25538,6 +25568,7 @@ person who flips it names the flag and the box in the same message.
 | A digest of main still sends, for each kind and each `reply_mode` | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A pop-out of a stored draft gets no second form, also after a change of the mode, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
 | The composer and the server give one answer to "is this text signed?" | `signatureCases.json`, read by `src/app/email/lib/signature.test.ts` and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
+| A name inside a sentence is no signature, in the text, the HTML and the composer. A digest from before the release still sends | `tests/unit/test_email_signature_resolver.py` section 12, `tests/unit/test_email_draft_kind_r8.py` (R8), `src/app/email/lib/signature.test.ts` (task 6608) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |

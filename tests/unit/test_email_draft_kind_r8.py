@@ -33,7 +33,9 @@ Mutations this file catches (R7):
 * the settings answer leaves out a form of another mode ->
   ``test_a_compact_draft_keeps_one_form_after_the_mode_changed``;
 * the rule stores the sender and not the Reply-To in ``none`` mode ->
-  ``test_a_card_send_of_a_rule_draft_with_a_reply_to_goes``.
+  ``test_a_card_send_of_a_rule_draft_with_a_reply_to_goes``;
+* a seal takes the rule of a send for a name in a sentence (task 6608) ->
+  ``test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence``.
 
 Run (real Postgres)::
 
@@ -739,3 +741,106 @@ async def test_a_card_send_of_a_rule_draft_with_a_reply_to_goes(
             card = await drafting.draft_seal(account_id=m.aid, draft_id=row.id, user=m.me)
         await _send(m, row.id, to=[want], text_digest=card["text_digest"])
         assert left == [_signed("Thanks.", _FORM[mode])]
+
+
+# ── task 6608: a name inside a sentence is not a signature ──────────────────
+
+_CALL = "Asha Rao will call you at five."
+#: The digest of ``_CALL`` with the subject "Quote" that main (``ee325eb1d6``)
+#: gave, for a signature that is only a name.
+_CALL_SEAL = "cc8c8c7744a2268660c3212a6c5940513497e454f0b4c0ebefabfa039e099a93"
+
+
+def _name_box(m: SimpleNamespace, mp: pytest.MonkeyPatch, pasted: bool) -> str:
+    """A mailbox whose signature is only a name, or whose compact form is one.
+    Answers the signature of new mail."""
+    if not pasted:
+        fields = {"name": "Asha Rao", "email": "asha@example.com"}
+        _template(m, mp, "short")
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_signature_settings SET fields = CAST(:f AS jsonb)"
+                           " WHERE account_id = CAST(:a AS uuid)"),
+                      {"f": json.dumps(fields), "a": m.aid})
+        return signature_render.render("classic", fields)[1]
+    with m.admin.begin() as c:
+        c.execute(text("INSERT INTO email_assistant_settings (account_id, organization_id,"
+                       " signature) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), 'Asha Rao')"),
+                  {"a": m.aid, "o": m.org})
+    return "Asha Rao"
+
+
+PASTED = pytest.mark.parametrize("pasted", [True, False], ids=["pasted", "layout"])
+
+
+@_DB_GATE
+@PASTED
+@pytest.mark.parametrize("path", ["card", "schedule"])
+async def test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence(
+        m, monkeypatch, path, pasted) -> None:
+    """The draft, its card and its schedule are from before the release, so the
+    row holds no signature and the digest is one of main. Each one sends the
+    approved words, and one signature under them. Another text does not go."""
+    from gateway.routes.email.automation import send_later
+
+    want = f"{_CALL}\n\n{_name_box(m, monkeypatch, pasted)}"
+    left = _sender(m, monkeypatch)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    m.box.live["d-1"] = _CALL
+    local = await _write(m, "new", body=_CALL)
+    people = {**NOBODY, "to": [RAVI]}
+    async with _as_member(m):
+        assert await held_card.seal_of(m.owner, m.aid, local) == _CALL_SEAL
+    if path == "card":
+        rec = {"kind": "draft", "account_id": m.aid, "draft_id": local, "held": people,
+               "seal": _CALL_SEAL}
+        async with _as_member(m):
+            await held_card._act_draft(rec, people, BackgroundTasks(), m.me)
+        assert left == [want]
+        return
+    # A stored row of main, as ``schedule_draft`` wrote it.
+    with m.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_scheduled_sends (organization_id, account_id, draft_id,"
+            " owner_email, send_at, expect, subject) VALUES (CAST(:o AS uuid),"
+            " CAST(:a AS uuid), CAST(:d AS uuid), :w, now() - interval '1 minute',"
+            " CAST(:e AS jsonb), 'Quote')"),
+            {"o": m.org, "a": m.aid, "d": local, "w": m.owner,
+             "e": json.dumps({**people, "text_digest": _CALL_SEAL})})
+
+    async def member(_owner: str, _org: str) -> Any:
+        return m.me
+
+    monkeypatch.setattr(send_later, "_member", member)
+    async with _as_member(m):
+        [row] = await send_later._claim(m.org)
+        # An edit of the text after the schedule still stops the send.
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_messages SET body_text = 'Lee will call.'"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": local})
+        why, _tasks = await send_later._send_one(m.org, row)
+        assert "changed after it was scheduled" in str(why) and left == []
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_messages SET body_text = :b"
+                           " WHERE id = CAST(:i AS uuid)"), {"b": _CALL, "i": local})
+        why, _tasks = await send_later._send_one(m.org, row)
+    assert why is None
+    assert left == [want]
+
+
+@_DB_GATE
+@PASTED
+async def test_a_draft_with_a_name_in_a_sentence_gets_one_signature_over_its_saves(
+        m, monkeypatch, pasted) -> None:
+    """The first save signs the text. The next saves and the send add none."""
+    want = f"{_CALL}\n\n{_name_box(m, monkeypatch, pasted)}"
+    left = _sender(m, monkeypatch)
+    await _save(m, to=[RAVI], subject="Quote", body=_CALL)
+    for _ in range(2):
+        [row] = _drafts(m)
+        assert row.body_text == want
+        await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body=row.body_text)
+    # A client that sends its own unsigned text again gets the one form.
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body=_CALL)
+    [row] = _drafts(m)
+    await _send(m, row.id)
+    assert left == [want]

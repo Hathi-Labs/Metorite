@@ -87,7 +87,30 @@ export async function getSignatureText(
 // 1. "Is this text signed?" `heldSignature` answers as the server does.
 //    Another answer shows a second signature, or hides one.
 // 2. "Which words go?" `placeOf` answers for a change of From and for the
-//    label. A mailbox with one form has the rule of main: the first match.
+//    label. A mailbox with one form takes the first match that counts.
+//
+// Both read a match by `firstHeld`, the copy of `_first_held` in
+// `signature.py`. `signatureCases.json` runs the two (task 6608).
+
+/** White space and then a letter, on one line. The list of the white space is
+ *  the one of the server, because `\s` differs between the two languages. */
+const GOES_ON = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+\p{L}/uy;
+
+/** The index of the first match of `sig` that counts, or -1. A signature can
+ *  be only a name. A form of one line does not count when the sentence goes on
+ *  after it: "Ravi Kumar will call you". Each other match counts, as in
+ *  "Thanks, Ravi Kumar" and "Ravi Kumar (mobile)". */
+function firstHeld(body: string, sig: string): number {
+  if (!sig) return -1;
+  const goesOn = (end: number) => {
+    GOES_ON.lastIndex = end;
+    return GOES_ON.test(body);
+  };
+  let at = body.indexOf(sig);
+  if (sig.includes("\n")) return at;
+  while (at >= 0 && goesOn(at + sig.length)) at = body.indexOf(sig, at + 1);
+  return at;
+}
 
 /** True when only white space stands above the quote, and the match at `at`
  *  is the last text of `body`. The server signs such a body at its end. */
@@ -102,7 +125,7 @@ export function heldSignature(body: string, forms: SignatureForms): string {
   const text = body || "";
   const start = forms.held.length > 1 ? trailingQuoteStart(text) : Infinity;
   const holds = (sig: string) => {
-    const at = text.indexOf(sig);
+    const at = firstHeld(text, sig);
     return at >= 0 && (at <= start || signsAQuote(text, start, text.lastIndexOf(sig), sig));
   };
   return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
@@ -110,8 +133,8 @@ export function heldSignature(body: string, forms: SignatureForms): string {
 
 /** The signature that a change of From replaces, and its place, or null.
  *
- *  A mailbox with one form: the first match, as before the kinds. So a name
- *  inside a sentence goes too (task 6608).
+ *  A mailbox with one form: the first match that counts (`firstHeld`). A name
+ *  inside a sentence stays, because the server adds a signature to that text.
  *
  *  A layout: the longest form and its last match, by three steps.
  *  - On whole lines, above the trailing quote.
@@ -124,7 +147,7 @@ export function heldSignature(body: string, forms: SignatureForms): string {
 function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
   if (forms.held.length <= 1) {
     const form = forms.held[0] ?? "";
-    const at = form ? body.indexOf(form) : -1;
+    const at = firstHeld(body, form);
     return at < 0 ? null : { form, at };
   }
   const start = trailingQuoteStart(body);
@@ -163,9 +186,9 @@ export function openingBody(body: string, forms: SignatureForms, storedReply: bo
 }
 
 /** Body with the signature appended (blank line between) — idempotent, so a
- *  re-seeded draft never accumulates copies. A composer calls `openingBody`. */
+ *  re-seeded draft never accumulates copies (`firstHeld`). A composer calls `openingBody`. */
 export function appendSignature(body: string, sig: string): string {
-  if (!sig || (body || "").includes(sig)) return body;
+  if (!sig || firstHeld(body || "", sig) >= 0) return body;
   const base = (body || "").replace(/\s+$/, "");
   return base ? `${base}\n\n${sig}` : sig;
 }

@@ -96,10 +96,50 @@ def append_signature_text(
         signature, body_text, None, above_quote=above_quote, spaced=spaced)[0]
 
 
-def strip_signature_text(signature: str, body_text: str, *, spaced: bool = False) -> str:
-    """Remove the signature's plain-text block from a body (first occurrence),
-    collapsing the blank run it leaves behind. Returns the body unchanged when
-    there's no signature or it isn't present.
+#: White space inside a line. The composer has the same list
+#: (``signature.ts``), because ``\s`` differs between the two languages.
+_LINE_SPACE = " \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+_NEXT_ON_LINE = re.compile(f"[{_LINE_SPACE}]++([^{_LINE_SPACE}])")
+
+
+def _goes_on(text_: str, end: int) -> bool:
+    """True when white space and then a letter follow place *end* on its line,
+    so the words before *end* are part of a sentence."""
+    after = _NEXT_ON_LINE.match(text_, end)
+    return bool(after) and after.group(1).isalpha()
+
+
+def _first_held(sig_text: str, body: str, *, in_sentence: bool = False) -> int:
+    """The index of the first match of ``sig_text`` that counts, or ``-1``.
+    THE one rule of a match (task 6608).
+
+    A signature can be only a name, so "Ravi Kumar will call you" holds its
+    text and is not signed. A match of a form of ONE line does not count when
+    the sentence goes on after it (:func:`_goes_on`). Each other match counts,
+    with a line end, punctuation, a digit or a bracket after it, or words
+    before it. "Thanks, Ravi Kumar" and "Ravi Kumar (mobile)" are signed. A
+    form of two or more lines counts everywhere.
+
+    ``in_sentence`` True counts each match. Only the seals pass it: a digest
+    that a card holds is one of that rule (``drafting.held_form``).
+
+    The composer has the one copy of this rule (``firstHeld`` in
+    ``signature.ts``), and ``signatureCases.json`` runs both."""
+    at = body.find(sig_text) if sig_text else -1
+    if in_sentence or "\n" in sig_text:
+        return at
+    while at >= 0 and _goes_on(body, at + len(sig_text)):
+        at = body.find(sig_text, at + 1)
+    return at
+
+
+def strip_signature_text(
+    signature: str, body_text: str, *, spaced: bool = False, in_sentence: bool = False,
+) -> str:
+    """Remove the signature's plain-text block from a body (the first match
+    that counts, :func:`_first_held`), collapsing the blank run it leaves
+    behind. Returns the body unchanged when there's no signature or it isn't
+    present. ``in_sentence`` is the keyword of :func:`_first_held`.
 
     Used where the signature must NOT take part: the compose-assist AI sees the
     owner's words only (a signature-only body is an EMPTY draft, not text to
@@ -109,9 +149,9 @@ def strip_signature_text(signature: str, body_text: str, *, spaced: bool = False
     body = body_text or ""
     if spaced and sig_text:
         sig_text = _spaced_form(signature, body, sig_text)
-    if not sig_text or sig_text not in body:
+    idx = _first_held(sig_text, body, in_sentence=in_sentence)
+    if idx < 0:
         return body
-    idx = body.find(sig_text)
     out = body[:idx] + body[idx + len(sig_text):]
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
@@ -126,11 +166,19 @@ def _holds_signature(signature: str, html: str) -> bool:
     """True when ``html`` already holds the signature, as HTML or as text.
 
     The text compare ignores white space, because Gmail can write the HTML
-    of a draft again with other spaces or tags."""
+    of a draft again with other spaces or tags. When each match is a name of
+    one line inside a sentence, the HTML holds no signature, by the rule of
+    :func:`_first_held`."""
+    sig_text = signature_text(signature)
+    text_ = html_to_text(html)
+    if sig_text and "\n" not in sig_text:
+        ends = [m.end() for m in re.finditer(
+            r"\s++".join(map(re.escape, sig_text.split())), text_)]
+        if ends:
+            return not all(_goes_on(text_, end) for end in ends)
     if signature_html(signature) in html:
         return True
-    sig_text = _squash(signature_text(signature))
-    return bool(sig_text) and sig_text in _squash(html_to_text(html))
+    return bool(sig_text) and _squash(sig_text) in _squash(text_)
 
 
 def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
@@ -240,7 +288,7 @@ def sign_html(signature: str, body_html: str) -> str:
 
 def _spaced_form(
     signature: str, body_text: str, sig_text: str, *,
-    above_quote: bool = False, quoted_thread: bool = True,
+    above_quote: bool = False, quoted_thread: bool = True, in_sentence: bool = False,
 ) -> str:
     """The form of the signature that a live draft read holds (task 6416,
     fix round 6): the first form that *body_text* holds. The bytes of main
@@ -258,8 +306,9 @@ def _spaced_form(
 
     def _held(form: str) -> bool:
         if above_quote:
-            return held_above_quote(form, body_text, quoted_thread=quoted_thread)
-        return bool(form) and form in body_text
+            return held_above_quote(form, body_text, quoted_thread=quoted_thread,
+                                    in_sentence=in_sentence)
+        return _first_held(form, body_text, in_sentence=in_sentence) >= 0
 
     for form in (sig_text, live_html_text(signature_html(signature)),
                  _visible_spacing(sig_text)):
@@ -272,7 +321,8 @@ def _spaced_form(
     if not forms:
         return sig_text
     end = _new_text_end(body_text) if quoted_thread else len(body_text)
-    return next((form for form in forms if body_text.find(form) < end), sig_text)
+    return next((form for form in forms if _first_held(
+        form, body_text, in_sentence=in_sentence) < end), sig_text)
 
 
 #: A line that can be one of a mail header, in any language: ``Von: Ravi``.
@@ -353,7 +403,7 @@ def build_signed_bodies(
     Returns ``(body_text, body_html)``:
       * ``body_text`` — new text + plain-text signature + the quote (deduped:
         the whole insert is skipped if the signature text is already present,
-        e.g. an older draft that still carries it).
+        e.g. an older draft that still carries it, :func:`_first_held`).
       * ``body_html`` — the caller's HTML (or the plain body rendered to HTML)
         with the signature HTML block in the same position.
 
@@ -401,13 +451,13 @@ def build_signed_bodies(
     if above_quote:
         held = held_above_quote(held_text, body_text, quoted_thread=quoted_thread)
     else:
-        held = bool(held_text) and held_text in body_text
+        held = _first_held(held_text, body_text) >= 0
     if held:
         if body_html and body_html.strip():
             return body_text, body_html
-        # The first match. With ``above_quote``, the match that counts.
+        # The match that counts, so the block never goes inside a sentence.
         idx = (_held_at(held_text, body_text, quoted_thread=quoted_thread) if above_quote
-               else body_text.find(held_text))
+               else _first_held(held_text, body_text))
         pre = body_text[:idx].rstrip("\n")
         post = body_text[idx + len(held_text):].strip("\n")
         out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
@@ -514,28 +564,40 @@ def _check_kind(kind: str) -> None:
         raise ValueError(f"Unknown signature kind: {str(kind)[:20]!r}")
 
 
-def _in_body(signature: str, body_text: str | None, *, spaced: bool = False) -> bool:
+def _in_body(
+    signature: str, body_text: str | None, *, spaced: bool = False,
+    in_sentence: bool = False,
+) -> bool:
     """True when the body holds the text of the signature, by the test of
     :func:`build_signed_bodies`. That test decides whether a send adds one.
-    ``spaced`` is the keyword of :func:`build_signed_bodies`."""
+    ``spaced`` is the keyword of :func:`build_signed_bodies`, and
+    ``in_sentence`` the one of :func:`_first_held`."""
     sig_text = signature_text(signature)
     if spaced:
-        sig_text = _spaced_form(signature, body_text or "", sig_text)
-    return bool(sig_text) and sig_text in (body_text or "")
+        sig_text = _spaced_form(signature, body_text or "", sig_text,
+                                in_sentence=in_sentence)
+    return _first_held(sig_text, body_text or "", in_sentence=in_sentence) >= 0
 
 
-def held_above_quote(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> bool:
+def held_above_quote(
+    sig_text: str, body: str | None, *, quoted_thread: bool = True,
+    in_sentence: bool = False,
+) -> bool:
     """True when ``body`` holds ``sig_text`` outside the quote (WS-17 SG-5a,
     §23.3.6 decision 2). :func:`_held_at` gives the match that counts.
 
     THE one quote rule of a held form: ``SignatureForms.for_body`` and the
     dedupe, the swap and the insert of :func:`build_signed_bodies` use it."""
-    return _held_at(sig_text, body, quoted_thread=quoted_thread) >= 0
+    return _held_at(sig_text, body, quoted_thread=quoted_thread, in_sentence=in_sentence) >= 0
 
 
-def _held_at(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> int:
+def _held_at(
+    sig_text: str, body: str | None, *, quoted_thread: bool = True,
+    in_sentence: bool = False,
+) -> int:
     """The index of the match of ``sig_text`` that counts as held, or ``-1``.
 
+    * A name of one line inside a sentence is no match (:func:`_first_held`).
     * The first match counts when it starts above the quote, or at its first
       character. The quote is the trailing quote block of
       :func:`~gateway.routes.email.quoting.trailing_quote_start`, so a quote
@@ -553,7 +615,7 @@ def _held_at(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> 
     With ``quoted_thread`` False the body holds no quote, as in
     :func:`build_signed_bodies`."""
     body = body or ""
-    idx = body.find(sig_text) if sig_text else -1
+    idx = _first_held(sig_text, body, in_sentence=in_sentence)
     if idx < 0 or not quoted_thread:
         return idx
     start = trailing_quote_start(body)
@@ -618,7 +680,7 @@ class SignatureForms:
 
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
-        spaced: bool = False,
+        spaced: bool = False, in_sentence: bool = False,
     ) -> str:
         """The signature that a send of ``kind`` adds to ``body_text``.
 
@@ -649,16 +711,20 @@ class SignatureForms:
         gets the full one as a second signature. False keeps the search of
         main.
 
+        ``in_sentence`` is the keyword of :func:`_first_held`. Only a seal
+        passes True (``drafting.held_form``).
+
         SG-5b part 2. The words of the compact form can be the first part of
         the full one (a name and an address). A text that holds the full form
         then holds both, and it keeps the full one, or the HTML swap changes
         only a part of it."""
         signature = self.of(kind)
         if not self.rendered:
-            if _in_body(signature, body_text, spaced=spaced):
+            if _in_body(signature, body_text, spaced=spaced, in_sentence=in_sentence):
                 return signature
             for held in (self.full, self.stored):
-                if held != signature and _in_body(held, body_text, spaced=spaced):
+                if held != signature and _in_body(
+                        held, body_text, spaced=spaced, in_sentence=in_sentence):
                     return held
             return signature
         order = (signature, *self.held())
@@ -668,8 +734,10 @@ class SignatureForms:
             held_text = signature_text(held)
             if spaced:
                 held_text = _spaced_form(held, body_text or "", held_text,
-                                         above_quote=True, quoted_thread=quoted_thread)
-            if held_above_quote(held_text, body_text, quoted_thread=quoted_thread):
+                                         above_quote=True, quoted_thread=quoted_thread,
+                                         in_sentence=in_sentence)
+            if held_above_quote(held_text, body_text, quoted_thread=quoted_thread,
+                                in_sentence=in_sentence):
                 return held
         return signature
 
