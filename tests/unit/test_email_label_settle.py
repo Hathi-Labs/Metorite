@@ -557,6 +557,35 @@ def test_the_close_of_a_task_stores_the_reason_that_the_settle_step_reads():
     assert source.count(f"'{mark_done.TASK_DONE_REASON}'") == 2
 
 
+@pytest.mark.parametrize("busy", [0, 3])
+async def test_the_label_step_of_a_tick_holds_no_session_and_waits_long(
+        busy, env):
+    """``tick-labels-after-commit`` (task 6520). The tick committed DONE. Its
+    label step signs in and pushes with no session open, stores the rotated
+    token, and takes the long waits, because no member waits for it."""
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.db.busy = busy
+    await replyzero_mod.settle_closed_task(
+        _DC_ACC, "t1", env.db.status.classified_at)
+    assert {n for n, _o in env.provider.seen} == {"authenticate", "set_labels"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert env.state["most"] == 1, "two sessions were open at once"
+    assert env.db.labels()["p3"] == ["Done"]
+    assert {k: set(v) for k, v in env.db.labels().items()} == env.provider.remote
+    assert env.db.creds == ['enc:{"access_token": "t1"}']
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:busy + 1]]
+
+
+async def test_the_label_step_of_a_tick_waits_as_long_as_the_reply_job(env):
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.db.busy = 999
+    with structlog.testing.capture_logs() as caps:
+        await replyzero_mod.settle_closed_task(_DC_ACC, "t1", None)
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:]]
+    [log] = [c for c in caps if c["event"] == "email.closed_task_labels_skipped"]
+    assert log["problem"] == "busy"
+
+
 async def test_a_look_that_gives_up_names_the_thread(env):
     """The rows stay busy after the push, so nobody can check it. The log says
     which thread."""
@@ -1140,7 +1169,7 @@ class TestTheLabelsOnPostgres:
         """An open task of the member, captured from the thread of *w*."""
         if getattr(w, "board", None) is None:
             w.board = board.project(w.p, w.p.org_b, _B)
-        tid = board.task(w.p, w.p.org_b, _B, w.board)
+        tid = board.task(w.p, w.p.org_b, _B, w.board, assignee=_B)
         with w.p.admin_engine.begin() as c:
             c.execute(text("UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
                            "WHERE id = CAST(:t AS uuid)"),
@@ -1573,7 +1602,8 @@ class TestTheLabelsOnPostgres:
                                 AsyncMock(return_value=False))
         elif fault == "sign_in_raises":
             monkeypatch.setattr(w.provider, "authenticate", AsyncMock(
-                side_effect=ProviderSignInUnchecked("no answer")))
+                side_effect=ProviderSignInUnchecked(
+                    "microsoft", "sign-in", "timeout")))
         elif fault == "push_raises":
             monkeypatch.setattr(w.provider, "set_labels", AsyncMock(
                 side_effect=RuntimeError("refused")))
@@ -1680,7 +1710,11 @@ class TestTheLabelsOnPostgres:
         assert self._task_is_done(w, task) is (act == "reopen")
         assert label_settle._STATUS_LABELS[self._status(w)[0]] == ends
         assert self._all(w) == {ends}
-        self._same_there(w)
+        # A reopen with the flag on sends the conversation labels only, so the
+        # cleanup label can stay at the provider, with no tick too.
+        talk = set(mark_done._CONVERSATION_LABELS)
+        assert {lab for mid in (w.old, w.new) for lab in
+                w.provider.remote[self._pmid(w, mid)]} & talk == {ends}
 
     async def test_two_companies_tick_the_same_thread_id_at_once(
             self, world, monkeypatch):
