@@ -2023,6 +2023,27 @@ _STUDIO_LOGO_WORDS = (
     "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
+#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that makes a graphic of a Studio app. Use it yourself.
+- Call it with the package id and a name such as hero or orders. For a new name also give the
+  kind: icon, illustration, banner or cover. Put what it shows in the subject.
+- Make each graphic ONCE, after the member approved the plan and the app is saved. Make a few, and
+  make one again only when the member asks, because each picture is charged.
+- A screen draws it with AppImage of @cc/ui/blocks: AppImage({door,name,alt,fallback,className}).
+  Give a fallback of the same size. The app must look right and work with no picture at all.
+- Never put a name of a person, a number or a word to draw in the subject.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-art`` pack (STU-ART). Each names a picture of an app.
+_STUDIO_ART_WORDS = (
+    "icon for my app", "icons for my app", "icons for my studio app", "graphics for my app",
+    "graphics for my studio app", "banner for my app", "illustration for my app",
+    "cover image for my app", "picture for my app",
+)
+
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
 #: the App Workshop. Each result says what changed and the next step.
 _STUDIO_APPS_RULES = """CUSTOM APP TOOLS. You hold the tools of the Custom Apps of the App Workshop. Use them yourself.
@@ -3205,6 +3226,15 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOGO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
+    # WS-STU STU-ART (task 6546): the one tool of a graphic of an app. As ``studio-logo``: no
+    # surface and NOT in FOLLOWS.
+    "studio-art": Pack(
+        slug="studio-art",
+        when="Load to make an icon, a banner or a picture of a Studio app.",
+        rules=_STUDIO_ART_RULES,
+        words=_STUDIO_ART_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
     # ``studio-workflows``: no surface, so a plain Studio turn holds no new tool,
     # and NOT in FOLLOWS, so it stays off until the owner adds a TOOL_PACKS line.
@@ -3587,6 +3617,7 @@ FOLLOWS: dict[str, str] = {
     # (:data:`CODE_FIRST_FOLLOWS`, :func:`with_followers` with the org).
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-ART: ``studio-art`` is NOT here for the same reason.
     # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
     # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }

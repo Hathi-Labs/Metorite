@@ -5164,7 +5164,8 @@ async def _drop_pack_unless_studio(
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
     then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
     is an install viewer app), then :func:`_drop_studio_repair_unless_open`
-    (TOF-3a F12c), then :func:`_drop_studio_logo_unless_on` (STU-LAND), and
+    (TOF-3a F12c), then :func:`_drop_studio_logo_unless_on` (STU-LAND) and
+    :func:`_drop_studio_art_unless_on` (STU-ART), and
     then :func:`_drop_studio_code_unless_writable` (G16a, *run_ctx*: the run
     of the build, for the one read of each run)."""
     if await _studio_member_open():
@@ -5173,8 +5174,51 @@ async def _drop_pack_unless_studio(
         tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
         tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
         tools, dropped = _drop_studio_logo_unless_on(tools, dropped)
+        tools, dropped = _drop_studio_art_unless_on(tools, dropped)
         return await _drop_studio_code_unless_writable(tools, dropped, run_ctx=run_ctx)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: The pack of the one graphic tool (STU-ART, task 6546).
+ART_PACK = "studio-art"
+
+
+def _art_open() -> bool:
+    """True when the run's org is on ``STUDIO_ART_ORGS`` and ``STUDIO_ORGS``
+    (``gateway.routes.studio.flags.art_allowed``). The org is the run's own,
+    never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.studio.flags import art_allowed
+
+        return bool(art_allowed(_run_org_or_none()))
+    except Exception:  # fail closed
+        return False
+
+
+def _without_closed_art(allow: frozenset[str]) -> frozenset[str]:
+    """*allow* less :data:`ART_PACK` while the org of the run is off
+    ``STUDIO_ART_ORGS``, also where the owner pack list names it, because each
+    picture is bought. An *allow* with no art pack reads no flag."""
+    if ART_PACK in allow and not _art_open():
+        return allow - {ART_PACK}
+    return allow
+
+
+def _drop_studio_art_unless_on(
+    tools: list[Any], dropped: list[str],
+) -> tuple[list[Any], list[str]]:
+    """Take the graphic tool out of a Studio build while the org is off
+    ``STUDIO_ART_ORGS``. A build with no graphic tool reads no flag. Fence:
+    ``tests/unit/test_studio_art_tool.py``."""
+    from acb_skills.studio_tools import STUDIO_ART_NAMES
+
+    if not any(_tool_name(t) in STUDIO_ART_NAMES for t in tools):
+        return tools, dropped
+    if _art_open():
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in STUDIO_ART_NAMES]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_ART_NAMES]
+    return kept, [*dropped, *gone]
 
 
 #: WS-STU G16a. The answer of the code-right read, by run: ``(run key, org)``
@@ -6362,6 +6406,7 @@ async def _apply_tool_packs(
     allow = _without_closed_repair(allow)
     # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
     allow = _without_closed_logo(allow)
+    allow = _without_closed_art(allow)
     # FORGE-W4 and TC-3b: a read-only turn (WhatsApp, a batch run) is not the
     # member's own chat in the web app, so it holds no pack of the member's
     # coding agents and no team chat.
