@@ -26,7 +26,8 @@ export const ASSISTANT_AREAS: { icon: string; title: string; line: string }[] = 
   { icon: "Hammer", title: "Apps and workflows", line: "Build an app in Studio, and run a workflow that your company published." },
 ];
 
-export default function AssistantView() {
+/** `canOpenConnected`: the member holds the `integrations` feature. Else the link would bounce. */
+export default function AssistantView({ canOpenConnected = true }: { canOpenConnected?: boolean }) {
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
       <div className="flex flex-col gap-4 p-4">
@@ -47,7 +48,11 @@ export default function AssistantView() {
         </ul>
         <p className="text-sm text-muted-foreground">
           It also uses the tools that your company{" "}
-          <Link href="/integrations?view=connections" className="text-primary hover:underline">connected</Link>, and the{" "}
+          {canOpenConnected ? (
+            <Link href="/integrations?view=connections" className="text-primary hover:underline">connected</Link>
+          ) : (
+            "connected"
+          )}, and the{" "}
           <Link href="/studio?kind=skills" className="text-primary hover:underline">skills that you made</Link> in Studio.
         </p>
       </div>

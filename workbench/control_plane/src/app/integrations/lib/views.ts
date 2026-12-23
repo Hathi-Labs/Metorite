@@ -1,4 +1,3 @@
-import { productName } from "@/lib/brand";
 
 // ── The rail of views (spec: integrations_console.md §3.12, INT-SHAPE) ─────
 //
@@ -45,10 +44,10 @@ export const CATALOG_VIEWS: RailView[] = [
 /** An address with no rail entry. "Your skills" in Studio links to it. */
 export const ASSISTANT_VIEW: RailView = {
   id: "skills",
-  label: "Assistant",
+  label: "What the assistant can do",
   icon: "Sparkles",
-  line: `What ${productName()} can do for you`,
-  org: true,
+  line: "It picks the right tools by itself",
+  org: false,
 };
 
 /**
@@ -116,7 +115,8 @@ export function parseView(
   catalog: boolean = false,
   onprem: boolean = false,
 ): ViewId {
-  if (value === ASSISTANT_VIEW.id && hasFeature) return ASSISTANT_VIEW.id;
+  // General help with no company data, so each member may open it.
+  if (value === ASSISTANT_VIEW.id) return ASSISTANT_VIEW.id;
   return visibleViews(hasFeature, catalog, onprem).find((v) => v.id === value)?.id ?? homeView(hasFeature, catalog);
 }
 

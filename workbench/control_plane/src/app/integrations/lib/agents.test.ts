@@ -73,9 +73,11 @@ describe("A9: a member with no grants sees the AI agents view only", () => {
   it("gets the agents view only, and opens on it", () => {
     expect(visibleViews(false).map((v) => v.id)).toEqual(["agents"]);
     expect(homeView(false)).toBe("agents");
-    for (const asked of [null, "connections", "keys", "plugins", "skills", "nope", "agents"]) {
+    for (const asked of [null, "connections", "keys", "plugins", "nope", "agents"]) {
       expect(parseView(asked, false)).toBe("agents");
     }
+    // General help with no company data. The rail still holds AI agents only.
+    expect(parseView("skills", false)).toBe("skills");
     expect(viewHref("agents")).toBe("/integrations?view=agents");
   });
 

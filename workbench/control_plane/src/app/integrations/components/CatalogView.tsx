@@ -314,6 +314,7 @@ export default function CatalogView({
   canRead,
   canManage,
   onAddCustom,
+  guideReads = "done",
   guides = [],
   onGuide,
 }: {
@@ -323,6 +324,8 @@ export default function CatalogView({
   canManage: boolean;
   /** Open the "Custom MCP server" form. */
   onAddCustom: () => void;
+  /** The reads that decide the on-prem cards. */
+  guideReads?: "waiting" | "failed" | "done";
   /** CONN-10c: the guide entries that the page offers. Each gives an on-prem card in Browse. */
   guides?: readonly GuideEntry[];
   onGuide?: (kind: GuideKind) => void;
@@ -398,10 +401,21 @@ export default function CatalogView({
               <SkeletonRows count={2} />
             </div>
           ) : null}
-          {shown.length === 0 ? (
+          {/* The on-prem cards come from reads of the gateway. "Nothing" waits for their answer. */}
+          {shown.length === 0 && kind === "onprem" && guideReads === "waiting" ? (
+            <div role="status" aria-label="Loading the on-prem tools">
+              <SkeletonRows count={2} />
+            </div>
+          ) : shown.length === 0 ? (
             <EmptyState
               icon="Search"
-              message={query ? `Nothing matches "${query}".` : "Nothing to connect here yet."}
+              message={
+                kind === "onprem" && guideReads === "failed"
+                  ? "The on-prem tools did not load. Reload the page to try again."
+                  : query
+                    ? `Nothing matches "${query}".`
+                    : "Nothing to connect here yet."
+              }
               action={
                 query
                   ? { label: "Clear the search", onClick: () => setQuery("") }
@@ -439,7 +453,7 @@ export default function CatalogView({
                 {otherApi ? (
                   <OtherCard
                     title="Another API"
-                    line="Any other system with an API. You find it by name."
+                    line="Any other system with an API. You add it in Keys."
                     label="Add another API"
                     onClick={canConnect ? () => go(viewHref("keys", {}, true)) : null}
                   />

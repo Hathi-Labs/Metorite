@@ -284,6 +284,6 @@ describe("MOB-12 fix round 2: a page reports what it cannot answer", () => {
 
   it("on a phone the Knowledge and Integrations titles are text, not a second Spaces or Views button", () => {
     expect(page("knowledge/layout.tsx")).toContain('const title = "Knowledge";');
-    expect(page("integrations/page.tsx")).toContain('title={isMobile && !railWaits ? current.label : "Integrations"}');
+    expect(page("integrations/page.tsx")).toContain('title={view === "skills" || (isMobile && !railWaits) ? current.label : "Integrations"}');
   });
 });

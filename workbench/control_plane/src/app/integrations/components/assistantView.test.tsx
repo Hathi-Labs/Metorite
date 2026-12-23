@@ -15,6 +15,11 @@ describe("what the assistant can do", () => {
     expect(text).toContain("one assistant");
   });
 
+  it("links to Connected only for a member who can open it", () => {
+    expect(html).toContain("/integrations?view=connections");
+    expect(renderToStaticMarkup(createElement(AssistantView, { canOpenConnected: false }))).not.toContain("view=connections");
+  });
+
   it("holds no table of agents and no word of the machine", () => {
     expect(html).not.toContain("<table");
     expect(text).not.toMatch(/\b[a-z]+_[a-z_]+\b/);

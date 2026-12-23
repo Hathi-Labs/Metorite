@@ -2677,7 +2677,8 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
   and the routes stay until the contract migration of `api_connections.md` §2.14.
 - **Built-in skills** is now "What the assistant can do". D99 made one assistant,
   and WS-67 loads its tools by itself. So the page shows no internal agent, no
-  tool id and no token count. Studio links to it.
+  tool id and no token count. Studio links to it. Each member may open it, because
+  it holds no company data.
 
 **The old addresses still work.** `?view=mcp` and `?view=apis` open Browse on that
 filter. `?view=plugins` opens Browse. `?view=keys`, `?view=agents` and

@@ -240,9 +240,9 @@ describe("the views with the catalog (C1 and C8)", () => {
     expect(kindHref("all")).toBe("/integrations?view=browse");
     // The assistant page has an address and no rail entry.
     expect(parseView("skills", true, true)).toBe("skills");
-    expect(parseView("skills", false, true)).toBe("agents");
+    expect(parseView("skills", false, true)).toBe("skills");
     expect(visibleViews(true, true, true).map((v) => v.id)).not.toContain("skills");
-    expect(viewEntry("skills", true).label).toBe("Assistant");
+    expect(viewEntry("skills", true).label).toBe("What the assistant can do");
   });
 
   it("writes Connected into the address with the flag on", () => {

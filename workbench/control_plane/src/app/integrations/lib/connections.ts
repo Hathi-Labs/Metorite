@@ -541,12 +541,12 @@ export function connectDialogCopy(
       // the words do not name a host for it.
       `${productName()} opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
       `Then this connection acts as ${who} at ${host}. ` +
-      `The agents of every member in your organization use it as ${who}.${change}`,
+      `The assistant uses it as ${who} for every member in your organization.${change}`,
     note: alwaysConfirm
       ? "This server is set to always confirm, so each tool waits for a member to approve it. " +
         "If you turn that switch off, each tool runs with no approval."
       : keyStops +
-        "Each tool runs with no approval. So every member can read and change, through an agent, " +
+        "Each tool runs with no approval. So every member can read and change, through the assistant, " +
         `what ${who} can read and change at ${host}.`,
     confirmLabel: "Open the sign-in",
   };

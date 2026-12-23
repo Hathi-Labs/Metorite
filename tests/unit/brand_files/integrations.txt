@@ -14,7 +14,6 @@ src/app/integrations/lib/box.ts
 src/app/integrations/lib/changeAccess.ts
 src/app/integrations/lib/connections.ts
 src/app/integrations/lib/connectorPairing.ts
-src/app/integrations/lib/views.ts
 src/app/integrations/lib/whoCanUse.ts
 src/components/GitHubAppConnect.tsx
 src/components/studio/ConnectSheet.tsx

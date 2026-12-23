@@ -334,6 +334,15 @@ describe("the wiring", () => {
     expect(read("ConnectionsView.tsx")).toContain("{open && !(signInOnly && askingConnect && connectCopy) && (");
   });
 
+  it("never says that nothing is there while the on-prem reads run or fail (UX review)", () => {
+    expect(read("CatalogView.tsx")).toContain('kind === "onprem" && guideReads === "waiting"');
+    expect(read("../page.tsx")).toContain('guideReads={onpremReads ? "waiting" : onpremFailed ? "failed" : "done"}');
+  });
+
+  it("fills an open Views sheet again when the entries arrive (UX review)", () => {
+    expect(read("../page.tsx")).toContain('if (sheetTab === "integrations-views" && drawnKey.current !== viewsKey) barRef.current.openViews();');
+  });
+
   it("holds the sign-in of a link until the shell read says if the catalog is on (INT-SHAPE)", () => {
     expect(read("ConnectionsView.tsx")).toContain('if (shellWaits && searchParams.get("signin") === "1") return;');
     expect(read("../page.tsx")).toContain("shellWaits={railWaits}");

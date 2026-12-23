@@ -228,7 +228,7 @@ export default function ConnectionList({
                       {approve}
                     </span>
                   ) : null}
-                  {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
+                  {error ? <span className="block break-words text-xs text-destructive">{error}</span> : null}
                   <HealthLine row={row} now={now} />
                 </span>
                 <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />

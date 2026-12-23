@@ -116,7 +116,7 @@ function IntegrationsPageInner() {
   // A member without the feature opens on `?view=agents`, so the address
   // says what the page shows. Only after the access resolves.
   useEffect(() => {
-    if (accessLoading || hasFeature || requested === "agents") return;
+    if (accessLoading || hasFeature || requested === "agents" || requested === "skills") return;
     router.replace(viewHref("agents"), { scroll: false });
   }, [accessLoading, hasFeature, requested, router]);
   const [addingMcp, setAddingMcp] = useState(false);
@@ -146,6 +146,7 @@ function IntegrationsPageInner() {
   // settle, and the pane would stay blank. Such a member falls through to the lock state.
   const onpremReads =
     canRead && canManage && !onprem && ((list.data === undefined && !list.error) || (linkFlag.data === undefined && !linkFlag.error));
+  const onpremFailed = canRead && canManage && !onprem && Boolean((list.data === undefined && list.error) || (linkFlag.data === undefined && linkFlag.error));
   const onpremWaits = asked === "onprem" && onpremReads;
   const view = parseView(asked, accessLoading || hasFeature, catalog, onprem);
   // No rail rows until the access resolves, so a member never sees the org
@@ -223,11 +224,16 @@ function IntegrationsPageInner() {
     ...(!railWaits && views.length <= 1 ? ["integrations-views"] : []),
   ];
   usePhoneBar({ active: sheetTab, hide });
+  // The sheet holds a copy of the entries. So it draws again when they arrive, and it
+  // shows a skeleton until then: a tap before the shell read never leaves it empty.
+  const viewsKey = views.map((v) => v.id).join();
+  const drawnKey = useRef(viewsKey);
   const openViews = () => {
+    drawnKey.current = viewsKey;
     markSheetTab("integrations-views");
     openDrawer(
       <nav aria-label="Integrations views" className="p-2">
-        <IntegrationsRail view={view} onSelect={choose} views={views} />
+        {railWaits ? <SkeletonRows count={4} /> : <IntegrationsRail view={view} onSelect={choose} views={views} />}
       </nav>,
     );
   };
@@ -242,6 +248,10 @@ function IntegrationsPageInner() {
     window.addEventListener("cc-mobile-nav", h);
     return () => window.removeEventListener("cc-mobile-nav", h);
   }, []);
+
+  useEffect(() => {
+    if (sheetTab === "integrations-views" && drawnKey.current !== viewsKey) barRef.current.openViews();
+  }, [sheetTab, viewsKey]);
 
   const actions =
     canManage && !isMobile ? (
@@ -263,7 +273,7 @@ function IntegrationsPageInner() {
         rail={{ open: rail.open, onToggle: rail.toggle, noun: "the views" }}
         // Plain text. On a phone the Views tab opens the rail, so a title that
         // opened it too would repeat a tab (navigation_shell.md §9.2 rule 5).
-        title={isMobile && !railWaits ? current.label : "Integrations"}
+        title={view === "skills" || (isMobile && !railWaits) ? current.label : "Integrations"}
         subtitle={paneWaits ? undefined : viewLine(view, catalog)}
         actions={actions}
       />
@@ -300,6 +310,7 @@ function IntegrationsPageInner() {
               canManage={canManage}
               onAddCustom={() => setAddingMcp(true)}
               guides={guides}
+              guideReads={onpremReads ? "waiting" : onpremFailed ? "failed" : "done"}
               onGuide={(kind) => {
                 setGuide(kind);
                 setGuideAgain(null);
@@ -340,7 +351,7 @@ function IntegrationsPageInner() {
           ) : view === "keys" ? (
             <ApiKeysView canRead={canRead} canManage={canManage} />
           ) : (
-            <AssistantView />
+            <AssistantView canOpenConnected={hasFeature} />
           )}
         </main>
       </div>
