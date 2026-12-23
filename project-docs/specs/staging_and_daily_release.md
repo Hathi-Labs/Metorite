@@ -171,7 +171,7 @@ At 08:00 IST, members are back, and a restart shows them "Gateway error 502".
 job runs after the tests, so its clock is the clock of the restart, about 5
 minutes later. Outside the window, production stays on its current release, and
 the next night ships the tip of `main`. The run shows a "Release waits a day"
-warning. After 30 hours, the `vps-health.yml` delivery check reports it.
+warning. The `vps-health.yml` delivery check reports it 2.5 hours after the slot.
 
 - A dispatch never waits, as with `RELEASE_HOLD` (§4.3). A person's rerun of a
   schedule run (`run_attempt` 2 or more) never waits either.
@@ -426,7 +426,7 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 | `release-window` (2026-10-29) | a nightly run that reaches the release outside the window of each slot moves nothing, and says so (§4.1a, §4.1b). Since D178, it also holds a nightly run when another one published in that slot. A plain dispatch still runs | same |
 | `scripts/home_server/nightly_release.sh` (D178) | the home box's timer dispatches `deploy.yml` with `nightly=true` at 05:30, 13:30 and 21:30 UTC (D194). It refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00 UTC | `tests/unit/test_nightly_release_box.py` |
 | `vps_apply.sh` | deploys `DEPLOY_REF` when a caller names it, else `origin/release`. It refuses a commit that is not on `main` | `tests/unit/test_deploy_target_ref.py` |
-| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when `main` holds a commit that has waited 30 hours for a release | `test_daily_release.py` |
+| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release | `test_daily_release.py` |
 
 ⚠️ **A defect that this phase found and fixed.** `vps_apply.sh` deployed
 `origin/main` on both paths. `vps_pull.sh` passed `DEPLOY_REF=<release sha>`, and
