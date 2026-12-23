@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import type { FieldSpec } from "./fieldCheck";
 import { detailFields, fieldSpecs, formFields, isLinesField, recordTitle, tableFields, titleKeyOf } from "./packagePreview";
 import type { ObjectRow } from "./realDoor";
+import { pickSource, type RelationTarget } from "./relationPick";
 
 const field = (key: string, type: string, more: Partial<ObjectRow["fields"][number]> = {}) => ({
   key, type, label: null, required: false, many: false, options: null, to: null, hot: false, ...more,
@@ -51,6 +52,18 @@ describe("a lines relation in the installed app", () => {
 
   it("the Table leaves a lines field out, and keeps a plain relation", () => {
     expect(tableFields(fieldSpecs(order)).map((f) => f.key)).toEqual(["title", "customer", "total"]);
+  });
+});
+
+describe("SHARE-2b: a title never holds a sensitive value", () => {
+  // Mutation: drop the `sensitivity` copy in `fieldSpecs`. Both tests turn red.
+  const object = { fields: [field("name", "text", { sensitivity: "personal" }), field("note", "text")] };
+  it("the title is the record id, with the level of the package read", () => {
+    expect(recordTitle(fieldSpecs(object), { id: "r1", name: "Ada", note: "x" })).toBe("r1");
+  });
+  it("a relation search sends no filter on the sensitive title field", () => {
+    const target: RelationTarget = { label: "Person", fields: fieldSpecs(object) };
+    expect(pickSource("person", target, "Ada").args).not.toHaveProperty("filter");
   });
 });
 

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, sampleRowsFor } from "./sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, makeTestDoor, sampleRowsFor } from "./sampleRows";
 
 const all: FieldSpec[] = FIELD_TYPE_LIST.map((type) => ({
   key: `f_${type}`, type, ...(type === "select" || type === "multiSelect" ? { options: ["Open", "Done"] } : {}),
@@ -103,7 +103,7 @@ describe("makeDraftDoor preview store (G4b)", () => {
     const door = makeDraftDoor("p:h", objects);
     const before = (await door.read(list))[0];
     const r = await door.run("object:visit.update", { id: "s1", data: { status: before.status === "Open" ? "Done" : "Open" } });
-    expect(r).toEqual({ ok: true, message: PREVIEW_KEPT });
+    expect(r).toMatchObject({ ok: true, message: PREVIEW_KEPT, data: { record: { id: "s1" } } });
     const after = (await door.read(list))[0];
     expect(after.status).not.toBe(before.status);
     expect(after.title).toBe(before.title);
@@ -319,4 +319,25 @@ describe("a sample row holds no file (STU-FILE Q8)", () => {
       expect(row.photos).toEqual([]);
     }
   });
+});
+
+describe("task 6658: a write in the draft answers as the live door does", () => {
+  // Round 5 rebuild: the live door answers a create with {ok, data: {record: {id, data, ...}}}. A screen that reads
+  // res.data.record.id must work in the draft too. Mutation: drop `data` from the answer of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = { customer: [{ key: "name", type: "text" }] };
+  for (const [name, make] of [["draft", makeDraftDoor], ["test", makeTestDoor]] as const) {
+    it(`the ${name} door gives the new record of a create, the record of an update, and the id of a delete`, async () => {
+      const door = make("p:h", objects, { codeFirst: true });
+      const made = await door.run("object:customer.create", { data: { name: "Acme" } });
+      expect(made.ok).toBe(true);
+      const rec = (made.data as { record: { id: string; data: Record<string, unknown> } }).record;
+      expect(rec.data.name).toBe("Acme");
+      const listed = await door.read({ action: "object:customer.list" });
+      expect(listed.some((r) => r.id === rec.id)).toBe(true);
+      const changed = await door.run("object:customer.update", { id: rec.id, data: { name: "Acme Ltd" } });
+      expect((changed.data as { record: { id: string } }).record.id).toBe(rec.id);
+      const gone = await door.run("object:customer.delete", { id: rec.id });
+      expect(gone.data).toEqual({ deleted: true, id: rec.id });
+    });
+  }
 });

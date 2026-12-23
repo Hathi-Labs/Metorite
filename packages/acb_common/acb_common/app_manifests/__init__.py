@@ -43,6 +43,7 @@ from acb_common.app_manifests.base import (
     path_params,
     route_for,
     scopes_of,
+    studio_view,
 )
 from acb_common.app_manifests.base import door_routes as _door_routes
 from acb_common.app_manifests.connections import CONNECTIONS_DOOR
@@ -113,6 +114,26 @@ def door_op(app_id: object, op: object) -> DoorOp | None:
     if found is None or not isinstance(op, str):
         return None
     return door_ops(found).get(op)
+
+
+# ── The core reads of a Studio app (BRAIN-8a, ``ai_studio.md`` §14) ─────────
+#
+# A Studio app reads a CRM record or a project task as the member who uses it.
+# A row joins only with ``studio_op=`` on its own line (AD-3, D136). These
+# views are not in :data:`APPS`, so ``list_apps``, the scopes and branch 0
+# serve none of them. Fence: ``tests/unit/test_studio_core_reads.py``.
+
+#: The apps whose ``studio_op`` rows a Studio app reads, as views.
+STUDIO_APPS: tuple[App, ...] = (studio_view(CRM), studio_view(PROJECTS_DOOR))
+
+
+def studio_read_op(app_id: object, op: object) -> DoorOp | None:
+    """The core read *op* of the app *app_id* for a Studio app, or ``None``.
+    The caller checks ``STUDIO_CORE_READS_ORGS`` first."""
+    if not isinstance(app_id, str) or not isinstance(op, str):
+        return None
+    return next((found for one in STUDIO_APPS if one.id == app_id
+                 and (found := door_ops(one).get(op)) is not None), None)
 
 
 # ── The sandbox door (SBX-2, ``agent_sandbox.md`` §12.2 decisions 2 and 7) ──
@@ -238,6 +259,7 @@ __all__ = [
     "SANDBOX_ROUTES",
     "SANDBOX_WRITE_ROUTES",
     "SANDBOX_WRITE_SCOPES",
+    "STUDIO_APPS",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -261,5 +283,6 @@ __all__ = [
     "sandbox_excluded",
     "sandbox_scope",
     "sandbox_write_scope",
+    "studio_read_op",
 ]
 
