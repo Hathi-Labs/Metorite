@@ -90,6 +90,9 @@ class _Rows:
     def first(self) -> dict[str, Any] | None:
         return self._rows[0] if self._rows else None
 
+    def fetchall(self) -> list[dict[str, Any]]:
+        return self._rows
+
     def fetchone(self) -> Any:
         """`resolve_organization_id` reads the tenant by ATTRIBUTE, not by key."""
         if not self._rows:
