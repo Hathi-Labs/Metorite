@@ -290,6 +290,8 @@ export const CORE_PAGE = 50;
 export const CORE_PAGE_SENTENCE = `One page holds at most ${CORE_PAGE} rows. Ask Mira to fix the screen.`;
 /** BRAIN-8b. The rows of the page are over the byte cap of one answer, and no smaller page of the door has them all. */
 export const CORE_BIG_SENTENCE = "These records are too large to show together. Ask Mira to show fewer on one page.";
+/** BRAIN-8b. The values of `near` that run no near pass: `_NEAR_WORDS` of `routes/crm/records.py`. */
+const NEAR_OFF: ReadonlySet<string> = new Set(["", "false", "0", "no", "off"]);
 /** BRAIN-8b. The most reads that put one cut page together. */
 export const CORE_PARTS = 5;
 
@@ -593,8 +595,11 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     const meta = typeof total === "number" ? { total } : {};
     const size = Math.min(CORE_PAGE, Math.trunc(Number(body.page_size ?? CORE_PAGE)));
     if (first.truncated !== true) return withMeta(rows, meta);
-    // The near pass of the CRM answers page 1 only, so smaller parts of it lose rows.
-    const plan = typeof first.page_size_fits === "number" && body.near === undefined
+    // The near pass of the CRM answers page 1 only, so smaller parts of it lose rows. It can also add up to 5
+    // rows to a full page. The row cap then takes only those, and each exact row of the page is there.
+    const near = !NEAR_OFF.has(String(body.near ?? "").trim().toLowerCase());
+    if (near && typeof first.page_size_fits !== "number" && rows.length >= size) return withMeta(rows, meta);
+    const plan = typeof first.page_size_fits === "number" && !near
       ? corePages(Math.max(1, Math.trunc(Number(body.page ?? 1))), size, first.page_size_fits) : null;
     if (!plan) throw new DoorReadError(CORE_BIG_SENTENCE, 0);
     const all = new Map<string, Row>();

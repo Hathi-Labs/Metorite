@@ -118,6 +118,13 @@ describe("the core reads of the real door", () => {
     const near = doorOver(() => list([{ id: "a" }], { truncated: true, page_size_fits: 25 }));
     await expect(near.door.read({ action: "crm.list_deals", args: { q: "x", near: true } })).rejects.toThrow(CORE_BIG_SENTENCE);
     expect(near.calls).toHaveLength(1);
+    // `near: false` runs no near pass, so its parts hold each row.
+    const off = gateway(30);
+    expect(ids(await off.door.read({ action: "crm.list_deals", args: { near: false } }))).toEqual(range(0, 50));
+    // A near pass adds rows to a full page. The row cap takes only those.
+    const full = doorOver(() => list(range(0, 50).map((id) => ({ id })), { truncated: true }));
+    expect(ids(await full.door.read({ action: "crm.list_deals", args: { q: "x", near: "also" } }))).toEqual(range(0, 50));
+    await expect(full.door.read({ action: "crm.list_deals" })).rejects.toThrow(CORE_BIG_SENTENCE);
     for (const said of [CORE_BIG_SENTENCE, CORE_PAGE_SENTENCE, CORE_DENIED_SENTENCE]) expect(isMemberReason(said), said).toBe(true);
   });
 
