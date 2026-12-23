@@ -13,6 +13,8 @@ two paths through it.
   for such an org.
 * ``POST /maps/route`` — one road route from hosted openrouteservice (MAPS-2,
   task 6250). :func:`route` holds its checks, its caps and its answers.
+* ``POST /maps/place`` — the places that one name or PIN code names, from the
+  table of the gateway (MAPS-3a, task 6251). :func:`place` holds its checks.
 
 **The checks, in this order (D10).**
 
@@ -55,11 +57,13 @@ Each key of the cap is ``cc:<org>:door-rl:maps:call:...`` for the member and
 ``acb_common.tenant_redis``. The routes run no SQL and call no other host.
 
 Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_maps_redis_keys.py``,
-``tests/unit/test_maps_route.py``, ``tests/unit/test_maps_process_cap.py``.
+``tests/unit/test_maps_route.py``, ``tests/unit/test_maps_process_cap.py``,
+``tests/unit/test_maps_place.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -69,11 +73,11 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import door_limiter, get_logger, tenant_redis
-from acb_common.maps_flag import route_on, tiles_on
+from acb_common.maps_flag import place_on, route_on, tiles_on
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, Response
 from gateway.connections import api_egress
-from gateway.maps import openrouteservice, process_cap, street_map
+from gateway.maps import openrouteservice, places, process_cap, street_map
 
 __all__ = [
     "BAD",
@@ -479,3 +483,42 @@ async def route(request: Request, user: UserContext = Depends(get_current_user))
     await _keep(org, digest, result)
     _audit(org, member, len(points), profile, "ok")
     return JSONResponse(result)
+
+
+# ── POST /maps/place: the places that a name names (STU-MAPS MAPS-3a D2, task 6251) ─────────────
+#
+# The checks run in this order: the session, the flag, the grammar, the call cap of ``/maps``
+# (``take_call``), and then the table. The table is a file of the gateway, so the route calls no
+# host and it never spends a lookup of the day (``spend_day``). ⚠️ No log line and no audit row
+# holds the text of the query or a coordinate. The route writes no audit row at all.
+
+#: The largest body: 200 characters of 4 bytes, or of a JSON escape, and the key.
+_PLACE_MAX_BODY = 4_096
+PLACE_BAD_TEXT = "A place is a city or a PIN code, in one line of 1 to 200 characters."
+PLACE_BUSY_TEXT = "You asked for many places in a short time. Wait a minute, then try again."
+PLACE_STORE_TEXT = "The place lookup cannot count its calls now. Try again in a moment."
+
+
+@router.post("/place")
+async def place(request: Request, user: UserContext = Depends(get_current_user)) -> Response:
+    """The places that one name or PIN code names (MAPS-3a D3). The body is ``{q}``, so the text
+    never goes into a URL. No match is an answer with an empty list, never an error. The one 404
+    body means only that the org is off the place flag."""
+    org = _org(user)
+    if not org or not place_on(org):
+        return _not_found()
+    body = await request.body()
+    try:
+        raw = json.loads(body) if len(body) <= _PLACE_MAX_BODY else None
+    except ValueError:
+        raw = None
+    query = places.clean_query(raw["q"]) if isinstance(raw, dict) and set(raw) == {"q"} else None
+    if query is None:
+        return _refusal(400, BAD, PLACE_BAD_TEXT)
+    flooded = await take_call(org, getattr(user, "email", None) or "", PLACE_BUSY_TEXT, PLACE_STORE_TEXT)
+    if flooded is not None:
+        return flooded
+    # A thread: the first call reads the files, and a prefix scan is a linear scan.
+    found = await asyncio.to_thread(places.lookup, query, _now())
+    _log.info("maps.place", matches=len(found.matches), exact=found.exact)
+    return JSONResponse(found.wire())

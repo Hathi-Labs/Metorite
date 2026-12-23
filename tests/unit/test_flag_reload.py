@@ -357,6 +357,9 @@ _READERS = {
     "EMAIL_SEARCH_MEANING_ORGS": (
         "acb_common.email_search_meaning_flag", "email_search_meaning_on",
     ),
+    "EMAIL_THREAD_COUNTERPARTS_ORGS": (
+        "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
@@ -366,6 +369,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
+    "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -428,6 +432,7 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
     "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
     "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "MAPS_PLACE_ORGS": "MAPS_ORGS",
     "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
     "TEAM_CHATS_DAY_PUSH_ORGS": "TEAM_CHATS_ORGS",
 }

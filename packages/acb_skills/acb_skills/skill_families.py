@@ -1939,7 +1939,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "a pack only where tool packs are on, and this one only for a company on the "
             "maps switch."
         ),
-        "tools": ("show_map", "map_route"),
+        "tools": ("show_map", "map_route", "map_place"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,

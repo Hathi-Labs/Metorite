@@ -209,6 +209,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # path names a file of the deployment, so only the operator writes them.
     # The `CRM_` prefix covers CRM_MAP_ORGS.
     "MAPS_ORGS", "MAPS_PMTILES_PATH",
+    # STU-MAPS MAPS-3a D1 (task 6251): the orgs whose chat takes a place name on
+    # a map, from the table of the gateway. Only the operator writes it.
+    "MAPS_PLACE_ORGS",
     # STU-MAPS MAPS-2 D1 and D2 (task 6250): the orgs whose Studio screens may
     # ask for a road route, and the key of hosted openrouteservice. A route
     # sends coordinates to a third party, so only the owner writes them.

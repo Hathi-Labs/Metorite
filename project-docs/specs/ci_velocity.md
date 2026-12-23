@@ -468,7 +468,8 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
 - Inside that workflow, one tip job runs the tip and range steps once, and
   gives `tested`. Then 8 shard jobs run pytest-split with the flags of
   pr-check (`--splits 8 --group N --splitting-algorithm
-  duration_based_chunks`) and `.test_durations`. Then one aggregate job runs
+  duration_based_chunks`) and `.test_durations`. CIV-4f replaced that cut: each
+  shard takes its own files. Then one aggregate job runs
   `always()`. It fails unless each shard is `success`, runs the `r8-covered`
   guard over each report, and uploads them all as `unit-junit`.
 - The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both
@@ -585,6 +586,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
+| 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Each shard takes its own files, as in 4e-4, and `--no-db-list` counts an R8 file at 5% of its time. Shard 2 had taken up to 41 of its 45 minutes. Fence: `test_deploy_pipeline.py`. |
 
 **Names that must stay stable.** A slice must not change these names:
 
@@ -657,8 +659,8 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 - `scripts/pytest_only_selected.py` keeps its two variables in an xdist
   controller. Each worker reads the list and then takes them out. Before this
   change, each worker would collect the whole tree.
-- The step keeps no `-x`, as before. One run reports every failure. The batch
-  shards and deploy.yml do not change.
+- The step keeps no `-x`, as before. One run reports every failure. CIV-4e-2
+  did not change the batch shards. CIV-4f did that later.
 - Run 46780912865 failed
   `test_agent_limit_alerts_r8.py::TestOneBell::test_two_concurrent_first_reports_send_one_bell`
   with "Connect call failed ('127.0.0.1', 5432)". The test sends two requests
@@ -1717,7 +1719,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-26 | 3051 | – | LOW | This section and D218 |
 | CIV-27 | 3052 | 0 | LOW | `ci_local.sh` is optional. A lane pushes once per round |
 | CIV-28 | 3053 | 0 | STANDARD | The merge bot. CIV-28b (task 3070): a tier floor from the diff, a retry on "Base branch was modified", and BACK after a second cancel. CIV-28c BUILT 2026-11-14 (task 3229): `scripts/hand_over.sh` hands a PR to the bot from any machine, and `--wait` keeps the session as the actor until the bot's DONE or BACK line. The box refuses early what the bot would send back, and the bot posts each BACK on the PR. |
-| CIV-29 | 3054 | 0 | STANDARD | Browser suite: inherited failures, the specs of the changed area, the full suite after merge. CIV-29a BUILT. CIV-29b BUILT 2026-11-14 (tasks 3054 and 3145): the diff of `changes` is `HEAD^1..HEAD` on the merge ref. So a later change on main no longer starts the suite. The unit gate (`--gate --base`) reads the same range. The Visual review step reads the same range (CIV-39). CIV-29d BUILT 2026-11-14 (task 3054): `scripts/e2e_spec_map.json` maps a changed path to its browser specs, and `scripts/e2e_select.py` picks them for the 3 shards. A shared or unknown path runs every spec, and a diff with no web code runs none. `tests/unit/test_e2e_select.py` fences it. |
+| CIV-29 | 3054 | 0 | STANDARD | Browser suite: inherited failures, the specs of the changed area, the full suite after merge. CIV-29a BUILT. CIV-29b BUILT 2026-11-14 (tasks 3054 and 3145): the diff of `changes` is `HEAD^1..HEAD` on the merge ref. So a later change on main no longer starts the suite. The unit gate (`--gate --base`) reads the same range. The Visual review step reads the same range (CIV-39). CIV-29d BUILT 2026-11-14 (task 3054): `scripts/e2e_spec_map.json` maps a changed path to its browser specs, and `scripts/e2e_select.py` picks them for the 3 shards. A shared or unknown path runs every spec, and a diff with no web code runs none. `tests/unit/test_e2e_select.py` fences it. CIV-29e BUILT 2026-12-22 (task 3054): the full suite has 6 shards, and a partial selection takes one for each 8 specs. The count changed because shard 1 of 3 took 39 of its 40 minutes and two nightly runs were cancelled there. |
 | CIV-36 | 3061 | 0 | LOW | The preview gates the flag |
 | CIV-37 | 3062 | 0 | LOW | Model routing by job |
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
