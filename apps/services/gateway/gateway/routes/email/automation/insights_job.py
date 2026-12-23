@@ -32,6 +32,12 @@ while the screen is off.
    for each file and the body LAST (stage 2), each written in its own
    session through ``write_facts``, the ONE writer of ``email_insights``.
 
+**The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
+For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
+``email_attachment_texts`` costs no fetch and no parse. This is the only way
+that a scan gives facts, because the job runs no OCR itself. With the flag off
+the job sends no SQL to that table.
+
 🔴 **No session is open during a model call or a parse.** Each write opens a
 new session, so a failed write never aborts a session that another write
 then commits (H-249).
@@ -54,7 +60,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.email_attachment_text_flag import email_attachment_text_on
 from gateway import decide_features
+from gateway.db import current_tenant
 from gateway.routes.email.automation import insights_screen
 from gateway.routes.email.automation.identity import SELF_ADDRESSES_SQL
 from gateway.routes.email.automation.insights_extract import (
@@ -125,6 +133,8 @@ class BatchStats:
     drops: Counter[str] = field(default_factory=Counter)
     failed: int = 0
     busy: int = 0
+    #: The files whose text came from ``email_attachment_texts`` (MIQ-9f).
+    stored_files: int = 0
     stopped: str | None = None
     #: Ids only, for the backfill script. Never in the log line.
     busy_ids: set[str] = field(default_factory=set)
@@ -133,7 +143,7 @@ class BatchStats:
         return {
             "read": self.read, "calls": self.calls, "facts": self.facts,
             "kept": self.kept, "failed": self.failed, "busy": self.busy,
-            "stopped": self.stopped,
+            "stored_files": self.stored_files, "stopped": self.stopped,
             **{f"skip_{k}": v for k, v in sorted(self.skipped.items())},
             **{f"screen_{k}": v for k, v in sorted(self.screen.items())},
             **{f"drop_{k}": v for k, v in sorted(self.drops.items())},
@@ -495,11 +505,33 @@ async def _add_try(account_id: str, message_id: str) -> int:
     return int(row.insights_tries) if row is not None else 0
 
 
-async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | None:
+async def _stored_file(att: Any) -> tuple[str, str, str, bool] | None:
+    """The stored text of one file (MIQ-9f), or None: read it from the provider.
+
+    With ``EMAIL_ATTACHMENT_TEXT_ORGS`` off it opens no session. ``cut`` is
+    true for a text that OCR read too, because OCR can read a wrong digit.
+
+    ⚠️ ``read_stored`` checks no owner. ``att`` must come from
+    :data:`_FILES_SQL`, which reads the files of the bound mailbox only."""
+    if not email_attachment_text_on(current_tenant()):
+        return None
+    from gateway.routes.email.transport.attachment_texts import read_stored
+
+    async with _tenant_session() as db:
+        got = await read_stored(db, str(att.id))
+    if got is None:
+        return None
+    return str(att.id), str(att.filename or ""), got.text, bool(got.truncated or got.ocr)
+
+
+async def _read_file(
+    account_id: str, att: Any, stats: BatchStats | None = None,
+) -> tuple[str, str, str, bool] | None:
     """``(id, name, text, cut)`` of one file, or None when it gives no text.
 
-    The fetch runs in its own session. The parse runs with no session.
-    Raises :class:`_Busy` when the reader is busy."""
+    The stored text answers first (:func:`_stored_file`). The fetch runs in
+    its own session. The parse runs with no session. Raises :class:`_Busy`
+    when the reader is busy, and on a fault that is not of the mail."""
     from acb_skills.attachment_text import ReaderBusy, ReaderStopped, text_state
     from acb_skills.attachment_tools import _BUSY, parse_bounded
     from gateway.routes.email.transport.attachments import (
@@ -509,6 +541,12 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
     from gateway.routes.email.transport.imap_files import read_pending
 
     try:
+        # Inside the try: a fault of the database waits, and costs no try.
+        stored = await _stored_file(att)
+        if stored is not None:
+            if stats is not None:
+                stats.stored_files += 1
+            return stored
         async with _tenant_session() as db:
             got = await fetch_attachment_for_account(
                 db, str(att.id), account_id, max_bytes=MAX_TEXT_INPUT_BYTES)
@@ -595,7 +633,7 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     mid = str(row.id)
     read = []
     for att in files:
-        got = await _read_file(account_id, att)
+        got = await _read_file(account_id, att, stats)
         if got is not None:
             read.append(got)
     state = insights_screen.screen_state(

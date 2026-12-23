@@ -1417,6 +1417,10 @@ The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
 and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
+While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
+(MIQ-9f, task 6481). A stored scan then costs at most one more model call, and
+it can give facts. Each of those facts says "check this".
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
