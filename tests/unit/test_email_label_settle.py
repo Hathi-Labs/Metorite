@@ -1,0 +1,937 @@
+"""EM-T4a-3 PR 3 — the reply job and the status correction hold no session
+across a provider call.
+
+Spec: ``project-docs/specs/email_app_master_plan.md`` §10.4.6, item 3.
+
+Fences:
+
+* ``email-label-settle-no-session-across-io``. In ``_mark_thread_replied``,
+  ``apply_thread_status_correction`` and the Fix route, each sign-in, model
+  call and ``set_labels`` sees zero open blocks, and no two blocks are open at
+  once. With mark-done on and off. A companion plants a call in a block.
+* ``email-label-settle-mirror-first``. The local labels are committed before
+  the provider hears them, and the normal case sends one call for each message
+  that changed.
+* ``email-label-settle-saved-is-saved``. After the status row is committed, no
+  full gate, full pool or provider error turns the answer into a failure, and
+  no answer names a lesson that was not stored.
+* ``email-label-settle-newest-wins`` (R8). A write of the member during the
+  model call beats the reply job, a machine write does not. An older job never
+  leaves its labels over a newer status, here or at the provider.
+
+Run (real Postgres)::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_email_label_settle.py -v -rs
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+import structlog
+from acb_common import db as common_db
+from acb_common import get_settings
+from email_ingestion.providers.base import ProviderSignInUnchecked
+from fastapi import HTTPException
+from gateway.routes.email import core as email_core
+from gateway.routes.email.automation import label_settle, mark_done
+from gateway.routes.email.automation import replyzero as replyzero_mod
+from gateway.routes.email.automation import rules as rules_mod
+from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_email_automation_tenancy import (  # noqa: F401
+    _BY_ACCOUNT,
+    _DC_ACC,
+    _asks_inside_a_block,
+    _bound,
+    _dc_context,
+    _dc_mode,
+    _FakeProvider,
+    _isolated,
+    _open_count_session,
+    _patch_providers,
+    _rows,
+    _scalar,
+    _seed_message,
+    _watch_model,
+    _watch_sessions,
+    decide_env,
+)
+from tests.unit.test_email_scheduler_tenancy import (
+    _assert_non_priv,
+    _count_as,
+    _seed_account,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+_T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+def _flag(monkeypatch, on: bool) -> None:
+    monkeypatch.setattr(get_settings(), "email_mark_done_orgs",
+                        "*" if on else "", raising=False)
+
+
+# ── The hermetic world ─────────────────────────────────────────────────────
+
+
+class _Db:
+    """One thread of one mailbox. It answers by the text of the statement. The
+    SQL itself runs on a real Postgres in the R8 class below."""
+
+    def __init__(self) -> None:
+        self.log: list[str] = []
+        self.creds: list[str] = []
+        self.busy = 0  # how many NOWAIT tries find a locked row
+        #: ``{start of a statement: hook}``. It runs once, after the answer:
+        #: what another block commits right then.
+        self.after: dict[str, object] = {}
+        self.clock = 0
+        self.status: SimpleNamespace | None = None
+        self.write("NEEDS_REPLY", "seed")
+        self.messages = [
+            SimpleNamespace(id="m1", provider_message_id="p1", folder="inbox",
+                            categories=["Needs Reply", "Receipt"]),
+            SimpleNamespace(id="m2", provider_message_id="p2", folder="sent",
+                            categories=["Follow-up"]),
+            SimpleNamespace(id="m3", provider_message_id="p3", folder="inbox",
+                            categories=[]),
+        ]
+
+    def write(self, status: str, reason: str) -> None:
+        self.clock += 1
+        self.status = SimpleNamespace(
+            status=status, reason=reason,
+            classified_at=_T0 + timedelta(minutes=self.clock))
+
+    def labels(self) -> dict[str, list[str]]:
+        return {m.provider_message_id: list(m.categories) for m in self.messages}
+
+    def _write_labels(self, p: dict) -> None:
+        rows = [m for m in self.messages if m.id == p.get("id", m.id)]
+        if "lbl" in p:
+            rows = [m for m in rows if p["lbl"] not in m.categories]
+        else:
+            rows = [m for m in rows if set(m.categories) & set(p["rm"])]
+        for m in rows:
+            m.categories = [c for c in m.categories if c not in p.get("rm", ())]
+            m.categories += [p["lbl"]] if "lbl" in p else []
+        if rows:
+            self.log.append("mirror")
+
+    async def execute(self, clause, params=None):
+        sql, p = " ".join(str(clause).split()), params or {}
+        one, many = None, []
+        if "NOWAIT" in sql:
+            if self.busy:
+                self.busy -= 1
+                exc = RuntimeError("locked")
+                exc.sqlstate = "55P03"  # type: ignore[attr-defined]
+                raise exc
+        elif sql.startswith("SELECT status, reason, classified_at"):
+            one = self.status
+        elif sql.startswith("SELECT s.thread_id FROM email_thread_status s"):
+            if self.status and self.status.reason == mark_done.MANUAL_DONE_REASON:
+                many = [SimpleNamespace(thread_id="t1")]
+        elif sql.startswith(("SELECT id, provider_message_id, categories",
+                             "SELECT id, categories",
+                             "SELECT provider_message_id, categories")):
+            many = [SimpleNamespace(**vars(m)) for m in self.messages]
+        elif sql.startswith("SELECT id, received_at FROM email_messages"):
+            one = SimpleNamespace(id="m3", received_at=_T0)
+        elif sql.startswith("INSERT INTO email_thread_status"):
+            self.write(p["st"], p["reason"])
+            self.log.append("status")
+            one = (1,)
+        elif sql.startswith("UPDATE email_messages"):
+            self._write_labels(p)
+        elif sql.startswith("UPDATE email_accounts"):
+            self.creds.append(p["creds"])
+            self.log.append("creds")
+        elif "credentials_encrypted FROM email_accounts" in sql:
+            one = SimpleNamespace(email_address="me@contoso.test",
+                                  provider="microsoft",
+                                  credentials_encrypted="x")
+        for start in [k for k in self.after if sql.startswith(k)]:
+            self.after.pop(start)()  # type: ignore[operator]
+        res = MagicMock()
+        res.fetchone.return_value = one
+        res.fetchall.return_value = many
+        return res
+
+
+class _Provider(_FakeProvider):
+    """Records each call with the blocks that are open now, and keeps the
+    labels that the mail server has."""
+
+    def __init__(self, db: _Db, state: dict) -> None:
+        super().__init__()
+        self.db, self.state = db, state
+        self.seen: list[tuple[str, int]] = []
+        self.sent: list[tuple[str, list[str], list[str]]] = []
+        self.remote = {k: set(v) for k, v in db.labels().items()}
+        self.token: str | None = "t1"
+        self.authed: bool | Exception = True
+        self.on_label = None
+
+    async def authenticate(self) -> bool:
+        self.seen.append(("authenticate", self.state["open"]))
+        self.db.log.append("authenticate")
+        if isinstance(self.authed, Exception):
+            raise self.authed
+        return self.authed
+
+    def credentials_dirty(self) -> bool:
+        return self.token is not None
+
+    def export_credentials(self) -> dict:
+        return {"access_token": self.token}
+
+    async def set_labels(self, pmid, add=None, remove=None):
+        self.seen.append(("set_labels", self.state["open"]))
+        self.db.log.append("set_labels")
+        self.sent.append((pmid, list(add or []), list(remove or [])))
+        if self.on_label is not None:
+            await self.on_label(len(self.sent))
+        self.remote[pmid] = (
+            self.remote[pmid] | set(add or [])) - set(remove or [])
+
+
+#: The three paths, and the label that each one ends with. The model of
+#: :func:`_watch_model` answers DONE.
+_PATHS = {
+    "reply": (lambda: replyzero_mod._mark_thread_replied(
+        _DC_ACC, "t1", sent_body="Thanks", sent_subject="Re"), "Done"),
+    "fix": (lambda: replyzero_mod.apply_thread_status_correction(
+        _DC_ACC, "t1", "AWAITING_REPLY"), "Awaiting Reply"),
+    "learner": (lambda: replyzero_mod.apply_thread_status_correction(
+        _DC_ACC, "t1", "AWAITING_REPLY", automated=True, seen={}),
+        "Awaiting Reply"),
+}
+
+
+@pytest.fixture()
+def env(monkeypatch, decide_env):  # noqa: F811
+    """The real steps over :class:`_Db`. ``fail(n)`` is true, or an error, for
+    each block by number that must get no connection."""
+    db = _Db()
+    state = {"open": 0, "opens": 0, "most": 0}
+    provider = _Provider(db, state)
+    out = SimpleNamespace(db=db, state=state, provider=provider, fail=None,
+                          model=[], slept=[])
+    counted = _open_count_session(state, db)
+
+    def _double():
+        bad = out.fail(state["opens"] + 1) if out.fail else False
+        if bad:
+            state["opens"] += 1
+            raise bad if isinstance(bad, Exception) \
+                else common_db.BackgroundSlotTimeout(1, 30)
+        return counted()
+
+    _dc_mode(monkeypatch, decide_env, "off")
+    _flag(monkeypatch, False)
+    patched = _watch_sessions(monkeypatch, state, db, double=_double)
+    assert "gateway.routes.email.automation.label_settle" in patched
+    _watch_model(monkeypatch, state, out.model)
+    _patch_providers(monkeypatch, provider)
+    for name, value in (
+            ("build_thread_context", _dc_context()),
+            ("_thread_is_self_only", False),
+            ("_status_corrections_block", ""),
+            ("_load_assistant_about", ("", ""))):
+        monkeypatch.setattr(replyzero_mod, name, AsyncMock(return_value=value))
+
+    async def _sleep(delay):
+        out.slept.append((delay, state["open"]))
+
+    monkeypatch.setattr(label_settle.asyncio, "sleep", _sleep)
+    return out
+
+
+@pytest.mark.parametrize("held_on", [False, True])
+@pytest.mark.parametrize("path", sorted(_PATHS))
+async def test_no_session_is_open_across_a_provider_or_model_call(
+        path, held_on, env, monkeypatch):
+    """``email-label-settle-no-session-across-io`` and
+    ``email-label-settle-mirror-first``."""
+    _flag(monkeypatch, held_on)
+    run, label = _PATHS[path]
+    await run()
+    assert {n for n, _o in env.provider.seen} == {"authenticate", "set_labels"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert bool(env.model) == (path == "reply")
+    assert _asks_inside_a_block(env.model) == []
+    assert env.state["most"] == 1, "two sessions were open at once"
+    # One call for each message that changed, and no more.
+    follow = [("p2", [], ["Follow-up"])] if label == "Done" else []
+    assert env.provider.sent == [
+        ("p1", [], ["Needs Reply", "Receipt"]), *follow, ("p3", [label], [])]
+    assert env.db.labels()["p3"] == [label]
+    assert {k: set(v) for k, v in env.db.labels().items()} == env.provider.remote
+    # The status, the sign-in, the token, the local labels, the provider.
+    log = env.db.log
+    order = [log.index(s) for s in (
+        "status", "authenticate", "creds", "mirror", "set_labels")]
+    assert order == sorted(order), log
+    assert "mirror" not in log[log.index("set_labels"):]
+    assert env.db.creds == ['enc:{"access_token": "t1"}'], "one token write"
+    assert env.slept == []
+
+
+async def test_the_fence_can_fail(env, monkeypatch):
+    """The companion: a push inside the mirror block, and a second block inside
+    it. Both checks see them."""
+    real = label_settle._mirror_step
+
+    async def _inside(db, *a):
+        push, state = await real(db, *a)
+        async with label_settle._tenant_session():
+            for pmid, add, remove in push:
+                await env.provider.set_labels(pmid, add=add, remove=remove)
+        return [], state
+
+    monkeypatch.setattr(label_settle, "_mirror_step", _inside)
+    await _PATHS["fix"][0]()
+    assert _asks_inside_a_block(env.provider.seen) == [("set_labels", 2)] * 2
+    assert env.state["most"] == 2
+
+
+async def test_a_thread_that_needs_no_change_calls_no_provider(env):
+    for m in env.db.messages:
+        m.categories = []
+    env.db.messages[2].categories = ["Awaiting Reply"]
+    await _PATHS["fix"][0]()
+    assert env.provider.sent == []
+    # The status, the account, the token and one mirror block. No look.
+    assert env.state["opens"] == 4
+
+
+# ── The token ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+async def test_a_token_that_rotates_in_a_failed_call_is_stored(path, env):
+    """A 401 in ``set_labels`` rotates the token, and the call then fails. Each
+    message is refused, the local labels stay, and both tokens are stored."""
+    async def _rotate(_n):
+        env.provider.token = "t2"
+        raise RuntimeError("Graph 503")
+
+    env.provider.on_label = _rotate
+    run, label = _PATHS[path]
+    got = await run()
+    assert env.db.creds == ['enc:{"access_token": "t1"}',
+                            'enc:{"access_token": "t2"}']
+    assert env.db.labels()["p3"] == [label]
+    if path != "reply":
+        assert got["ok"] is True
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+@pytest.mark.parametrize("authed", [
+    False,
+    ProviderSignInUnchecked("microsoft", "sign-in", "timeout")])
+async def test_a_failed_sign_in_stores_the_token_and_changes_no_label(
+        path, authed, env):
+    env.provider.authed = authed
+    before = env.db.labels()
+    got = await _PATHS[path][0]()
+    assert len(env.db.creds) == 1
+    assert env.db.labels() == before and env.provider.sent == []
+    if path != "reply":
+        assert got == {"ok": True, "status": "AWAITING",
+                       "label": "Awaiting Reply"}
+
+
+async def test_the_token_is_stored_when_each_label_block_fails(env):
+    # 1 the status, 2 the account, 3 the token, then the mirror twice.
+    env.fail = lambda n: n >= 4
+    got = await _PATHS["fix"][0]()
+    assert got["ok"] is True
+    assert len(env.db.creds) == 1 and env.provider.sent == []
+
+
+# ── A full gate or a full pool ─────────────────────────────────────────────
+
+
+_NO_CONN = {"gate": True, "pool": PoolTimeout("QueuePool limit")}
+
+
+@pytest.mark.parametrize("why", sorted(_NO_CONN))
+@pytest.mark.parametrize("block", [2, 3, 4, 5])
+async def test_a_saved_status_is_never_reported_as_lost(why, block, env):
+    """``email-label-settle-saved-is-saved``. One block after the status gets
+    no connection. The answer stays a success, and only the account read (block
+    2) and a second failure cost the labels."""
+    env.fail = lambda n: _NO_CONN[why] if n == block else False
+    got = await _PATHS["fix"][0]()
+    assert got == {"ok": True, "status": "AWAITING", "label": "Awaiting Reply"}
+    assert env.db.status.reason == "Fix correction"
+    done = env.db.labels()["p3"] == ["Awaiting Reply"]
+    assert done == (block != 2), "a block after the sign-in gets one retry"
+
+
+async def test_a_status_that_was_not_written_is_reported(env):
+    env.fail = lambda n: n == 1
+    assert await _PATHS["fix"][0]() == {"ok": False}
+    assert "status" not in env.db.log
+
+
+async def test_the_status_write_of_a_reply_gets_one_retry(env):
+    """The model answered, so one busy moment does not lose its answer."""
+    env.fail = lambda n: n == 2
+    await _PATHS["reply"][0]()
+    assert env.db.status.status == "DONE"
+    assert env.db.labels()["p3"] == ["Done"]
+
+
+# ── The loop ends ──────────────────────────────────────────────────────────
+
+
+async def test_two_workers_that_disagree_end_with_no_error(env):
+    """Another worker changes a label during each round. The loop stops after
+    its rounds, and nothing raises."""
+    async def _other(_n):
+        env.db.messages[0].categories = (
+            ["Awaiting Reply"] if env.state["opens"] % 2 == 0 else [])
+
+    env.provider.on_label = _other
+    with structlog.testing.capture_logs() as caps:
+        got = await _PATHS["fix"][0]()
+    assert got["ok"] is True
+    assert env.state["opens"] == 3 + label_settle._ROUNDS
+    assert "email.label_rounds_spent" in {c["event"] for c in caps}
+
+
+@pytest.mark.parametrize("busy", [1, 99])
+async def test_the_look_waits_for_a_busy_row_with_no_session_open(busy, env):
+    """The rules job holds a row across its provider call (until PR 5). The
+    look tries again a few times, and then it ends."""
+    env.db.busy = busy
+    got = await _PATHS["fix"][0]()
+    assert got["ok"] is True
+    want = label_settle._BUSY_DELAYS[1:2] if busy == 1 \
+        else label_settle._BUSY_DELAYS[1:]
+    assert env.slept == [(d, 0) for d in want]
+
+
+async def test_a_newer_status_during_the_mirror_never_reaches_the_provider(env):
+    """The mirror can wait for a row, and a newer status commits meanwhile. The
+    block reads the status again, so the provider never hears the old label."""
+    env.db.after["UPDATE email_messages"] = (
+        lambda: env.db.write("FYI", "Auto-classified"))
+    await _PATHS["fix"][0]()
+    assert not any("Awaiting Reply" in add for _p, add, _r in env.provider.sent)
+    assert not any("Awaiting Reply" in c for c in env.db.labels().values())
+
+
+async def test_a_label_that_lands_during_the_mirror_leaves_the_provider_too(env):
+    """Another writer commits "FYI" after the first read of the block. The
+    mirror takes it off, so the provider must hear it."""
+    def _other() -> None:
+        env.db.messages[1].categories = ["FYI"]
+        env.provider.remote["p2"] = {"FYI"}
+
+    env.db.after["SELECT id, provider_message_id, categories FROM"] = _other
+    await _PATHS["fix"][0]()
+    assert env.db.labels()["p2"] == [] and env.provider.remote["p2"] == set()
+
+
+async def test_the_learner_puts_done_back_when_its_look_gave_up(env, monkeypatch):
+    """The rows stay busy, so the look ends. A Done by hand that came during
+    the push still gets its label (``mark_done.recheck_in_own_block``)."""
+    _flag(monkeypatch, True)
+    env.db.busy = 99
+
+    async def _click(n):
+        if n == 1:
+            env.db.write("DONE", mark_done.MANUAL_DONE_REASON)
+
+    env.provider.on_label = _click
+    await _PATHS["learner"][0]()
+    assert env.db.labels()["p3"] == ["Done"]
+    assert env.provider.remote["p3"] == {"Done"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+
+
+# ── The Fix route ──────────────────────────────────────────────────────────
+
+
+def _rule(rid: str, name: str) -> dict:
+    return {"id": rid, "name": name, "system_type": None, "enabled": True,
+            "actions": []}
+
+
+@pytest.fixture()
+def fix(env, monkeypatch):
+    """The route over :class:`_Db`, with the owner check and each write of a
+    lesson as mocks."""
+    mocks = SimpleNamespace(
+        owner=AsyncMock(), rules=AsyncMock(return_value=[
+            _rule("r-reply", "Needs Reply"), _rule("r-await", "Awaiting Reply"),
+            _rule("r-news", "Newsletter")]),
+        pattern=AsyncMock(return_value=True), guidance=AsyncMock(),
+        mail=AsyncMock(), thread=AsyncMock())
+    for name, mock in (("_assert_account_owner", mocks.owner),
+                       ("_load_rules", mocks.rules),
+                       ("_upsert_rule_pattern", mocks.pattern),
+                       ("_upsert_rule_guidance", mocks.guidance),
+                       ("_assert_mail_in_mailbox", mocks.mail),
+                       ("_assert_thread_in_mailbox", mocks.thread)):
+        monkeypatch.setattr(rules_mod, name, mock)
+
+    async def _post(**kw):
+        body = {"account_id": _DC_ACC, "sender": "a@contoso.test",
+                "expected": "r-await", "thread_id": "t1",
+                "matched_rule_ids": ["r-news"], "pin_sender": True,
+                "guidance": "Quotes wait for them.", **kw}
+        return await rules_mod.rule_feedback(
+            rules_mod.RuleFeedbackRequest(**body),
+            user=SimpleNamespace(email="me@contoso.test"))
+
+    return SimpleNamespace(env=env, post=_post, **vars(mocks))
+
+
+async def test_the_fix_route_holds_no_session_across_the_correction(fix):
+    got = await fix.post()
+    assert _asks_inside_a_block(fix.env.provider.seen) == []
+    assert fix.env.state["most"] == 1, "the route held its block"
+    assert got["learned"] == [
+        {"rule_id": "r-await", "status_set": "AWAITING_REPLY"},
+        {"rule_id": "r-news", "exclude": True}]
+    assert got["created"] is True and "lesson_saved" not in got
+    # The second block asks the owner and the pair again.
+    assert fix.owner.await_count == 2 and fix.thread.await_count == 2
+
+
+async def test_a_fix_with_no_lesson_opens_no_second_block(fix):
+    got = await fix.post(matched_rule_ids=[], guidance=None)
+    assert fix.owner.await_count == 1
+    assert got["learned"] == [
+        {"rule_id": "r-await", "status_set": "AWAITING_REPLY"}]
+    assert got["created"] is True and "lesson_saved" not in got
+
+
+@pytest.mark.parametrize("what", ["owner", "thread"])
+async def test_a_foreign_pair_is_refused_before_any_act(what, fix):
+    getattr(fix, what).side_effect = HTTPException(status_code=404)
+    with pytest.raises(HTTPException):
+        await fix.post()
+    assert fix.env.db.log == [] and fix.env.provider.seen == []
+
+
+@pytest.mark.parametrize("what", ["rule gone", "thread gone", "gate", "write"])
+async def test_a_failed_lesson_does_not_hide_the_saved_status(what, fix):
+    """``email-label-settle-saved-is-saved``: the status is saved, the lesson
+    is not, and the answer says both."""
+    env = fix.env
+    if what == "rule gone":
+        fix.rules.side_effect = [fix.rules.return_value,
+                                 fix.rules.return_value[:1]]
+    elif what == "thread gone":
+        fix.thread.side_effect = [None, HTTPException(status_code=404)]
+    elif what == "gate":
+        # Blocks 1 to 5 are the route, the status, the account, the token and
+        # the mirror. Block 6 is the look.
+        env.fail = lambda n: n >= 7
+    else:
+        fix.guidance.side_effect = RuntimeError("no such column")
+    got = await fix.post()
+    assert env.db.status.reason == "Fix correction"
+    assert got["status_correction"]["ok"] is True
+    assert got["lesson_saved"] is False
+    assert got["learned"] == [
+        {"rule_id": "r-await", "status_set": "AWAITING_REPLY"}]
+    assert got["label_correction"] is None
+
+
+async def test_a_failed_lesson_with_no_saved_status_is_an_error(
+        fix, monkeypatch):
+    monkeypatch.setattr(replyzero_mod, "apply_thread_status_correction",
+                        AsyncMock(return_value={"ok": False}))
+    fix.guidance.side_effect = RuntimeError("no such column")
+    with pytest.raises(RuntimeError):
+        await fix.post()
+
+
+async def test_a_full_gate_gives_the_lesson_one_retry(fix):
+    fix.env.fail = lambda n: n == 7
+    got = await fix.post()
+    assert "lesson_saved" not in got
+    fix.guidance.assert_awaited_once()
+
+
+async def test_a_cleanup_fix_keeps_its_one_block(fix):
+    got = await fix.post(expected="r-news", matched_rule_ids=[])
+    assert fix.env.state["opens"] == 1
+    assert got["status_correction"] is None
+    assert got["learned"] == [{"rule_id": "r-news", "exclude": False}]
+
+
+# ── R8 ─────────────────────────────────────────────────────────────────────
+
+
+class _Remote(_FakeProvider):
+    """A mail server that keeps the labels of each message. ``during`` is one
+    ``(call, async hook)``: the hook runs once, before that call lands."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.remote: dict[str, set[str]] = {}
+        self.during: tuple[str, object] | None = None
+
+    async def _hook(self, name: str) -> None:
+        if self.during and self.during[0] == name:
+            hook, self.during = self.during[1], None
+            await hook()
+
+    async def authenticate(self) -> bool:
+        await self._hook("authenticate")
+        return True
+
+    async def set_labels(self, pmid, add=None, remove=None):
+        await self._hook("set_labels")
+        labels = self.remote.setdefault(pmid, set())
+        labels |= set(add or [])
+        labels -= set(remove or [])
+
+
+@_DB_GATE
+class TestTheLabelsOnPostgres:
+    """The guards on a real Postgres, as the non-owner role ``acb_app_h3rls``
+    under FORCE RLS. Only the provider and the model are fakes."""
+
+    @pytest.fixture()
+    async def world(self, promoted, app_engine, monkeypatch, decide_env):  # noqa: F811
+        _assert_non_priv(app_engine)
+        p = promoted
+        _dc_mode(monkeypatch, decide_env, "off")
+        _flag(monkeypatch, False)
+        acc = _seed_account(p.admin_engine, org=p.org_b, owner="b@contoso.test")
+        tid = f"t-ls-{uuid.uuid4().hex[:8]}"
+        at = datetime.now(UTC) - timedelta(hours=2)
+        old = _seed_message(p.admin_engine, org=p.org_b, account_id=acc,
+                            thread_id=tid, received_at=at - timedelta(hours=1),
+                            categories=["Needs Reply"])
+        new = _seed_message(p.admin_engine, org=p.org_b, account_id=acc,
+                            thread_id=tid, received_at=at, categories=["Receipt"])
+        w = SimpleNamespace(p=p, acc=acc, tid=tid, old=old, new=new, at=at,
+                            on_model=None, monkeypatch=monkeypatch)
+        self._sql(w, "INSERT INTO email_thread_status (account_id, thread_id, "
+                  "status, last_message_id, last_message_at, reason, "
+                  "classified_at, organization_id) VALUES (CAST(:a AS uuid), :t, "
+                  "'NEEDS_REPLY', CAST(:m AS uuid), :at, 'seed', :at, "
+                  "CAST(:o AS uuid))", m=new, at=at, o=p.org_b)
+        w.provider = _Remote()
+        for mid in (old, new):
+            w.provider.remote[self._pmid(w, mid)] = set(self._labels(w, mid))
+        _patch_providers(monkeypatch, w.provider)
+        monkeypatch.setattr(mark_done, "_instantiate_provider",
+                            lambda *_a, **_kw: w.provider)
+
+        async def _ask(*_a, **_kw):
+            if w.on_model is not None:
+                hook, w.on_model = w.on_model, None
+                await hook()
+            return "AWAITING_REPLY", True
+
+        monkeypatch.setattr(replyzero_mod, "_llm_determine_thread_status", _ask)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(app_dsn):
+            with _bound(p.org_b):
+                yield w
+
+    @staticmethod
+    def _sql(w, sql: str, **params) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(sql), {"a": w.acc, "t": w.tid, **params})
+
+    @staticmethod
+    def _pmid(w, mid: str) -> str:
+        return _scalar(w.p.admin_engine, "SELECT provider_message_id FROM "
+                       "email_messages WHERE id = CAST(:m AS uuid)", {"m": mid})
+
+    @staticmethod
+    def _labels(w, mid: str) -> list[str]:
+        return list(_scalar(w.p.admin_engine, "SELECT categories FROM "
+                            "email_messages WHERE id = CAST(:m AS uuid)",
+                            {"m": mid}) or [])
+
+    def _all(self, w) -> set[str]:
+        return {lab for r in _rows(
+            w.p.admin_engine, "SELECT categories FROM email_messages "
+            f"{_BY_ACCOUNT} AND thread_id = :t", {"a": w.acc, "t": w.tid})
+            for lab in r["categories"] or []}
+
+    @staticmethod
+    def _status(w) -> tuple[str, str]:
+        [r] = _rows(w.p.admin_engine, "SELECT status, reason FROM "
+                    f"email_thread_status {_BY_ACCOUNT} AND thread_id = :t",
+                    {"a": w.acc, "t": w.tid})
+        return r["status"], r["reason"]
+
+    def _same_there(self, w) -> None:
+        """The mail server shows the local labels."""
+        for r in _rows(w.p.admin_engine, "SELECT provider_message_id AS p, "
+                       f"categories AS c FROM email_messages {_BY_ACCOUNT}",
+                       {"a": w.acc}):
+            assert w.provider.remote.get(r["p"], set()) == set(r["c"] or [])
+
+    @staticmethod
+    async def _reply(w):
+        await replyzero_mod._mark_thread_replied(
+            w.acc, w.tid, sent_body="Thanks", sent_subject="Re")
+
+    @staticmethod
+    async def _fix(w, key: str = "FYI", **kw):
+        return await replyzero_mod.apply_thread_status_correction(
+            w.acc, w.tid, key, **kw)
+
+    def _machine(self, w, status: str = "FYI", reason: str = "Auto-classified"):
+        """An automated write of the status that brings no label, as a filed
+        thread, a match with no conversation rule or Auto-run off does."""
+        async def _write() -> None:
+            async with email_core._tenant_session() as db:
+                await replyzero_mod._upsert_thread_status(
+                    db, w.acc, w.tid, status, w.new, w.at, reason,
+                    preserve_done=True)
+        return _write
+
+    # ── org B only ──
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("path", ["reply", "fix", "learner"])
+    async def test_the_writes_land_in_b(self, path, held_on, world, monkeypatch):
+        w = world
+        _flag(monkeypatch, held_on)
+        if path == "reply":
+            await self._reply(w)
+        elif path == "fix":
+            got = await self._fix(w, "AWAITING_REPLY")
+            assert got["ok"] is True
+        else:
+            _owned, seen = await mark_done.owned_and_seen(w.acc, [w.tid])
+            got = await self._fix(w, "AWAITING_REPLY", automated=True, seen=seen)
+            assert got["ok"] is True
+        assert self._status(w)[0] == "AWAITING"
+        assert self._labels(w, w.old) == []
+        assert self._labels(w, w.new) == ["Awaiting Reply"]
+        self._same_there(w)
+        _isolated(w.p, "email_thread_status", w.acc, expect_b=1)
+        labelled = (f"SELECT count(*) FROM email_messages {_BY_ACCOUNT} "
+                    "AND 'Awaiting Reply' = ANY(categories)")
+        assert _count_as(w.p.app_url, w.p.org_b, labelled, {"a": w.acc}) == 1
+        assert _count_as(w.p.app_url, w.p.org_a, labelled, {"a": w.acc}) == 0
+        assert _scalar(w.p.admin_engine, "SELECT credentials_encrypted FROM "
+                       "email_accounts WHERE id = CAST(:a AS uuid)",
+                       {"a": w.acc}) == 'enc:{"access_token": "rotated"}'
+
+    # ── a write during the model call ──
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_a_fix_during_the_model_call_wins(
+            self, held_on, world, monkeypatch):
+        """``email-label-settle-newest-wins``: the member's act is newer than
+        the first read of the reply job, so the reply writes nothing."""
+        _flag(monkeypatch, held_on)
+        world.on_model = lambda: self._fix(world, "FYI")
+        await self._reply(world)
+        assert self._status(world) == ("FYI", "Fix correction")
+        assert self._all(world) == {"FYI"}
+        self._same_there(world)
+
+    @pytest.mark.parametrize("reason,status", [
+        (mark_done.MANUAL_DONE_REASON, "DONE"),
+        (mark_done.RESTORED_REASON, "NEEDS_REPLY"),
+        (mark_done.REOPENED_REASON, "NEEDS_REPLY"),
+        ("Dismissed by the user", "FYI"),
+        ("Marked done", "DONE")])
+    async def test_each_other_act_of_the_member_wins(
+            self, reason, status, world, monkeypatch):
+        # "Marked done" is the first Done of a thread with the flag off.
+        _flag(monkeypatch, reason != "Marked done")
+
+        async def _act() -> None:
+            self._sql(world, "UPDATE email_thread_status SET status = :s, "
+                      "reason = :r, classified_at = now() WHERE thread_id = :t "
+                      "AND account_id = CAST(:a AS uuid)", s=status, r=reason)
+
+        world.on_model = _act
+        await self._reply(world)
+        assert self._status(world) == (status, reason)
+        assert "Awaiting Reply" not in self._all(world)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_an_older_act_of_the_member_does_not_void_the_reply(
+            self, held_on, world, monkeypatch):
+        """The other order: the Fix came first, and then the member sent."""
+        _flag(monkeypatch, held_on)
+        await self._fix(world, "FYI")
+        await self._reply(world)
+        assert self._status(world)[0] == "AWAITING"
+        assert self._all(world) == {"Awaiting Reply"}
+        self._same_there(world)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("reason", ["Auto-classified", None])
+    async def test_a_machine_write_during_the_model_call_does_not(
+            self, reason, held_on, world, monkeypatch):
+        """A rules job stores NEEDS_REPLY for the older inbound mail while the
+        model thinks. The reply still wins. A row with no reason too."""
+        _flag(monkeypatch, held_on)
+
+        async def _write() -> None:
+            await self._machine(world, "NEEDS_REPLY")()
+            if reason is None:
+                self._sql(world, "UPDATE email_thread_status SET reason = NULL "
+                          "WHERE thread_id = :t AND account_id = CAST(:a AS uuid)")
+
+        world.on_model = _write
+        await self._reply(world)
+        assert self._status(world) == ("AWAITING", "Replied — AWAITING_REPLY")
+        assert self._all(world) == {"Awaiting Reply"}
+        self._same_there(world)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_newer_inbound_mail_keeps_its_guard(
+            self, held_on, world, monkeypatch):
+        _flag(monkeypatch, held_on)
+        w = world
+
+        async def _mail() -> None:
+            _seed_message(w.p.admin_engine, org=w.p.org_b, account_id=w.acc,
+                          thread_id=w.tid, received_at=datetime.now(UTC))
+
+        w.on_model = _mail
+        await self._reply(w)
+        assert self._status(w) == ("NEEDS_REPLY", "seed")
+        assert self._all(w) == {"Needs Reply", "Receipt"}
+
+    async def test_a_done_with_the_flag_off_keeps_the_behaviour_of_main(
+            self, world):
+        """The case that the row cannot tell: with the flag off, a Done of a
+        thread that has a row keeps the reason of the row. So the reply wins,
+        as on main. It is a known limit of the spec."""
+        async def _done() -> None:
+            self._sql(world, "UPDATE email_thread_status SET status = 'DONE', "
+                      "classified_at = now() WHERE thread_id = :t "
+                      "AND account_id = CAST(:a AS uuid)")
+
+        world.on_model = _done
+        await self._reply(world)
+        assert self._status(world)[0] == "AWAITING"
+
+    # ── a write after the status ──
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("call", ["authenticate", "set_labels"])
+    @pytest.mark.parametrize("older", ["reply", "fix"])
+    async def test_a_fix_after_the_status_keeps_its_labels(
+            self, older, call, held_on, world, monkeypatch):
+        """A newer Fix commits, and sends its labels, while the older job signs
+        in or sends its own. The older calls land last at the mail server. Both
+        sides end with the label of the Fix."""
+        _flag(monkeypatch, held_on)
+        world.provider.during = (call, lambda: self._fix(world, "FYI"))
+        if older == "reply":
+            await self._reply(world)
+        else:
+            await self._fix(world, "AWAITING_REPLY")
+        assert self._status(world) == ("FYI", "Fix correction")
+        assert self._all(world) == {"FYI"}
+        self._same_there(world)
+
+    @pytest.mark.parametrize("call", ["authenticate", "set_labels"])
+    async def test_a_newer_machine_write_with_no_label_leaves_no_old_one(
+            self, call, world):
+        """Some automated writers bring no label. The older job then takes off
+        each label that the new status does not allow, and adds none."""
+        world.provider.during = (call, self._machine(world, "FYI"))
+        await self._reply(world)
+        assert self._status(world) == ("FYI", "Auto-classified")
+        assert not self._all(world) & {"Needs Reply", "Awaiting Reply"}
+        self._same_there(world)
+
+    async def test_a_newer_machine_write_of_the_same_status_keeps_the_label(
+            self, world):
+        world.provider.during = (
+            "authenticate", self._machine(world, "AWAITING", "Inbound"))
+        await self._reply(world)
+        assert self._all(world) == {"Awaiting Reply"}
+        self._same_there(world)
+
+    @pytest.mark.parametrize("path", ["reply", "learner"])
+    async def test_a_done_by_hand_during_the_push_ends_done(
+            self, path, world, monkeypatch):
+        """The job of the click does not run here. The older job puts "Done"
+        on the thread, because the click leaves busy rows to the writer."""
+        w = world
+        _flag(monkeypatch, True)
+
+        async def _click() -> None:
+            self._sql(w, "UPDATE email_thread_status SET status = 'DONE', "
+                      "reason = :r, classified_at = now(), last_message_at = "
+                      "now() WHERE thread_id = :t AND account_id = "
+                      "CAST(:a AS uuid)", r=mark_done.MANUAL_DONE_REASON)
+
+        w.provider.during = ("set_labels", _click)
+        if path == "reply":
+            await self._reply(w)
+        else:
+            await self._fix(w, "AWAITING_REPLY", automated=True, seen={
+                w.tid: w.at})
+        assert self._status(w) == ("DONE", mark_done.MANUAL_DONE_REASON)
+        assert self._all(w) == {"Done"}
+        self._same_there(w)
+
+    async def test_two_replies_at_once_agree(self, world):
+        """A second reply job runs whole while the first one sends labels."""
+        world.provider.during = ("set_labels", lambda: self._reply(world))
+        await self._reply(world)
+        assert self._all(world) == {"Awaiting Reply"}
+        self._same_there(world)
+
+    async def test_the_fix_route_teaches_after_the_status(
+            self, world, monkeypatch):
+        """The route with its real SQL, and a rule that goes away between the
+        two blocks."""
+        w = world
+        with w.p.admin_engine.begin() as c:
+            rid = str(c.execute(text(
+                "INSERT INTO email_rules (account_id, name, instructions, "
+                "enabled, system_type, organization_id) VALUES "
+                "(CAST(:a AS uuid), 'FYI', 'x', true, 'FYI', "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"a": w.acc, "o": w.p.org_b}).scalar_one())
+        monkeypatch.setattr(rules_mod, "_assert_account_owner", AsyncMock())
+        req = rules_mod.RuleFeedbackRequest(
+            account_id=w.acc, sender="", expected=rid, message_id=w.new,
+            guidance="A receipt needs no reply.")
+        user = SimpleNamespace(email="b@contoso.test")
+        got = await rules_mod.rule_feedback(req, user=user)
+        assert got["status_correction"]["ok"] is True
+        assert "lesson_saved" not in got
+        _isolated(w.p, "email_rule_guidance", w.acc, expect_b=1)
+
+        async def _gone() -> None:
+            self._sql(w, "DELETE FROM email_rules WHERE id = CAST(:r AS uuid)",
+                      r=rid)
+
+        w.provider.during = ("authenticate", _gone)
+        got = await rules_mod.rule_feedback(req, user=user)
+        assert got["status_correction"]["ok"] is True
+        assert got["lesson_saved"] is False

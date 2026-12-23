@@ -190,13 +190,11 @@ async def _mirror_step(
     wait for a row that another writer holds, and that writer can commit a
     newer status meanwhile. Then the step runs once more for that status."""
     before = await _labels_of(db, account_id, thread_id)
-    added: dict[str, set[str]] = {}
     dropped: dict[str, set[str]] = {}
     row = await _status_row(db, account_id, thread_id)
     for _ in range(2):
         for change in await _apply(
                 db, account_id, thread_id, row, status, label, written_at):
-            added.setdefault(change.message_id, set()).update(change.add)
             dropped.setdefault(change.message_id, set()).update(change.remove)
         seen = row
         row = await _status_row(db, account_id, thread_id)
@@ -204,12 +202,11 @@ async def _mirror_step(
                 == getattr(seen, "classified_at", None)):
             break
     after = await _labels_of(db, account_id, thread_id)
-    base: _State = {}
-    for mid, (pmid, labels) in after.items():
-        # A message that arrived during the step has the labels of its sync.
-        old = (before[mid][1] if mid in before
-               else labels - added.get(mid, set()))
-        base[mid] = (pmid, old | (dropped.get(mid, set()) & _LABELS))
+    # A label that another writer put on during the step is not in `before`.
+    base = {
+        mid: (pmid, before.get(mid, (None, frozenset()))[1]
+              | (dropped.get(mid, set()) & _LABELS))
+        for mid, (pmid, _labels) in after.items()}
     return _difference(base, after), after
 
 

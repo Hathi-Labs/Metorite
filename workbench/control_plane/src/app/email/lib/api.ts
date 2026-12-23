@@ -1913,6 +1913,9 @@ export async function submitRuleFeedback(params: {
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
   label_correction?: { removed: string[]; added: string[] } | null;
+  /** Only sent as `false`: the thread status was saved, and the rest of the
+   *  correction was not (the explanation, the patterns, the labels). */
+  lesson_saved?: boolean;
 }> {
   return gatewayFetch("/email/rules/feedback", {
     method: "POST",

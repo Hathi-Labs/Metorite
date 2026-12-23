@@ -142,7 +142,11 @@ export function FixDialog({
         setDone(
           `Done — moved this thread to "${
             res.status_correction.label || expected.name
-          }".`,
+          }".${
+            res.lesson_saved === false
+              ? " The rest of your correction was not saved."
+              : ""
+          }`,
         );
         onReran?.();
         return;
