@@ -18,12 +18,15 @@ import { MarkdownBody } from "@/components/studio/detailMarkdown";
 import { accentForHue } from "@/lib/statusAccent";
 import { type RelationNames, FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { isWithheld, withheldWord } from "@/lib/studio/fieldLevel";
 import { fileLabel } from "@/lib/studio/recordPageModel";
 
 export function Value({ field, value, names }: { field: FieldSpec; value: unknown; names?: RelationNames }) {
   // A file holds an attachment id. The sheet says that a file is there, and never shows the id (STU-AF5).
   const text = field.type === "file" ? fileLabel(value) : displayValue(field, value, names);
   if (text === "") return <span className="text-muted-foreground">—</span>;
+  // SHARE-2c-2: a value that the server kept back is a muted word, and never a chip, a link or a dash.
+  if (isWithheld(field, value)) return <span className="text-muted-foreground">{withheldWord(field, value)}</span>;
   const items = Array.isArray(value) ? value : [value];
   switch (field.type) {
     case "select":

@@ -706,3 +706,41 @@ def test_a_coded_value_is_pure_and_keeps_a_many_list() -> None:
     assert sf.max_entry_bytes(f) > sf.max_entry_bytes(_field("coded"))
     packed = sf.record_json({"f_key": {"system": "X-SYS", "code": "c" * sf.MAX_CODED_CHARS}})
     assert len(packed.encode("utf-8")) <= sf.max_entry_bytes(_field("coded")) + 2
+
+
+def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
+    """Task 6674 (round 5 of the Studio build eval). A form gives "" for an empty input, and an optional phone or
+    email refused "", so three apps that Mira built could not save a customer or a quote with no phone. On a CREATE
+    the store drops such a key before any rule reads it. A required field keeps its "" and still refuses it, and
+    validate_record itself does not change (the review of PR 4901: a stored blank must not read as a change on an
+    update). Mutation: drop the `isinstance(v, str)` test -> a blank number keeps; drop the helper call -> the
+    source fence below is red."""
+    import re
+    from pathlib import Path
+
+    import pytest
+    from acb_common.studio_fields import FieldError, FieldSpec, drop_blank_texts, validate_record
+
+    fields = [FieldSpec("name", "text", required=True), FieldSpec("phone", "phone"), FieldSpec("email", "email"),
+              FieldSpec("visits", "number"), FieldSpec("tags", "text", many=True)]
+    sent = {"name": "Asha", "phone": "", "email": "  ", "visits": 0, "tags": []}
+    assert drop_blank_texts(fields, sent) == {"name": "Asha", "visits": 0, "tags": []}
+    assert validate_record(fields, drop_blank_texts(fields, sent)) == {"name": "Asha", "visits": 0, "tags": []}
+    with pytest.raises(FieldError) as e:
+        validate_record(fields, drop_blank_texts(fields, {"name": "", "phone": ""}))
+    assert e.value.field == "name"
+    # validate_record keeps main's rule: an optional phone "" is still refused there.
+    with pytest.raises(FieldError):
+        validate_record(fields, {"name": "Asha", "phone": ""})
+    assert drop_blank_texts(fields, ["not", "a", "mapping"]) == ["not", "a", "mapping"]
+    # A sensitive field keeps its "": a write to it needs the right, whatever the value (SHARE-2b,
+    # test_studio_sensitivity_r8.py). Mutation: drop the level test -> red.
+    secret = [FieldSpec("iban", "text", sensitivity="restricted")]
+    assert drop_blank_texts(secret, {"iban": ""}) == {"iban": ""}
+    # The fence: the create branch of the store drops blanks before its first rule reads the data.
+    src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
+        encoding="utf-8")
+    create = src[src.index('    if step.op == "create":'):]
+    assert re.search(r"step = replace\(step, data=drop_blank_texts\(held\.fields, step\.data\)\)\s+"
+                     r"_refuse_hidden_write\(held, step\.data, create=True\)", create)
+
