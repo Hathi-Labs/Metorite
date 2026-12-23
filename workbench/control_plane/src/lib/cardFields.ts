@@ -110,6 +110,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "deal": { label: "Deal" },
   "decision": { label: "Decision", kind: "words" },
   "deep_work": { label: "Deep work", kind: "flag" },
+  // PF-1: the card of `defer`. Not "Until", because nothing moves the task on it.
+  "defer date": { label: "Defer date", kind: "date" },
   "delegated_at": { label: "Delegated", kind: "date" },
   "dependency warnings": { label: "Order warnings" },
   "description": { label: "Description" },

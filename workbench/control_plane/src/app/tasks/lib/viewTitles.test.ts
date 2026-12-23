@@ -63,11 +63,11 @@ describe("the plain words of §9f.4", () => {
   });
 
   it("maps a stored disposition, in any case, and keeps any other value", () => {
-    expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map(dispositionWord)).toEqual([
+    expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map((d) => dispositionWord(d))).toEqual([
       "To sort", "Next action", "Waiting on someone", "Maybe later", "Kept as a note", "Deleted",
     ]);
-    expect(["CALENDAR", "DONE", "none", "constructor"].map(dispositionWord)).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
-    expect(["NEXT", "SOMEDAY", "DONE"].map(shortDispositionWord)).toEqual(["Next", "Maybe later", "Done"]);
+    expect(["CALENDAR", "DONE", "none", "constructor"].map((d) => dispositionWord(d))).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
+    expect(["NEXT", "SOMEDAY", "DONE"].map((d) => shortDispositionWord(d))).toEqual(["Next", "Maybe later", "Done"]);
   });
 
   it("says a state as a state, and an act as an act", () => {
@@ -80,8 +80,19 @@ describe("the plain words of §9f.4", () => {
     expect(DISPOSITION_ACT_LABEL.REFERENCE).toBe("Keep as a note");
     expect(DISPOSITION_ACT_LABEL.DONE).toBe("Done");
     // The chip of the Projects panel drew the stored id: "REFERENCE · @computer".
-    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/shortDispositionWord\(shownMine\.disposition\)/);
+    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/shortDispositionWord\(shownMine\.disposition, place\)/);
     expect(read("components/ItemDetail.tsx")).toMatch(/\{DISPOSITION_ACT_LABEL\[d\]\}/);
+  });
+
+  it("never says that a board task is deleted", () => {
+    // The board keeps the task. Only my lists lost it (`removal.ts`).
+    expect(dispositionWord("trash", "board")).toBe("Removed from my lists");
+    expect(shortDispositionWord("TRASH", "board")).toBe("Removed from my lists");
+    expect(myListLabel("TRASH", "board")).toBe("My list: Removed from my lists");
+    expect(myListLabel("TRASH", "mine")).toBe("My list: Deleted");
+    expect(dispositionWord("REFERENCE", "board")).toBe("Kept as a note");
+    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/place = personalTask === false \? "board" : "mine"/);
+    expect(read("components/ItemDetail.tsx")).toMatch(/place=\{removal\.canPurge\(item\) \? "mine" : "board"\}/);
   });
 
   it("no screen types an old name again", () => {

@@ -460,8 +460,9 @@ actuals (`actual_end - actual_start`), bound to the task the caller can see.
    somebody still has to do the work. SOMEDAY, REFERENCE and PROJECT do not
    reopen: filing a finished task is about my list, not about the team's
    work. The stated value is kept, and the closed lane still reads DONE.
-   A defer writes SOMEDAY, so a defer never reopens either, and the defer
-   card's "your To sort list only" stays true.
+   A defer writes SOMEDAY, so a defer never reopens either. The
+   defer card says "your own view only", and that the task goes to Maybe later.
+   For a finished task it says that the task stays Done.
 
    Changed 2026-09-24 (F4). The first build reopened on every disposition but DONE and TRASH. An Undo of a
    delete restores a closed task as DONE, so it never reopens it.

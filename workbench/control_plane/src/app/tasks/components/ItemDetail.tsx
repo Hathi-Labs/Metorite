@@ -22,6 +22,7 @@ import {
 } from "../lib/utils";
 import { Disposition, Energy, MyTask, Person } from "../lib/types";
 import { syncBadge } from "../lib/syncState";
+import type { TaskPlace } from "../lib/viewTitles";
 import { TaskMeta } from "@/components/TaskMeta";
 // S6e — the ONE task body, hosted here under the lens (my_tasks_cutover.md
 // §4.8 point 3). Every shared field block comes from Projects' components;
@@ -766,7 +767,7 @@ export function TaskDetail({
                     and the Stage card below — not a standalone Done button,
                     which read as "this task is complete" even when it
                     wasn't. */}
-                <StatusPicker item={item} onPick={(d) => quickDispose(item.id, d)} />
+                <StatusPicker item={item} place={removal.canPurge(item) ? "mine" : "board"} onPick={(d) => quickDispose(item.id, d)} />
                 <SourceBadge source={item.source} provider={item.provider} />
                 {isSynced && item.providerUrl && (
                   <a
@@ -1453,9 +1454,11 @@ function PersonMenu({
 /** My-list (disposition) picker in the header — flips to a small menu. */
 function StatusPicker({
   item,
+  place,
   onPick,
 }: {
   item: MyTask;
+  place: TaskPlace;
   onPick: (d: Disposition) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1473,7 +1476,7 @@ function StatusPicker({
         ].join(" ")}
         title="Your own list for this task. Its status is the Status field."
       >
-        {myListLabel(item.disposition)}
+        {myListLabel(item.disposition, place)}
       </button>
       {open && (
         <>

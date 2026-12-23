@@ -357,14 +357,19 @@ function QuickCapturePanel() {
               </button>
             </div>
             {(() => {
-              // S6g — say where a `#` token files it, before Enter.
-              const hit = parseProjectToken(value, targets).match;
-              return hit ? (
-                <p className="mt-1.5 flex items-center gap-1 px-1 text-[11px] text-primary">
-                  <AppIcon name={hit.kind === "area" ? "Lock" : "FolderKanban"} className="h-3 w-3" />
-                  Goes to {hit.name}
+              // S6g — say where the line goes, before Enter: the project of a
+              // `#` token, else To sort. A reminder makes no task, so it gets
+              // no line here. Its own chip says "Remind".
+              if (dateIso && dateKind === "remind") return null;
+              // A token with no title is a plain capture (`captureLine`).
+              const parsed = parseProjectToken(value.trim(), targets);
+              const hit = parsed.title ? parsed.match : null;
+              return (
+                <p className={`mt-1.5 flex items-center gap-1 px-1 text-[11px] ${hit ? "text-primary" : "text-muted-foreground"}`}>
+                  <AppIcon name={hit ? (hit.kind === "area" ? "Lock" : "FolderKanban") : "Inbox"} className="h-3 w-3" />
+                  Goes to {hit ? hit.name : VIEW_TITLES.inbox}
                 </p>
-              ) : null;
+              );
             })()}
             <AttachmentComposer attachments={pendingAtts} onChange={setPendingAtts} compact />
             <CaptureWhen

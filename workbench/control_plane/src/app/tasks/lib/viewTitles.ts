@@ -40,6 +40,8 @@ export const TASK_WORDS = {
   /** An act that the member picks. The state is `deleted`. */
   delete: "Delete",
   deleted: "Deleted",
+  /** The TRASH state of a board task: the board keeps it (`removal.ts`). */
+  removed: "Removed from my lists",
   details: "Details",
   whatFirst: "What do you do first?",
   looksRight: "Looks right",
@@ -67,18 +69,22 @@ export const DISPOSITION_ACTS = {
   TRASH: TASK_WORDS.delete,
 } as const;
 
+/** Whose task a state word is for. A board task in TRASH still exists. */
+export type TaskPlace = "mine" | "board";
+
 /** The state word for a stored disposition, in any case. Another value stays as it is. */
-export function dispositionWord(raw: string): string {
+export function dispositionWord(raw: string, place: TaskPlace = "mine"): string {
   const id = raw.trim().toUpperCase();
+  if (id === "TRASH" && place === "board") return TASK_WORDS.removed;
   return Object.hasOwn(DISPOSITION_WORDS, id)
     ? DISPOSITION_WORDS[id as keyof typeof DISPOSITION_WORDS]
     : raw;
 }
 
 /** The short form for a narrow strip or chip, where "Next" needs no "action". */
-export function shortDispositionWord(raw: string): string {
+export function shortDispositionWord(raw: string, place: TaskPlace = "mine"): string {
   const id = raw.trim().toUpperCase();
   if (id === "NEXT") return "Next";
-  const word = dispositionWord(id);
+  const word = dispositionWord(id, place);
   return word === id ? id.charAt(0) + id.slice(1).toLowerCase() : word;
 }

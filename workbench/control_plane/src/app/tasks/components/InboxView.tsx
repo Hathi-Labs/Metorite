@@ -564,7 +564,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               <span className="text-xs font-medium text-primary">
                 {selectedIds.size} selected
               </span>
-              <div className="ml-auto flex items-center gap-1">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
                 <BulkBtn icon={themedIcon("Lightbulb")} onClick={() => bulk("SOMEDAY")}>
                   {VIEW_TITLES.someday}
                 </BulkBtn>
@@ -667,7 +667,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     ].join(" ")}
                   >
                     <AppIcon name="CalendarClock" className="h-3.5 w-3.5" />
-                    <span className="hidden min-[1400px]:inline">{TASK_WORDS.comesBack}&nbsp;</span>
+                    {/* The open list always says its name. Closed, the words need the room. */}
+                    <span className={showTickler ? "" : "hidden min-[1400px]:inline"}>{TASK_WORDS.comesBack}&nbsp;</span>
                     {tickler.length}
                   </button>
                 )}
@@ -676,7 +677,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     type="button"
                     disabled={!oldest}
                     onClick={() => oldest && startClarify(oldest.id)}
-                    title="Sort the oldest item first"
+                    title="Start with the oldest one and decide where it goes"
                     className="tech-transition inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
                   >
                     <AppIcon name="Sparkles" className="h-3.5 w-3.5" />

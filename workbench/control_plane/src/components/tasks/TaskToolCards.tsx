@@ -195,7 +195,7 @@ function parseListRows(result: string): TaskRow[] {
     const tag = tagM?.[1] ?? "";
     // The tool prints the stored id. The member reads its word.
     const [disposition, ...source] = tag.split("·");
-    const shown = [dispositionWord(disposition), ...source].join("·");
+    const shown = [dispositionWord(disposition, source[0] === "TEAM" ? "board" : "mine"), ...source].join("·");
     rows.push({
       id: m[1],
       title: title || "(untitled)",

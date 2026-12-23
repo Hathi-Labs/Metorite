@@ -3,7 +3,7 @@
 import { isOverdue as overdue } from "@/lib/taskCard";
 
 import { Disposition, Energy, MyTask, ProviderKind, Source } from "./types";
-import { DISPOSITION_ACTS, DISPOSITION_WORDS, VIEW_TITLES } from "./viewTitles";
+import { DISPOSITION_ACTS, DISPOSITION_WORDS, type TaskPlace, VIEW_TITLES, dispositionWord } from "./viewTitles";
 
 // `relativeTime`, `durationLabel` and `initials` now live in `@/lib/taskCard`,
 // which /projects draws its cards from too (WS-27s) — one definition of "2d
@@ -75,8 +75,9 @@ export const DISPOSITION_ACT_LABEL: Record<Disposition, string> = {
  * shared with the board. "My list: Next action" says which is which, where a
  * bare "NEXT ACTION" beside a Status of "In review" read as a second status.
  */
-export function myListLabel(disposition: Disposition): string {
-  return `My list: ${DISPOSITION_LABEL[disposition]}`;
+export function myListLabel(disposition: Disposition, place: TaskPlace = "mine"): string {
+  const word = disposition === "TRASH" ? dispositionWord(disposition, place) : DISPOSITION_LABEL[disposition];
+  return `My list: ${word}`;
 }
 
 export const ENERGY_LABEL: Record<Energy, string> = {

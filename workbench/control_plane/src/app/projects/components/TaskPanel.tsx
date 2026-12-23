@@ -213,6 +213,8 @@ export function TaskPanel({
   // Fix round 1 — the flag gates both. The store is a singleton that a
   // `/tasks` visit hydrates, so holding the task proves nothing here.
   const enabled = myWorkEnabled();
+  // A board task that I removed still exists, so its state never reads "Deleted".
+  const place = personalTask === false ? "board" : "mine";
   const strip = showMyWorkStrip({
     enabled,
     stored: !!stored,
@@ -220,7 +222,7 @@ export function TaskPanel({
     filedByMe: filedByMe(mine),
     serverOverlay,
   }) ? (
-    <MyWorkStrip taskId={task.id} />
+    <MyWorkStrip taskId={task.id} place={place} />
   ) : null;
   // WS-64 OP-11 — opened from My tasks, the store does not hold the task (My
   // tasks runs no hydrate). The same row then writes to the server, and the
@@ -229,6 +231,7 @@ export function TaskPanel({
     !strip && enabled && myWork && mine ? (
       <MineDispositionStrip
         disposition={mine.disposition}
+        place={place}
         onPick={(next) => {
           setMine((m) => (m ? { ...m, disposition: next, isTriaged: true } : m));
           void lensPatchItem(task.id, { disposition: next })
@@ -417,7 +420,7 @@ export function TaskPanel({
               icon="UserRound"
               title="How you filed this task in My work"
             >
-              {shownMine.isTriaged ? shortDispositionWord(shownMine.disposition) : "Untriaged"}
+              {shownMine.isTriaged ? shortDispositionWord(shownMine.disposition, place) : "Untriaged"}
               {shownMine.context ? ` · ${shownMine.context}` : ""}
             </Badge>
           ) : null}

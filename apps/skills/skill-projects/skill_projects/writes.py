@@ -4876,35 +4876,42 @@ _DEFER_DISPOSITION = "SOMEDAY"
 def _defer_scope(task: dict[str, Any]) -> str:
     """The defer card's scope, chosen the way `_overlay_card` chooses its own.
 
-    F2: the card must not promise "your To sort list only" when the write would
-    move the board. A defer writes SOMEDAY, and under D77 choice 3 SOMEDAY
-    does not reopen a finished task, so today this answers "your To sort list
-    only" every time. It reads `completed_at` and `_REOPENING` anyway, so the card
-    stays honest if the reopen rule ever changes.
+    F2: the card says only what `personal.defer_task` does. It writes SOMEDAY
+    and the date in the member's own overlay, so an open task shows in their
+    Maybe later. A finished task reads as Done whatever the overlay says
+    (`personal.effective_disposition`), and SOMEDAY does not reopen it (D77
+    choice 3). Nothing moves the task on the date, so no text here promises a
+    return. The reopen arm keeps the card honest if that rule ever changes.
     """
-    if task.get("completed_at") and _DEFER_DISPOSITION in _REOPENING:
-        return "reopens the task on the board, then takes it out of To sort"
-    return "your To sort list only"
+    if task.get("completed_at"):
+        if _DEFER_DISPOSITION in _REOPENING:
+            return "reopens the task on the board, and puts it in Maybe later in your own view"
+        return "your own view only: the task stays Done, and the board does not change"
+    return "your own view only: the task goes to Maybe later, and the board does not change"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
 async def defer(task_id: str, until: str) -> str:
-    """Hide a task from To sort, the member's own list, until a date (YYYY-MM-DD).
-    Mine only: the team's board does not change, even on a finished task."""
+    """Put a task in Maybe later in the member's own view, with a defer date
+    (YYYY-MM-DD). Nothing moves the task on that date. The board and other
+    people see no change, and a finished task stays Done."""
     when = str(until or "").strip()
     if len(when) != 10:
         return "until is a date, YYYY-MM-DD."
     tid, task = await _task(task_id)
+    done = bool(task.get("completed_at")) and _DEFER_DISPOSITION not in _REOPENING
     if not await _confirm(
-        title=f"Defer until {when}?",
+        title="Set a defer date on this task?" if done else "Move this task to Maybe later?",
         detail=_ref(task),
         context=_fields_block({
-            "task": _ref(task), "until": when, "scope": _defer_scope(task),
+            "task": _ref(task), "defer date": when, "scope": _defer_scope(task),
         }),
     ):
         return _not_confirmed()
     await post(f"/projects/tasks/{tid}/defer", {"until": when})
-    return f"Deferred {_ref(task)} until {when}. It is out of To sort.\n  full_id: {tid}"
+    said = (f"Set the defer date of {_ref(task)} to {when}. The task stays Done." if done
+            else f"Moved {_ref(task)} to Maybe later, with the defer date {when}.")
+    return f"{said} This is in your own view only.\n  full_id: {tid}"
 
 
 @_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)

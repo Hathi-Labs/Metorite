@@ -3292,14 +3292,37 @@ def _finished_task(call: dict) -> Any:
     return responder(call)
 
 
-async def test_the_defer_card_on_a_finished_task_says_to_sort_only(monkeypatch) -> None:
+async def test_the_defer_card_on_a_finished_task_says_that_it_stays_done(monkeypatch) -> None:
     """F2 + F4: a defer writes SOMEDAY, which does not reopen a finished
-    task, so "your To sort list only" is the true scope even when it is done."""
+    task, and a closed lane reads Done. So the card names no Maybe later."""
     asked = approve(monkeypatch)
     fake_gateway(monkeypatch, _finished_task)
-    await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your To sort list only»" in asked[0]["context"]
+    out = await skill_projects.defer(UUID, until="2026-10-06")
+    assert ("scope: «your own view only: the task stays Done, and the board does not change»"
+            in asked[0]["context"])
     assert "reopens" not in asked[0]["context"]
+    assert "Maybe later" not in asked[0]["title"] + asked[0]["context"] + out
+    assert "The task stays Done." in out
+
+
+async def test_the_defer_card_promises_no_return(monkeypatch) -> None:
+    """PF-1: an open task goes to Maybe later, and nothing moves it on the date.
+    So the card, the receipt and the docstring never say To sort, "until" or
+    "back"."""
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.defer(UUID, until="2026-10-06")
+    card = asked[0]
+    assert card["title"] == "Move this task to Maybe later?"
+    assert ("scope: «your own view only: the task goes to Maybe later, and the board "
+            "does not change»" in card["context"])
+    assert "defer date: «2026-10-06»" in card["context"]
+    assert "to Maybe later, with the defer date 2026-10-06." in out
+    assert "in your own view only" in out
+    for text in (card["title"], card["context"], out, skill_projects.defer.__doc__):
+        for wrong in ("To sort", "inbox", "until", "back"):
+            assert wrong not in text, (wrong, text)
+    assert [c["json"] for c in calls if c["path"].endswith("/defer")] == [{"until": "2026-10-06"}]
 
 
 async def test_the_defer_card_names_a_reopen_if_the_rule_ever_reopens(monkeypatch) -> None:
@@ -3310,13 +3333,13 @@ async def test_the_defer_card_names_a_reopen_if_the_rule_ever_reopens(monkeypatc
     fake_gateway(monkeypatch, _finished_task)
     await skill_projects.defer(UUID, until="2026-10-06")
     assert "reopens the task on the board" in asked[0]["context"]
-    assert "your To sort list only" not in asked[0]["context"]
+    assert "your own view only" not in asked[0]["context"]
 
-    # An open task keeps "your To sort list only" under any rule.
+    # An open task keeps "your own view only" under any rule.
     asked.clear()
     fake_gateway(monkeypatch, responder)
     await skill_projects.defer(UUID, until="2026-10-06")
-    assert "scope: «your To sort list only»" in asked[0]["context"]
+    assert "scope: «your own view only:" in asked[0]["context"]
 
 
 def test_the_defer_disposition_is_the_gateways() -> None:
