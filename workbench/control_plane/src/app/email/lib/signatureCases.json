@@ -566,6 +566,44 @@
     }
   },
   {
+    "id": "d30: dots in a row are no inner dot",
+    "text": "Ravi Kumar will...call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will...call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d31: a contact word on the next line",
+    "text": "Ravi Kumar will\nravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will\nravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
     "id": "e: a quote mark above new text",
     "text": "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nAcme",
