@@ -1557,9 +1557,10 @@ rerun adds to it.
 **The whole week (task 5755).** The script reads the run lists day by day, with
 no cap below 5,000 runs. It reads the jobs of an even sample of 300 pr-check
 runs, and of up to 300 red ones. A failed read gets one more try with a longer
-limit. Each metric says which span it covers. Until 2026-12-23 it read only the
-newest 200 runs, so a busy week looked like its last 14 hours. Numbers from
-before that date do not compare with later ones.
+limit. Each metric says which span it covers.
+
+Until 2026-12-23 it read only the newest 200 runs, so a busy week looked like
+its last 14 hours. Numbers from before that date do not compare with later ones.
 
 ## 6. Order
 
