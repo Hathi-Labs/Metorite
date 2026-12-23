@@ -63,6 +63,13 @@ export function subtitleProvider(row: Connection): string {
   return isLinkRow(row) ? programName() : providerLabel(row.provider);
 }
 
+/** What a row is, once per word. This app is not named in its own list (INT-SHAPE). */
+export function rowSubtitle(row: Connection): string {
+  const app = row.owning_app === "integrations" ? null : APP_LABEL[row.owning_app];
+  const words = [subtitleProvider(row), app, scopeLabel(row)].filter((w): w is string => !!w);
+  return [...new Set(words)].join(" · ");
+}
+
 export function ConnectionState({
   status,
   test = null,
@@ -117,6 +124,7 @@ export default function ConnectionList({
   reconnecting = null,
   guideOn = false,
   onLinkReconnect,
+  onMcpReconnect,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -135,6 +143,8 @@ export default function ConnectionList({
   guideOn?: boolean;
   /** LCJ-5: open the guide dialog of a link row that needs an admin, on the code step. */
   onLinkReconnect?: (row: Connection) => void;
+  /** INT-SHAPE: open the sign-in of an MCP row that needs it again. */
+  onMcpReconnect?: (row: Connection) => void;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -186,6 +196,9 @@ export default function ConnectionList({
           // LCJ-5: a link row that needs an admin offers the same act, through the guide dialog.
           const link = isLinkRow(row);
           const offer = link ? linkReconnectOffer(row, canManage, guideOn) : reconnectOffer(row, canManage);
+          // A server with a stored key has no sign-in to repeat (`can_connect`).
+          const mcpAgain =
+            !link && row.kind === "mcp" && row.can_connect === true && row.status === "needs_reconnect" && canManage && onMcpReconnect !== undefined;
           return (
             <li key={row.id}>
               <button
@@ -198,7 +211,7 @@ export default function ConnectionList({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-foreground">{rowLabel(row)}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {subtitleProvider(row)} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
+                    {rowSubtitle(row)}
                   </span>
                   {actsAs ? (
                     <span className="block truncate text-xs text-muted-foreground" data-acts-as="">
@@ -215,7 +228,7 @@ export default function ConnectionList({
                       {approve}
                     </span>
                   ) : null}
-                  {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
+                  {error ? <span className="block break-words text-xs text-destructive">{error}</span> : null}
                   <HealthLine row={row} now={now} />
                 </span>
                 <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
@@ -243,6 +256,13 @@ export default function ConnectionList({
                   ) : (
                     <p className="text-xs text-muted-foreground">{ASK_ADMIN_LINE}</p>
                   )}
+                </div>
+              ) : null}
+              {mcpAgain ? (
+                <div className="px-4 pb-2.5 pl-11 pt-1" data-mcp-reconnect="">
+                  <Button variant="primary" size="sm" icon="LogIn" onClick={() => onMcpReconnect?.(row)}>
+                    Reconnect
+                  </Button>
                 </div>
               ) : null}
               {rowExtra?.(row)}

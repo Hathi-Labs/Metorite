@@ -554,6 +554,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
     "GRAPH_KEYS_ORGS",
+    # WS-STU BRAIN-7: GRAPH_STUDIO_ORGS writes the links of the Studio records
+    # of an org into the graph, and shows them in company search. A tenant must
+    # not open it for another org, so only the operator writes it.
+    "GRAPH_STUDIO_ORGS",
     # WS-KG KG-22a: GRAPH_NAME_MATCH_ORGS turns on the name scorer of the
     # graph sweep for an org. A tenant must not open it for another org, so
     # only the operator writes it.
@@ -585,6 +589,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
+    # a project in an org. A tenant must not set it, so only the owner writes it.
+    "PROJECT_MEMBERS_ORGS",
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
@@ -933,8 +940,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
     # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
-    # tool may point it elsewhere.
+    # tool may point it elsewhere. Task 6522: DEV_MODEL_SPEND_LOG names the spend
+    # log of the router, and DEV_MODEL_MAX_BUDGET_USD caps its spend.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    "DEV_MODEL_SPEND_LOG", "DEV_MODEL_MAX_BUDGET_USD",
     # Task 6404: the Go image that builds the WhatsApp link service. Root runs
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",

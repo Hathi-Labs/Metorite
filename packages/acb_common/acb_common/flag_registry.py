@@ -2289,6 +2289,17 @@ class FlagRegistry(BaseSettings):
     # change. A flip is gate `enforcement-flip`.
     # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
     graph_search_orgs: str = ""
+    # WS-STU BRAIN-7 (ai_studio.md §14, knowledge_graph.md §4.1). The
+    # organization ids whose nightly graph sweep writes a `studio_relation`
+    # edge from a relation field of a Studio record to the core record that it
+    # names, and whose company search opens such a record as the member. `*` is
+    # each org. Empty, the default, means no organization: no edge, no read. It
+    # needs `graph_sweep_orgs` to write, and `graph_search_orgs`, `studio_orgs`
+    # and `studio_search_orgs` to show. The one reader is
+    # `gateway.kb_entities.graph.studio_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE dark: the owner approves the flip (D218.5). Fences:
+    # tests/unit/test_kg_studio_records.py, test_kg_studio_records_r8.py.
+    graph_studio_orgs: str = ""
 
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
@@ -2837,6 +2848,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_task_edit_card_answer.py.
     project_edit_card_orgs: str = ""
 
+    # ── The members of a project (WS-64 PJM-1, D-OP-18) ─────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an email grant or a `group:` grant on a project makes a
+    # member, who deletes and moves any task there and changes its statuses.
+    # A grant of the role `admin` makes a project admin. Off, a stored role
+    # changes nothing. The one reader is
+    # `gateway.routes.projects.flags.project_members_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_project_members_r8.py.
+    project_members_orgs: str = ""
+
     # ── The rules of a project (WS-ALN ALN-5a) ──────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3162,6 +3185,16 @@ class FlagRegistry(BaseSettings):
     # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
     studio_app_skills_orgs: str = ""
 
+    # STU-ART (task 6523): STUDIO_ART_ORGS lists the org ids where the graphics
+    # of a Studio app are made, uploaded and deleted. Each make buys one
+    # picture. `*` opens every org. Empty opens none: the asset routes answer
+    # 404, and a save may not add the `assets` key. Reader:
+    # `gateway.routes.studio.flags.art_allowed`, which also needs STUDIO_ORGS.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio.md section 14,
+    # Group ART.
+    studio_art_orgs: str = ""
+
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty
@@ -3262,6 +3295,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # SHARE-2a (task 6585): STUDIO_FIELD_SENSITIVITY_ORGS lists the org ids
+    # where a publish may give a field a new `sensitivity`, or a grant a new
+    # `reveal`. `*` opens every org. Empty opens none, and such a publish is
+    # refused. A stored level binds with the flag on or off. DO NOT open it
+    # before SHARE-2c is on each box: until then no reader hides a value.
+    # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
+    studio_field_sensitivity_orgs: str = ""
+
     # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
     # member uploads a file to a `file` field of a Studio record
     # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.
@@ -3327,6 +3370,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.
     studio_logo_orgs: str = ""
 
+    # STU-MCP S1 (task 6505): STUDIO_MCP_PUBLISH_ORGS lists the org ids where an
+    # outside agent (a member's own coding agent on the MCP edge) may publish a
+    # Studio app of that member with `studio_publish`. `*` opens every org.
+    # Empty opens none: the edge hides the tool, and POST
+    # /studio/packages/{id}/versions answers 404 to an outside agent. A person is
+    # never behind it. Reader: `acb_auth.agent_oauth.studio_publish_allowed`, which
+    # also needs STUDIO_FOLDER_ORGS and STUDIO_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # an agent then changes an app that other members use. Spec: ai_studio.md
+    # section 6.9.
+    studio_mcp_publish_orgs: str = ""
+
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
     # row for each module of an approved version that reaches the member.
@@ -3363,6 +3418,16 @@ class FlagRegistry(BaseSettings):
     # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
+
+    # WS-STU BRAIN-2 (task 6534): STUDIO_RECORD_SUMS_ORGS lists the org ids
+    # where the chat tool studio_record_list also counts, sums and groups the
+    # records of a Studio app, and opens one record. `*` opens every org. Empty
+    # opens none, and a call with a new argument reads nothing. Reader:
+    # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
+    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    studio_record_sums_orgs: str = ""
 
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for
@@ -3924,6 +3989,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     seamless_tools_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
+    studio_mcp_publish_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs

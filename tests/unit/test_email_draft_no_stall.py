@@ -205,7 +205,7 @@ def _wire_real_run(monkeypatch, spy: _Spy, compose: Any) -> None:
     for name, value in (
         ("_tenant_session", spy.session),
         ("_assert_account_owner", AsyncMock()),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting._NO_FORMS))),
         ("resolve_self", AsyncMock(return_value=SelfIdentity())),
         ("_llm_compose_assist", compose),
     ):
@@ -648,7 +648,7 @@ def _wire(monkeypatch, *, order: list[str]) -> None:
         ("_tenant_session", bind_db(AsyncMock())),
         ("_assert_account_owner", AsyncMock()),
         ("_build_reply_context", AsyncMock(return_value=dict(_CTX))),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting._NO_FORMS))),
         ("_agent_draft_reply", _agent_draft),
         ("_llm_compose_assist", _compose),
         ("_store_ai_draft", AsyncMock()),
@@ -812,7 +812,7 @@ def _phased_world(monkeypatch, *, hang: str = "", stored_body: str = "",
     for name, value in (
         ("_tenant_session", w.session),
         ("_assert_account_owner", step("owner")),
-        ("_load_assistant_about", step("about", ("About me", "Sig"))),
+        ("_load_assistant_about", step("about", ("About me", drafting.SignatureForms(stored="Sig", full="Sig")))),
         ("_reply_target", step("target", target)),
         ("resolve_self", step("self", SelfIdentity(
             address="me@a.test", label="Me",

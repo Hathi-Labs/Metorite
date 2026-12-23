@@ -46,18 +46,18 @@ describe("the on-prem cards", () => {
   it("are none while the guide entries are off", () => {
     expect(onPremCards(guideEntries(false, true))).toEqual([]);
     expect(onPremCards(guideEntries(true, false))).toEqual([]);
-    expect(buildCards([], [], [], []).some((c) => c.guide)).toBe(false);
+    expect(buildCards([], [], []).some((c) => c.guide)).toBe(false);
   });
   it("shows a Tally card when an admin types Tally", () => {
-    const found = searchCards(buildCards([], [], [], ON), "Tally");
+    const found = searchCards(buildCards([], [], ON), "Tally");
     expect(found[0]?.label).toBe("Tally");
     expect(found[0]?.guide).toBe("tally");
-    expect(searchCards(buildCards([], [], [], ON), "tallyprime")[0]?.guide).toBe("tally");
+    expect(searchCards(buildCards([], [], ON), "tallyprime")[0]?.guide).toBe("tally");
   });
   it("shows the Business Central card when an admin types Business Central", () => {
-    const found = searchCards(buildCards([], [], [], ON), "Business Central");
+    const found = searchCards(buildCards([], [], ON), "Business Central");
     expect(found[0]?.guide).toBe(BC_KIND);
-    expect(searchCards(buildCards([], [], [], ON), "navision")[0]?.guide).toBe(BC_KIND);
+    expect(searchCards(buildCards([], [], ON), "navision")[0]?.guide).toBe(BC_KIND);
   });
   it("gives the On-prem pill", () => {
     expect(kindPills(onPremCards(ON)).map((p) => p.label)).toContain("On-prem");
@@ -96,7 +96,7 @@ describe("the On-prem view", () => {
   it("is in the rail only with the gate, after Connections", () => {
     expect(visibleViews(true, false).map((v) => v.id)).not.toContain("onprem");
     const ids = visibleViews(true, true, true).map((v) => v.id);
-    expect(ids.indexOf("onprem")).toBe(ids.indexOf("connections") + 1);
+    expect(ids.at(-1)).toBe("onprem");
     expect(visibleViews(false, true, true).map((v) => v.id)).toEqual(["agents"]);
   });
   it("opens only with the gate, else the home view", () => {
@@ -161,9 +161,9 @@ describe("the page", () => {
     expect(PAGE).toMatch(/const onprem = guides\.length > 0;/);
     expect(PAGE).toMatch(/parseView\(asked, accessLoading \|\| hasFeature, catalog, onprem\)/);
     expect(PAGE).toMatch(/visibleViews\(hasFeature, catalog, onprem\)/);
-    expect(PAGE).toMatch(/visibleViews\(true, catalog, onprem\)/);
+    expect(PAGE).toMatch(/viewEntry\(view, catalog\)/);
   });
-  it("draws the On-prem view in its own branch, never the Skills fallback", () => {
+  it("draws the On-prem view in its own branch, never the last fallback", () => {
     expect(PAGE).toMatch(/view === "onprem" \? \(\s*<OnPremView/);
   });
   it("opens the one guide dialog, and mounts no new handler", () => {

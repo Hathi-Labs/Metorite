@@ -71,6 +71,11 @@ SHARE-1a also adds one rule to each write (:meth:`Scope.unwritable`). A read
 role never widens a write role. So a write cannot change a key that each
 matching write grant hides, also when another role shows the key.
 
+**The key ``reveal`` (SHARE-2a, task 6585).** A grant names in ``reveal`` the
+sensitive fields that its role may read. ⚠️ No rule of this module reads it yet,
+so it gives nothing. SHARE-2b reads it in :func:`scope_for`. A key in ``hide``
+and in ``reveal`` stays hidden.
+
 **One module of the grammar.** A2 (``studio_manifest.py``) and the object
 store (``gateway/studio/objects_store.py``) each call :func:`parse_access` and
 :func:`check_access_fit`, and neither keeps a copy. The store applies the
@@ -125,7 +130,7 @@ MAX_ACCESS_BYTES = 16_384
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
 #: ``<field> = $me``, with optional spaces around ``=``. `fullmatch` only.
 _WHERE_RE = re.compile(rf"\s*({NAME_PATTERN})\s*=\s*\$me\s*", re.ASCII)
-_GRANT_KEYS = frozenset({"role", "read", "write", "hide"})
+_GRANT_KEYS = frozenset({"role", "read", "write", "hide", "reveal"})
 
 
 class AccessError(ValueError):
@@ -164,6 +169,8 @@ class Grant:
     where: str | None = None
     write: bool = False
     hide: tuple[str, ...] = ()
+    #: SHARE-2a. The sensitive fields that the role may read. It gives nothing until SHARE-2b.
+    reveal: tuple[str, ...] = ()
 
     def stored(self) -> dict[str, Any]:
         """The JSON of this grant, as the store keeps it."""
@@ -173,6 +180,8 @@ class Grant:
             out["write"] = ALL
         if self.hide:
             out["hide"] = list(self.hide)
+        if self.reveal:
+            out["reveal"] = list(self.reveal)
         return out
 
 
@@ -238,16 +247,18 @@ def _read(path: str, value: Any) -> str | None:
         f"{path}.read", 'A read is "all" or {"where": "<person field> = $me"}, and nothing else.')
 
 
-def _hide(path: str, value: Any) -> tuple[str, ...]:
+def _keys(path: str, name: str, value: Any) -> tuple[str, ...]:
+    """The field keys of ``hide`` or of ``reveal``. *name* is the key of the grant."""
     if value is None:
         return ()
+    shape = f"`{name}` is a list of field keys of this object."
     if not isinstance(value, list) or len(value) > MAX_FIELDS_PER_OBJECT:
-        raise AccessError(f"{path}.hide", "`hide` is a list of field keys of this object.")
+        raise AccessError(f"{path}.{name}", shape)
     for j, key in enumerate(value):
         if not isinstance(key, str) or not _NAME_RE.fullmatch(key):
-            raise AccessError(f"{path}.hide[{j}]", "`hide` is a list of field keys of this object.")
+            raise AccessError(f"{path}.{name}[{j}]", shape)
     if len(set(value)) != len(value):
-        raise AccessError(f"{path}.hide", "`hide` names each field once.")
+        raise AccessError(f"{path}.{name}", f"`{name}` names each field once.")
     return tuple(value)
 
 
@@ -269,7 +280,8 @@ def _grant(path: str, spec: Any, roles: Collection[str] | None) -> Grant:
     write = spec.get("write")
     if write is not None and write != ALL:
         raise AccessError(f"{path}.write", 'A write is "all" in v1, or no write at all.')
-    return Grant(role, where, write == ALL, _hide(path, spec.get("hide")))
+    return Grant(role, where, write == ALL, _keys(path, "hide", spec.get("hide")),
+                 _keys(path, "reveal", spec.get("reveal")))
 
 
 def parse_access(raw: Any, roles: Collection[str] | None = None) -> tuple[Grant, ...] | None:
@@ -324,6 +336,9 @@ def check_access_fit(grants: Sequence[Grant] | None, fields: Sequence[FieldSpec]
             if key in vias:
                 raise AccessError(f"[{i}].hide", f"`{key}` links each line to its record, so a "
                                   "grant cannot hide it. A save of the lines compares it.")
+        for key in grant.reveal:
+            if key not in by_key:
+                raise AccessError(f"[{i}].reveal", f"`{key}` is not a field of this object.")
 
 
 def access_reads(grants: Sequence[Grant] | None) -> frozenset[str]:
@@ -354,12 +369,13 @@ def stored_access(raw: Any) -> tuple[Grant, ...] | None:
 def same_access(a: Sequence[Grant] | None, b: Sequence[Grant] | None) -> bool:
     """SHARE-1a. True when the PARSED grants *a* and *b* give the same access.
     None is an open object, and it equals only None. The order of the grants
-    and the order of ``hide`` change nothing."""
+    and the order of ``hide`` and of ``reveal`` change nothing."""
     if a is None or b is None:
         return a is None and b is None
 
-    def form(grants: Sequence[Grant]) -> frozenset[tuple[str, str | None, bool, frozenset[str]]]:
-        return frozenset((g.role, g.where, g.write, frozenset(g.hide)) for g in grants)
+    def form(grants: Sequence[Grant]) -> frozenset[tuple[Any, ...]]:
+        return frozenset((g.role, g.where, g.write, frozenset(g.hide), frozenset(g.reveal))
+                         for g in grants)
 
     return len(a) == len(b) and form(a) == form(b)
 

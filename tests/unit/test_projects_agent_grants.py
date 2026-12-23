@@ -26,8 +26,9 @@ R7 fences named here, each with the mutation that turns it red:
   (``may_edit``, ``edit_refusal``). Mutation: ``status_edit_refusal``
   returns ``""`` (the local "yes"), or it says no when the flag is absent.
 * ``grants-one-predicate`` — the status-set read and the status write ask
-  one predicate, ``core.can_manage_settings``. Mutation: ``may_edit`` gets
-  its own expression again.
+  one predicate, ``authority.may_edit_statuses`` (WS-64 PJM-1), which asks
+  ``core.can_manage_settings`` first. Mutation: ``may_edit`` gets its own
+  expression again.
 * ``grants-no-claim`` — no instruction, refusal or persona string claims a
   permission without a server check. Mutation: put the persona's old
   sentence back, or add "an organization admin can" to the instructions.
@@ -295,11 +296,15 @@ def test_the_status_set_read_and_the_status_write_ask_one_predicate() -> None:
     THE MUTATION: give ``may_edit`` its own ``has_permission`` again."""
     import inspect
 
-    from gateway.routes.projects import admin, core
+    from gateway.routes.projects import admin, authority, core
 
     read = inspect.getsource(admin.describe_status_set)
-    assert "can_manage_settings(user)" in read
+    assert "may_edit = await may_edit_statuses(db, user, owner)" in read
     assert "has_permission" not in read
+    assert "may_edit_statuses(db, user, " in inspect.getsource(
+        authority.assert_may_edit_statuses)
+    assert "if can_manage_settings(user):" in inspect.getsource(
+        authority.may_edit_statuses)
     write = inspect.getsource(core.assert_can_manage_settings)
     assert "can_manage_settings(user)" in write and "SETTINGS_REFUSAL" in write
     assert core.SETTINGS_REFUSAL == SETTINGS_WORDS

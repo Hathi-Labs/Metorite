@@ -60,7 +60,7 @@ Salesforce can take 30 minutes to start a new app.
    `https://api.salesforce.com/platform/mcp/v1/platform/sobject-reads`.
    For a sandbox, use `…/platform/mcp/v1/sandbox/platform/sobject-reads`.
 3. Leave the two auth header fields empty. A row with a stored header gets no
-   **Connect** button. Keep **Agent scope** as `*`. Click **Add server**.
+   **Connect** button. Click **Add server**.
 4. Open the new row and click **Connect**. Open **Use your own app**.
 5. Compare **Redirect URI** with the callback URL in Salesforce (step 2).
 6. Paste the Consumer Key in **Client ID**. Paste the Consumer Secret in
@@ -71,7 +71,7 @@ Salesforce can take 30 minutes to start a new app.
    `api.salesforce.com`. Click **Test**. It says how many tools the server has.
 
 The connection acts as the Salesforce user who signed in. The agents of every
-member in your organization can use it. Access rules and the agent scope can
+member in your organization can use it. "Who can use" can
 narrow that.
 
 **Write access.** By default, each tool runs with no approval card. So every
