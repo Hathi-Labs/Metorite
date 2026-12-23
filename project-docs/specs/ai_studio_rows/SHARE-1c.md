@@ -2,7 +2,7 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-1f
+Gate: AGENT-SAFE. Each part names its own gate
 
 ## What
 

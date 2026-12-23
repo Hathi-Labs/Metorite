@@ -8,13 +8,13 @@ Gate: AGENT-SAFE. After SHARE-1a and SHARE-4
 
 🔨 **BUILT, no flag (2026-12-23, PR 4853).** It only takes a right away.
 
-**A subject that goes loses its app roles (task 6598, from SHARE-1b).** `package_host/store.py` gets one function beside `clear_run_as_of`. It takes the org lock first. Then it takes one subject out of each `package_install.role_map` of the bound org.
+**A subject that goes loses its app roles (task 6598, from SHARE-1b).** `store._take_out` in `package_host/store.py` is the one core. It takes the org lock first. Then it takes one subject out of each `package_install.role_map` of the bound org.
 
 These writers call it:
 
-- `purge_member_rows` (`routes/admin/members.py`), right after `purge_package_run_as`.
-- `remove_member_rows`, after its last `end_lost_run_as`. The admin DELETE and the operator door use it.
-- The PATCH of a member, only when the new status is `removed`.
+- `purge_member_rows` (`routes/admin/members.py`), through `purge_package_run_as`, which calls `store.clear_run_as_of`.
+- `remove_member_rows` calls `_run_as.end_removed_member` BEFORE its first write of the member row. The admin DELETE and the operator door use it. ⚠️ A later call can deadlock with a publish.
+- The PATCH of a member does the same before the status UPDATE, only when the new status is `removed`.
 - `delete_group` (`routes/admin/groups.py`), for `group:<slug>`. A new group with that slug gets no old role.
 - `promotion.unshare_person`, after its DELETE, for that private install only. It also runs when no share row went.
 

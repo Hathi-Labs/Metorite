@@ -13,13 +13,14 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 - `create` goes when a save can never work, such as a required field that is closed.
 - A member who does not own the app stores at most 10 percent of the file limit of the org.
 
-**Also in SHARE-1f-2.** The answer of `changesLeft` counts no card for a member who can use none. A save whose click ended says "Press Save again", and not "Only its owner can change it". A `personal` key of an open object goes out only when the member typed in it.
+**Also in SHARE-1f-2.** `can` gains the names of the fields that the member may not read, because `closed` cannot say it. Then an empty sensitive field reads as empty for a member who may read it.
 
-**The app draws what the member may do (task 6600, from SHARE-1b).** `_viewer_out` (`routes/studio/packages.py`) gains `can`, such as `{"visit": ["list", "get", "create"]}`. It is an answer only. No route takes it, and no table stores it, so D12 holds.
+The answer of `changesLeft` counts no card for a member who can use none. A save whose click ended says "Press Save again", and not "Only its owner can change it". A `personal` key of an open object goes out only when the member typed in it.
+
+**The app draws what the member may do (task 6600, from SHARE-1b).** `_viewer_out` (`routes/studio/packages.py`) gives `can`. It is an answer only. No route takes it, and no table stores it, so D12 holds.
 
 - The server computes it from `viewer.row_viewer`, `viewer.may_write` and the verbs that the manifest declares.
 - It holds the reads too. `railModel.objectReadable` hides each object with `access` from every viewer today.
-- It leaves out an object that only a logic module writes.
 - It names each key that every write grant of the member hides, so a form leaves that key out.
 - With the flag off, the answer has no `can`, and the renderer behaves as today.
 
@@ -27,7 +28,7 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 **The help text.** `TriggerPanel.tsx` says that the record arrives as `{{trigger.*}}`. It must also say what a member who does not own the app gets: no record id, no writer and no changed keys (SHARE-1e).
 
-**The upload.** `routes/studio/files.py` refuses each viewer today. It opens for a member with the write role. It checks the installed field, the write grant and the hidden keys. A member can open a file that they attached.
+**The upload (built in 1f-1).** With the flag on, `routes/studio/files.py` opens for a member with the write role. It checks the installed field, the write grant and the closed keys. A member can open a file that they attached.
 
 **Not here:** the dialog (SHARE-1g) and the chat (SHARE-1c). A generated screen gets no new right, because the door decides.
 

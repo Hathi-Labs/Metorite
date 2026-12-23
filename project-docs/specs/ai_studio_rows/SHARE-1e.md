@@ -12,7 +12,7 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **Where.** `routes/workflows/triggers.py::dispatch_event` makes the cut for each match, before `start_run`, through one helper. `_record_payload` builds one payload for all listeners, so it cannot make the cut. The rule covers the record events and the form events (`_emit_form_event`). The link from a run to its record stays, because it uses its own columns.
 
-**The readers that take the cut.** Each reader gets the short payload when the member does not own the app. `runs._cut_for` asks the owner question, and `_RunCut` makes the cut.
+**The readers that take the cut (PR 4850, not on main yet).** Each reader gives the short payload when the member does not own the app. In that PR, `runs._cut_for` asks the owner question, and `_RunCut` makes the cut.
 - `GET /workflows/runs/{id}` cuts `trigger_payload`, `node_results` and `output`.
 - `GET /workflows/runs/{id}/stream` cuts the stored replay, the past events and the live events.
 - The chat tool `get_workflow_run` cuts the output, through `service.run_summary`.

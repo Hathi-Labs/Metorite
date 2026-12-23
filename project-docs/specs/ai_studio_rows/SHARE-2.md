@@ -76,11 +76,13 @@ A PDF or a chat from before a raise keeps the old value. A rule bound, a rule co
 - **2b, the right:** `scope_for`, roll-up sources, writes, filters, history and refusal texts.
 - **2c, the surfaces:** `Viewer.surface`, the door, chat, search, logic, PDF, `[restricted]` and the fences.
 
-2c has two parts, the server (2c-1) and the screens (2c-2). Only both let the flag go on. Stop and report if a part grows past 800 lines.
+2c has three parts, the server (2c-1), the screens (2c-2a) and the saved views, the publish check and the guide (2c-2b). Only all three let the flag go on. Stop and report if a part grows past 800 lines.
 
 ## The readers (origin/main, 2026-12-23)
 
 Paths are under `apps/services/gateway/gateway/`.
+
+The audit made this table before the build, so its lines and notes are of that day. Read the rows 2a to 2c for what is built.
 
 | Reader | file:line | Through `_View`? | Note |
 |---|---|---|---|
@@ -119,7 +121,7 @@ Paths are under `apps/services/gateway/gateway/`.
 
 ## Files
 
-packages/acb_common/acb_common/{studio_access,studio_fields,studio_manifest,studio_flags,flag_registry}.py. apps/services/gateway/gateway/studio/{objects_store,search,record_document,timer_bell}.py, studio/logic/apply.py. routes/studio/{invoke,files,views,csv_import,packages}.py. package_host/viewer.py. The two new test files do not exist yet.
+packages/acb_common/acb_common/{studio_access,studio_fields,studio_manifest,studio_flags,flag_registry}.py. apps/services/gateway/gateway/studio/{objects_store,search,record_document,timer_bell}.py, studio/logic/apply.py. routes/studio/{invoke,files,views,csv_import,packages}.py. package_host/viewer.py. PR 4862 made the two test files.
 
 ## Done when
 
