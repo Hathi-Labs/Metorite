@@ -6513,8 +6513,10 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     if str(scope or "").strip() not in ("", "org"):
         return _refusal(_BAD_SCOPE)
     try:
+        # BRAIN-1: for an org on the index, the list also gives the installed apps.
         reply = await _get(f"/studio/packages/{pid}" if pid else (
-            "/studio/packages?scope=org" if org else "/studio/packages"))
+            "/studio/packages?scope=org" if org else
+            "/studio/packages?scope=seen" if _app_index() else "/studio/packages"))
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
@@ -6541,7 +6543,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
             "id": _tag(r.get("id"), 40), "name": _name(r.get("name", ""), True),
             "status": _tag(r.get("status"), 20), "live_version": r.get("live_version"),
         } for r in page.items], total=page.total, shown=len(page.items), page=page.line,
-            **({"scope": "own"} if org else {}))
+            **({"scope": "own"} if org else {}),
+            **_installed_list(reply.data, offset, limit))
     data = reply.data if isinstance(reply.data, dict) else {}
     package = data.get("package") if isinstance(data.get("package"), dict) else {}
     objects = _package_objects(data.get("objects"))
@@ -6562,6 +6565,41 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
 
+
+def _app_index() -> bool:
+    """True when the org of the run is on ``STUDIO_APP_INDEX_ORGS`` (BRAIN-1). The org is
+    :func:`_run_org`, never an argument (R5). It fails closed: the list of today."""
+    try:
+        from acb_common.studio_flags import app_index_on
+
+        return app_index_on(_run_org() or None)
+    except Exception:  # fail closed
+        return False
+
+
+def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
+    """BRAIN-1. The apps that the member sees through an install, from the key ``installed`` of
+    the list answer, or {} with no such app. Other members wrote the text, so it is framed."""
+    found = data.get("installed") if isinstance(data, dict) else None
+    rows = [{"id": _tag(r.get("id"), 40), "name": _name(r.get("name", ""), True),
+             "purpose": str(r.get("purpose") or ""), "version": r.get("version"),
+             "objects": [o for o in (r.get("objects") or []) if _ident(o)], "access": "viewer"}
+            for r in (found if isinstance(found, list) else []) if isinstance(r, dict)]
+    if not rows:
+        return {}
+    from acb_skills.untrusted import UntrustedFrame
+
+    page = paged(rows, offset, limit, default=MAX_PACKAGE_ROWS, maximum=MAX_PACKAGE_ROWS,
+                 noun="installed apps")
+    frame = UntrustedFrame.new()
+    body = json.dumps(page.items, ensure_ascii=False, separators=(",", ":"), default=repr)
+    return {"installed": frame.wrap("STUDIO APPS", body), "installed_total": page.total,
+            "installed_page": page.line, "note": frame.note(_INSTALLED_NOTE)}
+
+
+#: BRAIN-1. The note of the installed apps in the package list.
+_INSTALLED_NOTE = ("The installed apps belong to other members. This member can read their "
+                   "records with studio_record_list, and cannot change them.")
 
 #: J2a. The reads of an object: the only actions that a viewer can run.
 _READ_USES = r"^object:[a-z][a-z0-9_]{0,47}\.(list|get)$"

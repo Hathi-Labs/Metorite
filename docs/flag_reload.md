@@ -2309,6 +2309,16 @@ The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
 `PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
 a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
+(`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
+owns and the apps installed for them. `GET /studio/packages?scope=seen` then
+lists the installed apps too. `*` lists every org, and the default is empty, so
+no turn runs the read. Its one reader is `acb_common.studio_flags.app_index_on`.
+
+The read of `STUDIO_APP_INDEX_ORGS` also needs `STUDIO_ORGS` and the pack
+`studio-more`. The installed half also needs `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
