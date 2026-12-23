@@ -83,8 +83,6 @@ export interface Email {
 
 /** `rules_job` of `GET /email/accounts` (EM-S11). */
 export interface RulesJob {
-  /** `sweep` is the cleaner (EM-S11b). Absent reads as a run of the rules. */
-  kind?: "rules" | "sweep";
   /** `downloading` fetches the older mail. `processing` does the work. */
   phase: "downloading" | "processing";
   processed: number;
@@ -132,10 +130,12 @@ export interface EmailAccount {
   initialSyncDone?: boolean;
   /**
    * The run of the rules over older mail that is in flight on this mailbox
-   * (EM-S11, D-EM-73), else the cleaner sweep (EM-S11b). Absent with no run,
-   * for a test run, and from a gateway before EM-S11.
+   * (EM-S11, D-EM-73). Absent with no run, for a test run, and from a gateway
+   * before EM-S11.
    */
   rulesJob?: RulesJob | null;
+  /** `sweep_job` (EM-S11b): the sweep of the Email Cleaner in flight. */
+  sweepJob?: RulesJob | null;
   // ── Guided onboarding (EM-T6, spec §10.4.7) ──
   // Each field is optional. A gateway before EM-T6a or EM-T6b sends none of
   // them, and the UI then keeps the behaviour it had before (EM-T6d).

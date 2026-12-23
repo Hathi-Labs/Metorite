@@ -19779,18 +19779,24 @@ The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail mo
 
 | Case | Decision |
 |---|---|
-| The field | `rules_job` gets `kind`, `rules` or `sweep`. A job with no `kind` reads as `rules`. The route asks `rules_job_of` first and `sweep_job_of` second |
+| The field | The sweep has its own field, `sweep_job`, with the shape of `rules_job`. `rules_job` is as EM-S11 shipped it. An open page of EM-S11 then reads no sweep as a rules run |
+| One row | The import or the Resync first, then the rules run, then the sweep |
 | The count | A sweep has no known total. The row draws "N emails labelled" and no bar. The download of a clean of older mail reads "Getting older mail to clean up" |
 | The words | A sweep labels mail and moves none. The done line reads "Cleaning finished. Labelled N emails." Then it names the mail with no match and the mail that the provider refused. The step is "Run it again in the Email Cleaner." |
-| "See what changed" | Only when the sweep labelled mail. Each label writes a History row, so History shows it |
+| Mail that is gone | A sweep that found only mail that the provider no longer holds reads "N emails were no longer in your mailbox." It makes no claim about labels |
+| A failed sweep | It says "It labelled N emails before that." when N is above 0. The sweep now counts each label at once, so a late error does not report 0 |
+| The stop line | "It skips the mail that it already labelled." A sweep takes only mail with no label |
+| "See what changed" | History sorts by the date of the MAIL and stops at a limit, so a sweep of old mail fell off the list. The link now opens History with `since`, the start time of the run |
+| `since` | `GET /email/rules/history` takes an optional `since`. It keeps the rows written from that time and sorts them by the time of the act. Without it the route answers as before. `idx_email_executed_rules_account` (account, time) serves it, so no migration |
+| The History line | "Showing the changes since 10:42." with "Show all". A full page reads "the newest 200 changes" |
+| Which end has the link | A done rules run, and a sweep that labelled mail, done or failed. The time comes from the status answer. An end with no time has no link, and a stop line has none |
 | The cause of a failed sweep | `GET /email/cleanup/status` adds `error_cause` and `error_code` from the causes of a rules run |
-| A rules run and a sweep | The rules run takes the field. The page keeps the sweep that it saw, and asks about it when the rules run ends. Each end shows once, with its own close button |
-| A sweep that no list named | The Email Cleaner tells the watcher at each start. So a short sweep, or one that starts and ends behind a rules run, still shows its end |
-| A sweep from the chat | If it starts and ends behind a rules run, no line shows. No list named it |
+| A rules run and a sweep | Each has its own field, so the page watches each one alone. Each end shows once. Each close button names its kind |
+| A sweep that no list named | The Email Cleaner tells the watcher at each start. The page then polls until a new list arrives, so one failed read does not lose the sweep |
 | A preview | A dry run starts no tracker row, so it shows no row |
-| The automatic sweep | It starts no row, and it now writes no count into the row of a member's run |
-| A failed clean step | A clean of older mail whose label step fails now ends as `error`. Before, it ended as `done` |
-| The Email Cleaner | Its end banner reads the same end model and words as the inbox line |
+| The automatic sweep | It starts no row, and it writes no count into the row of a member's run |
+| A failed clean step | A clean of older mail whose label step fails ends as `error` |
+| The Email Cleaner | It reads the same end model, words and reconnect step as the inbox. A partial sweep warns in both. It draws the end after it reloads the list, because the reload cleared the error |
 | The rules step | The step draws no sweep, so the header keeps the sweep row |
 
 #### 14.4.7 The rules step, and a second mailbox

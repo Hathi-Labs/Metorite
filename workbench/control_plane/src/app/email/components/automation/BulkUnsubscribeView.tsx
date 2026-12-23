@@ -18,7 +18,7 @@ import {
   cleanOlderMailSince,
   cleanOlderMailTitle,
 } from "../../lib/cleanOlderMail";
-import { sortEndLine, sortEndOf } from "../../lib/sortRun";
+import { type SortEnd, sortEndLine, sortEndOf, sortEndTone } from "../../lib/sortRun";
 import { keptSendersTitle } from "../../lib/keptSenders";
 import { FixDialog } from "./ai-settings/fixDialog";
 import { useViewMode } from "@/components/ViewModeProvider";
@@ -31,6 +31,8 @@ interface BulkUnsubscribeViewProps {
   onArchived?: () => void;
   /** EM-S11b: a sweep started, so the inbox reads the mailboxes now. */
   onSweepStarted?: (accountId: string) => void;
+  /** EM-S11b: the step after a refused sign-in, as the inbox names it. */
+  signInStep?: string;
 }
 
 // How far back "Clean older mail" fetches before sweeping lives in
@@ -137,6 +139,7 @@ export function BulkUnsubscribeView({
   accountId,
   onArchived,
   onSweepStarted,
+  signInStep,
 }: BulkUnsubscribeViewProps) {
   const { isMobile } = useViewMode();
   const toast = useToast();
@@ -149,6 +152,8 @@ export function BulkUnsubscribeView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // EM-S11b: a sweep that failed on part of the mail.
+  const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   // Category filter (derived from per-message rule labels). "all" = every sender.
@@ -598,10 +603,22 @@ export function BulkUnsubscribeView({
   // label history, then their domain's. It runs no classifier of its own, so
   // anything it can't justify is left alone and reported as needing a rules run.
   // Runs in the background (a provider label write per message), so we poll.
+  /** EM-S11b: the end of a sweep, with the words and the tone of the inbox. */
+  const showSweepEnd = (end: SortEnd, lead = "") => {
+    const line = sortEndLine(end, { signInStep });
+    const tone = sortEndTone(end);
+    if (tone === "success") setNotice(`${lead}${line}`);
+    else if (tone === "warning") {
+      setNotice(null);
+      setWarning(`${lead}${line}`);
+    } else setError(line);
+  };
+
   const autoCategorize = async () => {
     if (!accountId || !preview?.categorized) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     try {
       // limit 0 = the whole mailbox. The sweep pages until it runs dry, so on a
       // large mailbox this is minutes, not seconds — hence the live progress
@@ -610,13 +627,15 @@ export function BulkUnsubscribeView({
       // Poll to completion, with a hard ceiling so a stalled job can't leave the
       // spinner running forever.
       let last = { phase: "processing" as const, processed: 0, total: 0 };
+      // Shown after `load`, which clears the error banner (EM-S11b).
+      let showEnd: (() => void) | null = null;
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
         // EM-S11b: the same words as the line of the inbox.
-        const end = sortEndOf(st, { kind: "sweep", ...last });
+        const end = sortEndOf(st, last, "sweep");
         if (end && end !== "running") {
-          (end.kind === "swept" ? setNotice : setError)(sortEndLine(end));
+          showEnd = () => showSweepEnd(end);
           break;
         }
         last = { ...last, processed: st.applied ?? last.processed };
@@ -633,6 +652,7 @@ export function BulkUnsubscribeView({
       }
       setPreview(null);
       load();
+      showEnd?.();
       onArchived?.();
     } catch (e) {
       setError((e as Error).message || "Auto-categorize failed");
@@ -652,6 +672,7 @@ export function BulkUnsubscribeView({
     if (!accountId || categorizing) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     setBackfillOpen(false);
     try {
       const res = await backfillAndClean(accountId, cleanOlderMailSince(days));
@@ -669,17 +690,15 @@ export function BulkUnsubscribeView({
       // be visible — silence on a long job reads as "stuck", and the user
       // presses the button again.
       let last = { phase: "processing" as const, processed: 0, total: 0 };
+      // Shown after `load`, which clears the error banner (EM-S11b).
+      let showEnd: (() => void) | null = null;
       for (let i = 0; i < POLL_MAX; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await getCleanupStatus(accountId);
-        const end = sortEndOf(st, { kind: "sweep", ...last });
+        const end = sortEndOf(st, last, "sweep");
         if (end && end !== "running") {
-          if (end.kind === "swept") {
-            const fetched = st.synced ?? 0;
-            setNotice(`Fetched ${fetched} older email${fetched === 1 ? "" : "s"} with no AI call. ${sortEndLine(end)}`);
-          } else {
-            setError(sortEndLine(end));
-          }
+          const fetched = st.synced ?? 0;
+          showEnd = () => showSweepEnd(end, `Fetched ${fetched} older email${fetched === 1 ? "" : "s"} with no AI call. `);
           break;
         }
         last = { ...last, processed: st.applied ?? last.processed };
@@ -697,6 +716,7 @@ export function BulkUnsubscribeView({
       }
       setPreview(null);
       load();
+      showEnd?.();
       onArchived?.();
     } catch (e) {
       setError((e as Error).message || "Couldn't clean older mail");
@@ -713,6 +733,7 @@ export function BulkUnsubscribeView({
     if (!accountId) return;
     setCategorizing(true);
     setError(null);
+    setWarning(null);
     try {
       const r = await restoreProviderLabels(accountId);
       if (r.error === "unsupported") {
@@ -1033,6 +1054,12 @@ export function BulkUnsubscribeView({
       {error && (
         <div className="px-3 sm:px-5 py-2 text-xs text-destructive bg-destructive/10 border-b border-border">
           {error}
+        </div>
+      )}
+      {warning && (
+        <div role="status" className="px-3 sm:px-5 py-2 text-xs text-warning bg-warning/10 border-b border-border flex items-center gap-1.5">
+          <Icon name="AlertTriangle" size={12} className="flex-shrink-0" />
+          {warning}
         </div>
       )}
       {notice && (

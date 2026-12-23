@@ -721,6 +721,9 @@ async def sweep_uncategorized(
                                 "reason": f"Categorized as {cat} from {reason}."})
                         applied += 1
                         page_applied += 1
+                        # Counted at once: an error later in the run must not
+                        # report 0 labelled (EM-S11b).
+                        summary["categorized"] = applied
                         _sweep_tick(account_id, applied, summary["scanned"],
                                     token=job_token)
                     except Exception as exc:  # noqa: BLE001 — one bad message
@@ -1160,8 +1163,8 @@ async def auto_categorize_inbox(
 def sweep_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
     """The sweep of *account_id* that a member started and that runs now.
 
-    EM-S11b (D-EM-73, §14.4.6b): ``GET /accounts`` puts it in ``rules_job``
-    with ``kind: "sweep"``. The owner check is that of :func:`cleanup_status`.
+    EM-S11b (D-EM-73, §14.4.6b): ``GET /accounts`` puts it in ``sweep_job``.
+    The owner check is that of :func:`cleanup_status`.
     It reads memory only. A preview (``dry_run``) starts no row, so it never
     shows. A sweep has no known total, so ``total`` is 0, and ``processed``
     counts the mail that got a label.
@@ -1171,8 +1174,7 @@ def sweep_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
             or job.get("status") != "running"):
         return None
     phase = "downloading" if job.get("phase") == "downloading" else "processing"
-    return {"kind": "sweep", "phase": phase,
-            "processed": job.get("applied", 0), "total": 0}
+    return {"phase": phase, "processed": job.get("applied", 0), "total": 0}
 
 
 def _sweep_cause(error: str) -> tuple[str, str]:

@@ -150,10 +150,13 @@ class EmailAccountModel(BaseModel):
     #: 14). ``stored_bytes`` is ``None`` before the first meter run.
     stored_bytes: int | None = None
     storage_limit_bytes: int = Field(default_factory=storage_limit_bytes)
-    #: EM-S11 (D-EM-73): ``{kind, phase, processed, total}`` while a run is in
-    #: flight, and only on the list read. ``kind`` is ``rules`` (a run that
-    #: applies) or ``sweep`` (the cleaner, EM-S11b). The rules run wins.
+    #: EM-S11 (D-EM-73): ``{phase, processed, total}`` while a run of the rules
+    #: that applies is in flight, and only on the list read. Absent otherwise.
     rules_job: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda v: v is None)
+    #: EM-S11b: the same shape while a sweep of the Email Cleaner runs. It is
+    #: its own field, so an open page of EM-S11 reads no sweep as a rules run.
+    sweep_job: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda v: v is None)
 
 
@@ -387,8 +390,8 @@ async def list_accounts(
                 needs_reconnect=needs_reconnect(row.sync_status, row.sync_error),
                 created_at=_iso_us(row.created_at),
                 in_all_inboxes=bool(row.in_all_inboxes),
-                rules_job=(rules_job_of(str(row.id), owner)
-                           or sweep_job_of(str(row.id), owner)),
+                rules_job=rules_job_of(str(row.id), owner),
+                sweep_job=sweep_job_of(str(row.id), owner),
                 **_progress(row),
             ))
         return accounts

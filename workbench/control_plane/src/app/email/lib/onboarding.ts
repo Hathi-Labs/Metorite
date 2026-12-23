@@ -173,7 +173,7 @@ type BannerFields = Pick<EmailAccount, "id"> &
   Partial<
     Pick<
       EmailAccount,
-      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate" | "rulesJob"
+      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate" | "rulesJob" | "sweepJob"
     >
   >;
 
@@ -199,17 +199,17 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
  * The row of a run of the rules over older mail (EM-S11, §14.4.6b), or of a
  * cleaner sweep (EM-S11b), or null.
  *
- * An import or a Resync row wins, so the mailbox has one row at most. The
- * gateway names the rules run before the sweep. The header and the rules step
- * both draw from this.
+ * An import or a Resync row wins, then the rules run, then the sweep, so the
+ * mailbox has one row at most. The header and the rules step both draw from
+ * this.
  */
 export function sortingRow<A extends BannerFields>(
   account: A,
   opts: { locale?: string } = {},
 ): SyncBannerRow<A> | null {
-  const job = account.rulesJob;
+  const job = account.rulesJob ?? account.sweepJob;
   if (!job || bannerPhase(account)) return null;
-  if (job.kind === "sweep") {
+  if (!account.rulesJob) {
     const phase = "cleaning" as const;
     if (job.phase === "downloading") {
       return { account, phase, line: SWEEP_DOWNLOADING_LINE, percent: null, detail: "" };
@@ -274,8 +274,8 @@ export function syncBanners<A extends BannerFields & StageFields>(
   for (const account of accounts) {
     const phase = bannerPhase(account);
     if (!phase) {
-      const inStep = account.id === opts.rulesStep && account.rulesJob?.kind !== "sweep";
-      const sorting = inStep ? null : sortingRow(account, opts);
+      const inStep = account.id === opts.rulesStep;
+      const sorting = sortingRow(inStep ? { ...account, rulesJob: undefined } : account, opts);
       if (sorting) rows.push(sorting);
       continue;
     }

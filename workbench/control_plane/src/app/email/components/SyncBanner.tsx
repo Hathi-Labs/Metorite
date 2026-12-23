@@ -49,7 +49,7 @@ import {
   SYNC_BANNER_REGION,
   type SyncBannerRow,
 } from "../lib/onboarding";
-import { endRun, SORT_HISTORY_LINK, sortEndLine, type SortEnd } from "../lib/sortRun";
+import { endRun, SORT_HISTORY_LINK, sortEndHasHistory, sortEndLine, sortEndTone, type SortEnd } from "../lib/sortRun";
 import type { EmailAccount } from "../lib/types";
 import { MailboxChip } from "./MailboxChip";
 
@@ -63,24 +63,15 @@ const END_ICONS: Record<HistoryEndKind, string> = {
 };
 
 /** The icon and the tone of each end of a run of the rules (EM-S11). */
-const SORT_END_LOOK: Record<SortEnd["kind"], { icon: string; tone: string }> = {
-  done: { icon: "CheckCircle2", tone: "text-success" },
-  swept: { icon: "CheckCircle2", tone: "text-success" },
-  nothing: { icon: "CheckCircle2", tone: "text-success" },
-  unavailable: { icon: "AlertTriangle", tone: "text-warning" },
+const SORT_END_LOOK: Record<ReturnType<typeof sortEndTone>, { icon: string; tone: string }> = {
+  success: { icon: "CheckCircle2", tone: "text-success" },
+  warning: { icon: "AlertTriangle", tone: "text-warning" },
   failed: { icon: "AlertTriangle", tone: "text-warning" },
   stopped: { icon: "CircleStop", tone: "text-muted-foreground" },
 };
 
-/** A sweep that labelled some mail and failed on other mail is no success. */
-function sortEndLook(end: SortEnd) {
-  return end.kind === "swept" && end.failed > 0 ? SORT_END_LOOK.unavailable : SORT_END_LOOK[end.kind];
-}
-
-/** "See what changed" draws only for a run that changed something. */
-function changedMail(end: SortEnd): boolean {
-  return end.kind === "done" || (end.kind === "swept" && end.labelled > 0);
-}
+/** The close button of each kind, so two lines of one mailbox differ. */
+const SORT_DISMISS = { rules: "Dismiss the sorting line", sweep: "Dismiss the cleaning line" } as const;
 
 export function SyncBanner<A extends Mailbox>({
   rows,
@@ -107,7 +98,7 @@ export function SyncBanner<A extends Mailbox>({
   /** The runs of the rules that ended while the page watched (EM-S11). */
   sortEnds?: ReadonlyArray<{ account: A; end: SortEnd }>;
   /** Opens the History of AI settings for a mailbox. */
-  onSortHistory?: (account: A) => void;
+  onSortHistory?: (account: A, end: SortEnd) => void;
   onDismissSortEnd?: (account: A, end: SortEnd) => void;
   /** The step after a refused sign-in of a mailbox (`sortSignInStep`). */
   signInStepFor?: (account: A, end: SortEnd) => string;
@@ -212,15 +203,15 @@ export function SyncBanner<A extends Mailbox>({
               other line keeps its close button beside it. From `sm` the line
               takes its own width, so the link stays beside the sentence. */}
           <div
-            className={`flex min-w-0 items-start gap-1.5 ${changedMail(end) ? "basis-full sm:basis-auto" : "flex-1 basis-0 sm:flex-initial sm:basis-auto"}`}
+            className={`flex min-w-0 items-start gap-1.5 ${sortEndHasHistory(end) ? "basis-full sm:basis-auto" : "flex-1 basis-0 sm:flex-initial sm:basis-auto"}`}
           >
             {/* The icon and the chip sit on the first line of the sentence:
                 each box is as tall as one line of `text-xs`. */}
             <span className="flex h-4 flex-shrink-0 items-center">
               <Icon
-                name={sortEndLook(end).icon}
+                name={SORT_END_LOOK[sortEndTone(end)].icon}
                 size={12}
-                className={sortEndLook(end).tone}
+                className={SORT_END_LOOK[sortEndTone(end)].tone}
                 aria-hidden
               />
             </span>
@@ -232,8 +223,8 @@ export function SyncBanner<A extends Mailbox>({
               {sortEndLine(end, { signInStep: signInStepFor?.(account, end) })}
             </p>
           </div>
-          {changedMail(end) && onSortHistory ? (
-            <Button variant="text" size="none" className="text-xs underline" onClick={() => onSortHistory(account)}>
+          {sortEndHasHistory(end) && onSortHistory ? (
+            <Button variant="text" size="none" className="text-xs underline" onClick={() => onSortHistory(account, end)}>
               {SORT_HISTORY_LINK}
             </Button>
           ) : null}
@@ -243,7 +234,7 @@ export function SyncBanner<A extends Mailbox>({
               size="icon-xs"
               icon="X"
               className="ml-auto"
-              aria-label={`Dismiss, ${account.emailAddress}`}
+              aria-label={`${SORT_DISMISS[endRun(end)]}, ${account.emailAddress}`}
               onClick={() => onDismissSortEnd(account, end)}
             />
           ) : null}

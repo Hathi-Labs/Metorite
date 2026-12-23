@@ -28,6 +28,15 @@ export function useSortRuns(accounts: ReadonlyArray<EmailAccount>, reread: () =>
   }, [watcher]);
   useEffect(() => watcher.observe(accounts), [accounts, watcher]);
   const dismiss = useCallback((id: string, run: RunKind) => watcher.dismiss(id, run), [watcher]);
-  const expect = useCallback((id: string, run: RunKind) => watcher.expect(id, run), [watcher]);
-  return { ends, dismiss, expect };
+  // EM-S11b: the list that the page held when a sweep started. Until a new
+  // list arrives, the page polls, so one failed read does not lose the sweep.
+  const [expectedOn, setExpectedOn] = useState<ReadonlyArray<EmailAccount> | null>(null);
+  const expect = useCallback(
+    (id: string, run: RunKind) => {
+      watcher.expect(id, run);
+      setExpectedOn(accounts);
+    },
+    [watcher, accounts],
+  );
+  return { ends, dismiss, expect, awaiting: expectedOn === accounts };
 }

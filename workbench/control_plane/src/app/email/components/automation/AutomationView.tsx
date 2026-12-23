@@ -60,6 +60,10 @@ interface AutomationViewProps {
   onSweepStarted?: (accountId: string) => void;
   /** EM-S11: the step after a refused sign-in of the mailbox in view. */
   signInStep?: string;
+  /** EM-S11b: the same, for a sweep of the Email Cleaner. */
+  sweepSignInStep?: string;
+  /** EM-S11b: the start of the run that "See what changed" opens. */
+  historySince?: string | null;
 }
 
 const META: Record<
@@ -197,6 +201,8 @@ export function AutomationView({
   onPastRunStarted,
   onSweepStarted,
   signInStep,
+  sweepSignInStep,
+  historySince,
 }: AutomationViewProps) {
   return (
     <div className="flex flex-col h-full w-full bg-background">
@@ -224,6 +230,7 @@ export function AutomationView({
             mailHistory={mailHistory}
             onExtendHistory={onExtendHistory}
             openHistory={openHistory}
+            historySince={historySince}
             onHistoryOpened={onHistoryOpened}
             onPastRunStarted={onPastRunStarted}
             signInStep={signInStep}
@@ -241,7 +248,7 @@ export function AutomationView({
           />
         )}
         {feature === "unsubscribe" && (
-          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} onSweepStarted={onSweepStarted} />
+          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} onSweepStarted={onSweepStarted} signInStep={sweepSignInStep} />
         )}
         {feature === "analytics" && (
           <AnalyticsView accountId={accountId} onNavigate={onNavigate} />

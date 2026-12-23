@@ -73,8 +73,7 @@ async def test_a_run_of_the_viewer_shows_on_its_mailbox_only_with_no_query() -> 
     for _ in range(3):
         runner._past_job_tick(A, applied=1)
     listed, after = await _list()
-    assert listed[A]["rules_job"] == {
-        "kind": "rules", "phase": "processing", "processed": 3, "total": 900}
+    assert listed[A]["rules_job"] == {"phase": "processing", "processed": 3, "total": 900}
     assert "rules_job" not in listed[B]
     assert after == before
 
@@ -194,43 +193,59 @@ async def test_a_sweep_of_the_viewer_shows_with_no_query() -> None:
     _, before = await _list()
     _sweep(applied=12, scanned=40)
     listed, after = await _list()
-    assert listed[A]["rules_job"] == {
-        "kind": "sweep", "phase": "processing", "processed": 12, "total": 0}
-    assert "rules_job" not in listed[B]
+    assert listed[A]["sweep_job"] == {"phase": "processing", "processed": 12, "total": 0}
+    assert "rules_job" not in listed[A] and "sweep_job" not in listed[B]
     assert after == before
 
 
 async def test_a_backfill_names_its_download_phase() -> None:
     _sweep(phase="downloading")
-    assert (await _list())[0][A]["rules_job"]["phase"] == "downloading"
+    assert (await _list())[0][A]["sweep_job"]["phase"] == "downloading"
     cleanup._SWEEP_JOBS.get(A)["phase"] = "cleaning"
-    assert (await _list())[0][A]["rules_job"]["phase"] == "processing"
+    assert (await _list())[0][A]["sweep_job"]["phase"] == "processing"
 
 
 async def test_the_sweep_of_another_member_never_shows() -> None:
     _sweep(owner="other@contoso.example")
-    assert "rules_job" not in (await _list())[0][A]
+    assert "sweep_job" not in (await _list())[0][A]
 
 
 @pytest.mark.parametrize("status", ["done", "error"])
 async def test_an_ended_sweep_is_gone(status: str) -> None:
     _sweep()
     cleanup._SWEEP_JOBS.get(A)["status"] = status
-    assert "rules_job" not in (await _list())[0][A]
+    assert "sweep_job" not in (await _list())[0][A]
 
 
-async def test_the_rules_run_wins_over_a_sweep_and_the_sweep_shows_after() -> None:
+async def test_a_sweep_and_a_rules_run_show_side_by_side() -> None:
     _sweep()
     runner._past_job_start(A, ME, total=5, dry_run=False)
-    assert (await _list())[0][A]["rules_job"]["kind"] == "rules"
-    runner._past_job_finish(A)
-    assert (await _list())[0][A]["rules_job"]["kind"] == "sweep"
+    listed = (await _list())[0][A]
+    assert listed["rules_job"]["total"] == 5
+    assert listed["sweep_job"]["total"] == 0
 
 
-async def test_a_test_run_of_the_rules_does_not_hide_a_sweep() -> None:
-    _sweep()
-    runner._past_job_start(A, ME, total=5, dry_run=True)
-    assert (await _list())[0][A]["rules_job"]["kind"] == "sweep"
+async def test_a_sweep_that_fails_keeps_the_count_of_labelled_mail() -> None:
+    """The second page read fails after one label. The run says 1, not 0."""
+    row = SimpleNamespace(id="m1", provider_message_id="p1", subject="s",
+                          from_address={"email": "a@contoso.example"})
+    pages = AsyncMock(side_effect=[[row] * cleanup._SWEEP_PAGE, RuntimeError("db lost")])
+    provider = MagicMock()
+    provider.authenticate = AsyncMock(return_value=True)
+    token = _sweep()
+    with patch.object(cleanup, "_tenant_session", bind_db(AsyncMock())), \
+            patch.object(cleanup, "_load_rule_patterns", AsyncMock(return_value=[])), \
+            patch.object(cleanup, "_rule_label_by_id", AsyncMock(return_value={})), \
+            patch.object(cleanup, "_label_tallies", AsyncMock(return_value=({}, {}))), \
+            patch.object(cleanup, "_internal_domains", AsyncMock(return_value=set())), \
+            patch.object(cleanup, "_sweep_provider", AsyncMock(return_value=(provider, None))), \
+            patch.object(cleanup, "_uncategorized_inbox", pages), \
+            patch.object(cleanup, "_decide", side_effect=[("News", "r")] + [None] * 600), \
+            patch.object(runner, "push_label", AsyncMock(return_value="News")), \
+            patch.object(runner, "mirror_label", AsyncMock()):
+        await cleanup._sweep_job(A, 10_000, ME, token)
+    job = cleanup._SWEEP_JOBS.get(A)
+    assert (job["status"], job["categorized"]) == ("error", 1)
 
 
 def test_an_automatic_sweep_writes_nothing_into_a_members_run() -> None:
