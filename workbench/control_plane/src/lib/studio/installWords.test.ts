@@ -5,16 +5,19 @@
  *
  * Mutation 1: map the keys through a fixed list in `sectionsOf`. "draws a key that it does not know" turns red.
  * Mutation 2: drop a row of `plainSummaryOf`. "says the Support desk in six plain rows" turns red.
- * Mutation 3: draw one line for the shapes. "keeps the rules and layout whole in the fold" turns red.
+ * Mutation 3: skip a leaf, such as the `min` of a rule, in `phraseOf`. "changes the words for each change of a term" turns red.
  * Mutation 4: drop a term from the detail. "shows each term that the app gets" turns red.
+ * Mutation 5: show a set as its JSON text. "holds no brace, quote, key or count" turns red.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { type ConsentAnswer, parseConsent } from "./installConsent";
-import { labelOf, linesOf, pluralOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel } from "./installWords";
+import { type ConsentAnswer, parseConsent, sectionsOf as rawSectionsOf } from "./installConsent";
+import {
+  emptyLineOf, labelOf, nameWords, parsed, phraseOf, pluralOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel, wordsOf,
+} from "./installWords";
 
 const answer = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   scope_kind: "org", scope: "org", version: 2, installed_version: null,
@@ -39,27 +42,32 @@ describe("sectionsOf in words", () => {
     const sections = sectionsOf({ ...typed().consent, brand_new_part: [{ name: "x", level: "high" }] });
     const added = sections.find((s) => s.key === "brand_new_part");
     expect(added?.label).toBe("Brand new part");
-    expect(added?.lines).toEqual([{ lead: "x", text: "level: high" }]);
+    expect(added?.lines).toEqual([{ lead: null, text: "Name x, level high." }]);
   });
-  it("leads a row with its object and says its ops in words", () => {
-    expect(linesOf([{ object: "orders", ops: ["get", "list"] }])).toEqual([{ lead: "orders", text: "open, look through" }]);
-    expect(linesOf([{ object: "ticket_reply", ops: ["create"] }])).toEqual([{ lead: "ticket reply", text: "add" }]);
+  it("says what the app does to the records of each object, one sentence for the same operations", () => {
+    expect(wordsOf("reads", [{ object: "orders", ops: ["get", "list"] }, { object: "order_line", ops: ["get", "list"] }]))
+      .toEqual(["Opens and looks through orders and order line records."]);
+    expect(wordsOf("writes", [{ object: "ticket_reply", ops: ["create", "purge"] }])).toEqual(["Adds and runs purge on ticket reply records."]);
   });
   it("gives no line for an empty value", () => {
-    expect(linesOf([])).toEqual([]);
-    expect(linesOf({ actions: [], mcp: [] })).toEqual([]);
-    expect(linesOf(null)).toEqual([]);
+    expect(wordsOf("reads", [])).toEqual([]);
+    expect(wordsOf("brand_new", { actions: [], mcp: [] })).toEqual(["Actions none.", "Mcp none."]);
+    expect(wordsOf("run_as", null)).toEqual([]);
   });
-  it("names a nested map in words", () => {
-    expect(linesOf({ runtime: { kind: "python", packages: { numpy: "1.2" } } })).toEqual(
-      [{ lead: "Runtime", text: "Type: python, Libraries: (numpy: 1.2)" }]);
-  });
-  it("keeps the rules and layout whole in the fold, as the panel of before does", () => {
-    const [row] = sectionsOf({ shapes: { fields: { "a.b": "{}", "a.c": "{}" }, mode: "strict", gone: null } });
+  it("says the rules and layout in words, with no count and no fold", () => {
+    const [row] = sectionsOf({ shapes: { fields: { "a.b": "{}", "a.c": "{\"type\":\"longText\"}" }, mode: "strict", gone: null } });
     expect(row.label).toBe("Rules and layout");
-    expect(row.lines).toEqual([{ lead: null, text: "Fields: 2" }, { lead: null, text: "Mode: strict" }]);
-    expect(row.detail).toContain("Mode strict");
+    expect(row.lines.map((l) => l.text)).toEqual(["A records hold the fields b and c (long text).", "Mode strict.", "Gone none."]);
+    expect(row.detail).toBeUndefined();
     expect(sectionsOf({ shapes: {} })[0].lines).toEqual([]);
+  });
+  it("reads a JSON text with each number as its own text", () => {
+    expect(phraseOf(parsed('{"min":1.0,"max":12345678901234567890,"to":null,"on":true}'))).toBe(
+      "min 1.0, max 12345678901234567890, to none, on yes");
+    expect(phraseOf(parsed("not json"))).toBe("not json");
+    expect(phraseOf(parsed('{"__proto__":"x"}'))).toBe("proto x");
+    expect([nameWords("crm.deal"), nameWords("multiSelect"), nameWords("mail.send"), nameWords("1.26"), nameWords("a-b")])
+      .toEqual(["crm deal", "multi select", "mail send", "1.26", "a-b"]);
   });
 });
 
@@ -73,6 +81,8 @@ const CASES = JSON.parse(readFileSync(
   support_desk: Record<string, unknown>;
   support_desk_rows: Record<string, string[]>;
   shows_web: Record<string, string>;
+  support_desk_detail: Record<string, string[]>;
+  support_desk_screen_off: [string, string | null, string][];
 };
 export const SUPPORT_DESK = CASES.support_desk;
 
@@ -114,8 +124,7 @@ describe("plainSummaryOf (STU-UX-1)", () => {
   });
 
   it("holds no snake_case id and none of the banned terms, in the summary or the detail", () => {
-    // The rules and layout stay raw, as on the panel of before, so this check leaves them out.
-    const sectionText = sectionsOf(SUPPORT_DESK).filter((s) => s.key !== "shapes").flatMap((s) => [s.label, ...s.lines.flatMap((l) => [l.lead ?? "", l.text])]);
+    const sectionText = sectionsOf(SUPPORT_DESK).flatMap((s) => [s.label, ...s.lines.flatMap((l) => [l.lead ?? "", l.text])]);
     const text = [...plainSummaryOf(SUPPORT_DESK).flatMap((r) => [r.label, ...r.lines]), ...sectionText].join("\n");
     expect(text).not.toMatch(/[a-z]+_[a-z]+/);
     for (const banned of ["ops:", "Kind", "Action sets", "View sources", "ticket_reply"]) {
@@ -171,6 +180,77 @@ describe("plainSummaryOf (STU-UX-1)", () => {
   it("makes plurals of the last word", () => {
     expect([pluralOf("ticket reply"), pluralOf("box"), pluralOf("day"), pluralOf("company")])
       .toEqual(["ticket replies", "boxes", "days", "companies"]);
+  });
+});
+
+/** The whole detail as text: each label, then its sentences or its empty line. */
+const detailText = (consent: Record<string, unknown>): string => sectionsOf(consent).flatMap((s) => [
+  s.label, ...(s.lines.length > 0 ? s.lines.map((l) => l.text) : [emptyLineOf(s.key)])]).join("\n");
+
+/** A number of `parsed`: an instance of its own class. A parsed map has no prototype, and an answer map has the plain one. */
+const isNum = (v: unknown): v is { text: string } => !!v && typeof v === "object" && !Array.isArray(v)
+  && ![null, Object.prototype].includes(Object.getPrototypeOf(v));
+
+/** A value as a JSON text again, with each number as its own text (the inverse of `parsed`). */
+function toJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(toJson).join(",")}]`;
+  if (isNum(v)) return v.text;
+  if (v && typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}:${toJson(x)}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+
+/**
+ * Each answer with one term changed, by a fixed rule: a text gains a letter, a number gains a digit,
+ * a flag flips, a null becomes false, and a key gains a letter. A JSON text of the answer changes
+ * inside, so a field key, a rule detail and an action id each change on their own.
+ */
+function mutants(v: unknown): unknown[] {
+  if (typeof v === "string") {
+    const inner = parsed(v);
+    return inner === v ? [`${v}x`] : mutants(inner).map(toJson);
+  }
+  if (typeof v === "boolean") return [!v];
+  if (v === null) return [false];
+  if (Array.isArray(v)) return v.flatMap((x, i) => mutants(x).map((m) => v.map((y, j) => (j === i ? m : y))));
+  if (isNum(v)) return [Object.assign(Object.create(Object.getPrototypeOf(v)) as object, { text: `${v.text}1` })];
+  const entries = Object.entries(v as Record<string, unknown>);
+  return entries.flatMap(([k, x], i) => [
+    Object.fromEntries(entries.map(([kk, y], j) => [j === i ? `${kk}x` : kk, y])),
+    ...mutants(x).map((m) => Object.fromEntries(entries.map(([kk, y], j) => [kk, j === i ? m : y]))),
+  ]);
+}
+
+describe("the detail in words (owner decision 2026-12-23)", () => {
+  it("says the Support desk detail in the words of the Python twin (`_words_sections`)", () => {
+    const shown = Object.fromEntries(sectionsOf(SUPPORT_DESK).map((s) => [s.key, s.lines.map((l) => l.text)]));
+    expect(shown).toEqual(CASES.support_desk_detail);
+    expect(sectionsOf(SUPPORT_DESK).every((s) => s.lines.every((l) => l.lead === null) && s.detail === undefined)).toBe(true);
+  });
+
+  it("changes the words for each change of a term, so no term hides (the lossless read)", () => {
+    const base = detailText(SUPPORT_DESK);
+    const all = mutants(SUPPORT_DESK) as Record<string, unknown>[];
+    expect(all.length).toBeGreaterThan(150);
+    for (const changed of all) {
+      expect(detailText(changed), JSON.stringify(changed)).not.toBe(base);
+    }
+  });
+
+  it("holds no brace, quote, key or count (the STU-UX-2 lint rule of the install detail)", () => {
+    // STU-UX-2 (task 5593): no `{ } [ ] " _`, no `a.b` key with a letter on each side, and no count
+    // line. A number such as 1.26 shows as it is.
+    const text = detailText(SUPPORT_DESK);
+    expect(text).not.toMatch(/[{}[\]"_]/);
+    expect(text).not.toMatch(/\b[A-Za-z]\w*\.[A-Za-z]\w*/);
+    expect(text).not.toMatch(/^\w[\w ]*: \d+$/m);
+  });
+});
+
+describe("the panel of before (flag off)", () => {
+  it("draws the Support desk byte for byte as before, with the counts and the raw fold", () => {
+    const flat = rawSectionsOf(SUPPORT_DESK).flatMap((s) => [
+      ...s.lines.map((l) => [s.label, l.lead, l.text]), ...(s.detail ? [[s.label, "detail", s.detail]] : [])]);
+    expect(flat).toEqual(CASES.support_desk_screen_off);
   });
 });
 

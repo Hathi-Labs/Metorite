@@ -53,7 +53,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 import httpx
-from acb_common.studio_consent import consent, consent_hash
+from acb_common.studio_consent import RULE_REACH, consent, consent_hash
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from gateway.package_host import studio_app
@@ -195,9 +195,13 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     assert _ts_table("LABELS", words=True) == st.INSTALL_LABELS
     assert _ts_table("EMPTY", words=True) == st._INSTALL_EMPTY
     assert _ts_table("PLAIN_LABELS", words=True) == st._PLAIN_LABELS
-    assert _ts_table("OP_WORDS", words=True) == st._PLAIN_OPS
     assert _ts_table("OP_VERBS", words=True) == st._PLAIN_VERBS
     assert _ts_table("KNOWN", words=True) == st._PROVIDER_NAMES
+    # The detail in words (owner decision 2026-12-23): the key words, the rule words of the
+    # consent and the fill words are one table each, in both twins.
+    assert _ts_table("KEY_WORDS", words=True) == st._WORD_KEYS
+    assert _ts_table("RULE_REACH", words=True) == RULE_REACH
+    assert _ts_table("FILL_WORDS", words=True) == st._W_FILL
 
 
 #: The Support desk of the owner, the one case that the screen fence (``installWords.test.ts``)
@@ -238,7 +242,7 @@ def _card_text(consent: dict[str, Any]) -> list[str]:
 
 def test_the_card_with_the_words_on_shows_each_term_that_the_app_gets() -> None:
     """A consent card never shows less than the app gets: the member approves ``consent_hash``,
-    which binds every term. Mutation: drop ``_consent_rows`` from ``_plain_terms`` -> red."""
+    which binds every term. Mutation: drop ``_words_sections`` from ``_plain_terms`` -> red."""
     rows = _card_text(SUPPORT_DESK)
     assert st._INS_ALL_TERMS in rows
     shown = chr(10).join(rows)
@@ -247,16 +251,106 @@ def test_the_card_with_the_words_on_shows_each_term_that_the_app_gets() -> None:
 
 
 def test_each_key_with_a_label_shows_on_the_card_with_the_words_on() -> None:
-    """A key with an ``INSTALL_LABELS`` label always has a raw row, and a key that no plain row
-    knows falls through to its raw row. Mutation: skip a key in ``_plain_terms`` -> red."""
+    """A key with an ``INSTALL_LABELS`` label always has a row in words, and a key that no table
+    of words knows gets generic words. Mutation: skip a key in ``_plain_terms`` -> red."""
     assert set(SUPPORT_DESK) >= set(st.INSTALL_LABELS)
-    for key in st.INSTALL_LABELS:
-        rows = _card_text(SUPPORT_DESK)
-        assert any(r.startswith(f"{st.CONSENT_LABELS[key]}: ") for r in rows), key
+    words = _card_text(SUPPORT_DESK)
+    words = words[words.index(st._INS_ALL_TERMS) + 1:]
+    for key, label in st.INSTALL_LABELS.items():
+        assert any(r.startswith(f"{label}: ") for r in words), key
         only = _card_text({key: SUPPORT_DESK[key]})
-        assert any(r.startswith(f"{st.CONSENT_LABELS[key]}: ") for r in only), key
+        assert any(r.startswith(f"{label}: ") for r in only[only.index(st._INS_ALL_TERMS):]), key
     unknown = _card_text({**SUPPORT_DESK, "brand_new_part": [{"name": "vault", "level": "high"}]})
     assert any(r.startswith("Brand new part: ") and "vault" in r for r in unknown)
+
+
+SUPPORT_DESK_DETAIL: dict[str, list[str]] = CASES["support_desk_detail"]
+
+
+def test_the_detail_in_words_is_that_of_the_screen() -> None:
+    """Owner decision 2026-12-23 ("Detail in words"). ``_words_sections`` is the twin of
+    ``sectionsOf`` in ``installWords.ts``: the same case gives the same sentences there. Mutation:
+    change a sentence on one side -> red."""
+    shown = {k: lines for k, _label, lines in st._words_sections(SUPPORT_DESK)}
+    assert shown == SUPPORT_DESK_DETAIL
+    rows = _card_text(SUPPORT_DESK)
+    words = rows[rows.index(st._INS_ALL_TERMS) + 1:]
+    expected = [f"{label}: «{line}»" if lines else f"{label}: {st._INSTALL_EMPTY.get(key, 'None')}"
+                for key, label, lines in st._words_sections(SUPPORT_DESK) for line in (lines or [""])]
+    assert words == expected
+
+
+def _detail_text(answer: dict[str, Any]) -> str:
+    return chr(10).join(f"{label}: {line}" for _k, label, lines in st._words_sections(answer)
+                        for line in (lines or ["None"]))
+
+
+def _dumps(value: Any) -> str:
+    """A value as a JSON text again, with each number as its own text (the inverse of ``_wjson``)."""
+    if isinstance(value, st._WNum):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_dumps(x) for x in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k)}:{_dumps(x)}" for k, x in value.items()) + "}"
+    return json.dumps(value)
+
+
+def _mutants(value: Any) -> list[Any]:
+    """Each answer with one term changed, by the fixed rule of ``installWords.test.ts``: a text
+    gains a letter, a number gains a digit, a flag flips, a null becomes false, and a key gains a
+    letter. A JSON text of the answer changes inside it."""
+    if isinstance(value, st._WNum):
+        return [st._WNum(f"{value}1")]
+    if isinstance(value, str):
+        inner = st._wjson(value)
+        return [f"{value}x"] if inner is value else [_dumps(m) for m in _mutants(inner)]
+    if isinstance(value, bool):
+        return [not value]
+    if value is None:
+        return [False]
+    if isinstance(value, list):
+        return [[m if j == i else y for j, y in enumerate(value)]
+                for i, x in enumerate(value) for m in _mutants(x)]
+    out: list[Any] = []
+    items = list(value.items())
+    for i, (_k, x) in enumerate(items):
+        out.append({(f"{kk}x" if j == i else kk): y for j, (kk, y) in enumerate(items)})
+        out.extend({kk: (m if j == i else y) for j, (kk, y) in enumerate(items)} for m in _mutants(x))
+    return out
+
+
+def test_each_change_of_a_term_changes_the_words() -> None:
+    """The lossless read: each leaf and each key of the answer, also inside a JSON text, shows in
+    the words, so two answers that differ in one term never read the same. Mutation: skip the
+    ``min`` of a rule in ``_wval`` -> red."""
+    base = _detail_text(SUPPORT_DESK)
+    changed = _mutants(SUPPORT_DESK)
+    assert len(changed) > 150
+    for answer in changed:
+        assert _detail_text(answer) != base, json.dumps(answer)
+
+
+def test_the_detail_holds_no_brace_quote_key_or_count() -> None:
+    """STU-UX-2 (task 5593), the lint rule of the install detail: no ``{ } [ ] " _``, no ``a.b`` key
+    with a letter on each side, and no count line. A number such as 1.26 shows as it is."""
+    text = _detail_text(SUPPORT_DESK)
+    assert not re.search(r'[{}\[\]"_]', text)
+    assert not re.search(r"\b[A-Za-z]\w*\.[A-Za-z]\w*", text)
+    assert not re.search(r"^\w[\w ]*: \d+$", text, re.M)
+
+
+def test_the_card_with_the_words_off_is_as_before() -> None:
+    """Flag off: the rows of ``_consent_rows`` stay byte for byte as before this change, with the
+    counts and the raw text. The approve card of another holder shares them."""
+    assert [t for _k, t in st._consent_rows(SUPPORT_DESK)[0]] == CASES["support_desk_card_off"]
+
+
+def test_a_hidden_character_inside_a_json_text_counts() -> None:
+    """A JSON text can hold an escaped character that no person sees. The parse makes it real, so
+    the card counts it and refuses (``_INS_HIDDEN``)."""
+    _rows, dropped = st._plain_terms({"shapes": {"app": {"id": '"a\\u200bb"'}}})
+    assert dropped == 1
 
 
 def test_a_connection_as_org_is_not_run_with_their_own_access() -> None:
@@ -408,9 +502,11 @@ async def test_the_card_says_the_terms_in_plain_rows_with_the_flag_on(
     assert "Rules and layout: «The exact rules, fields and layout are part of what you approve.»" in rows
     for label in st._PLAIN_LABELS.values():
         assert any(r.startswith(f"{label}: ") for r in rows), label
-    # The raw terms stay under the plain rows: a card never shows less than the app gets.
+    # Every term stays under the plain rows, in words: a card never shows less than the app gets.
     assert st._INS_ALL_TERMS in rows
-    assert any(r.startswith("Reads: ") for r in rows)
+    assert "Records it reads: «Looks through visit records.»" in rows
+    assert "Rules and layout: «Visit records hold the fields site (text).»" in rows
+    assert not any(r.startswith(("Reads: ", "Rules and shapes: ")) for r in rows)
 
 
 async def test_the_post_carries_the_files_hash_of_the_read_and_the_card_shows_it(
