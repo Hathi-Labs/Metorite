@@ -4858,13 +4858,15 @@ class DraftTree:
     folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
     the base that a save names (``studio_folder.tree_sha``). ``files`` is the
     stored file map, so a folder route checks the files only when a save
-    changes them, as :func:`save_draft_tree` does (STU-ONE-5)."""
+    changes them, as :func:`save_draft_tree` does (STU-ONE-5). ``manifest_id`` is
+    the id of the stored manifest, which an overwrite keeps (STU-MCP S2)."""
 
     folder: dict[str, str]
     tree_sha: str
     manifest_hash: str
     files_sha256: str | None
     files: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    manifest_id: str | None = None
 
 
 def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
@@ -4872,7 +4874,8 @@ def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
     found = manifest_hash(manifest)
     folder = split_folder(manifest, files) if split else {}
     return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
-                     files_sha256=files_sha, files=dict(files))
+                     files_sha256=files_sha, files=dict(files),
+                     manifest_id=manifest.get("id"))
 
 
 async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:

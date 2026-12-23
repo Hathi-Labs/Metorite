@@ -940,8 +940,10 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_push", "new_name"),
     ("studio_push", "base"),
     ("studio_push", "files"),
+    ("studio_push", "replace"),
     ("studio_check", "package_id"),
     ("studio_check", "files"),
+    ("studio_check", "replace"),
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),
