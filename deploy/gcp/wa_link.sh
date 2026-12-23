@@ -59,6 +59,11 @@ WA_SYSTEMD="${AROH_WA_SYSTEMD:-/etc/systemd/system}"
 WA_APPLIED="${AROH_WA_APPLIED:-/usr/local/lib/aroh/wa-link.applied}"
 WA_SHARED="$HOSTINGER_DIR/wa_group_trial.sh"
 WA_DROPINS="$GCP_DIR/units/acb-wa-group-trial.service.d"
+# The Go image of the build, by digest: a tag can move, and the build then
+# changes with no code change (task 6404). Keep the tag the same as go_image
+# of the shared script. To bump it, read the index digest with
+#   docker buildx imagetools inspect golang:<version>
+WA_GO_IMAGE="golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
 WA_DENY="169.254.169.254/32 fd20:ce::254/128"
 # The host that whatsmeow opens a socket to.
 WA_PROBE_URL=https://web.whatsapp.com/
@@ -69,6 +74,7 @@ WA_PROBE_URL=https://web.whatsapp.com/
 # build that hangs ends after 25 minutes.
 shared() {
   APP_DIR="$SRC" WA_APP_ENV=none WA_UNIT_DROPINS="$WA_DROPINS" WA_BUILD=if-changed \
+    WA_GO_IMAGE="$WA_GO_IMAGE" \
     timeout -k 30 1500 bash "$WA_SHARED" "$1"
 }
 

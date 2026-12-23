@@ -780,7 +780,8 @@ async def remove_organization_member(
         if member is None:
             return {"already_absent": True, "email": email}
         if mode == "remove":
-            tree_projects = await remove_member_rows(db, org_id, member)
+            tree_projects = await remove_member_rows(
+                db, org_id, member, actor_email=_OPERATOR_ACTOR)
         else:
             knowledge_revokes: list[Any] = []
             deleted, kept, plans = await purge_member_rows(

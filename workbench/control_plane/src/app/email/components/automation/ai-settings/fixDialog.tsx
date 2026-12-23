@@ -9,6 +9,7 @@ import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useEffect, useState } from "react";
 import { listRules, runRuleOnMessage, submitRuleFeedback } from "../../../lib/api";
+import { fixProblems } from "../../../lib/fixAnswer";
 import type { AutomationRule, RunMessageResult } from "../../../lib/types";
 import { useEmailStore } from "../../../lib/emailStore";
 import { Modal } from "../ui";
@@ -72,6 +73,9 @@ export function FixDialog({
   const [explanation, setExplanation] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  // The status was saved and a later step failed. The form stays open with the
+  // text of the member, so one click sends the same correction again.
+  const [partial, setPartial] = useState<{ saved: string; problems: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The sender is taught by default so an existing-rule / "None" correction is
   // applied DIRECTLY (no chat round-trip): for cleanup rules it learns a
@@ -119,6 +123,7 @@ export function FixDialog({
     // the thread status for conversation rules) and re-classify this email.
     setBusy(true);
     setError(null);
+    setPartial(null);
     try {
       const matchedIds = current.ruleId ? [current.ruleId] : [];
       const res = await submitRuleFeedback({
@@ -139,11 +144,12 @@ export function FixDialog({
       // (a learned sender pattern would be overridden for these rules) — no
       // re-run needed.
       if (expected !== "none" && res?.status_correction?.ok) {
-        setDone(
-          `Done — moved this thread to "${
-            res.status_correction.label || expected.name
-          }".`,
-        );
+        const saved = `Done — moved this thread to "${
+          res.status_correction.label || expected.name
+        }".`;
+        const problems = fixProblems(res, explanation);
+        if (problems.length) setPartial({ saved, problems });
+        else setDone(saved);
         onReran?.();
         return;
       }
@@ -232,7 +238,10 @@ export function FixDialog({
         ) : expected ? (
           <>
             <button
-              onClick={() => setExpected(null)}
+              onClick={() => {
+                setExpected(null);
+                setPartial(null);
+              }}
               disabled={busy}
               className="px-3 py-1.5 rounded-lg border border-border text-xs text-muted-foreground hover:bg-secondary transition-colors disabled:opacity-50"
             >
@@ -246,7 +255,11 @@ export function FixDialog({
               ) : (
                 <Icon name="Check" size={13} />
               )}
-              {willChat ? "Send to assistant" : "Apply correction"}
+              {willChat
+                ? "Send to assistant"
+                : partial
+                  ? "Send again"
+                  : "Apply correction"}
             </Button>
           </>
         ) : undefined
@@ -261,11 +274,19 @@ export function FixDialog({
         </span>
       </div>
 
-      {done ? (
+      {(done || partial) && (
         <div className="text-xs text-emerald-400 bg-emerald-500/10 rounded-md px-2.5 py-2">
-          {done}
+          {done ?? partial?.saved}
         </div>
-      ) : !expected ? (
+      )}
+      {partial && (
+        <div role="alert" className="text-xs text-warning bg-warning/10 rounded-md px-2.5 py-2">
+          {partial.problems.map((p) => (
+            <p key={p}>{p}</p>
+          ))}
+        </div>
+      )}
+      {done ? null : !expected ? (
         <div>
           <div className="text-xs font-medium text-foreground mb-2">
             Which rule did you expect it to match?

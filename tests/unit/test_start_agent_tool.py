@@ -1446,3 +1446,13 @@ if __name__ == "__main__":  # pragma: no cover — writes the fixture of the car
         mp.setattr(ask_tools, "confirmation_channel_open", lambda: True)
         CARDS.write_text(json.dumps(_cards(mp), indent=1, ensure_ascii=False) + "\n",
                          encoding="utf-8")
+
+
+def test_the_line_of_a_place_names_its_group() -> None:
+    """CLD-1: a group from the server reads in the line, and no group adds nothing."""
+    plain = _conn("a1", "aroh-dev-1")
+    grouped = _conn("a1", "aroh-dev-1")
+    grouped["place"]["group"] = "machines"
+    assert st._place_line(st._place_of(grouped)).endswith(" · Company machines")
+    assert "Company machines" not in st._place_line(st._place_of(plain))
+

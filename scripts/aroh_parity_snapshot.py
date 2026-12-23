@@ -69,6 +69,10 @@ EXCLUDED: dict[str, str] = {
         "owner money: it spends model credits, and only the demo AI switch of "
         "task 6305 fills it (test_gcp_demo_playground.py)"
     ),
+    "TEAM_CHATS_OFF_ORGS": (
+        "it closes: the metadata key aroh-team-chats-off-orgs holds the list of "
+        "Aroh, and an overlay line would replace that list (task 6472)"
+    ),
     "EMAIL_INSIGHTS_ORGS": (
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"

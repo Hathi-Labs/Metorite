@@ -186,6 +186,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU B6c-2, the consent of that member and its withdraw.
     ("POST", "/studio/packages/{package_id}/install/run-as/consent"),
     ("DELETE", "/studio/packages/{package_id}/install/run-as/consent"),
+    # WS-STU SHARE-1a, the roles of the members of an install.
+    ("GET", "/studio/packages/{package_id}/install/roles"),
+    ("PUT", "/studio/packages/{package_id}/install/roles"),
     # STU-B6c-3b, the installs that name the session member in run_as.
     ("GET", "/studio/run-as/consent"),
     # WS-STU J2b-2, the share with people.
