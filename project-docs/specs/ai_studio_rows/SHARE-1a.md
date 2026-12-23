@@ -36,3 +36,14 @@ A direct create, update and delete of a mapped member commit, and the audit row 
 The flag off gives the answers of today, also the texts. Fences: `test_studio_row_rules_r8.py`, `test_studio_package_install_r8.py`, and a test that no site builds a `Viewer` with roles outside the one helper
 
 Verify: `uv run pytest tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_package_install_r8.py tests/unit/test_studio_package_viewer_r8.py tests/unit/test_studio_action_door.py -q` on a database, then `ruff` and `mypy` on the changed files.
+
+## Built
+
+**Built (2026-12-23, task 6550), dark behind `STUDIO_APP_ROLES_ORGS`.** One fact for each decision:
+
+- **The one helper.** `package_host/viewer.row_viewer` builds each `Viewer` with roles. The door, search, the saved views, the timer bell, the file route and `run_as_read` call it.
+- **The installed access.** `Viewer.installed` holds the grants of the installed version by object name. `studio_access.scope_for` compares the parsed grants with the stored ones. A difference raises `AccessChanged`, and the door answers 409 `app_changed`. The bell and search skip the object. The file route answers 404.
+- **The write of a viewer.** The door opens only a direct create, update or delete of an object that a role of the member writes. A click write of a custom screen and a form submit are such writes. So a form submit of a member emits `studio.form.submitted`.
+- **A newer version.** A body that names a key of a newer version gets one text. A refusal by a rule of a newer version gets one text too, and it names nothing.
+- **The line parent.** `objects_store._check_line_rights` reads each parent of a written line under the org lock. It runs only for a viewer of an install.
+- **Still open.** The chat row of the two routes comes with the screen of SHARE-1b, because the parity fence counts the calls of the screen (task 6552). A member purge leaves the address in `role_map`. That address gives no right until the same address joins the org again.
