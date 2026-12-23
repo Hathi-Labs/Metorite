@@ -79,12 +79,12 @@ export function ShipView(props: ViewProps) {
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           {/* A place after the last step marks each step as done. */}
-          <Stepper steps={track.steps.map((s) => ({ id: s.id, label: s.label, description: s.day || undefined }))} current={done ? track.steps.length : track.at} />
+          <Stepper steps={track.steps.map((s, i) => ({ id: s.id, label: s.label, description: s.day || (i > track.at ? "Not yet" : "No day") }))} current={done ? track.steps.length : track.at} />
           <div className="flex flex-col gap-4 @[48rem]:flex-row @[48rem]:items-start @[48rem]:gap-8">
             <div className="flex min-w-0 shrink-0 flex-col gap-1">
               <p className="text-xs text-muted-foreground">{done ? "Delivered to" : "Due"}</p>
               <p className={late ? "break-words text-2xl font-semibold text-destructive" : "break-words text-2xl font-semibold text-foreground"}>
-                {done ? form.receiver || "Nobody named" : dueText(form, today).replace(/^Due (?=\d)/, "")}
+                {done ? form.receiver || "Nobody named" : dueText(form, today).replace(/^Due (.)/, (_, first: string) => first.toUpperCase())}
               </p>
               <p className="text-xs text-muted-foreground">
                 {done ? [whenText(form.deliveredAt), ["was due", dueDay(form.due)].join(" ")].filter(Boolean).join(", ") : late ? ["It was due on", dueDay(form.due)].join(" ") : dueText(form, today) === ["Due", dueDay(form.due)].join(" ") ? "" : dueDay(form.due)}
@@ -277,7 +277,7 @@ function CustomerCard({ form, today }: { form: ShipForm; today: string }) {
         <CardDescription>Copy it into your own mail or message. The app sends nothing.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
-        <Textarea readOnly rows={3} aria-label="Text for the customer" value={customerText(form, today)} onFocus={(e) => e.currentTarget.select()} />
+        <Textarea readOnly rows={5} aria-label="Text for the customer" value={customerText(form, today)} onFocus={(e) => e.currentTarget.select()} />
         <p className="text-xs text-muted-foreground">
           {hasProblem(form) ? "It leaves out the open problem and your notes. Tell the customer about the problem yourself." : "It holds no notes and no names of your team."}
         </p>

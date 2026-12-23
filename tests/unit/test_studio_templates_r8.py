@@ -803,3 +803,216 @@ def test_r8_a_part_whose_line_count_is_too_low_takes_the_next_change(world, monk
             assert [await use(rid) for _ in range(2)] == [(5, 4), (4, 5)]
 
     _run(world, go)
+
+
+# --- Task 6713 (STU-CF-EX-11): the shipments app ----------------------------------------------------
+# The app saves the change of a shipment and its line in one write, and each line names its slot.
+# M15: drop the rule `one_change_at_a_time` of `shipment_event`. The race cases go red.
+# M16: drop the rule `delivered_has_a_receiver`. The receiver case goes red.
+# M17: drop `hot` of `shipment.due` or of `shipment.work`. The due case goes red.
+
+
+def _shipments(world: Any, monkeypatch: Any) -> str:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "shipments"}))
+    assert status == 200, got
+    return got["package"]["id"]
+
+
+async def _ship_objects(db: Any, pid: str) -> tuple[str, str]:
+    ship = await objects_store.get_object_by_name(db, "shipment", package_id=pid)
+    event = await objects_store.get_object_by_name(db, "shipment_event", package_id=pid)
+    return ship.id, event.id
+
+
+def _new_ship(oid: str, reference: str, **more: Any) -> Any:
+    return objects_store.Write(op="create", object_id=oid, data={
+        "reference": reference, "customer": "Lotus", "packages": 1, "stage": "booked", "due": "2026-12-23", "event_count": 1, **more})
+
+
+def _ship_change(ids: tuple[str, str], rid: str, place: int, data: dict[str, Any], email: str = ANA) -> tuple[Any, ...]:
+    return (objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={**data, "event_count": place}),
+            objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                "kind": "moved", "stage": data.get("stage", "booked"), "position": place, "slot": f"{rid}:{place}", "author_email": email}))
+
+
+async def _ship_save(db: Any, pid: str, *writes: Any, who: str = ANA) -> Any:
+    return await objects_store.apply_writes(db, who, package_id=pid, writes=writes, viewer=Viewer(ANA))
+
+
+async def _ship_refused(call: Any) -> str:
+    with pytest.raises(objects_store.BatchError) as caught:
+        await call
+    return str(caught.value.cause.rule)
+
+
+def test_r8_two_members_move_one_shipment_at_once_and_one_lands(world, monkeypatch) -> None:
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def press(stage: str, email: str) -> str:
+            # Each member has a session of their own, so the two writes meet in the store.
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(db, pid, *_ship_change(ids, rid, 2, {"stage": stage}, email), who=email)
+                    return stage
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press("picked up", ANA), press("customs", BEN))
+        assert "one_change_at_a_time" in ends, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "shipment", "op": "eq", "value": rid}])
+        # The stage is the stage of the one line that landed.
+        assert record.data["stage"] == won and [r.data["stage"] for r in page.records] == [won]
+
+    _run(world, go)
+
+
+def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatch) -> None:
+    """Ana presses, and her card waits. Ben moves the shipment. Then Ana approves. The card names `files`, so the door
+    answers 409 ``record_changed``, and only the line of Ben is stored."""
+    from fastapi.responses import JSONResponse
+    from gateway.routes.studio import invoke
+    from gateway import app_requests
+
+    pid = _shipments(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def door(payload: Any, request_id: str | None = None) -> tuple[int, Any]:
+        request = _Request(payload)
+        request.url = SimpleNamespace(path=f"/studio/apps/{pid}/actions/shipment_update")
+        request.query_params = {"ask": "1"} if request_id is None else {"request_id": request_id}  # type: ignore[attr-defined]
+        invoke._IN_FLIGHT.clear()
+        token = bind_tenant(world.a)
+        try:
+            got = await invoke.invoke_action(pid, "shipment_update", request=request, user=_user(world.a, ANA))
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+        finally:
+            release_tenant(token)
+        return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def ask(place: int, stage: str) -> str:
+            status, asked = await door({"id": rid, "data": {
+                "stage": stage, "files": [], "event_count": place,
+                "events": [{"data": {"kind": "moved", "stage": stage, "position": place, "slot": f"{rid}:{place}"}}]}})
+            assert status == 202, asked
+            return str(asked["request_id"])
+
+        async def approve(request_id: str) -> tuple[int, Any]:
+            async with tenant_session(world.a) as db:
+                await app_requests.decide(db, org=world.a, member=ANA, request_id=request_id, decision="approve",
+                                          idempotency_key=uuid.uuid4().hex)
+            return await door(None, request_id)
+
+        async def stages() -> tuple[Any, list[Any]]:
+            async with tenant_session(world.a) as db:
+                record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                         filter=[{"field": "shipment", "op": "eq", "value": rid}],
+                                                         sort={"field": "position", "dir": "asc"})
+            return record.data["stage"], [r.data["stage"] for r in page.records]
+
+        held = await ask(2, "picked up")
+        async with tenant_session(world.a) as db:
+            await _ship_save(db, pid, *_ship_change(ids, rid, 2, {"stage": "customs"}, BEN), who=BEN)
+        status, detail = await approve(held)
+        assert (status, detail["code"]) == (409, "record_changed"), detail
+        assert await stages() == ("customs", ["customs"])
+        # A card that rests on the shipment as it is lands whole.
+        status, done = await approve(await ask(3, "in transit"))
+        assert status == 200, done
+        assert await stages() == ("in transit", ["customs", "in transit"])
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+def test_r8_the_store_holds_the_rules_of_a_shipment_from_each_door(world, monkeypatch) -> None:
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+
+            async def set_to(rid: str, **data: Any) -> Any:
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data=data))
+
+            async def work(rid: str) -> Any:
+                return (await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))).data["work"]
+
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+            assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-1"))) == "one_shipment_per_reference"
+            for count in (0, -1):
+                assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-2", packages=count))) == "at_least_one_package"
+            assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-3", stage="delivered"))) == "delivered_has_a_receiver"
+            assert await _ship_refused(set_to(rid, stage="delivered")) == "delivered_has_a_receiver"
+            assert await work(rid) == "open"
+            await set_to(rid, stage="delivered", receiver="Farah Shaikh")
+            assert await work(rid) == "done"
+            # The rule holds later too, and not only on the move.
+            assert await _ship_refused(set_to(rid, receiver=None)) == "delivered_has_a_receiver"
+            await set_to(rid, problem="One box is wet")
+            assert await work(rid) == "open"
+            await set_to(rid, problem=None)
+            assert await work(rid) == "done"
+            await set_to(rid, stage="out for delivery", receiver=None)
+            assert await work(rid) == "open"
+
+    _run(world, go)
+
+
+def test_r8_a_long_history_opens_and_the_due_day_has_a_sharp_edge(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+
+            async def read(oid: str, **args: Any) -> list[Any]:
+                return (await objects_store.query_records(db, package_id=pid, object_id=oid, viewer=Viewer(ANA), **args)).records
+
+            made = {}
+            for reference, due in (("A", "2026-12-22"), ("B", "2026-12-23"), ("C", "2026-12-24"), ("D", None)):
+                made[reference] = (await _ship_save(db, pid, _new_ship(ids[0], reference, due=due)))[0].id
+            for place in range(2, 122):
+                await _ship_save(db, pid, *_ship_change(ids, made["A"], place, {"stage": "in transit" if place % 2 else "customs"}))
+            await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["C"], data={
+                "stage": "delivered", "receiver": "Farah", "delivered_at": "2026-12-23T10:00:00Z"}))
+            # Past the limit of a cold filter, each read of the page still answers.
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            of_a = {"filter": [{"field": "shipment", "op": "eq", "value": made["A"]}], "sort": {"field": "position", "dir": "desc"}, "limit": 100}
+            newest, older = await read(ids[1], **of_a, offset=0), await read(ids[1], **of_a, offset=100)
+            assert [r.data["position"] for r in newest + older] == list(range(121, 1, -1))
+
+            async def due(op: str, day: str) -> list[str]:
+                return [r.data["reference"] for r in await read(ids[0], filter=[
+                    {"field": "work", "op": "eq", "value": "open"}, {"field": "due", "op": op, "value": day}], sort={"field": "due", "dir": "asc"})]
+
+            # Late is before today, and today itself is not late. C is delivered.
+            assert [await due("lt", "2026-12-23"), await due("eq", "2026-12-23"), await due("lt", "2026-12-24")] == [["A"], ["B"], ["A", "B"]]
+            # The list of the page: the due day first, and a shipment with no day last.
+            rows = await read(ids[0], filter=[{"field": "work", "op": "eq", "value": "open"}], sort={"field": "due", "dir": "asc"}, limit=100, offset=0)
+            assert [r.data["reference"] for r in rows] == ["A", "B", "D"]
+            rows = await read(ids[0], filter=[{"field": "tracking", "op": "in", "value": ["X"]}], limit=100, offset=0)
+            assert len(rows) == 0
+
+    _run(world, go)

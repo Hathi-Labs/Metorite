@@ -292,18 +292,18 @@ export interface ForCustomer extends Pick<Standing, "stage" | "due"> {
 export function customerText(s: ForCustomer, today: string): string {
   const from = s.origin ? [" from", s.origin].join(" ") : "";
   const what = ["Your shipment ", s.reference, s.destination ? [" to", s.destination].join(" ") : ""].join("");
+  const track = s.tracking && s.stage !== "booked" ? [" (", s.carrier ? [s.carrier, "tracking number"].join(" ") : "tracking number", " ", s.tracking, ")"].join("") : "";
   if (isDelivered(s)) {
     const t = timeOf(s.deliveredAt);
     return [what, " was delivered", t === null ? "" : [" on", dayText(isoDay(t))].join(" "), s.receiver ? [". ", s.receiver, " received it."].join("") : "."].join("");
   }
   const place = s.lastPlace.trim();
-  const near = place ? [". The last place that we have is ", place].join("") : "";
+  const near = place ? [", and its last known place is ", place].join("") : "";
   const where = s.stage === "booked" ? [" is booked, and it waits for its pickup", from].join("")
     : s.stage === "picked up" ? [" is picked up", from, near].join("")
       : s.stage === "in transit" ? [" is on its way", near].join("")
         : s.stage === "customs" ? [" is at customs", near].join("") : [" is out for delivery", near].join("");
   const due = !isDay(s.due) ? "" : isLate(s, today) ? [" It was due on ", dayText(s.due), ", so it is late."].join("")
     : isDueToday(s, today) ? " It is due today." : [" It is due on ", dayText(s.due), "."].join("");
-  const track = s.tracking && s.stage !== "booked" ? [" ", s.carrier ? [s.carrier, "tracking number"].join(" ") : "Tracking number", ": ", s.tracking, "."].join("") : "";
-  return [what, where, ".", due, track].join("");
+  return [what, track, where, ".", due].join("");
 }

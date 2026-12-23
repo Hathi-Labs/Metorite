@@ -392,14 +392,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setOpening(code);
     try {
       const byReference = await readByCode(door, "reference", text);
-      const found = byReference.length ? byReference.slice(0, 1) : await readByCode(door, "tracking", text);
+      const stored = byReference.length ? byReference.slice(0, 1) : await readByCode(door, "tracking", text);
       if (at !== openRun.current) return;
       setOpening(null);
+      // The list also finds a number that another door stored in mixed letters, and the read of the store does not.
+      const found = byReference.length ? stored.map(shipRowOf) : distinct([...stored.map(shipRowOf), ...scanned(real, code)]);
       if (found.length === 1) {
         setQ("");
-        void openShip(shipRowOf(found[0]));
+        void openShip(found[0]);
       } else if (found.length) {
-        setRecords((all) => distinct([...(all ?? []), ...found]));
+        setRecords((all) => distinct([...(all ?? []), ...stored]));
         setQ(code);
         setShow("all");
         setNotice({ tone: "warning", title: [numberText(found.length), "shipments have the tracking number", code].join(" "), text: "Open the right one from the list." });

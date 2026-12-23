@@ -82,7 +82,7 @@ export default function tests({ test, expect }: TestKit): void {
   });
 
   test("the text for the customer says where the shipment is and when it is due", () => {
-    expect(customerText(told(), TODAY)).toBe("Your shipment SO-1 to Nagpur is on its way. The last place that we have is Aurangabad hub. It is due on 25 Dec 2026. Bluewing Cargo tracking number: BWC1.");
+    expect(customerText(told(), TODAY)).toBe("Your shipment SO-1 to Nagpur (Bluewing Cargo tracking number BWC1) is on its way, and its last known place is Aurangabad hub. It is due on 25 Dec 2026.");
     expect(customerText(told({ stage: "booked", lastPlace: "" }), TODAY)).toBe("Your shipment SO-1 to Nagpur is booked, and it waits for its pickup from Pune. It is due on 25 Dec 2026.");
     expect(customerText(told({ due: "2026-12-20", tracking: "", lastPlace: "" }), TODAY)).toBe("Your shipment SO-1 to Nagpur is on its way. It was due on 20 Dec 2026, so it is late.");
     expect(customerText(told({ stage: "out for delivery", due: TODAY, tracking: "", lastPlace: "" }), TODAY)).toBe("Your shipment SO-1 to Nagpur is out for delivery. It is due today.");
