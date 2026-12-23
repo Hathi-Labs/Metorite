@@ -5111,6 +5111,21 @@ function ProjectsWorkspace() {
               if (e.key === "Escape") setManageOpen(false);
             }}
           >
+            {/* PJM-2: the narrow header has no room for the Share button. */}
+            {compact && shareTarget ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setSharing(shareTarget);
+                }}
+              >
+                <Icon name="Users" className="h-3.5 w-3.5 text-muted-foreground" />
+                Share
+              </button>
+            ) : null}
             {/* WS-27bk §9.12.2(b). First, because it is the one item about
                 YOU rather than about the project's configuration — and the
                 only one a member reaches repeatedly.
@@ -5315,7 +5330,8 @@ function ProjectsWorkspace() {
     shareTarget && (!sharing || sharing.id === shareTarget.id) && canShare(members.read) ? (
       <ShareButton
         read={members.read as MembersRead}
-        compact={compactChrome}
+        // The title line of a space is no size container, and it has room.
+        compact={compactChrome && !dashboardOnly}
         onOpen={() => setSharing(shareTarget)}
       />
     ) : null;

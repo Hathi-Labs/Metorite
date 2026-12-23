@@ -37,13 +37,9 @@ export function ShareButton({
       onClick={onOpen}
     >
       {faces.length ? (
-        <span className="flex items-center" aria-hidden>
-          {faces.map((m, i) => (
-            // The face has a tint and no fill, so the page colour goes below it.
-            <span
-              key={m.subject}
-              className={`inline-flex rounded-full bg-background ring-2 ring-background ${i === 0 ? "" : "-ml-1"}`}
-            >
+        <span className="flex items-center gap-0.5" aria-hidden>
+          {faces.map((m) => (
+            <span key={m.subject} className="inline-flex">
               <PersonAvatar email={m.subject} displayName={memberName(m)} size={18} />
             </span>
           ))}

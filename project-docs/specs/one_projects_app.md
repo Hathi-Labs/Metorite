@@ -1877,7 +1877,7 @@ all projects or only the project that they have been added to.
 - A person whose access comes from a project above shows under the name of that project, read-only. A hidden project above shows as "a space you cannot see" (§14.9 rule 4 of `project_management_app.md`).
 - A viewer and a member read the same dialog with no controls. One line names the project admins to ask.
 - A personal project has no Share button (D-OP-2).
-- Share is also in the row menu of the sidebar, for a space, a folder and a project. A phone uses that menu.
+- Share is also in the row menu of the sidebar, for a space, a folder and a project. On a phone, the "⋯" menu of the project holds Share.
 - The row of the project lead has no role picker and no Remove. The lead is a project admin by the lead (rule 3).
 - The tree read carries `members_on` while the flag holds the organization. The clients draw Share only then.
 - `GET /nodes/{id}/members` (new in PJM-2) is the one read of the dialog. It gives the people and groups of the project, and of each project above it, with the role. A person's name shows also when their access comes from a hidden space. The name of that space never shows (task 3885).

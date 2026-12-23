@@ -138,8 +138,8 @@ export function openAboveNote(read: MembersRead): string | null {
   const above = read.open_above;
   if (!above) return null;
   return above.hidden
-    ? "A space you cannot see opens this project to everyone. It changes there."
-    : `${above.name} opens this project to everyone. It changes there.`;
+    ? "A space you cannot see is open to everyone, so this project is too."
+    : `${above.name} is open to everyone, so this project is too. Change it there.`;
 }
 
 /** "Ask Asha Rao or Ravi Kumar." Three names at most, never a permission. */

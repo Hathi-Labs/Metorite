@@ -112,7 +112,7 @@ describe("the words", () => {
     const up = { id: "s", name: "Marketing", hidden: false };
     expect(audienceOf(read({ open_above: up }))).toBe("company");
     expect(openAboveNote(read({ open_above: up }))).toBe(
-      "Marketing opens this project to everyone. It changes there.",
+      "Marketing is open to everyone, so this project is too. Change it there.",
     );
     expect(openAboveNote(read())).toBeNull();
   });

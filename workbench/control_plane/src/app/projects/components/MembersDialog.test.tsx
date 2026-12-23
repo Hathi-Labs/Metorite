@@ -66,7 +66,7 @@ describe("MembersView", () => {
   it("does not offer Only members where a space above opens the project", () => {
     const html = draw({ open_above: { id: "s", name: "Marketing", hidden: false } });
     expect(html).toContain("Everyone at Acme");
-    expect(html).toContain("Marketing opens this project to everyone");
+    expect(html).toContain("Marketing is open to everyone, so this project is too");
     expect(html).not.toContain('aria-label="Who can see this project');
   });
   it("shows a refusal in place, and an empty list in words", () => {
