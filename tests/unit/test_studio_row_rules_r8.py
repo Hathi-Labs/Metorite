@@ -64,7 +64,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
-from acb_common.studio_access import AccessError, Viewer
+from acb_common.studio_access import AccessChanged, AccessError, Grant, Viewer
 from acb_common.studio_fields import MAX_RECORD_BYTES, FieldError
 from acb_common.studio_query import QueryError
 from gateway.studio import objects_store as store
@@ -1670,3 +1670,134 @@ def test_r8_ledger_another_org_reads_nothing_and_a_viewer_is_required(world) -> 
     assert _agg(world, AS_OWNER, org=world.b) is None
     with pytest.raises(store.ObjectStoreError):
         _agg(world, None)  # type: ignore[arg-type]
+
+
+# ── SHARE-1a: a viewer of an install ───────────────────────────────────────
+
+
+def _as_installed(world: Any, email: str, *roles: str, pkg: str | None = None,
+                  **over: Any) -> Viewer:
+    """A viewer whose installed version holds the access of the rows now. *over*
+    replaces the grants of one object, and ``...`` takes the object out."""
+    async def go() -> dict[str, Any]:
+        async with tenant_session(world.a) as db:
+            return {o.name: o.access for o in await store.list_objects(db, pkg or world.pkg)}
+
+    held = {**_run(world.p, go), **over}
+    return Viewer(email, frozenset(roles),
+                  installed={k: v for k, v in held.items() if v is not ...})
+
+
+def test_r8_a_read_role_never_widens_the_write_role_in_the_store(world) -> None:
+    """Finding 1. E1 reads each slip in full as an auditor, and writes the own slip
+    as an employee whose grant hides `bank_account`. Before SHARE-1a, E1 set it."""
+    before = _stored(world, world.s1)
+    seen = _get(world, AS_E1_AUDIT, world.s1)
+    assert seen is not None and seen.data["bank_account"] == before["bank_account"]
+    for write in (Write("update", world.slip.id, world.s1, {"bank_account": "X-1"}),
+                  Write("create", world.slip.id, data={"employee": E1, "bank_account": "X-1"})):
+        cause = _refused(world, AS_E1_AUDIT, write)
+        assert isinstance(cause, AccessDenied) and "hides it" in str(cause), cause
+    assert _stored(world, world.s1) == before
+    # A key that the write role shows still changes, and a computed key moves with it.
+    _write(world, AS_E1_AUDIT, Write("update", world.slip.id, world.s1, {"month": "2027-01"}))
+    assert _stored(world, world.s1) == {**before, "month": "2027-01"}
+    _write(world, AS_OWNER, Write("update", world.slip.id, world.s1, {"month": before["month"]}))
+
+
+def test_r8_the_same_installed_access_gives_the_answers_of_the_role(world) -> None:
+    viewer = _as_installed(world, E1, "employee")
+    page = _list(world, viewer)
+    assert _employees(page) == {E1}
+    assert all("bonus" not in r.data for r in page.records)
+
+
+@pytest.mark.parametrize("installed", [None, ()], ids=["was_open", "was_closed"])
+def test_r8_a_changed_access_stops_each_read_and_each_write(world, installed: Any) -> None:
+    """Finding 2. The rows hold the grants of the newest publish."""
+    viewer = _as_installed(world, E1, "employee", "+editor", slip=installed)
+    for call in (lambda: _list(world, viewer), lambda: _get(world, viewer, world.s1)):
+        with pytest.raises(AccessChanged):
+            call()
+    before = _stored(world, world.s1)
+    for write in (Write("update", world.slip.id, world.s1, {"month": "2026-02"}),
+                  Write("delete", world.slip.id, world.s1),
+                  Write("create", world.slip.id, data=_slip(E1, M1, world.t1, 9))):
+        assert isinstance(_refused(world, viewer, write), AccessChanged)
+    assert _stored(world, world.s1) == before
+
+
+def test_r8_a_publish_that_opens_an_object_opens_nothing_to_an_older_version(world) -> None:
+    """Finding 2, the leak: the rows are open, and the installed version is not."""
+    closed = (Grant("clerk", write=True, hide=("name",)),)
+    viewer = _as_installed(world, X1, "clerk", pkg=world.pkg2, crew=closed)
+    with pytest.raises(AccessChanged):
+        _get2(world, viewer, world.crew.id, world.c1)
+
+
+def test_r8_an_object_that_the_version_does_not_hold_reads_nothing(world) -> None:
+    viewer = _as_installed(world, E1, "employee", "+editor", slip=...)
+    assert _list(world, viewer).records == () and _get(world, viewer, world.s1) is None
+    assert isinstance(_refused(world, viewer, Write("delete", world.slip.id, world.s1)),
+                      AccessDenied)
+
+
+def test_r8_a_changed_source_hides_its_roll_up_target(world) -> None:
+    """Finding 2. The crew reads, and the total of its changed paychecks is hidden."""
+    held = (Grant("boss", write=True),)
+    viewer = _as_installed(world, X1, "boss", pkg=world.pkg2, paycheck=held)
+    seen = _get2(world, viewer, world.crew.id, world.c1)
+    assert seen is not None and "net_total" not in seen.data and seen.data["name"] == "Crew 1"
+
+
+def test_r8_an_open_object_reads_and_only_the_editor_writes_it(world) -> None:
+    """Finding 4, in the store: the object itself and a roll-up parent."""
+    plain = _as_installed(world, X1, "clerk", pkg=world.pkg2)
+    editor = _as_installed(world, X1, "clerk", "+editor", pkg=world.pkg2)
+    assert _get2(world, plain, world.crew.id, world.c1) is not None
+    for write in (Write("update", world.crew.id, world.c1, {"name": "no"}),
+                  Write("delete", world.crew.id, world.c1),
+                  Write("create", world.crew.id, data={"name": "no"})):
+        assert isinstance(_refused2(world, plain, write), AccessDenied)
+    # A movement of a mapped clerk writes no crew, so the open parent refuses it.
+    cause = _refused2(world, plain, Write("create", world.line.id, data={
+        "order": {"id": world.o1}, "amount": 1}))
+    assert isinstance(cause, AccessDenied)
+    made = _write2(world, editor, Write("create", world.crew.id, data={"name": "Crew 2"}))[0]
+    _write2(world, editor, Write("delete", world.crew.id, made.id))
+
+
+def test_r8_a_line_needs_a_parent_that_the_member_may_write(world) -> None:
+    """Finding 6. `claim` is the lines object of `slip` and no roll-up reads it.
+    M1 reads slip s1 as a manager and writes no slip. An editor writes a claim."""
+    reader = _as_installed(world, M1, "manager", "+editor")
+    assert _get(world, reader, world.s1) is not None
+    new = Write("create", world.claim.id, data={"slip": {"id": world.s1}, "what": "taxi"})
+    cause = _refused(world, reader, new)
+    assert isinstance(cause, FieldError) and cause.field == "slip"
+    # A parent that is not there gets the same text.
+    gone = _refused(world, reader, Write("create", world.claim.id, data={
+        "slip": {"id": str(uuid.uuid4())}, "what": "x"}))
+    assert isinstance(gone, FieldError)
+    # E1 writes the own slip, so E1 writes its lines.
+    mine = _as_installed(world, E1, "employee", "+editor")
+    line = _write(world, mine, new)[0]
+    for write in (Write("update", world.claim.id, line.id, {"what": "bus"}),
+                  Write("delete", world.claim.id, line.id)):
+        refused = _refused(world, reader, write)
+        assert isinstance(refused, FieldError) and refused.message == cause.message
+    # A line that leaves the slip of another person is a write of both parents.
+    away = _write(world, AS_OWNER, Write("create", world.claim.id, data={
+        "slip": {"id": world.s2}, "what": "far"}))[0]
+    assert isinstance(_refused(world, mine, Write("update", world.claim.id, away.id, {
+        "slip": {"id": world.s1}})), FieldError)
+    assert _stored(world, line.id)["what"] == "taxi"
+    _write(world, mine, Write("delete", world.claim.id, line.id))
+    _write(world, AS_OWNER, Write("delete", world.claim.id, away.id))
+
+
+def test_r8_a_caller_with_no_install_writes_a_line_as_before(world) -> None:
+    """No install binds M1 here, so the parent check of SHARE-1a does not run."""
+    line = _write(world, AS_M1, Write("create", world.claim.id, data={
+        "slip": {"id": world.s1}, "what": "taxi"}))[0]
+    _write(world, AS_OWNER, Write("delete", world.claim.id, line.id))

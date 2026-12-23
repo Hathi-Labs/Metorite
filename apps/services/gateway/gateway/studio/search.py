@@ -77,7 +77,7 @@ from acb_common.studio_manifest import parse_uses
 from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
 
 from gateway.db import tenant_session as _tenant_session
-from gateway.studio import objects_store, packages_store
+from gateway.studio import app_index, objects_store
 
 _log = get_logger("gateway.studio.search")
 
@@ -147,23 +147,12 @@ async def _candidates(db: Any, member: str, org: str | None) -> list[tuple[Any, 
     """The packages that *member* reads, as ``(package, is_viewer)``, at most
     :data:`MAX_PACKAGES`. The owner wins over an install of the same app, as
     in the door. Installs keep up to :data:`INSTALLED_SHARE` places."""
-    from gateway.package_host import resolve, viewer
     from gateway.package_host.flags import package_host_allowed
 
-    owned: list[tuple[Any, bool]] = []
-    seen: set[str] = set()
-    for pkg in await packages_store.list_live_packages(db, member):
-        seen.add(str(pkg.id))
-        if pkg.paused_at is None and _names(pkg.manifest):
-            owned.append((pkg, False))
-    installed: list[tuple[Any, bool]] = []
-    if package_host_allowed(org):
-        for row in await resolve.visible_installs(db, viewer=member):
-            if row.app_id in seen:
-                continue
-            app = viewer.installed([row], row.app_id)
-            if app is not None and _names(app.manifest):
-                installed.append((app, True))
+    # BRAIN-1: the one merge of the owned apps and the installs.
+    packages, apps = await app_index.live_apps(db, member, host=package_host_allowed(org))
+    owned = [(pkg, False) for pkg in packages if _names(pkg.manifest)]
+    installed = [(app, True) for app in apps if _names(app.manifest)]
     take_owned = min(len(owned), MAX_PACKAGES - min(len(installed), INSTALLED_SHARE))
     take_installed = min(len(installed), MAX_PACKAGES - take_owned)
     return owned[:take_owned] + installed[:take_installed]
@@ -247,6 +236,7 @@ def _stop_if_cancelled(exc: BaseException) -> None:
 async def search_records(user: Any, q: str, k: int) -> list[Found]:
     """The records that match *q* in the searched objects of the packages that
     *user* reads. Flag off, no member or no words: no read at all."""
+    from gateway.package_host.viewer import row_viewer
     from gateway.routes.studio.flags import search_allowed, studio_allowed
 
     org = getattr(user, "organization_id", None)
@@ -256,7 +246,6 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
     if not (studio_allowed(org) and search_allowed(org)) or "@" not in member \
             or not words or not total:
         return []
-    who = Viewer(member)
     deadline = time.monotonic() + BUDGET_S
     hits: list[Found] = []
     async with _tenant_session() as db:
@@ -272,7 +261,10 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
             if room <= 0 or deadline - time.monotonic() <= 0:
                 break
             try:
-                hits += await _read_package(db, package, is_viewer, who, words, room, deadline)
+                # SHARE-1a: the roles of a member belong to one install.
+                hits += await _read_package(db, package, is_viewer,
+                                            row_viewer(member, package, org), words, room,
+                                            deadline)
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)
                 _log.warning("studio.search.package_failed", package=str(package.id),

@@ -942,10 +942,36 @@ _STEER_UNREAD_SQL = (
 )
 
 
+#: FORGE-STEER. The newest steer of one sender on each run of a list.
+_NEWEST_STEER_SQL = (
+    "SELECT DISTINCT ON (run_id) run_id, id, created_at,"
+    "       (read_at IS NOT NULL OR delivered_at IS NOT NULL) AS was_read"
+    "  FROM pm_agent_run_notices"
+    " WHERE run_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND kind = 'steer' AND sender_email = :me"
+    " ORDER BY run_id, created_at DESC, id DESC"
+)
+
+
 def steer_unread_on() -> bool:
     """True when ``AGENT_NOTICES_ORGS`` holds the bound tenant of the session.
     The org is the one of the session, never request input (R5)."""
     return agent_notices_allowed(current_tenant())
+
+
+async def newest_steers_of(db: Any, run_ids: list[str],
+                           sender: str) -> dict[str, list[dict[str, Any]]]:
+    """``{run_id: [steer]}``: the newest steer of *sender* on each run of
+    *run_ids*, with its state (FORGE-STEER). ``read`` is True when a post of
+    the agent carried it or a thought named it. It holds no body and no other
+    sender. The caller read each run through the visibility of the viewer and
+    checked that the viewer is the run's member."""
+    if not run_ids:
+        return {}
+    rows = (await db.execute(text(_NEWEST_STEER_SQL),
+                             {"ids": run_ids, "me": sender})).fetchall()
+    return {str(r.run_id): [{"id": str(r.id), "created_at": wire(r.created_at),
+                             "read": bool(r.was_read)}] for r in rows}
 
 
 async def steer_unread_of(db: Any, run_ids: list[str]) -> dict[str, dict[str, Any]] | None:

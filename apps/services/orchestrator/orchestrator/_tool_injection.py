@@ -6387,7 +6387,7 @@ async def _apply_tool_packs(
     try:
         turn = turn if read_only else await _turn_with_skills(turn, reach=McpReach(
             agent=agent, agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
-            is_authorized=is_authorized))
+            is_authorized=is_authorized), allow=allow)
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
@@ -6654,7 +6654,8 @@ class McpReach:
     is_authorized: Any
 
 
-async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
+async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
+                            allow: frozenset[str] | None = None) -> Any:
     """*turn* with the published skills that its words name, or *turn* as it
     was. Never raises: a fault loads no skill.
 
@@ -6707,10 +6708,16 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     WS-STU I1c: for an org on ``STUDIO_CONNECTION_GATE_ORGS``, the same
     session drops each skill whose body names a connection that the member of
     the turn may not use (:func:`_connection_gated`). It runs before the MCP
-    lookahead, so a dropped skill reaches no server."""
+    lookahead, so a dropped skill reaches no server.
+
+    WS-STU BRAIN-1: for an org on ``STUDIO_APP_INDEX_ORGS``, the same session
+    first reads the index of the member's apps (``_app_index.read``). *allow*
+    holds the packs that this turn may load, and the index needs its pack."""
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
+
+    from orchestrator import _app_index
 
     if (dry := current_dry_run()) is not None:
         return dataclasses.replace(turn, skills=(dry.pack,))
@@ -6734,10 +6741,14 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
 
         flag: bool | None = None
         async with tenant_session() as db:
+            # BRAIN-1: the index of the member's apps goes first, in its own
+            # SAVEPOINT, so a fault of a skill read below does not drop it.
+            installs = (await _app_index.read(db, member, org)
+                        if _app_index.is_open(org, allow) else None)
             heads = await skills_store.list_loadable(db, member)
             # F10b-1: the app skills of the member, only for an org on the flag.
             # F10b-3: then the installs that the member sees and does not own.
-            apps = await _turn_app_rows(db, member)
+            apps = await _turn_app_rows(db, member, installs)
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
             named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
             # TOF-1c: a name wins. The pass needs a description and the flag.
@@ -6953,18 +6964,21 @@ async def _app_skill_rows(db: Any, member: str) -> list[Any]:
         return []
 
 
-async def _turn_app_rows(db: Any, member: str) -> list[Any]:
+async def _turn_app_rows(
+    db: Any, member: str, installs: list[Any] | None = None,
+) -> list[Any]:
     """The app skills of the turn, or []: the owner apps of *member*
     (:func:`_app_skill_rows`, F10b-1), only for an org on
     ``STUDIO_APP_SKILLS_ORGS``. Then, only where :func:`_app_skill_viewer_open`
     holds the org too, the installs that *member* sees and does not own
     (:func:`_viewer_app_skill_rows`, F10b-3). Owner apps go first, so the cap
-    of the packs takes them first."""
+    of the packs takes them first. BRAIN-1: *installs* are the installs that the
+    index of this turn read already."""
     if not _app_skills_open():
         return []
     apps = await _app_skill_rows(db, member)
     if _app_skill_viewer_open():
-        apps = [*apps, *await _viewer_app_skill_rows(db, member)]
+        apps = [*apps, *await _viewer_app_skill_rows(db, member, installs)]
     return apps
 
 
@@ -6978,7 +6992,9 @@ def _note_viewer_apps(named_apps: Sequence[Any]) -> None:
                       if getattr(a, "viewer", False) is True)
 
 
-async def _viewer_app_skill_rows(db: Any, member: str) -> list[Any]:
+async def _viewer_app_skill_rows(
+    db: Any, member: str, installs: list[Any] | None = None,
+) -> list[Any]:
     """WS-STU F10b-3. The skills of the approved org installs that *member*
     sees and does not own, in the tenant session *db* of the turn
     (``package_host/viewer.app_skills``), or [].
@@ -6994,7 +7010,8 @@ async def _viewer_app_skill_rows(db: Any, member: str) -> list[Any]:
         from gateway.package_host import viewer
 
         async with db.begin_nested():
-            rows = list(await viewer.app_skills(db, viewer=member))
+            known = {} if installs is None else {"rows": installs}
+            rows = list(await viewer.app_skills(db, viewer=member, **known))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("executor.app_viewer_skills_unread", error_type=type(exc).__name__)
         return []

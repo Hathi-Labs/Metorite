@@ -8,7 +8,7 @@
 
 import Button from "@/components/ui/Button";
 
-import type { BlockPlace } from "../lib/agentBlock";
+import { type BlockPlace, placeGroups } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { PlaceMark } from "./AgentPlaceMark";
 
@@ -47,7 +47,10 @@ export function PlaceLine({
   );
 }
 
-/** The list of machines. A press picks one. */
+/**
+ * The list of machines. A press picks one. CLD-1: with groups from the server,
+ * each group has one heading (`metorite_forge.md` §19.2).
+ */
 export function PlaceList({
   places,
   placeId,
@@ -59,24 +62,33 @@ export function PlaceList({
 }) {
   return (
     <div role="group" aria-label={BLOCK_COPY.pickLabel} className="space-y-0.5 border-t border-border pt-2" data-agent-places="">
-      {places.map((p) => (
-        <Button
-          key={p.id}
-          variant="ghost"
-          size="none"
-          layout="flex items-center"
-          selected={p.id === placeId}
-          className="w-full gap-2 px-2 py-2 text-left"
-          onClick={() => onPick(p.id)}
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-foreground">{p.name}</span>
-            {p.detail ? <span className="block truncate text-xs text-muted-foreground">{p.detail}</span> : null}
-          </span>
-          <span className={`shrink-0 text-xs ${p.starts === "now" ? "text-success" : "text-muted-foreground"}`}>
-            {p.startsText}
-          </span>
-        </Button>
+      {placeGroups(places).map(({ group, places: rows }) => (
+        <div key={group ?? "all"} role={group ? "group" : undefined} aria-label={group ? BLOCK_COPY.groups[group] : undefined} className="space-y-0.5">
+          {group ? (
+            <p className="px-2 pt-1 text-xs font-medium text-muted-foreground" data-agent-place-group={group} aria-hidden>
+              {BLOCK_COPY.groups[group]}
+            </p>
+          ) : null}
+          {rows.map((p) => (
+            <Button
+              key={p.id}
+              variant="ghost"
+              size="none"
+              layout="flex items-center"
+              selected={p.id === placeId}
+              className="w-full gap-2 px-2 py-2 text-left"
+              onClick={() => onPick(p.id)}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-foreground">{p.name}</span>
+                {p.detail ? <span className="block truncate text-xs text-muted-foreground">{p.detail}</span> : null}
+              </span>
+              <span className={`shrink-0 text-xs ${p.starts === "now" ? "text-success" : "text-muted-foreground"}`}>
+                {p.startsText}
+              </span>
+            </Button>
+          ))}
+        </div>
       ))}
     </div>
   );

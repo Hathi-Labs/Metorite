@@ -157,12 +157,13 @@ async def test_an_automated_write_cannot_forge_the_mark(monkeypatch) -> None:
         await replyzero._upsert_thread_status(
             db, "a", "t", "DONE", "m", None, mark_done.MANUAL_DONE_REASON, **kwargs)
         assert db.params[-1]["reason"] == stored, kwargs
-    # With the flag off, the write is the write of before.
+    # With the flag off too: the reply job reads these marks in both cases
+    # (EM-T4a-3 PR 3, fix round 1).
     _flag(monkeypatch, "")
     db = _Db()
     await replyzero._upsert_thread_status(
         db, "a", "t", "DONE", "m", None, mark_done.MANUAL_DONE_REASON, guard=True)
-    assert db.params[-1]["reason"] == mark_done.MANUAL_DONE_REASON
+    assert db.params[-1]["reason"] == "Auto-classified"
 
 
 async def test_with_the_flag_off_the_hold_reads_nothing(monkeypatch) -> None:

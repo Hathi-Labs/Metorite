@@ -52,6 +52,8 @@ http.createServer((req, res) => {
       const acts = ((st.activities || {})[args.run_id] || []).filter((a) => args.after === undefined || a.seq > args.after);
       if ((st.detail || {})[args.run_id] !== 'error') out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
     }
+    if (tool === 'get_task') out = { task: { id: args.task_id, task_number: 6524, title: { untrusted_text: 'Open the session of a job from the card\n--yolo' } } };
+    if (tool === 'report_session_reach') out = { saved: true };
     if (tool === 'claim_task') { for (const r of st.runs || []) if (r.task_id === args.task_id && !st.noClaim) claimed.add(wake(r)); out = { claimed: true }; }
     const result = out && !st.toolError ? { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false } : { content: [{ type: 'text', text: 'busy' }], isError: true, ...(st.toolError && st.toolError.retry_after ? { structuredContent: st.toolError } : {}) };
     const answer = { jsonrpc: '2.0', id: msg.id, result };

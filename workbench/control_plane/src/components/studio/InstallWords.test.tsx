@@ -7,6 +7,7 @@
  * Mutation 1: draw a fixed list of rows. "draws a key that it does not know" turns red.
  * Mutation 2: draw `widens` after the rows. "shows the widens lines first" turns red.
  * Mutation 3: mount the bar with no flag test. "draws the bar only with the flag" turns red.
+ * Mutation 4: draw the rules as counts with a raw fold. "says the rules and layout in words" turns red.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -91,7 +92,6 @@ describe("InstallWords", () => {
       sensitive_fields: [{ object: "ticket", field: "customer_email" }],
       run_as: null,
     };
-    // The rules and layout stay raw in their fold, as on the panel of before, so this case leaves them out.
     const html = draw(view({ answer: a }));
     const text = html.replace(/<[^>]+>/g, " ");
     expect(text).not.toMatch(/[a-z]+_[a-z]+/);
@@ -99,13 +99,15 @@ describe("InstallWords", () => {
     expect(text).toContain("Ticket replies");
   });
 
-  it("keeps the rules and layout whole: a count for each part, and the full text in the fold", () => {
+  it("says the rules and layout in words: no count, no raw text and no second fold", () => {
     const a = answer();
-    a.consent = { ...a.consent, shapes: { action_sets: { a: "{}", b: "{}" }, fields: { "x.y": "{}" } } };
+    a.consent = { ...a.consent, shapes: { action_sets: { a: "null", b: '{"status":"done"}' }, fields: { "x.y": '{"type":"text"}' } } };
     const row = draw(view({ answer: a })).split('data-consent-row="shapes"')[1];
-    expect(row).toContain("Action sets: 2");
-    expect(row).toContain("Fields: 1");
-    expect(row).toContain("Fields x.y: {}");
+    expect(row).toContain("This action sets no field: a.");
+    expect(row).toContain("The action b sets status to done.");
+    expect(row).toContain("X records hold the fields y (text).");
+    expect(row).not.toMatch(/Action sets: \d|Fields: \d|<pre|&quot;|line-clamp/);
+    expect(row.match(/Show the detail/g) ?? []).toHaveLength(0);
   });
 
   it("draws each term that the app gets, with the flag words on (the one case of the Python fence)", () => {
