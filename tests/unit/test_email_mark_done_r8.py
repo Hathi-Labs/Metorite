@@ -2266,6 +2266,8 @@ class _MailServer(_Provider):
             folder=m.folder, subject=m.subject, body_text=m.body_text,
             from_address=EmailAddress(name="", email=THEM),
             received_at=m.received_at, categories_authoritative=True,
+            # Outlook gives the same names in both.
+            labels=sorted(self.remote[m.provider_message_id]),
             categories=sorted(self.remote[m.provider_message_id]))
             for m in self._mails]
         if self.hold_read:
@@ -3343,6 +3345,7 @@ async def test_a_newsletter_beside_a_stale_label_teaches_and_stays(
     w = _fix_world(db, monkeypatch, flag="off")
     _rule(db, w.box, "Newsletter", "Newsletter", None)
     async with _as_member(db, db.org_b):
+        await w.sync()  # the labels of the server, for the learner (task 6640)
         w.server.refuse_labels = True
         await w.fix()
         w.server.remote[w.pmid] = {"FYI", "Newsletter"}
@@ -3362,6 +3365,7 @@ async def test_a_newsletter_that_the_act_took_off_is_stale_too(
     _set_labels(db, w.mail, worn)
     w.server.remote[w.pmid] = set(worn)
     async with _as_member(db, db.org_b):
+        await w.sync()
         await _fix_inside_a_read(w)
     assert w.state() == _FIXED
     assert _patterns(db, w.box) == set()
