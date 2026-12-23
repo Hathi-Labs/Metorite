@@ -31,7 +31,7 @@ from gateway.routes.whatsapp.core import _tenant_session, router
 from gateway.routes.whatsapp.transport.bridge import (
     _bridge_headers,
     _bridge_url,
-    bridge_secret_ok,
+    bridge_refusal,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -375,8 +375,8 @@ async def bridge_call_event(request: Request) -> Response:
     authoritative state, and a call row only earns a place in the database once
     it carries a transcript. This is the seam the note-taker pipeline hooks when
     that lands — an ``ended`` event with a recording path is its trigger."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:

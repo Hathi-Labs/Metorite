@@ -62,7 +62,7 @@ Copy `.env.example` → `.env`. Key vars:
 
 - `WHATSAPP_BRIDGE_ADDR` — listen address (default `:8790`).
 - `WHATSAPP_BRIDGE_GATEWAY_URL` — the gateway base URL to stream messages to.
-- `WHATSAPP_BRIDGE_SECRET` — shared secret; set the **same** value on the gateway.
+- `WHATSAPP_BRIDGE_SECRET` — shared secret; set the **same** value on the gateway. With no value there, the gateway answers 503 to each push.
 - `WHATSAPP_BRIDGE_STORE` — sqlite path for the paired session (**treat as a
   secret**: whoever holds this file can send as the paired number).
 - `WHATSAPP_BRIDGE_CALL_RECORD_DIR` — where call audio is written (default

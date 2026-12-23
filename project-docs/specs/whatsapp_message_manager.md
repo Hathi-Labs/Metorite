@@ -929,7 +929,7 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 
 **One official way in (owner decision, 2026-10-08).** The connect screen no longer offers the personal-number QR route. It breaks WhatsApp's terms and can get a number banned. A member on plain WhatsApp moves the number to the free WhatsApp Business app first, which keeps the chats, and then connects it here. The bridge code, its routes and its systemd unit are still in the tree, switched off. Retiring them is a follow-up.
 
-**The bridge routes are out of §12.** §12 is official only, and the bridge stays off. Their five push routes are public, and `bridge_secret_ok` passes when `WHATSAPP_BRIDGE_SECRET` is unset. FORCE RLS blocks their writes today by accident. A tenant binding taken from the `account_id` in the body would open a cross-org write. So no slice binds a tenant there until `WHATSAPP_BRIDGE_SECRET` fails closed outside dev.
+**The bridge routes are out of §12.** §12 is official only, and the bridge stays off. Five of their push routes are public. Task 4119 closed them: `bridge_refusal` answers 503 when `WHATSAPP_BRIDGE_SECRET` is unset, in every environment. FORCE RLS also blocks their writes, but only because they bind no tenant. A tenant binding taken from the `account_id` in the body would let one holder of the secret write into any org. So no slice binds a tenant there.
 
 **Order.** WA-C1 comes first, because nothing else can work on production
 without it. WA-C1b comes before `WHATSAPP_ENRICHMENT` is turned on. Then WA-C2 and WA-C3, which the Meta App Review needs for its
