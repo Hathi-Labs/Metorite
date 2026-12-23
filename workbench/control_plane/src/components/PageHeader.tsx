@@ -52,6 +52,8 @@ export interface PageHeaderProps {
   className?: string;
   /** Wrap a long title, and do not cut it. For a title that the reader must see whole. */
   wrapTitle?: boolean;
+  /** Marks on the outer element, for a reader of the page such as the author check of the Studio kit. */
+  marks?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export function PageHeader({
@@ -61,9 +63,11 @@ export function PageHeader({
   meta,
   className = "",
   wrapTitle = false,
+  marks,
 }: PageHeaderProps) {
   return (
     <header
+      {...marks}
       // `flex-wrap` and `items-start`: at 390px the actions drop under the
       // title instead of compressing each label onto two lines. Measured.
       className={`mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-2 ${className}`}
