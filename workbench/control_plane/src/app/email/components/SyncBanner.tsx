@@ -192,8 +192,12 @@ export function SyncBanner<A extends Mailbox>({
           data-sort-end={end.kind}
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-          {/* The line is a sentence or two, so it wraps and never cuts. */}
-          <div className="flex min-w-0 flex-1 basis-full items-start gap-1.5 sm:basis-0">
+          {/* The line is a sentence or two, so it wraps and never cuts. On a
+              phone only the line with the link takes the whole width, so each
+              other line keeps its close button beside it. */}
+          <div
+            className={`flex min-w-0 flex-1 items-start gap-1.5 ${end.kind === "done" ? "basis-full sm:basis-0" : "basis-0"}`}
+          >
             <Icon
               name={SORT_END_LOOK[end.kind].icon}
               size={12}
