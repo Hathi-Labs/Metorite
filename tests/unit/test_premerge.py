@@ -87,12 +87,19 @@ def _at(h: int, m: int) -> int:
     return calendar.timegm((2026, 11, 16, h, m, 0))
 
 
+def _tmp(repo: Path) -> Path:
+    """The temp folder of the script under test, so a kept log never stays in /tmp."""
+    tmp = repo.parent / "script-tmp"
+    tmp.mkdir(exist_ok=True)
+    return tmp
+
+
 def _run(repo: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     # The throwaway repo has no scripts/affected_tests.py: stub the test run unless a case sets it.
     # 10:00 UTC is outside every release freeze window, so the cases do not depend on the clock.
     # PREMERGE_MERGE_TEST=1 pins the default: a merger that exports auto must not run these in auto.
     env = {"PREMERGE_MERGE_TEST": "1", "PREMERGE_AFFECTED_CMD": "true", "PREMERGE_RERUN_CMD": "true",
-           "PREMERGE_NOW": str(_at(10, 0)), **env}
+           "PREMERGE_NOW": str(_at(10, 0)), "TMPDIR": _tmp(repo).as_posix(), **env}
     return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, capture_output=True,
                           text=True, encoding="utf-8", env={**_ENV, **env}, timeout=120)
 
@@ -113,6 +120,42 @@ def test_a_test_that_fails_only_when_merged_blocks(repo):
     assert res.returncode == 1
     assert "tests/t.py::test_a" in res.stderr and "pass on the branch alone" in res.stderr
     assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+_FAILS_WITH_A_REASON = 'echo "E   assert 1 == 2"; ' + _FAILS
+
+
+@pytest.mark.parametrize(("affected", "rerun", "code", "reason"), [
+    (_FAILS_WITH_A_REASON, "true", 1, "assert 1 == 2"),               # the merge is blamed
+    (_FAILS_WITH_A_REASON, _FAILS, 0, "assert 1 == 2"),               # red on one side too
+    ('echo "E   ImportError: no x"; exit 2', "true", 1, "ImportError: no x"),  # no test named
+])
+def test_a_red_run_keeps_its_logs_and_shows_the_reason(repo, affected, rerun, code, reason):
+    """Task 6489: a blamed merge once left no trace of what failed."""
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=affected, PREMERGE_RERUN_CMD=rerun)
+    assert res.returncode == code, res.stderr
+    [kept] = _tmp(repo).iterdir()
+    assert reason in (kept / "affected.log").read_text(encoding="utf-8")
+    assert f"  E   {reason}" in res.stderr
+    [line] = [ln for ln in res.stderr.splitlines() if "logs of the test run stay in" in ln]
+    assert kept.name in line
+    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
+
+
+def test_the_shown_reasons_have_a_limit(repo):
+    _both_sides_change_shared(repo)
+    many = f"for i in $(seq 1 50); do echo \"E   line-$i\"; done; {_FAILS}"
+    res = _run(repo, PREMERGE_AFFECTED_CMD=many, PREMERGE_RERUN_CMD="true")
+    assert res.stderr.count("E   line-") == 20
+
+
+def test_a_run_with_no_red_test_leaves_no_logs(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD='echo "E   not a red run"')
+    assert res.returncode == 0, res.stderr
+    assert list(_tmp(repo).iterdir()) == []
+    assert "logs of the test run stay" not in res.stdout + res.stderr
 
 
 def test_no_tests_flag_runs_no_affected_tests(repo):
