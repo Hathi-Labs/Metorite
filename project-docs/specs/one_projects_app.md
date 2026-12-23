@@ -1944,7 +1944,7 @@ Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then 
 
 ## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
-**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-6 is BUILT 2026-12-23 (task 6647). Its deletes of old grants run with the flag off too. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 
@@ -2067,7 +2067,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 **13. The end of a role.** A grant names a slug or an address, and it outlives the group or the person. So the act that ends the group or the person ends the grant, in the same transaction.
 
-- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project. A grant to a group locks the row of the group, so it waits for a delete that runs.
+- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project. A grant to a group, in Share or in an import, locks the row of the group. So it waits for a delete that runs.
 - **A removed person** loses each grant on the company projects (`authority.end_person_roles`). The removal, the change of status to `removed` and the purge all call it. A new invitation of the same address gives no old project role.
 - **The lead** is a project admin (rule 3). So the lead of a removed person becomes empty, and the timeline of the project records it. The "No lead" finding of Needs attention then shows the project to an org admin. This part runs only while the flag holds the organization.
 - **A suspension keeps the roles**, because the person can come back.

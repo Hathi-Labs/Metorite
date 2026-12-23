@@ -21,7 +21,8 @@ Only the hops that leave Postgres are stubbed.
 * E8. ``A`` ``_record_revokes``: no activity. ``test_each_door_...``.
 * E9. ``A`` ``end_person_roles``: no ``LOCK_PERSON_PROJECTS_SQL``.
   ``test_a_removal_locks_the_project_before_the_grant``.
-* E10. ``core.assert_grant_group_exists``: no ``FOR KEY SHARE``.
+* E10. ``core.assert_grant_group_exists``, or ``import_writer.GROUP_EXISTS_SQL``:
+  no ``FOR KEY SHARE``.
   ``test_a_grant_waits_for_the_delete_of_its_group``.
 """
 
@@ -219,9 +220,12 @@ async def test_a_removal_locks_the_project_before_the_grant(members_on) -> None:
     assert who in _subjects(ns, t.sub)
 
 
-async def test_a_grant_waits_for_the_delete_of_its_group(db) -> None:
+@pytest.mark.parametrize("door", ["share", "import"])
+async def test_a_grant_waits_for_the_delete_of_its_group(db, door) -> None:
     from gateway.db import tenant_session
-    from gateway.routes.projects import core
+    from gateway.routes.projects import core, import_writer
+
+    check = core.assert_grant_group_exists if door == "share" else import_writer._check_grant
 
     slug = f"crew-{uuid.uuid4().hex[:8]}"
     with db.admin_engine.begin() as c:
@@ -229,10 +233,10 @@ async def test_a_grant_waits_for_the_delete_of_its_group(db) -> None:
                        " VALUES (CAST(:o AS uuid), :s, :s)"), {"o": db.org_a, "s": slug})
     async with tenant_engine_scope(o._app_dsn(db)):
         async with tenant_session(str(db.org_a)) as free:
-            await core.assert_grant_group_exists(free, db.org_a, f"group:{slug}")
+            await check(free, db.org_a, f"group:{slug}")
         with db.admin_engine.begin() as held:
             held.execute(text("SELECT id FROM org_group WHERE slug = :s FOR UPDATE"), {"s": slug})
             with pytest.raises(DBAPIError, match="lock timeout"):
                 async with tenant_session(str(db.org_a)) as s:
                     await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
-                    await core.assert_grant_group_exists(s, db.org_a, f"group:{slug}")
+                    await check(s, db.org_a, f"group:{slug}")
