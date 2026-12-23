@@ -63,8 +63,8 @@ export function InboxTable({
             <th className="w-7 px-2 py-1.5" aria-label="Select" />
             <th className="px-2 py-1.5 font-medium">Capture</th>
             <th className="w-36 px-2 py-1.5 font-medium">AI suggests</th>
-            <th className="w-32 px-2 py-1.5 font-medium">From</th>
-            <th className="w-56 px-2 py-1.5 font-medium">Where</th>
+            <th className="w-24 px-2 py-1.5 font-medium">From</th>
+            <th className="w-44 px-2 py-1.5 font-medium">Where</th>
             <th className="w-20 px-2 py-1.5 font-medium">Age</th>
             <th className="w-28 px-2 py-1.5 font-medium" aria-label="Actions" />
             <th className="w-20 px-2 py-1.5 font-medium max-sm:sticky max-sm:right-0 max-sm:bg-card" aria-label="Done" />
