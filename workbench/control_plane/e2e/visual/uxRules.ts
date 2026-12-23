@@ -610,7 +610,7 @@ export const GTD_WORDS: RegExp[] = [
 ];
 
 /** The first GTD word in the text, or null. */
-export function findGtdWord(text: string): string | null {
+export function findOldTaskWord(text: string): string | null {
   for (const re of GTD_WORDS) {
     const m = re.exec(text);
     if (m) return m[0];
@@ -633,7 +633,7 @@ function gtdWordFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">): U
     const field = FIELD_TAGS.has(n.tag);
     if (!field && [...path, n].some(isIgnored)) return;
     const text = field ? norm(n.attrs.placeholder ?? "") : ownText(n);
-    const hit = findGtdWord(text);
+    const hit = findOldTaskWord(text);
     if (hit)
       out.push({
         rule: rule.id,

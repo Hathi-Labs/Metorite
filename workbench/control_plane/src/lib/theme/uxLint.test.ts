@@ -26,7 +26,7 @@ import {
   decideAppFirst,
   decideCut,
   findDeveloperWords,
-  findGtdWord,
+  findOldTaskWord,
   findRawId,
   lintBlocks,
   lintHtml,
@@ -364,7 +364,7 @@ describe("U16", () => {
   const u16 = UX_RULES.filter((r) => r.id === "U16");
 
   it("flags each GTD word of the old inbox", () => {
-    const found = only("U16", fixture("plain-words.html")).map((f) => findGtdWord(f.evidence)?.toLowerCase());
+    const found = only("U16", fixture("plain-words.html")).map((f) => findOldTaskWord(f.evidence)?.toLowerCase());
     expect(found).toEqual(["tickler", "mind sweep", "someday", "clarify", "re-clarify", "actionable", "waiting for", "next physical"]);
   });
 
@@ -405,7 +405,7 @@ describe("U16", () => {
 
   it("passes the plain words, and the plain use of waiting", () => {
     for (const ok of ["To sort", "Sort now", "Maybe later", "Waiting on someone", "Waiting for your approval", "Waiting for a person", "Take action", "Comes back on a date"])
-      expect(findGtdWord(ok), ok).toBeNull();
+      expect(findOldTaskWord(ok), ok).toBeNull();
   });
 
   it("reads the task pages only, when the snapshot has a path", () => {
