@@ -215,6 +215,9 @@ async def live_runs(db: Any, chat_id: str) -> ChatRuns:
 
 #: The end of a run whose approval was refused. ``runs.py`` writes the same.
 REFUSED_ERROR = "approval rejected"
+#: The end of a run whose approval no person can give: no card, or a card
+#: whose resume failed.
+NO_CARD_ERROR = "the approval could not be sent or applied"
 
 _LIVE = "r.conversation_key IS NOT NULL AND r.status IN ('running', 'paused')"
 #: The last start of a run: its first start, or its newest resume.
@@ -231,17 +234,19 @@ _WAITING_SQL = f"""SELECT w.id AS pause_id, w.snapshot ->> 'expires_at' AS expir
        r.id AS run_id, r.workflow_id, r.workflow_name
   FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
  WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'message'"""
-#: A gate that nobody can pass any more: its card was refused, or the card was
-#: never made. Only the approval of the card, or the answer of a decision
+#: A gate that nobody can pass any more: its card was refused, it was approved
+#: and its resume failed, or it was never made. Only the approval of the card, or the answer of a decision
 #: (``park.py``), resumes an approval pause. Without this, the run would hold
 #: the key of its chat for ever.
-_REFUSED_SQL = f"""SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name
+_REFUSED_SQL = f"""SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name,
+       COALESCE(a.status, '') AS card
   FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
+  LEFT JOIN pending_actions a ON a.id::text = w.snapshot ->> 'action_id'
  WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'approval'
    AND w.snapshot ->> 'decision_id' IS NULL
-   AND (w.snapshot ->> 'action_id' IS NULL OR EXISTS (
-        SELECT 1 FROM pending_actions a
-         WHERE a.id::text = w.snapshot ->> 'action_id' AND a.status = 'rejected'))"""
+   AND (w.snapshot ->> 'action_id' IS NULL OR a.status IN ('rejected', 'failed')
+        OR (a.status = 'approved' AND a.reviewed_at
+            < now() - make_interval(secs => CAST(:secs AS double precision))))"""
 _LOST_SQL = f"""SELECT r.id AS run_id, r.status, r.workflow_id, r.workflow_name
   FROM workflow_runs r WHERE {_LIVE} AND {_IS_LOST}"""
 _END_PAUSE_SQL = """UPDATE workflow_run_pauses SET status = 'rejected', resolved_at = now()
@@ -291,8 +296,9 @@ async def end_idle_runs(org: str, now: float | None = None) -> int:
 
     * A run that waits on a message past its idle time ends ``cancelled``
       with ``timed_out``.
-    * A run at an approval that a person refused, or that has no card, ends
-      ``cancelled`` with ``approval rejected``, the words of ``runs.py``.
+    * A run at an approval that a person refused ends ``cancelled`` with
+      ``approval rejected``, the words of ``runs.py``. A run whose card was
+      never made, or whose resume failed, ends with :data:`NO_CARD_ERROR`.
     * A run that a crash left ``running``, or ``paused`` with no pending
       pause, ends ``failed`` after :data:`LOST_AFTER_SECS`. So its key is
       free, and the chat can start again.
@@ -302,12 +308,13 @@ async def end_idle_runs(org: str, now: float | None = None) -> int:
     now = time.time() if now is None else now
     async with _tenant_session(org) as db:
         waiting = (await db.execute(text(_WAITING_SQL))).fetchall()
-        refused = (await db.execute(text(_REFUSED_SQL))).fetchall()
+        refused = (await db.execute(text(_REFUSED_SQL), {"secs": LOST_AFTER_SECS})).fetchall()
         lost = (await db.execute(text(_LOST_SQL), {"secs": LOST_AFTER_SECS})).fetchall()
     ended = 0
     work = [(r, _end_waiting, "cancelled", TIMED_OUT) for r in waiting
             if _expired(r.expires_at, now)]
-    work += [(r, _end_waiting, "cancelled", REFUSED_ERROR) for r in refused]
+    work += [(r, _end_waiting, "cancelled", REFUSED_ERROR if r.card == "rejected" else NO_CARD_ERROR)
+             for r in refused]
     work += [(r, _end_lost, "failed", LOST_ERROR) for r in lost]
     for row, end, status, reason in work:
         try:
