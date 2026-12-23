@@ -79,7 +79,7 @@ Three rules hold in each flow.
 
 1. **The server decides where a person lands, from the verified sign-in only.** No request field names an org or an address (`user_management_contract.md` R3 and R11).
 2. **Each landing needs a proof of the address** (§4.3). That includes a member who is already active, and an invited owner.
-3. **The landing never takes access from an active member.** It only admits, holds or refuses a person who is not active yet.
+3. **The Console gives the seat answer, as today.** The landing adds no second seat rule, and it removes none (D-SEAT-3 of CP-2h).
 
 ### 3.0 The landing decision
 
@@ -90,9 +90,9 @@ row of the address in the tenant plane.
 | # | The person | The landing |
 |---|---|---|
 | 0 | The proof of the address fails | Sign-in is refused, with the reason and the other ways to sign in |
-| 1 | Holds an active row | The company opens |
+| 1 | Holds an active row, and holds a seat or gets a free one | The company opens |
 | 2 | Holds an invited row, and the company has a free seat | The row becomes active (D50.3). The company opens |
-| 3 | Holds an invited row, and the company has no free seat | The row stays invited. The waiting card (§3.2) |
+| 3 | Holds an invited or active row, and the company has no free seat for them | The row does not change. No session starts. The waiting card (§3.2) |
 | 4 | Holds a suspended row | The paused screen (§3.5) |
 | 5 | Holds a removed row | The removed screen (§3.5) |
 | 6 | Holds no row, and proved an address at a domain that one or more companies claimed, with the join on | The join screen (§3.2) |
@@ -120,7 +120,7 @@ A founder with `priya@gmail.com` gets the same flow with no domain line.
 ### 3.2 A colleague with the company domain
 
 1. Arjun opens the sign-in page and presses **Continue with Google**, as `arjun@acmelabs.com`.
-2. The landing is case 6. He sees one screen: "You have an @acmelabs.com address", with **Join Acme Labs**. When signup is open, "Create a new company" is below it.
+2. The landing is case 6. He sees one screen: "You have an @acmelabs.com address", with **Join Acme Labs**, its owner's address and its member count. When signup is open, "Create a new company" is below it.
 3. He presses **Join Acme Labs**. Nobody invited him, and nobody approves him.
 4. He becomes a member with the **member** role, never admin or owner. He takes a seat, and the company opens.
 5. Each owner and admin gets one notice: "Arjun joined by the company domain." The Members list marks the row "Joined by domain". An admin can remove him there.
@@ -129,15 +129,21 @@ A founder with `priya@gmail.com` gets the same flow with no domain line.
 stops one early claimer from taking each later colleague with no choice
 (§3.6). §6 question 1 offers the choice with no press.
 
-**At the seat limit.** A person who joins or who is invited, with no free seat,
-is written as `invited` and not `active`. The gateway refuses each API call of
-a person who is not active (`packages/acb_auth/acb_auth/access.py:1454`). So
-the seat limit holds on each surface, and not only in the shell (CP-2h).
+**At the seat limit.** The Console gives a seat at sign-in only, as today
+(D32.5). With no free seat, no session starts. So the limit holds on each
+surface, and not only in the shell (CP-2h). A joiner with no seat is written
+as `invited`, so the Members list does not count that person as a member.
 
-- The person sees one card: "Acme Labs has no free seat. We told your admin." It has **Check again** and **Sign out**, and no app around it.
+- The person sees one card on the sign-in page: "Acme Labs has no free seat. We told your admin." It has **Check again** and **Sign out**.
 - Each owner and admin sees "1 person waits for a seat", with **Add seats** and **Free a seat**.
-- When an admin adds or frees a seat, the gateway promotes the person who waited longest, in that same act. **Check again** runs the landing again.
-- Nobody buys a seat by code (D19.3). This is D-SEAT-2 of `customer_console.md` CP-2h, with the person held outside the app.
+- After an admin adds or frees a seat, the person presses **Check again**. That runs the landing again, and the Console gives the seat.
+- No act of an admin gives a seat to a person who is not signing in. That rule of today stops a seat farm (`gw/routes/signin.py:11-18`).
+- A member whose seat an admin released sees the same card at the next sign-in (D-SEAT-3).
+- Nobody buys a seat by code (D19.3).
+
+This changes one line of D-SEAT-2 of `customer_console.md` CP-2h. D-SEAT-2
+says "admit the member" and shows the card inside the shell. This plan holds
+the person at the sign-in page. §6 question 3 asks for that change.
 
 ### 3.3 A colleague with another domain
 
@@ -173,7 +179,7 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 ### 3.6 A person whose domain matches two companies
 
 - **A claim by a founder's address is not exclusive.** Two companies can each say "people at @acmelabs.com can join". The join screen then lists each one by name, and the person picks. So the first person who signs up does not own the domain.
-- The list shows only to a person who proved an address at that domain. It shows at most five companies, the oldest first.
+- The list shows only to a person who proved an address at that domain. It shows at most five companies, the one with the most members first, each with its owner's address.
 - **A claim that DNS proved is exclusive** (rung 6). The real admin proves the domain. Then only that company shows for the domain, and its people can join with no press.
 - A person who already holds memberships in two companies is the case of `seat_plans.md` §8a.6, not of this section.
 
@@ -192,16 +198,20 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 ### 4.1 One landing seam
 
 - **One function decides.** `resolve_landing` in `packages/acb_auth/acb_auth/`, called only from `POST /signin/resolve` (`apps/services/gateway/gateway/routes/signin.py`). It returns one of the cases of §3.0. It replaces no client: it calls `resolve_for_signin` for the Console step.
-- **Two steps, in this order.** The tenant step reads the person row and the domain list. The seat step asks the Console for the Core seat, through `acb_auth/console_resolve.py` only. Cases 2, 3 and 6 need the seat step (D32.5).
-- **A box with no Console wiring has no seat limit.** There the tenant step alone decides, and an invited person becomes active. Today such a box refuses each sign-in resolve (`gw/routes/signin.py:108-126`). Both production boxes are wired, so this branch serves a local stack only. `tests/unit/test_signin_landing_r8.py` covers both branches.
+- **Two steps, in this order.** The tenant step reads the person row and the domain list. The seat step calls the Console through `acb_auth/console_resolve.py` only. Each case that opens a company runs the seat step: cases 1, 2, 3 and 6.
+- **Each Console answer of today still holds.** A refusal for the lifecycle of the org (suspended, unpaid, deleted) refuses the sign-in, for each case. "No free seat" gives the waiting card. An outage follows the rule of today (`console_resolve.py:2510-2571`).
+- **A new answer code.** Today `resolve_for_signin` folds "no free seat" into `console-error`, with three other codes (`console_resolve.py:2550-2571`). Its comment says that a new code is a decision for the owner. SGN-7 adds the code `seat-waiting`, after §6 question 3.
+- **A gateway with no Console wiring refuses.** That is the F5 rule of today (`gw/routes/signin.py:83-126`), and it stays. Only a box with `ACB_ENV=dev` lets the tenant step decide alone. So a production box that loses its Console key admits nobody new, and it logs that.
+- **Aroh gets the Console step with the flag.** Today Aroh's control plane never calls the resolve (`deploy/gcp/env/workbench.env.local.template:54`). With `SIGNIN_LANDING_ENABLED` on, it does. §4.8 lists what that changes for Aroh's members.
 - **One flag, read on both sides.** `SIGNIN_LANDING_ENABLED` is read by the control plane (`auth.ts`, in place of the test at `:368`) and by the gateway (`settings.py`). When only one side has it, the gateway answers the old shape and the control plane keeps the old path. The test covers the four combinations.
 - **One alias function.** Today only three operator doors read `GATEWAY_OPERATOR_ORG_ALIASES` (`routes/operator.py:241-294`). The landing, the bootstrap sweep and the doors call one shared function. So the seat step asks the Console for the right org when a Console slug differs from the tenant slug.
-- **`GET /auth/me` returns the state.** A new field `membership_state` holds `none`, `invited`, `waiting_seat`, `suspended` or `removed`. `AccessGate` picks the screen from it. `no_membership` stays for old clients (R6).
+- **`GET /auth/me` returns the state.** A new field `membership_state` holds `none`, `invited`, `suspended` or `removed`. `AccessGate` picks the screen from it. `no_membership` stays for old clients (R6). The waiting card is not in this list: it shows on the sign-in page, from the `seat-waiting` code.
 
 ### 4.2 The domain claim
 
 - **One new table**, `organization_domain`. It holds the org, the domain in lower case, the join mode (`on` or `off`) and the proof (`founder_address` or `dns`). It also holds who set the row, and when.
-- **It joins the control-plane set.** The landing reads it before a tenant is bound. `organization`, `user_identity` and `org_membership` are in `EXEMPT` of `scripts/gen_tenant_migration.py` for the same reason, and `_organization_for_email` reads `organization.domain` unbound today. The new table gets an `EXEMPT` entry with that reason (R5 (a)). The reviewer of SGN-3 must challenge it.
+- **Any session can read it. Only the bound tenant can write its own rows.** The landing reads the table before a tenant is bound, as `_organization_for_email` reads `organization.domain` today. So the table has row level security with two rules. SELECT is open to the app role. INSERT, UPDATE and DELETE pass only where the org of the row is the bound tenant. No database session can then write a claim for another org.
+- **The generator may need a new class.** `scripts/gen_tenant_migration.py` knows a tenant table and an `EXEMPT` table (`:503-505`), and this table is neither. SGN-3 adds the class or writes the two policies by hand, and its R8 test proves the write rule with two orgs.
 - **No `SECURITY DEFINER` function.** D264 allows one, for mail search, and says that another needs a new owner decision. This plan needs none.
 - **One reader and one writer.** Only `acb_auth/access.py` names the table. The reader returns, for a domain, the ids and names of the orgs with the join on. A structural test fails when another module names the table.
 - **A unique index on the domain where the proof is `dns`.** A `founder_address` claim is not unique (§3.6).
@@ -238,9 +248,9 @@ and the gateway checks its signature.
 
 - **`provision_member` writes the member** (`apps/services/gateway/gateway/routes/admin/_common.py:712`), with the role `member`. The status is `active` with a seat, and `invited` with no seat. The landing adds one caller. It adds no writer.
 - **A guard in the SQL.** The join runs only when the address holds no row. `provision_member` already refuses a row of another org (`_common.py:763-765`) and `removed` to `active` (`_common.py:642-649`).
-- **A test against a removed or suspended person.** Before a join, the server compares the address without its plus tag, in lower case, with each suspended or removed row of that company. A match gets the no-company screen, and no join.
+- **A test against a removed or suspended person.** The server takes the plus tag off both addresses, in lower case: the joiner's, and each suspended or removed row of that company. A match gets the no-company screen, and no join. A catch-all mailbox defeats this test (§10 risk 4).
 - **A limit on joins.** A company accepts at most 10 joins by domain in 24 hours. The next person gets a request in the queue of `colleague_onboarding.md` §6, and an admin answers it. The limit stops one shared or catch-all mailbox from filling the seats.
-- **The Console mirror** uses `invite_member_on_console`, as an invite does (D50.2).
+- **The Console needs a new door for this join.** An invite goes to the Console with an admin as the actor (`console_resolve.py:958-991`), and the Console refuses an actor who is not a member (`customer_console/main.py:8106-8176`). A joiner has no admin. So SGN-4 adds one Console door for a join by domain, under the deployment key. Its audit row names the kind `domain_join` and the joiner, and no stand-in actor. Without that door the joiner gets no seat.
 - **A record.** Each join writes one audit row with the proof mode, the provider and the domain. It holds no token.
 - **A rule that an admin set.** `building_blocks.md` §4.9 says a member write always asks. Here the owner of the company set a standing rule, and the join carries it out with the lowest role. §6 question 5 asks the owner of Metorite to record that exception.
 
@@ -248,16 +258,17 @@ and the gateway checks its signature.
 
 - **Five seats for each new company**, on both arms. Today the defaults are 1 (`settings.py:1264`), 1 (`customer_console/main.py:505`), 25 on Aroh (`deploy/gcp/env/app.env.template:148-150`) and 5 in the operator form (`NewCustomer.tsx:56`).
 - **A company that exists keeps its count.** No slice writes a grant for it.
-- **The hard cap stays (D19.3).** At the limit the Console answers 409, and the person stays `invited` and waits (§3.2). No code buys a seat.
-- **An active member never loses access to the limit.** When a company holds more active members than seats, the landing still opens the company for each of them. The admin sees "over the limit".
-- **A waiting list.** A small tenant table holds who waits and from when, so the longest wait goes first. It is a new table, and the member row does not change.
+- **The hard cap stays (D19.3).** The Console alone gives a seat, at sign-in. No code buys a seat.
+- **Each way to `active` meets the same gate.** An admin's status change, an approved request and a join each write a row. None of them gives a seat. The person gets the seat, or the waiting card, at the next sign-in.
+- **A released seat ends entry at the next sign-in (D-SEAT-3).** The plan does not change that.
+- **A waiting list.** A small tenant table holds who saw the waiting card and from when. It feeds the admin's count, and it tells "waits for a seat" from "not signed in yet" on the Members list. The landing clears the row when the person gets in. It is a new table, and the member row does not change.
 
 ### 4.6 The operator console
 
 - **Create a customer writes both planes.** Task 6592 plans the gateway door `POST /internal/operator/organizations/{slug}/provision`, over `provision_local_organization`. It is not built at `880e935bcd`. SGN-8 calls it from the create act, so SGN-8 waits for it, or builds it if task 6592 does not. The sweep stays as the repair.
 - **Each deployment names the new act.** Aroh lists its acts in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:117`), so SGN-8 adds the act to that template.
 - **The Console provision gets two checks** that it lacks (`customer_console/main.py:5827-6039`): it refuses a `deleted` or `cancelled` org, and it seats the owner through `decide_assignment`.
-- **The hand doors go OFF.** `member_add` joins `member_make_owner` as an opt-in act that no deployment names. Assign seat stops adding a member. The code stays for one release as a repair path, then a later slice removes it.
+- **The hand doors go OFF.** SGN-9 makes `member_add` an opt-in act, as `member_make_owner` is. Aroh names both acts today (`deploy/gcp/env/app.env.template:117`), and SGN-9 takes both out of that template. §4.8 lists the effect. Assign seat stops adding a member. The code stays for one release as a repair path, then a later slice removes it.
 
 ### 4.7 Both products, one path
 
@@ -273,14 +284,19 @@ waits for the person who decides (§7).
 
 | Flip | The effect on a company that exists |
 |---|---|
-| `SIGNIN_LANDING_ENABLED` | Each `invited` row becomes `active` at that person's next sign-in, when the company has a free seat. On a wired box, each member who never took a Core seat takes one at the next sign-in |
+| `SIGNIN_LANDING_ENABLED` | Each `invited` row becomes `active` at that person's next sign-in, when the company has a free seat |
+| The same, on Aroh | The Console seat step starts at each sign-in. A member with no seat takes a free one. A member of a company with no free seat gets the waiting card, and cannot sign in |
+| The same, on Aroh | The Console lifecycle rule starts. A company that the Console holds as suspended or deleted cannot sign in |
 | The same | A Microsoft sign-in with no `xms_edov` is refused. That person signs in with Google or the email code |
 | The same | A paused or removed person sees the new screens |
 | `DOMAIN_JOIN_ORGS` for a company | Nothing, until the owner of that company turns the join on |
+| The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
 
-Before the first flip on a box, one read-only report lists each company where
-the active members are more than the seats. No slice changes those companies.
-Ishaan decides what to do with each one.
+**No flip before the report is clean.** SGN-1 ships one read-only report. For
+each company it lists the members who would get the waiting card, and the
+orgs that the Console would refuse. Before the first flip on a box, Ishaan
+reads that report and decides for each line, for example more seats for a
+company. No slice changes those companies. The flip waits for his yes.
 
 ---
 
@@ -316,8 +332,8 @@ dispatch. Paths: `cp/` is `workbench/control_plane/src/`, `gw/` is
 | G20 | A removal ends the access cache of one process only. The session token is not revoked | `auth/access.py:162`, `gw/routes/admin/members.py:479`, `cp/auth.ts:247` | Each process, within 60 seconds | Rung 7 |
 | G21 | Both address checks are off unless a variable is set. An invite needs no proof | `cp/lib/googleEmailVerified.ts:19`, `cp/lib/entraEmailVerified.ts:28`, `cp/auth.ts:349-366` | Each landing needs a proof | SGN-1 |
 | G22 | The public mail list holds 25 domains | `auth/access.py:509-518` | One copied list of free and disposable domains | SGN-3 |
-| G23 | The gateway gates on the row status only. No gateway path reads a seat | `auth/access.py:1454` | A person with no seat stays `invited` | SGN-7 |
-| G24 | An unwired gateway refuses each sign-in resolve | `gw/routes/signin.py:108-126` | The tenant step decides on an unwired box | SGN-1 |
+| G23 | The Console folds "no free seat" into `console-error`, with three other codes | `auth/console_resolve.py:2550-2571` | The code `seat-waiting`, and the waiting card | SGN-7 |
+| G24 | The Console has no door for a member write with no admin actor | `customer_console/main.py:8106-8176`, `auth/console_resolve.py:958-991` | One door for a join by domain, under the deployment key | SGN-4 |
 
 **Writes that make a member or change a member's status, outside
 `provision_member`, today.** The landing must not add one. The list at
@@ -343,7 +359,7 @@ test that finds each statement of the list. A new one fails the test.
 | Decision | Its words | The plan |
 |---|---|---|
 | D12 | "Visibility is private → Center → org, plus ad-hoc groups by invite" | Keep. A joiner gets the member role and no group |
-| D15 | "The tenant boundary is a ROW, not a deployment." | Keep. The domain table has RLS, and the lookup is one fenced function |
+| D15 | "The tenant boundary is a ROW, not a deployment." | Keep. The domain table has row level security: any session reads it, and only the bound tenant writes its own rows (§4.2). No new `SECURITY DEFINER` function |
 | D19.3 | "Hard cap: assigning beyond `seats_purchased` is blocked with a buy-more prompt — purchase is always an explicit act." | Keep. The join never buys a seat |
 | D32.5 | "a seat is consumed at first successful sign-in resolution, not at invitation" | Keep. The join is a sign-in |
 | D50 | "no accept-token, ever." "first sign-in auto-activates an `invited` member, guarded to `invited` ONLY." | Keep. SGN-1 makes D50.3 true on each box |
@@ -365,17 +381,17 @@ Vijay. Each row is one question on task 6610.
 
 | # | The rule of today | The proposal | Who |
 |---|---|---|---|
-| Q1 | D-OB-7: "Join before create is OFF until an org admin turns it on." `seat_plans.md` §8a.1 rule 7: "The match uses the exact address, never the domain." OB-22 sends a request to a queue | A person who proved an address at a claimed domain presses Join and is a member at once, with no approval. For a NEW company the switch is ON, and the founder can turn it off on the form. A company that exists keeps it OFF until its owner turns it on | Ishaan for Aroh. Vijay for Metorite |
+| Q1 | D-OB-7: "Join before create is OFF until an org admin turns it on", because "it reveals that an org exists, and only the org should choose that". `seat_plans.md` §8a.1 rule 7: "The match uses the exact address, never the domain." OB-22 sends a request to a queue | A person who proved an address at a claimed domain presses Join and is a member at once, with no approval. For a NEW company the switch is ON, and the founder can turn it off on the form. A company that exists keeps it OFF until its owner turns it on. **The cost:** before rung 6, any person with one mailbox at the domain can make a second company with the same name and offer the same domain (§10 risk 1). The safe choice is OB-22 as written: a request that an admin approves | Ishaan for Aroh. Vijay for Metorite |
 | Q2 | No rule exists. D70.3 warns, for staff: "a domain match alone admits anybody who receives mail at a staff domain." | The default proof mode for a join is `verified_address`, with the limits of §4.4. A company can choose `directory`. The reason: the role is member, an admin sees each join, and many small companies hold no Google Workspace | Ishaan for Aroh. Vijay for Metorite |
-| Q3 | CP-2c: "The self-serve seat bound is TEN." Metorite starts a signup with 1 seat, and Aroh with 25 (task 6341) | Each new company starts with 5 seats, on both products and both arms. At the limit, the person waits outside the app (D-SEAT-2) | Ishaan for Aroh. Vijay for Metorite |
+| Q3 | CP-2c: "The self-serve seat bound is TEN." Metorite starts a signup with 1 seat, and Aroh with 25 (task 6341). D-SEAT-2: with no free seat, "admit the member" and show the card in the shell. `console_resolve.py:2550`: a new answer code is "a decision for the owner" | Each new company starts with 5 seats, on both products and both arms. At the limit, the person stays at the sign-in page with the waiting card, and no session starts. The Console client gets the code `seat-waiting` | Ishaan for Aroh. Vijay for Metorite |
 | Q4 | Tasks 6348 and 6438: an operator assigns a seat that makes a member, and makes an owner. `launch_surface.md` §7: "we are not adding a door that creates people inside a customer's organization." | SGN-9 turns both doors OFF on each deployment, after the demo of SGN-8 passes. A later slice removes the code | Ishaan |
 | Q5 | `building_blocks.md` §4.9: a member or role write is one of "the four acts that always ask" | Record one exception: a join by a domain that the owner of the company turned on, with the member role, with a notice to each admin | Vijay |
 
 **Not a question, and a point for the reviewer of SGN-3.** The table
-`organization_domain` gets an entry in `EXEMPT` of
-`scripts/gen_tenant_migration.py`, beside `organization`. R5 (a) allows that
-with a reason. If the reviewer refuses the entry, the slice stops and asks the
-owner. The plan asks for no new `SECURITY DEFINER` function (D264).
+`organization_domain` is the first table that any session reads and only its
+tenant writes. R5 (a) asks for a reason, and §4.2 gives it. If the reviewer of
+SGN-3 refuses that class, the slice stops and asks the owner. The plan asks
+for no new `SECURITY DEFINER` function (D264).
 
 The plan does not change D-OB-7 or §8a.1 rule 7 in this pull request. The
 slice that builds the join amends them, after the answer.
@@ -393,7 +409,7 @@ names the effects of §4.8.
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
 | `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment | The domain line on the new company form and on the operator create | The same |
-| `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The waiting card, the admin's count and the promotion of the longest wait | The same |
+| `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
 The seat default of SGN-6 is a setting, not a flag. `GATEWAY_OPERATOR_ACTS`
@@ -416,7 +432,7 @@ Rung 0 has no demo task. Each slice posts its evidence on its own task.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-1** | 6614 | An invited person gets in at the first sign-in, on each deployment | HIGH | Nothing | With the flag on both sides, an invited member with a free seat becomes active, and the company opens. A suspended or removed row does not change. An active member is never refused for a seat. A sign-in with no proof of the address is refused, for each case. A Console slug with an alias reaches its tenant org on the landing, the sweep and the doors. No control-plane route passes a browser body to `/signin/`. With the flag off on one side or both, sign-in does not change. The report of §4.8 exists and writes nothing | `tests/unit/test_signin_landing_r8.py` (new, R8, with mutation testing), `tests/unit/test_invited_member_promotion.py`, `tests/unit/test_operator_org_alias.py`, `cp/lib/signinClaims.test.ts` (new, structural) | `SIGNIN_LANDING_ENABLED` | None |
+| **SGN-1** | 6614 | An invited person gets in at the first sign-in, on each deployment | HIGH | Nothing | With the flag on both sides, an invited member with a free seat becomes active, and the company opens. A suspended or removed row does not change. Each case that opens a company runs the Console seat step, and each Console refusal of today still refuses. A gateway with no Console wiring refuses, unless `ACB_ENV=dev`. A sign-in with no proof of the address is refused, for each case. A Console slug with an alias reaches its tenant org on the landing, the sweep and the doors. No control-plane route passes a browser body to `/signin/`. With the flag off on one side or both, sign-in does not change. The report of §4.8 exists, lists each member who would get the waiting card, and writes nothing | `tests/unit/test_signin_landing_r8.py` (new, R8, with mutation testing), `tests/unit/test_invited_member_promotion.py`, `tests/unit/test_operator_org_alias.py`, `cp/lib/signinClaims.test.ts` (new, structural) | `SIGNIN_LANDING_ENABLED` | None |
 | **SGN-2** | 6615 | A paused, removed or seatless person reads a true screen | STANDARD | SGN-1 | `/auth/me` returns `membership_state`. `AccessGate` shows one screen for each state, in both brands. A suspended or removed person sees no "I was invited" act and no "Create my company" act. The seat-limit refusal says that no seat is free, and no longer says "ask for an invite". Captures in light and dark, at 390 px and 1280 px | `tests/unit/test_no_membership.py`, `cp/components/onboarding/noMembership.test.tsx`, `noMembershipChooser.aroh.test.tsx` | `SIGNIN_LANDING_ENABLED` | None |
 
 Task 6592 owns the per-org provision door. It is rung 0 work of its own task.
@@ -428,8 +444,8 @@ That person presses Join, and is in the company with no invite.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the `EXEMPT` point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_signin_requests.py` | `DOMAIN_JOIN_ORGS` | One: `organization_domain` |
-| **SGN-4** | 6617 | A person with that domain presses Join and is a member | HIGH | SGN-1, SGN-3, Q1, Q2, Q5 | Case 6 holds for Google, Microsoft and the email code, by the proof mode of the company. The join screen lists each company with the join on, at most five. A press makes a member with the role `member`, through `provision_member`. An address that matches a suspended or removed row without its plus tag gets no join. Join 11 in 24 hours becomes a request. Each admin gets one notice, and one audit row exists. The structural test finds no new member writer | `tests/unit/test_domain_join_r8.py` (new, R8, with mutation testing), `tests/unit/test_member_writers.py` (new, structural), `cp/lib/entraEmailVerified.test.ts` | `DOMAIN_JOIN_ORGS` | None |
+| **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the table class point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. A session bound to org A cannot write a row of org B, and any session can read. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_signin_requests.py` | `DOMAIN_JOIN_ORGS` | One: `organization_domain` |
+| **SGN-4** | 6617 | A person with that domain presses Join and is a member | HIGH | SGN-1, SGN-3, Q1, Q2, Q5 | Case 6 holds for Google, Microsoft and the email code, by the proof mode of the company. The join screen lists each company with the join on, at most five. A press makes a member with the role `member`, through `provision_member`. The Console gets the join through its new door under the deployment key, with no stand-in actor, and the joiner gets a seat at that sign-in. An address that matches a suspended or removed row, with the plus tag off both sides, gets no join. The join screen shows the owner's address and the member count of each company. Join 11 in 24 hours becomes a request. Each admin gets one notice, and one audit row exists. The structural test finds no new member writer | `tests/unit/test_domain_join_r8.py` (new, R8, with mutation testing), `tests/unit/test_member_writers.py` (new, structural), `cp/lib/entraEmailVerified.test.ts` | `DOMAIN_JOIN_ORGS` | None |
 | **SGN-5** | 6618 | A new company offers its founder's domain at creation | STANDARD | SGN-3, Q1 | The new company form shows the domain line and its switch for a non-public address. Signup and the operator create pass the domain and the switch. Captures in both brands | `tests/unit/test_signup_provision_route.py`, `cp/app/signup/signup.test.ts` | `SIGNUP_DOMAIN_CLAIM_ENABLED` | None |
 
 ### Rung 2: five seats, and the sixth person waits with a clear card
@@ -440,7 +456,7 @@ the card. The admin frees a seat, and the company opens for the sixth person.
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
 | **SGN-6** | 6619 | Each new company starts with 5 seats | HIGH | Q3 | Signup, the Console provision and the operator form each give 5 with no input. Aroh and Metorite give the same number. A company that exists keeps its grants. The team size field still accepts up to the bound of the deployment | `tests/unit/test_signup_provision_route.py`, `tests/unit/test_aroh_self_signup.py`, `tests/unit/test_customer_console_lifecycle.py` | None (a setting) | None |
-| **SGN-7** | 6620 | At the limit, the person waits outside the app and the admin sees it | HIGH | SGN-1, Q3 | A 409 `seat_cap_exceeded` at the landing leaves the row `invited`, and each API call of that person is refused. The card shows in both brands. Each owner and admin sees the count, Add seats and Free a seat. A seat that an admin adds or frees goes to the longest wait, in the same act. An active member is never moved to the wait. No code writes a grant | `tests/unit/test_seat_waiting_r8.py` (new, R8, with mutation testing), `tests/unit/test_customer_console_seats.py` | `SEAT_WAITING_ORGS` | One: the waiting list |
+| **SGN-7** | 6620 | At the limit, the person waits outside the app and the admin sees it | HIGH | SGN-1, Q3 | The Console client returns `seat-waiting` for 409 `seat_cap_exceeded`, and the three other codes stay `console-error`. At that code no session starts, an invited row stays `invited`, and the card shows on the sign-in page in both brands. Each owner and admin sees the count, Add seats and Free a seat. After a seat is free, Check again admits the person and clears the waiting row. A member with a released seat gets the same card. No admin act gives a seat to a person who is not signing in. No code writes a grant | `tests/unit/test_seat_waiting_r8.py` (new, R8, with mutation testing), `tests/unit/test_customer_console_seats.py` | `SEAT_WAITING_ORGS` | One: the waiting list |
 
 ### Rung 3: an operator makes a customer and touches no member
 
@@ -498,10 +514,10 @@ both brands.
 
 ## 10. Risks
 
-1. **An early employee offers the company domain first.** The claim is not exclusive, so the real admin can make the company and offer the same domain. Each joiner picks by name, and gets the member role only. Rung 6 gives the real admin the exclusive claim by DNS.
-2. **A person joins the wrong company of two.** The join screen names each company. An admin of the wrong one can remove the person. Before rung 5, that person then needs an invite to another address from the right company. This is a known limit until rung 5.
+1. **A person with one mailbox at the domain makes a false company.** A former employee, or an early one, makes "Acme Labs" first and offers the domain. A colleague who picks it is a member there, and its admin is the attacker. Before rung 5 that colleague cannot then join the real company with the same address. Five false companies push the real one off the list. Three things reduce this. The join screen shows the owner's address and the member count of each company, with the most members first. The real owner can invite a colleague, and an invite wins over the list. `directory` mode and rung 6 (DNS) close it. **This is the cost of question 1**, and the safe choice there is a request that an admin approves.
+2. **A person joins the wrong company of two real ones.** The join screen names each company and its owner. An admin of the wrong one can remove the person. Before rung 5, that person then needs an invite to another address from the right company.
 3. **A shared or catch-all mailbox makes many members.** Each one proves an address by a code. Four things bound the harm. They are the limit of 10 joins a day, the seat limit, the admin notice and the off switch. A company that needs more chooses `directory`.
-4. **A former employee still reads the mailbox.** A removed row blocks the join, with or without a plus tag. Another case stays open. A person with no row, who still reads a mailbox of the domain, can join as a member. The admin sees the notice. `directory` mode closes this for a company with a managed directory.
+4. **A former employee still reads the mailbox.** A removed row blocks the join, with or without a plus tag. Another case stays open. A person with no row, who still reads a mailbox of the domain, can join as a member. The admin sees the notice. `directory` mode closes this for a company with a managed directory. A catch-all mailbox also defeats the plus tag test.
 5. **A free mail domain is not on the list.** Then a founder can offer it, and strangers with that domain see the company's name on the join screen. The copied list holds thousands of domains, and a test fails when the copy is older than 180 days. The owner can turn the join off.
 6. **The landing sits on the sign-in path of each member.** It ships behind a flag on both sides. With the flag off the path does not change. SGN-1 has an R8 test with each combination.
 7. **The flip changes who can sign in.** §4.8 lists each effect, and the report runs first.
@@ -516,6 +532,8 @@ both brands.
 - **A domain column on the Console.** The Console has no RLS and no tenant session. The join needs the tenant plane, and `organization.domain` already lives there.
 - **Ask to join as the only mode (OB-22 as written).** It keeps a person outside until an admin acts. That is the failure of 2026-12-23.
 - **Admit the sixth person as an active member with a card over the app.** The gateway gates on the status only, so each API would serve that person. It breaks D19.3.
+- **Let an active member in with no seat.** A release and a new assign would then put any number of people on 5 seats. It breaks D-SEAT-3.
+- **Give a seat to the longest wait when an admin adds one.** No gateway code runs when seats are added. A seat for a person who is not signing in is also the seat farm that `signin.py` prevents.
 - **One company for each domain, by the first claim.** An early employee would own the company domain, and each colleague would land in that tenant.
 - **A `SECURITY DEFINER` lookup.** D264 allows one such function, for mail search.
 - **Turn on the Console resolve on Aroh and stop there.** It repairs the invitee, and it leaves the alias gap, the removed member and the join by domain.
