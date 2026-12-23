@@ -384,6 +384,33 @@ class TestTheRights:
         r = await _as(on, MEMBER, "POST", f"/nodes/{mine}/archive")
         assert r.status_code == 200, "the creator files their own sub-project: " + r.text
 
+    async def test_a_template_brings_its_statuses_for_a_member_only(self, on):
+        from gateway.routes.projects import templates
+
+        t = _tree(on)
+        plan = SimpleNamespace(statuses=[
+            SimpleNamespace(name="Draft", category="todo", color=None, position=0),
+            SimpleNamespace(name="Shipped", category="done", color=None, position=1)])
+        for who, owns in ((VIEWER, False), (MEMBER, True), (GROUPIE, True), (PADMIN, True)):
+            new = _sub(on, f"From {who}", t.top)
+
+            user = SimpleNamespace(email=who, organization_id=on.org,
+                                   has_permission=lambda _p: False)
+
+            async def fill(db, user=user, new=new):
+                return await templates._apply_statuses(db, user, new, plan)
+
+            assert (await _bound(on, fill))[1] is owns, who
+
+    async def test_a_project_admin_turns_a_folder_into_a_project(self, on):
+        t = _tree(on)
+        folder = _sub(on, "Folder", t.top)
+        on.seeder.one("UPDATE pm_projects SET kind = 'folder' WHERE id = CAST(:p AS uuid)"
+                      " RETURNING id", p=folder)
+        for who, code in ((VIEWER, 403), (MEMBER, 403), (PADMIN, 200)):
+            r = await _as(on, who, "POST", f"/nodes/{folder}/convert", {"to": "project"})
+            assert r.status_code == code, (who, r.text)
+
     async def test_a_project_admin_moves_leads_and_deletes_the_project(self, on):
         t = _tree(on)
         r = await _as(on, MEMBER, "DELETE", f"/nodes/{t.sub}")

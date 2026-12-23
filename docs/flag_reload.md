@@ -2144,14 +2144,6 @@ approves the captures (D218).
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
-`PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
-project (`one_projects_app.md` §9f, D-OP-18). For each listed org, a person
-whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
-`gateway.routes.projects.flags.project_members_allowed`. A reload applies a
-change, and the flip stays OWNER-GATE (`enforcement-flip`).
-
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of
 `create_task` carries a form of its values, and the write takes the values
@@ -2159,6 +2151,14 @@ that the member approved. `*` lists every org, and the default is empty. Its
 one reader is `acb_skills.task_card.task_edit_card_on`. The tool and the card
 gate ask it at each card, so a reload applies to the next card. A flip stays
 OWNER-GATE (`enforcement-flip`, EAC-7).
+
+`PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
+project (`one_projects_app.md` §9f, D-OP-18). For each listed org, a person
+whom a grant names is a member, and a grant of the role `admin` makes a project
+admin. `*` lists every org, and the default is empty. Empty means that a stored
+role changes nothing. Its one reader is
+`gateway.routes.projects.flags.project_members_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `PROVIDER_ALERT_ORGS` names the org whose admins hear when an AI vendor runs
 out of credit or runs low (`customer_console.md` §6A.17b, AO-2). They get one
