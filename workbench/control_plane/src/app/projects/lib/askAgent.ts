@@ -11,7 +11,7 @@
  * `askAgent.test.ts` runs each rule in the node-env vitest.
  */
 
-import type { AgentConnection } from "@/app/integrations/lib/agents";
+import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
@@ -20,6 +20,9 @@ import { ProjectsApiError } from "./api";
 
 /** Where a member connects an agent: the Integrations "AI agents" view (EA-4b). */
 export const CONNECT_AGENT_HREF = "/integrations?view=agents";
+
+/** Where a member adds a place: the "Claude cloud" block of that view (CLD-3b). */
+export const ADD_PLACE_HREF = `${CONNECT_AGENT_HREF}#${CLOUD_PLACE_ANCHOR}`;
 
 /** The scope an agent needs to pick a run up. A read-only agent cannot move it. */
 export const RUN_WRITE_SCOPE = "projects:write";
@@ -74,6 +77,8 @@ export function bulkDescription(count: number): string {
 export interface AskTarget {
   id: string;
   title?: string | null;
+  /** Its number, for the prompt of a hand-off to claude.ai (CLD-3b). */
+  number?: number | null;
   /** Its project, for the last machine of the member there (FORGE-9a). */
   projectId?: string | null;
 }

@@ -272,7 +272,9 @@ def test_refusal_for_in_a_preview_per_source_and_class(no_outbound, source, cls)
         assert got == "source_not_open"
     else:
         assert source == "object" and cls in ("B", "C")
-        assert got is None  # the object write runs inside the rollback SAVEPOINT
+        # SHARE-2c: the write runs inside the rollback SAVEPOINT, with the direct proof only.
+        assert got == "approval_required"
+        assert invoke.refusal_for(ref, cls, preview=True, direct=True) is None
     assert no_outbound == []
 
 
@@ -400,7 +402,9 @@ def pw(dw, no_outbound):  # noqa: F811
 
 
 def _post(c: Any, pid: str, action: str, body: Any) -> Any:
-    return c.post(f"/studio/apps/{pid}/actions/{action}", json=body, params={"preview": "1"})
+    from tests.unit.test_studio_action_door import _proof
+    return c.post(f"/studio/apps/{pid}/actions/{action}", json=body, params={"preview": "1"},
+                  headers=_proof(pid, action))
 
 
 def _pid(pw: Any) -> tuple[str, str]:
@@ -711,10 +715,11 @@ def test_a_logic_module_runs_in_a_preview_and_sends_nothing(no_outbound):
     """B4a. With ``STUDIO_LOGIC_ORGS`` open, a preview runs a logic module: its
     writes roll back with the batch and no record event fires. The module has
     no session and no network, so a preview needs no store of its own. The
-    ``refusal_for`` answer is None for a direct call and for a preview, and a
-    delegated call needs approval. A viewer stays read-only."""
+    ``refusal_for`` answer is None for a direct call, also in a preview. Each other
+    call needs approval (SHARE-2c). A viewer stays read-only."""
     ref = parse_uses(SAMPLES["logic"])
-    assert invoke.refusal_for(ref, "B", preview=True, logic=True) is None
+    assert invoke.refusal_for(ref, "B", preview=True, logic=True) == "approval_required"
+    assert invoke.refusal_for(ref, "B", preview=True, direct=True, logic=True) is None
     assert invoke.refusal_for(ref, "B", direct=True, logic=True) is None
     assert invoke.refusal_for(ref, "B", delegated=True, logic=True) == "approval_required"
     assert invoke.refusal_for(ref, "B", preview=True, logic=True, viewer=True) == "read_only"

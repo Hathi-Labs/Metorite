@@ -52,6 +52,7 @@ from acb_common.brand import branded
 from acb_skills.custom_app_tools import CUSTOM_APP_TOOLS
 from acb_skills.studio_tools import (
     STUDIO_APPROVAL_TOOLS,
+    STUDIO_ART_TOOLS,
     STUDIO_CODE_TOOLS,
     STUDIO_LOGO_TOOLS,
     STUDIO_LOOK_TOOLS,
@@ -80,7 +81,7 @@ _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_REC
           *STUDIO_WORKFLOW_LEVEL_TOOLS,
           *STUDIO_SHARE_TOOLS,
           *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS,
-          *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS]
+          *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS, *STUDIO_ART_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

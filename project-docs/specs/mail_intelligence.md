@@ -10,6 +10,8 @@
 
 > **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it.
 
+> **Built dark, MIQ-9f** (task 6481, 2026-12-23): the facts job reads the stored text of a file first (§5.1), behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. Its flip is the one of MIQ-2, and it waits for tasks 6595 and 6500 too.
+
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
@@ -164,6 +166,43 @@ The migration takes the next free number at build time (R1). It is expand-only (
 **Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images are `skipped` with the reason `image`, and they get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
 
 **The read.** The text route reads the stored text first, after the ownership check, so `read_email_attachment` needs no change. Only a whole `done` row answers. A file with a `truncated` row, a `skipped` row, a `failed` row or no row reads from the provider, as before. A `truncated` row holds the text before the reader stopped, and it stays for the search. So a file of 401,000 characters that is readable today stays readable. The reply drafter asks for no OCR, so a text that OCR read does not answer it. The download of the original file does not change.
+
+**The facts job reads the stored text first (MIQ-9f, task 6481).** The facts job (`insights_job.py`) reads a file with no OCR, so a scan gave no facts. For an org on `EMAIL_ATTACHMENT_TEXT_ORGS`, the job now asks `read_stored` before it asks the provider.
+
+| `EMAIL_INSIGHTS` | `EMAIL_ATTACHMENT_TEXT_ORGS` | The facts job |
+|---|---|---|
+| off | any | It does not run |
+| on | off | The answer of before, also when rows exist. It sends no SQL to the table |
+| on | on, a `done` row | It uses the stored text. It fetches nothing and it parses nothing |
+| on | on, no `done` row | The answer of before, from the provider |
+
+- A `truncated` row and an `ocr` row count as a cut text. Each fact from one has a confidence of 0.3, and `query_insights` says "check this". OCR can read a wrong digit.
+- The text goes through the same frame, the same caps and the same quote check as a live text.
+- A fault of the stored read leaves the mail unread, with its tries.
+- The log line holds the count `stored_files`, and no text.
+- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So an equal fact of the body wins over a scan in the same mail, with its due date and its confidence. Each model call ends before the first write. Each scan writes by itself. When the write of one scan fails, only that scan loses its facts, and the mail gets a try. Nothing reads the mail again.
+- **The cost of one mail.** A mail with one PDF of words makes the same model calls, and 0 provider reads in place of 1. A mail with one scan makes 0 provider reads in place of 1, and up to 2 more model calls. The screen now sees the text of the scan. So a body such as "Please see attached" can pass, and 1 call becomes 3. A mail that passed before makes 1 more call for each scan. At most 3 files of a mail count, so a mail with 3 scans makes up to 4 more model calls.
+- **Files of 15 to 25 MB.** The live read refuses a file over 15 MB. The stored text gives its facts for the first time, with 1 or 2 more model calls.
+- ⚠️ **The limits of a scan.** Each one can give a wrong or a missing answer:
+  - OCR can read a wrong amount or a wrong number. When the body holds the right one, the two facts do not fold, and the total holds both.
+  - With a body such as "see attached", only the wrong figure exists. The total is then wrong, and no right figure is beside it.
+  - The total line has no mark. The fact with the wrong figure can be outside the page of 20 rows, and then the member sees no "check this" at all.
+  - The order of the writes holds inside ONE mail. A scan in an EARLIER mail keeps the key against a later mail with real words.
+  - When the body wins and only the scan has the due date, that date is lost.
+  - Until task 6500 lands, a body fact with no number and an equal scan fact with a number count twice.
+- ⚠️ **Task 6595 owns these limits, except the last one. Tasks 6595 and 6500 are conditions of the flip of `EMAIL_ATTACHMENT_TEXT_ORGS`** (§8).
+- ⚠️ A scan gives facts only when its text is stored BEFORE the facts job reads the mail. The job reads a mail one time. A second read for a late text is not in this slice.
+
+**The acceptance of MIQ-9f:**
+
+1. With the flag on and a `done` row, the job does not call the provider. The fact holds the `attachment_id` and a quote of the stored text.
+2. With the flag off and the same row, the job sends no SQL to `email_attachment_texts`. The provider call and the facts are the ones of before.
+3. No row, a `failed` row and a `skipped` row each read from the provider, one time.
+4. A `truncated` row and an `ocr` row give facts with confidence 0.3. `query_insights` shows "check this".
+5. A stored text with an order to the model, or with a closing marker, stays inside the frame. No fact has a quote that is not in the text.
+6. No session is open during a model call.
+7. A fault of `read_stored` leaves the mail unread and with its tries.
+8. The log line holds a count, and no text.
 
 **The measurement.** The MIQ-1 gain gates the flip, not the merge. The baseline reader names no file, so its class "find in a file" scores 0 by construction. The new reader of `test_mail_intel_file_text_r8.py` reads the stored text of the top 5 mails, and it scores 0.375 (3 of 8). The mail search is the limit: it does not read the stored text before MIQ-4 and MIQ-5.
 
@@ -451,7 +490,7 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 
 | Flag | Default | Reload | It turns on | The flip |
 |---|---|---|---|---|
-| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2 and MIQ-3 | owner, after Q-MIQ-1 and the MIQ-1 gain |
+| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2, MIQ-3 and MIQ-9f | owner, after Q-MIQ-1, the MIQ-1 gain, task 6595 and task 6500 (the limits of a scan, §5.1) |
 | `EMAIL_PART_VECTORS_ORGS` | empty | yes | MIQ-4 and MIQ-5 | owner (D218.4, D247.3), after the MIQ-1 gain |
 | `COMPANY_RERANK_ORGS` | empty | yes | SEM-V7, and MIQ-6 for mail | owner (SEM-V7) |
 | `EMAIL_INDEX_JOB_ORGS` | empty | yes | MIQ-7 | owner (D218.4, D247.3), after the MIQ-1 gain |
@@ -497,6 +536,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
 | MIQ-9c | 2 | `since` and `until` on `GET /email/insights` and `query_insights`: the facts of a period, by the date of the mail (§6.2) | HIGH (a money total over private mail) | **Built dark 2026-12-23.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_mail_counterpart_link_r8.py` | The total of one year holds that year only, by currency. The last hour of the year counts in the zone of the member. A fact counts in one period at most. With no dates, the route answer is the one of today | MIQ-9b | 6479 |
+| MIQ-9f | 2 | The facts job reads the stored text of a file first (§5.1). A text from OCR or a cut text says "check this" | HIGH (a money total over private file text) | **Built dark 2026-12-23.** The flip is the one of MIQ-2, OWNER-GATE (Q-MIQ-1) | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_job.py` | A file with a `done` row costs no fetch. With the flag off, the job sends no new SQL and gives the facts of today. A fact from OCR shows "check this" | MIQ-2 | 6481 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 

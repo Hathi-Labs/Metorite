@@ -27,9 +27,9 @@ the store refuses (not indexed, hidden from the member) is skipped.
 **The snippet.** The title and the snippet come ONLY from those text fields
 of the objects that ``shell.search`` names. For a viewer of an install they
 come only from the fields that the installed version declares
-(``InstalledApp.project_record``). ⚠️ Restricted fields (C9) are not built. A
-manifest that names a sensitive text field in a searched object puts its value
-in the snippet. Row rules and hidden keys of C8a still apply.
+(``InstalledApp.project_record``). Row rules and hidden keys of C8a apply.
+SHARE-2c: the viewer has the surface ``search``, so the store refuses the filter
+on a sensitive field and leaves its value out, for the owner too.
 
 **A viewer reads only what the door lets it read.** For an installed app, an
 object is searched only when the INSTALLED manifest declares a read action on
@@ -72,7 +72,7 @@ from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import SURFACE_SEARCH, Viewer
 from acb_common.studio_manifest import parse_uses
 from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
 
@@ -269,7 +269,8 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
             try:
                 # SHARE-1a: the roles of a member belong to one install.
                 hits += await _read_package(db, package, is_viewer,
-                                            row_viewer(member, package, org), words, room,
+                                            row_viewer(member, package, org,
+                                                       surface=SURFACE_SEARCH), words, room,
                                             deadline)
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)

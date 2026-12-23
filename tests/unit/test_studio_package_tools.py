@@ -2541,6 +2541,15 @@ async def test_the_version_read_shows_the_outline_only(lgw) -> None:
     assert _verbs(lgw) == [("GET", "/studio/packages/{}/versions/1"), _PKG]
     lgw.packages[pid]["manifest"] = _jsonb(_visit(name="Site visits"))
     assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is False
+    # STU-ART: ``manifest_hash`` leaves out the graphics, so the read compares them too.
+    drawn = {**_jsonb(manifest), "assets": {"hero": {"stamp": "a" * 64, "kind": "banner"}}}
+    lgw.packages[pid]["manifest"] = drawn
+    assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is False
+    # The owner read lists them. A second read shows whether a picture was made.
+    assert (await st.studio_package_get(pid))["graphics"] == [
+        {"name": "hero", "kind": "banner", "stamp": "a" * 12}]
+    lgw.packages[pid]["manifest"] = {**_jsonb(manifest), "assets": {}}
+    assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is True
 
 
 async def test_the_version_read_refuses_before_a_call_and_on_a_404(lgw) -> None:
