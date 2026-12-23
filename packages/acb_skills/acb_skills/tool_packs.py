@@ -2045,33 +2045,33 @@ _STUDIO_HISTORY_RULES = """STUDIO VERSION TOOL. You hold studio_revisions, the t
 #: its own versions, in the pack ``studio-apps``.
 _AN_APP = (
     r"(?:(?:the|my)\s+draft\s+of\s+)?(?:my|the|this|that|our)\s+"
-    r"(?:(?!(?:custom|in|on|of|for|from|to|with|and|or)\b)[\w&'\u2019-]+\s+){0,4}?app\b"
+    r"(?:(?!(?:custom|in|on|of|for|from|to|with|and|or|about)\b)[\w&'\u2019-]+\s+){0,4}?app\b"
     r"(?!\s+(?:store|workshop|page|form|file|workflow)\b)"
 )
 #: "which versions of my claims app do I have?", "an earlier version of the leave app".
 _APP_VERSIONS = re.compile(
     r"(?i)\b(?:versions|revisions?|(?:earlier|older|old|previous|last|saved|yesterday['\u2019]?s)\s+version"
-    r"|(?:version|draft|save)\s+history)\s+(?:of|for)\s+" + _AN_APP
+    r"|(?:(?:version|draft|save)\s+)?history)\s+(?:of|for)\s+" + _AN_APP
     + r"|\bversions\s+(?:does|do|did)\s+" + _AN_APP
     + r"|(?<!custom )\bapp\s+revisions?\b"
 )
 #: "undo my last change to the app", "restore version 4 of my claims app", "roll back my claims
 #: app", "put the claims app back to the version of yesterday".
 _APP_GO_BACK = re.compile(
-    r"(?i)\b(?:undo|revert)\s+(?:my|the|that|this)\s+(?:last\s+|latest\s+)?(?:changes?|edits?|saves?)\s+(?:to|of|in|on)\s+"
-    + _AN_APP
+    r"(?i)\b(?:undo|revert)\s+(?:my|the|that|this)\s+(?:last\s+|latest\s+)?(?:changes?|edits?|saves?)\s+"
+    r"(?:(?:you|i|we)\s+made\s+)?(?:to|of|in|on)\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|go|put|bring|take|set|get|return)\s+(?:back\s+)?(?:to\s+)?(?:the\s+)?"
-    r"(?:version|revision)\s+(?:\d+\s+)?of\s+" + _AN_APP
+    r"(?:version|revision)\s+(?:[0-9]+\s+)?of\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|put|bring|take|set)\s+(?:back\s+)?" + _AN_APP
     + r"\s+(?:back\s+)?to\s+(?:the\s+|an?\s+)?[^.?!\n]{0,30}?\b(?:version|revision|yesterday)\b"
-    r"|\broll\s*back\s+" + _AN_APP + r"|\broll\s+" + _AN_APP + r"\s+back\b"
+    r"|\b(?:revert|roll\s*back)\s+" + _AN_APP + r"|\broll\s+" + _AN_APP + r"\s+back\b"
+    r"|\b" + _AN_APP + r"[^.?!\n]{0,20}\brestore\s+the\s+(?:version|revision)\b(?!\s+of\b)"
 )
 #: The words of the ``studio-history`` pack (BRAIN-4a). Each one holds "app". A bare "version",
-#: "draft", "restore" or "undo" is out: a mail, a contract, a page and a task use them too.
+#: "draft", "restore" or "undo" is out: a mail, a contract, a page and a task use them too. A phrase
+#: with "the app" is in the patterns only, because they refuse "the app store".
 _STUDIO_HISTORY_WORDS = (
-    "revision of the app", "revisions of the app", "earlier version of the app",
-    "earlier version of my app", "previous version of the app", "previous version of my app",
-    "old version of my app",
+    "earlier version of my app", "previous version of my app", "old version of my app",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of

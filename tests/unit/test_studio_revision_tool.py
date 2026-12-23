@@ -33,7 +33,7 @@ and path against the REAL router. The twin on a real database is
   ``test_a_server_error_of_a_read_says_that_nothing_changed`` goes red.
 * M13. ``tool_packs._AN_APP``: take "draft" for "app" too.
   ``test_the_words_of_other_apps_do_not_load_the_pack`` goes red.
-* M14. ``tool_packs._APP_GO_BACK``: drop the two ``roll`` forms at the end.
+* M14. ``tool_packs._APP_GO_BACK``: drop the two forms with ``roll`` near the end.
   ``test_the_words_load_the_pack`` goes red.
 * M15. ``tool_packs._AN_APP``: drop the prepositions from the words that end it.
   ``test_the_words_of_other_apps_do_not_load_the_pack`` goes red.
@@ -279,6 +279,11 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
     "restore yesterday's version of my claims app", "which versions does my claims app have?",
     "show me an earlier version of the leave app", "undo my last change to the app",
     "restore my claims app to the version of Monday", "list the revisions of the app",
+    "revert my claims app", "show me the history of my visitor app",
+    "undo the last change you made to my inventory app", "show the history of my claims app",
+    "my claims app broke, restore the version from this morning",
+    "bring back the previous version of my leave app", "revert the leave app to version 5",
+    "undo the last edit I made to the leave app", "show the version history of our expense app",
     "set the app back to yesterday", "restore the draft of my claims app to version 2",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
@@ -295,6 +300,10 @@ def test_the_words_load_the_pack(words: str) -> None:
     "put back the version of the handbook page from yesterday",
     "undo my last change to the Acme deal", "show the earlier versions of the Knowledge page",
     "restore version 2 of the invoice", "show the versions of my email draft in the app",
+    "what is the previous version of the app store listing page",
+    "show the versions of the mail about the mobile app", "show me the history of the Acme deal",
+    "undo the last change you made to the invoice", "revert the contract to the earlier version",
+    "open my claims app and restore the version of the invoice from Monday",
     "restore version 2 of my custom app", "list the custom app revisions",
 ])
 def test_the_words_of_other_apps_do_not_load_the_pack(words: str) -> None:
