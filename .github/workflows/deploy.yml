@@ -649,6 +649,7 @@ jobs:
         ports:
           - 5433:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
           --health-cmd "pg_isready -U cc"
           --health-interval 5s
           --health-timeout 5s
@@ -664,6 +665,7 @@ jobs:
         ports:
           - 5434:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
           --health-cmd "pg_isready -U acb"
           --health-interval 5s
           --health-timeout 5s
@@ -766,7 +768,18 @@ jobs:
             exit 1
           fi
           echo "R8 files: ${count}"
-          uv run python -m pytest $(cat r8_files.txt) $GUARD_ALSO -v -rs --reruns 1 \
+          # CIV-9e (task 6590). One process took 37 to 47 minutes for each shard, and
+          # that set the length of a release. The runner has 4 vCPU, so 4 workers run
+          # the shard, one FILE at a time each, as in pr-check. tests/conftest.py
+          # gives each worker its own two databases. PYTHONHASHSEED=0: each worker
+          # must collect the same test ids. The plugin reads the file list once in
+          # each worker. A long command line makes pytest list the tree per file.
+          # `faulthandler_timeout` prints the stacks of a hung test and kills nothing.
+          { cat r8_files.txt; printf '%s\n' $GUARD_ALSO; } > r8_selected.txt
+          export SHARD_SELECTED_FILES="$PWD/r8_selected.txt"
+          export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
+          PYTHONHASHSEED=0 uv run python -m pytest tests/unit/ -p pytest_only_selected -v -rs --reruns 1 \
+            -n 4 --dist loadfile -o faulthandler_timeout=900 \
             --splits 6 --group ${{ matrix.shard }} \
             --splitting-algorithm duration_based_chunks \
             -o junit_family=xunit1 --junitxml=junit/r8-shard-${{ matrix.shard }}.xml

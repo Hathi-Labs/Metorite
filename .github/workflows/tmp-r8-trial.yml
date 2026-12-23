@@ -1,0 +1,178 @@
+name: tmp-r8-trial
+on:
+  push:
+    branches: [civ-r8-workers]
+    paths: [.github/workflows/tmp-r8-trial.yml]
+permissions:
+  contents: read
+jobs:
+  r8-suite:
+    name: "R8 suites (release gate, shard ${{ matrix.shard }}/6)"
+    runs-on: ubuntu-24.04
+    # Task 6183. A shard takes 32 to 55 minutes, and on 2026-12-11 shard 3 hit
+    # 60 at 96%, so the 21:30 release shipped nothing. 90 gives the slow shard
+    # room, and a normal release does not get slower.
+    timeout-minutes: 90
+    # One run reports the failures of every shard.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    services:
+      platform-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cc
+          POSTGRES_PASSWORD: cc
+          POSTGRES_DB: cc_platform
+        ports:
+          - 5433:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U cc"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      # ⚠️ pgvector/pgvector:pg16, NOT postgres:16. infra/postgres/01_schema.sql
+      # runs CREATE EXTENSION vector, and the stock image has no pgvector.
+      tenant-postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: acb
+          POSTGRES_PASSWORD: acb
+          POSTGRES_DB: acb_tenant
+        ports:
+          - 5434:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U acb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      # Task 5796 (LNK-R8P). pr-check's Redis 7, for the real-Redis class of
+      # the link suites. The run step sets LINK_R8_REDIS_URL.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CUSTOMER_CONSOLE_DATABASE_URL: postgresql+psycopg://cc:cc@127.0.0.1:5433/cc_platform
+      # ⚠️⚠️ THIS IS NOT `DATABASE_URL`, AND THE TWO MUST NOT BE MERGED.
+      # DATABASE_URL would arm the two DB-gated tests of
+      # test_tenant_coverage.py. They fail by design against a fresh ladder:
+      # the FORCE-RLS policies live only in 04_policies.sql, which the ladder
+      # never replays, and a service container's user is the superuser.
+      # They are WS-29 MT-1b/MT-1c's gates. pr-check.yml says the same, and
+      # customer_console.md §6(i)(2) has the full reason. Set no DATABASE_URL
+      # in this workflow.
+      TENANT_LADDER_DATABASE_URL: postgresql+psycopg://acb:acb@127.0.0.1:5434/acb_tenant
+    steps:
+      # The commit that the release ships (CIV-30).
+      - uses: actions/checkout@v5
+        with:
+          ref: 54d673e743
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Sync deps
+        run: uv sync
+
+      # A service that did not come up would put the gate back to silent
+      # skips. These two steps fail the shard first.
+      - name: Assert the Customer Console database is reachable
+        run: |
+          uv run python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+          url = os.environ["CUSTOMER_CONSOLE_DATABASE_URL"]
+          with create_engine(url).begin() as c:
+              print("customer console db:", c.execute(text("select version()")).scalar_one())
+          PY
+
+      # It also checks for pgvector, because that is how the wrong image fails.
+      - name: Assert the tenant ladder database is reachable and has pgvector
+        run: |
+          uv run python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+          url = os.environ["TENANT_LADDER_DATABASE_URL"]
+          with create_engine(url).begin() as c:
+              print("tenant ladder db:", c.execute(text("select version()")).scalar_one())
+              names = [r[0] for r in c.execute(text(
+                  "select name from pg_available_extensions "
+                  "where name in ('vector', 'uuid-ossp')"))]
+              assert "vector" in names, (
+                  "no pgvector on the tenant service container — "
+                  "infra/postgres/01_schema.sql cannot build. Use "
+                  "pgvector/pgvector:pg16, not postgres:16.")
+              print("extensions available:", sorted(names))
+          PY
+
+      # `affected_tests.py --r8` lists the R8 files: each file that holds
+      # `_DB_GATE`, names an R8 variable, or uses a helper that names one.
+      # It leaves out the process fences, because pytest's `--ignore` does
+      # not drop a file that is named on the command line. An empty list
+      # must never reach pytest, because pytest then runs the whole tree.
+      #
+      # GUARD_ALSO: the files in the guard's lists that need no database.
+      # The guard needs each one in a report. The fence keeps it short.
+      #
+      # No `-x`: one run reports every failure. `--reruns 1`: a timing
+      # flake gets a second try. The split is pr-check's, by duration.
+      - name: Watch the memory
+        run: |
+          nohup bash -c 'while sleep 20; do echo "$(date -u +%T) load=$(cut -d" " -f1 /proc/loadavg) $(free -m | awk "/^Mem/{printf \"avail=%d shared=%d\", \$7, \$5}")"; done' > "$RUNNER_TEMP/mon.log" 2>&1 &
+      - name: Run the R8 suites (this shard)
+        env:
+          LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
+          GUARD_ALSO: >-
+            tests/unit/test_billing_proxy_route.py
+            tests/unit/test_invite_console_mirror.py
+            tests/unit/test_seat_admin_proxy_route.py
+            tests/unit/test_studio_expr.py
+        run: |
+          set -euo pipefail
+          python3 scripts/affected_tests.py --r8 > r8_files.txt
+          count="$(wc -l < r8_files.txt)"
+          if [ "$count" -lt 100 ]; then
+            echo "::error title=R8 list too short::affected_tests.py --r8 found ${count} files, and the gate expects over 400. This shard stops."
+            exit 1
+          fi
+          echo "R8 files: ${count}"
+          # CIV-9e (task 6590). One process took 37 to 47 minutes for each shard, and
+          # that set the length of a release. The runner has 4 vCPU, so 4 workers run
+          # the shard, one FILE at a time each, as in pr-check. tests/conftest.py
+          # gives each worker its own two databases. PYTHONHASHSEED=0: each worker
+          # must collect the same test ids. The plugin reads the file list once in
+          # each worker. A long command line makes pytest list the tree per file.
+          # `faulthandler_timeout` prints the stacks of a hung test and kills nothing.
+          { cat r8_files.txt; printf '%s\n' $GUARD_ALSO; } > r8_selected.txt
+          export SHARD_SELECTED_FILES="$PWD/r8_selected.txt"
+          export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
+          PYTHONHASHSEED=0 uv run python -m pytest tests/unit/ -p pytest_only_selected -v -rs --reruns 1 \
+            -n 4 --dist loadfile -o faulthandler_timeout=900 \
+            --splits 6 --group ${{ matrix.shard }} \
+            --splitting-algorithm duration_based_chunks \
+            -o junit_family=xunit1 --junitxml=junit/r8-shard-${{ matrix.shard }}.xml
+
+      - name: Keep this shard's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-junit-shard-${{ matrix.shard }}
+          path: junit/
+          retention-days: 7
+      - name: Lowest free memory
+        if: always()
+        run: sort -t= -k3 -n "$RUNNER_TEMP/mon.log" | head -3; echo ALL; cat "$RUNNER_TEMP/mon.log"
