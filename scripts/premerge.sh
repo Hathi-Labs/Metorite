@@ -293,7 +293,7 @@ done < <(git diff --name-only --diff-filter=A "$base" HEAD -- infra/postgres/ | 
 
 # ── 2. The trial merge ──────────────────────────────────────────────────────
 overlap="$(comm -12 <(git diff --name-only "$base" HEAD | sort) <(git diff --name-only "$base" "$BASE" | sort))"
-logs="$(mktemp -d)"
+logs="$(mktemp -d "${TMPDIR:-/tmp}/premerge.XXXXXX")"
 # The trial merge is a real commit on a DETACHED head, so the tests see a
 # clean, committed checkout. With an uncommitted merge, a test that compares
 # a build SHA with `git rev-parse HEAD` failed for no reason (LD-3b). The EXIT
@@ -304,14 +304,10 @@ back() {
   git rev-parse -q --verify MERGE_HEAD >/dev/null && git merge --abort
   [ "$(git symbolic-ref -q --short HEAD || true)" = "$branch" ] || git checkout -q "$branch"
 }
-# A test run that did not pass keeps its logs, and drop_logs prints where (task 6489).
-# Without them nobody can tell a flaky test from a merge that broke it.
+# An affected-test run that did not pass keeps its logs (task 6489). Without them
+# nobody can tell a flaky test from a merge that broke it.
 keep_logs=0
-drop_logs() {
-  if [ "$keep_logs" = 1 ]; then say "the logs of the test run stay in $logs (affected.log is the merge result)" >&2
-  else rm -rf "$logs"; fi
-}
-trap 'back; drop_logs; true' EXIT
+trap 'back; [ "$keep_logs" = 1 ] || rm -rf "$logs"; true' EXIT
 # The union is read BEFORE the merge, from the two sides (CIV-MT).
 git diff --no-renames --name-only "$base" HEAD > "$logs/pr.txt"
 git diff --no-renames --name-only "$base" "$BASE" > "$logs/main.txt"
@@ -680,8 +676,10 @@ else
   merged_fail="$(failed_ids "$logs/affected.log")"
   if [ "$rc" != 0 ]; then
     keep_logs=1
-    # The assertion lines, so the reason shows here too. The log holds the rest.
-    { grep -aE '^E( |$)' "$logs/affected.log" || true; } | tr -d '\r' | cut -c1-240 | sed -n '1,20s/^/  /p' >&2
+    # Both print here and not from the trap: merge_bot.sh sends the LAST 3 lines to the
+    # lane, and those must stay the red test and the FAIL line.
+    say "the logs of the test run stay in $logs (affected.log is the merge result)" >&2
+    { grep -aE '^E( |$)' "$logs/affected.log" || true; } | tr -d '\000-\010\013-\037\177' | cut -c1-240 | sed -n '1,20s/^/  /p' >&2
   fi
   if killed_early "$rc" "$test_t" "$TEST_TIMEOUT"; then
     # shellcheck disable=SC2086

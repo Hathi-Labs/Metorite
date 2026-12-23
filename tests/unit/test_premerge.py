@@ -94,14 +94,15 @@ def _tmp(repo: Path) -> Path:
     return tmp
 
 
-def _run(repo: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _run(repo: Path, *args: str, merged: bool = False, **env: str) -> subprocess.CompletedProcess[str]:
     # The throwaway repo has no scripts/affected_tests.py: stub the test run unless a case sets it.
     # 10:00 UTC is outside every release freeze window, so the cases do not depend on the clock.
     # PREMERGE_MERGE_TEST=1 pins the default: a merger that exports auto must not run these in auto.
     env = {"PREMERGE_MERGE_TEST": "1", "PREMERGE_AFFECTED_CMD": "true", "PREMERGE_RERUN_CMD": "true",
            "PREMERGE_NOW": str(_at(10, 0)), "TMPDIR": _tmp(repo).as_posix(), **env}
-    return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, capture_output=True,
-                          text=True, encoding="utf-8", env={**_ENV, **env}, timeout=120)
+    # merged: one stream in the order of the lines, as merge_bot.sh reads it (2>&1).
+    return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT if merged else subprocess.PIPE, text=True, encoding="utf-8", env={**_ENV, **env}, timeout=120)
 
 
 def _both_sides_change_shared(repo: Path) -> None:
@@ -143,11 +144,23 @@ def test_a_red_run_keeps_its_logs_and_shows_the_reason(repo, affected, rerun, co
     assert _git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
 
 
-def test_the_shown_reasons_have_a_limit(repo):
+def test_the_last_lines_still_name_the_red_test(repo):
+    """merge_bot.sh sends `tail -n 3` of both streams to the lane as the reason."""
     _both_sides_change_shared(repo)
-    many = f"for i in $(seq 1 50); do echo \"E   line-$i\"; done; {_FAILS}"
+    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS_WITH_A_REASON, PREMERGE_RERUN_CMD="true", merged=True)
+    last = res.stdout.splitlines()[-3:]
+    assert "tests/t.py::test_a" in last[0] and "premerge: FAIL." in last[2], last
+    res = _run(repo, PREMERGE_AFFECTED_CMD='echo "the real error"; exit 2', merged=True)
+    last = res.stdout.splitlines()[-3:]
+    assert "the real error" in last[1] and "premerge: FAIL." in last[2], last
+
+
+def test_the_shown_reasons_have_a_limit_and_no_control_characters(repo):
+    _both_sides_change_shared(repo)
+    many = f"for i in $(seq 1 50); do printf 'E   \\033[31mline-%s\\n' $i; done; {_FAILS}"
     res = _run(repo, PREMERGE_AFFECTED_CMD=many, PREMERGE_RERUN_CMD="true")
-    assert res.stderr.count("E   line-") == 20
+    assert res.stderr.count("line-") == 20
+    assert "\033" not in res.stderr
 
 
 def test_a_run_with_no_red_test_leaves_no_logs(repo):
@@ -851,7 +864,7 @@ _R8_LIST = ("import sys\n"
 def _run_auto(repo: Path, *args: str, db: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess[str]:
     base = {k: v for k, v in _ENV.items() if k.upper() not in _R8_VARS}
     env = {"PREMERGE_MERGE_TEST": "auto", "PREMERGE_AFFECTED_CMD": "", "PREMERGE_RERUN_CMD": "true",
-           "PREMERGE_PY": "python3", "PREMERGE_NOW": str(_at(10, 0)),
+           "PREMERGE_PY": "python3", "PREMERGE_NOW": str(_at(10, 0)), "TMPDIR": _tmp(repo).as_posix(),
            **{v: "postgresql://stub/r8" for v in db}, **env}
     return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, capture_output=True,
                           text=True, encoding="utf-8", env={**base, **env}, timeout=170)
