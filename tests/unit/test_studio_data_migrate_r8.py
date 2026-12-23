@@ -161,6 +161,9 @@ def test_r8_a_changed_shape_with_its_records_goes_live_in_one_step(world) -> Non
                          "CAST(:o AS uuid)", o=world.a) == _admin(
         world, "SELECT count(*), sum(octet_length(data::text)) FROM studio_records WHERE "
                "organization_id = CAST(:o AS uuid)", o=world.a)
+    # The backup alone holds record 2, so its days start again at the migration.
+    [(used, ends)] = _admin(world, "SELECT used_at, expires_at FROM studio_data_backups")
+    assert (ends - used).days == data_backups.BACKUP_DAYS
     [audit] = _admin(world, "SELECT app_version, detail FROM app_audit WHERE "
                             "detail->>'op' = 'package.data_migrate'")
     assert audit[0] == 2 and audit[1] == {
@@ -547,6 +550,14 @@ def test_r8_an_append_only_table_keeps_its_rows(world) -> None:  # noqa: F811
         change = await _draft(world, lambda d: _object(d, "log")["fields"].pop(0))
         no = _no(await _publish(world, change, bid), "objects_out_of_sync")
         assert _state(world) == now
+        # No record goes into the ledger, moved or new, and none into a table of a module.
+        keep = await _draft(world, lambda d: (_object(d, "log")["fields"].insert(
+            0, {"key": "note", "type": "text"}), _object(d, "invoice")["fields"].pop()))
+        for i, rec in enumerate(({"id": world.r1, "data": {"note": "m"}}, {"data": {"note": "n"}})):
+            _ok(await _import(world, bid, keep, [rec], "log", start_over=True, key=f"import-{i}"))
+            [p] = _no(await _publish(world, keep, bid), "records_do_not_fit")["problems"]
+            assert p["object"] == "log" and "append-only" in p["message"]
+            assert _state(world) == now
         return rid, old, now, no
 
     rid, old, now, no = _run(world, go)

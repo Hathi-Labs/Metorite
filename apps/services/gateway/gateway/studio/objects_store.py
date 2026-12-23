@@ -8259,8 +8259,9 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
         await _roll_up(db, batch, held, rec, checked, mine, by_id)
     clean = run_formulas(plan, held.name, checked)
     hidden = {f.key for f in held.fields if f.level != NORMAL}
-    if hidden and rec.staged and rec.before is not None:
-        # The import cannot count the values that the store fills.
+    if hidden and rec.before is not None:
+        # The import cannot count the values that the store fills, and a new lookup
+        # can fill a record that no import sent.
         check_move_size(held.fields, hidden,
                         {k: v for k, v in clean.items() if k not in hidden}, rec.before)
     record_json(clean)

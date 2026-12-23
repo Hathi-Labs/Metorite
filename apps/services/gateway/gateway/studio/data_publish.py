@@ -57,6 +57,8 @@ DATA_CHANGED = ("The data of the app changed after this backup, so nothing was p
                 "again, and import the records again.")
 TABLE_GOES = "The new version has no table `{name}`, and it holds {n} records."
 NO_TABLE = "The draft has no table `{name}`. Import the record again."
+ONE_WRITER = ("Only a logic module of the app writes `{name}`, so a migration cannot change its "
+              "records.")
 APPEND_ONLY = "Records of `{name}` are append-only, so a migration cannot change them."
 TWO_RECORDS = "Field `{key}` names a file that another record or field names too."
 
@@ -91,7 +93,7 @@ _TAKE_FAILURE_SQL = (
 )
 _USED_SQL = (
     "UPDATE studio_data_backups SET used_at = now(), migrate_state = 'done', "
-    "migrate_result = CAST(:result AS jsonb) "
+    "migrate_result = CAST(:result AS jsonb), expires_at = now() + make_interval(days => :days) "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND used_at IS NULL"
 )
 _LOCK_SQL = (
@@ -228,6 +230,8 @@ class _Work:
     filled: dict[str, frozenset[str]]
     #: The keys that a changed record takes from the backup.
     keep: dict[str, frozenset[str]]
+    #: The tables that one logic module writes, live or in the draft.
+    written: frozenset[str]
     #: What no migration may touch, from the definitions only (SHARE-2).
     guard: objects_store.MoveGuard
     problems: list[dict[str, Any]] = field(default_factory=list)
@@ -242,6 +246,21 @@ class _Work:
         if table in self.guard.stay:
             _drop(self.problems, table, rid, None, data_migrate.SENSITIVE_STAYS.format(name=table))
         self.removed.setdefault(table, {})[rid] = dict(old)
+
+    def closed(self, table: str, rid: str) -> bool:
+        """True when no staged record may go into *table*: a table that the draft
+        does not have, a live ledger, or a table of one logic module."""
+        live = self.tables.get(table)
+        if table not in self.keys:
+            text_ = NO_TABLE
+        elif live is not None and live.append_only:
+            text_ = APPEND_ONLY
+        elif table in self.written:
+            text_ = ONE_WRITER
+        else:
+            return False
+        _drop(self.problems, table, rid, None, text_.format(name=table))
+        return True
 
     def refused(self, table: str, rid: str, data: Mapping[str, Any],
                 old: Mapping[str, Any]) -> bool:
@@ -270,7 +289,9 @@ def _work(objects: Sequence[Any], live: Sequence[objects_store.StudioObject],
         looked = {str(r.get("target")) for r in entry.get("rules") or [] if r.get("kind") == LOOKUP}
         keep[name] = frozenset({f.key for f in autonumber_fields(fields)} | looked)
         filled[name] = keep[name] | set(computed)
-    return _Work(tables, keys, files, filled, keep, guard)
+    written = {o.name for o in live if o.writer} | {
+        str(e["name"]) for e in objects if e.get("writer")}
+    return _Work(tables, keys, files, filled, keep, frozenset(written), guard)
 
 
 def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
@@ -288,12 +309,14 @@ def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
         work.lost[table] = work.lost.get(table, 0) + 1
         work.leaves(table, rid, old)
         return
+    if staged is not None and table in work.written:
+        _drop(work.problems, table, rid, None, ONE_WRITER.format(name=table))
+        return
     if staged is not None and staged[1] is None:
         work.leaves(table, rid, old)
         return
     target = table if staged is None else staged[0]
-    if target not in work.keys:
-        _drop(work.problems, target, rid, None, NO_TABLE.format(name=target))
+    if staged is not None and work.closed(target, rid):
         return
     keys = work.keys[target]
     if staged is None:
@@ -419,11 +442,7 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
 
 
 def _new_record(work: _Work, rid: str, name: str, data: Any) -> None:
-    if name not in work.keys:
-        _drop(work.problems, name, rid, None, NO_TABLE.format(name=name))
-    elif name in work.tables and work.tables[name].append_only:
-        _drop(work.problems, name, rid, None, APPEND_ONLY.format(name=name))
-    elif not work.refused(name, rid, data, {}):
+    if not work.closed(name, rid) and not work.refused(name, rid, data, {}):
         work.records.append(Moved(name, rid, dict(data), None, staged=True))
 
 
@@ -456,9 +475,11 @@ def _counts(plan: Plan) -> dict[str, dict[str, int]]:
 
 
 async def use(db: Any, backup_id: str, answer: Mapping[str, Any]) -> None:
-    """Close the backup, in the transaction of the publish, with its *answer*."""
+    """Close the backup, in the transaction of the publish, with its *answer*. Its
+    days start again, because it alone holds the records that went."""
     if not (await db.execute(text(_USED_SQL), {
-            "bid": backup_id, "result": json.dumps(answer)})).rowcount:
+            "bid": backup_id, "result": json.dumps(answer),
+            "days": data_backups.BACKUP_DAYS})).rowcount:
         raise Refused("backup_used", "A migration used this backup. Make a new one.")
 
 

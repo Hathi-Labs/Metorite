@@ -6,11 +6,12 @@ guess. The guard decides from the definitions only.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
 from acb_common.studio_rules import parse_rules
-from gateway.studio import objects_store
+from gateway.studio import data_publish, objects_store
 from gateway.studio.objects_store import move_guard
 
 
@@ -150,3 +151,21 @@ def test_the_size_of_a_hidden_value_decides_no_answer() -> None:
             objects_store.check_move_size(fields, {"pay"}, {"body": big}, before)
         # A record that is this large already may stay as it is.
         objects_store.check_move_size(fields, {"pay"}, {"body": big}, {**before, "body": big})
+
+
+@pytest.mark.parametrize("staged", [("other", {"memo": "x"}), ("other", None), ("line", {"memo": "x"})])
+def test_no_staged_record_changes_a_table_of_one_logic_module(staged) -> None:
+    """OPM-1a. Only the module writes the table: no change, no removal and no move out."""
+    old = _pay([])
+    old[2]["writer"] = "keeper"
+    live = [dataclasses.replace(_live(e, e["name"]), writer=e.get("writer")) for e in old]
+    work = data_publish._work(old, live, move_guard(live, old, {}))
+    body = {"data": {"memo": "a"}, "created_by": "a@b.test", "updated_by": "a@b.test",
+            "created_at": "2026-01-01", "updated_at": "2026-01-01"}
+    data_publish._old_record(work, "other", "r1", body, staged)
+    data_publish._new_record(work, "r2", "other", {"memo": "n"})
+    assert ["Only a logic module" in p["message"] for p in work.problems] == [True, True]
+    assert work.records == [] and work.removed == {}
+    # A record that no import sent stays.
+    data_publish._old_record(work, "other", "r3", body, None)
+    assert [r.id for r in work.records] == ["r3"]
