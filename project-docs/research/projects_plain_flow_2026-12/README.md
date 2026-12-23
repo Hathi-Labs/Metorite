@@ -28,6 +28,7 @@ Approve this flow, write the spec and make the build tasks
 ## What the mock shows that the product does not copy
 
 - **The letter keys.** The mock uses E, D, L, X, U and N. The owner removed the letter keys of My Tasks on 2026-10-13, and a test holds that. The product uses Enter, Tab, the arrows, Escape and Ctrl+Z.
+- **Shift+Enter.** The mock adds a line with it. The product keeps its act of today, "AI split", and a paste of several lines makes the rows.
 - **The guess.** The mock matches words from a fixed list. The product ranks the real projects of the member.
 - **The words of "Today's".** That switch changes the words only. The real Clarify panel asks more than the mock shows.
 - **The phone.** The mock has no phone layout. §9f states one.

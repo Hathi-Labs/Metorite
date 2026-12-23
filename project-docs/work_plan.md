@@ -7415,12 +7415,12 @@ D274 (2026-12-23, owner, in chat, recorded on task 6559). Owning spec: **`specs/
 The owner approved a clickable mock. It sets three rules.
 
 1. **Plain words.** No screen shows a GTD word. §9f.4 holds the table. The stored dispositions do not change.
-2. **Enter on a visible project plans the task.** When the capture box names a project and the member presses Enter, the task goes to that project. It does not stay in To sort. D170 item 1 said that a capture filed to a company project stays in the inbox until the member plans it. That sentence no longer holds for this path.
+2. **Enter on a visible project plans the task.** When the capture box names a project and the member presses Enter, the task goes to that project. It does not stay in To sort. D170 item 1 said that a capture filed to a company project stays in the inbox until the member plans it. That sentence no longer holds for this path. D-MD-7 of `my_day_command_centre.md` changes in the same way.
 3. **The app guesses, and the member confirms.** The app never files a task with no Enter.
 
 **What does not change.** To sort still holds only captures (D170). An email, a meeting or a chat capture with no confirmed project still goes there. The letter keys stay out (owner, 2026-10-13), although the mock had them. D53, D62 and D12 stand.
 
-Fence: the R8 test of PF-3, named in §9f.9. Advisory until PF-3 builds.
+Fence: `tests/unit/test_projects_plain_capture_r8.py` (new, PF-3). Advisory until PF-3 builds.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
