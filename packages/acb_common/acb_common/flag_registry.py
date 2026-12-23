@@ -3226,6 +3226,16 @@ class FlagRegistry(BaseSettings):
     # Group ART.
     studio_art_orgs: str = ""
 
+    # WS-STU BRAIN-3 (task 6535): STUDIO_CHAT_RENDER_ORGS lists the org ids
+    # where Mira makes the PDF of one Studio record from the chat, after one
+    # approval card. `*` opens every org. Empty opens none: the action door
+    # answers 403 approval_required to `ask=1` of a render, and the tool
+    # refuses `pdf_field`. It also needs STUDIO_DOCUMENTS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `acb_common.studio_flags.chat_render_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/BRAIN-3.md.
+    studio_chat_render_orgs: str = ""
+
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty
@@ -3342,8 +3352,8 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 AND SHARE-2c-2 are on each box: older code gives a value
-    # to the chat and the search, or titles a card with it.
+    # before SHARE-2c-1 AND both parts of SHARE-2c-2 are on each box: older code
+    # gives a value to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.

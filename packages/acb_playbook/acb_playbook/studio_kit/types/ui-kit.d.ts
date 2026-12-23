@@ -450,6 +450,8 @@ export interface FieldSpec {
     conversions?: readonly QuantityConversion[];
     format?: string;
     lines?: string;
+    reads?: boolean;
+    record?: string;
     prefix?: string;
     pad?: number;
     reset?: string;

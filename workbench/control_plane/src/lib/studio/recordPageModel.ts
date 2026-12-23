@@ -22,6 +22,7 @@
  * The door and the store hold the row rules, so the table shows what the viewer reads.
  */
 import type { StudioDataDoor } from "./dataDoor";
+import { isWithheld } from "./fieldLevel";
 import type { PageState } from "./pageState";
 
 export type RecordTabId = "details" | "lines" | "related" | "files" | "activity";
@@ -329,7 +330,7 @@ export interface RecordFact {
   key: string;
   label: string;
   /** The field, so the header draws the value as the Detail sheet does. */
-  field: { key: string; type: string; label?: string; many?: boolean; options?: readonly string[] };
+  field: { key: string; type: string; label?: string; many?: boolean; options?: readonly string[]; sensitivity?: string };
   value: unknown;
 }
 
@@ -349,6 +350,7 @@ export function recordFacts(
   const held = fields.filter((f) => {
     if (f.key === titleKey || long.has(f.type) || typeof (f as { lines?: unknown }).lines === "string") return false;
     const v = record[f.key];
+    if (isWithheld(f, v)) return false;
     return !(v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0));
   });
   const ordered = [...held.filter((f) => f.type === "select"), ...held.filter((f) => f.type !== "select")];
