@@ -406,9 +406,10 @@ def test_the_tool_records():
     assert tools.STUDIO_PULL.method == "GET"
     assert dict(tools.STUDIO_CHECK.annotations) == dict(tools.READ_ANNOTATIONS)
     assert dict(tools.STUDIO_PUSH.annotations) == dict(tools.WRITE_ANNOTATIONS)
-    assert set(tools.STUDIO_CHECK.input_schema["properties"]) == {"package_id", "files"}
+    assert set(tools.STUDIO_CHECK.input_schema["properties"]) == {
+        "package_id", "files", "replace"}
     assert set(tools.STUDIO_PUSH.input_schema["properties"]) == {
-        "package_id", "base", "new_name", "files", "idempotency_key"}
+        "package_id", "base", "new_name", "files", "replace", "idempotency_key"}
 
 
 def test_the_copies_of_the_gateway_hold():

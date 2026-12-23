@@ -1579,17 +1579,19 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
     # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
+    # BRAIN-4a (task 6662): studio-history, the saved versions, sits after studio-logo.
     # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
     # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
     # STU-MAPS MAPS-1b-i (task 6256): maps, the map card, comes next.
     # TC-WA-3b (task 6231): whatsapp-groups is last of all.
-    assert list(tp.PACKS)[-42:] == [
+    assert list(tp.PACKS)[-43:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",
         "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art", "studio-share",
+        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art",
+        "studio-history", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
         "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
         "maps", "whatsapp-groups"]  # CRX-1b, CRX 4f, MAPS-1b-i, TC-WA-3b: the dark packs are last
