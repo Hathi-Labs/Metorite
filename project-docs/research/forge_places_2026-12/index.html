@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where to run: the place picker (static mock)</title>
+<style>
+:root{--bg:#000;--card:#1c1c1e;--raise:#252528;--fg:#f5f5f7;--mut:#98989d;--line:rgb(84 84 88/.5);--fill:rgb(118 118 128/.24);--pri:#0a84ff;--prif:#0975e3;--ok:#30d158;--warn:#ffb340;--sel:rgb(10 132 255/.14)}
+body.light{--bg:#f2f2f7;--card:#fff;--raise:#fff;--fg:#000;--mut:#6c6c70;--line:rgb(60 60 67/.2);--fill:rgb(118 118 128/.12);--pri:#007aff;--prif:#0071e3;--ok:#1e7b34;--warn:#8a5000;--sel:rgb(0 122 255/.1)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,"Segoe UI",system-ui,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 24px 40px}
+h1{font-size:22px;margin:0 0 4px}.lead{color:var(--mut);margin:0 0 22px;max-width:70ch}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start}
+.cap{color:var(--mut);font-size:13px;margin:0 0 8px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.ag{background:var(--raise);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.in{padding:11px 13px}.say{color:var(--mut)}
+.row{display:flex;align-items:center;gap:8px;min-width:0}.sp{margin-left:auto}
+.foot{display:flex;align-items:center;gap:8px;padding:8px 10px 8px 13px;border-top:1px solid var(--line);font-size:12.5px;color:var(--mut)}
+.btn{display:inline-flex;align-items:center;border-radius:999px;padding:5px 12px;font-size:12.5px;background:var(--fill);color:var(--fg);white-space:nowrap}
+.btn.p{background:var(--prif);color:#fff;font-weight:600}.btn.q{background:none;color:var(--mut)}
+.list{border-top:1px solid var(--line);padding:6px}
+.grp{font-size:11.5px;font-weight:600;color:var(--mut);padding:8px 9px 3px}
+.opt{display:flex;gap:9px;align-items:flex-start;padding:7px 9px;border-radius:9px}.opt.on{background:var(--sel)}
+.opt .nm{flex:1;min-width:0}.opt small{display:block;color:var(--mut);font-size:12px}
+.opt .st{font-size:12px;color:var(--mut);white-space:nowrap}.opt .st.ok{color:var(--ok)}.opt .st.warn{color:var(--warn)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex:none;margin-top:6px}.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}
+.add{border-top:1px solid var(--line);margin-top:6px;padding:9px 9px 3px;color:var(--pri);font-size:13px}
+.h{font-weight:600}.h span{font-weight:400;color:var(--mut)}
+.pop{margin-top:10px;background:var(--raise);border:1px solid var(--line);border-radius:12px;padding:11px 13px;box-shadow:0 10px 30px rgb(0 0 0/.25)}
+.kv{display:grid;grid-template-columns:70px 1fr;gap:5px 10px;font-size:12.5px;margin:6px 0 9px}.kv dt{color:var(--mut)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+code{font:12px ui-monospace,Menlo,monospace;background:var(--fill);border-radius:5px;padding:1px 5px}
+.inp{background:var(--fill);border-radius:9px;padding:7px 11px;color:var(--mut);font-size:13px;flex:1;min-width:0}
+.tile{display:block;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:8px}
+.tile b{display:block;font-size:13px}.tile span{color:var(--mut);font-size:12px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.wrap{padding:16px 12px 24px}}
+</style></head><body>
+<script>if(location.hash==="#light")document.body.classList.add("light")</script>
+<div class="wrap">
+<h1>Where to run</h1>
+<p class="lead">A static mock. One picker for every place. Each run looks the same on the card, and one popover opens its session.</p>
+<div class="grid">
+
+<div>
+<p class="cap">1. The picker, on "Ask an agent"</p>
+<div class="panel"><div class="ag">
+<div class="in say">Ask an agent to do this task…</div>
+<div class="foot"><span>Where to run: <b style="color:var(--fg)">metorite-home</b></span><span class="btn q sp">Change ▴</span><span class="btn p">Start</span></div>
+<div class="list">
+<div class="grp">Your computers</div>
+<div class="opt"><i class="dot ok"></i><span class="nm">Claude Code on Ingenuity<small>Computer, Claude Code</small></span><span class="st ok">Starts right away</span></div>
+<div class="opt"><i class="dot"></i><span class="nm">VJ laptop<small>Computer, Claude Code</small></span><span class="st">Asleep since 21 Dec</span></div>
+<div class="grp">Company machines</div>
+<div class="opt on"><i class="dot ok"></i><span class="nm">metorite-home<small>Server, Claude Code</small></span><span class="st ok">Starts right away</span></div>
+<div class="opt"><i class="dot warn"></i><span class="nm">aroh-dev-1<small>Server, Claude Code</small></span><span class="st warn">Full, number 2 (later)</span></div>
+<div class="grp">Cloud</div>
+<div class="opt"><i class="dot"></i><span class="nm">Codespace, Metorite<small>2-core · about $0.18 an hour · your GitHub bill</small></span><span class="st">Asleep</span></div>
+<div class="opt"><i class="dot ok"></i><span class="nm">Claude cloud<small>Your Claude plan · opens on claude.ai</small></span><span class="st">You press send</span></div>
+<div class="add">+ Add a place</div>
+</div></div></div>
+</div>
+
+<div>
+<p class="cap">2. A run on the card, and "Open session" (task 6524), for any place</p>
+<div class="panel"><div class="ag">
+<div class="in"><div class="h">Claude Code works on it <span>· 12 minutes</span></div>
+<div class="say" style="font-size:13px;margin-top:3px">Codespace, Metorite · about $0.04 so far</div></div>
+<div class="foot"><span>Stops after 30 quiet minutes</span><span class="btn sp">Open session</span><span class="btn q">Stop</span></div>
+</div>
+<div class="pop">
+<div class="h">Open session</div>
+<dl class="kv"><dt>Where</dt><dd>Codespace, Metorite</dd><dt>Account</dt><dd>v…@…</dd><dt>Terminal</dt><dd><code>gh codespace ssh -c metorite-4f2 -- claude attach a1b2</code></dd></dl>
+<div class="row"><span class="btn p">Open codespace</span><span class="btn">Copy command</span></div>
+<div class="row" style="margin-top:10px"><span class="inp">Tell it something…</span><span class="btn">Send</span></div>
+</div></div>
+</div>
+
+<div>
+<p class="cap">3. "Add a place": one guided flow for each kind</p>
+<div class="panel">
+<div class="h">Add a place</div>
+<div class="tile"><b>This computer or a company server</b><span>Run one command on that machine. It installs Metorite Foreman.</span></div>
+<div class="tile"><b>GitHub Codespaces</b><span>Connect GitHub, pick a repository and a size. You sign in to Claude and Metorite inside the codespace.</span></div>
+<div class="tile"><b>Claude cloud</b><span>No Claude login comes to Metorite. You add the Metorite connector in claude.ai.</span></div>
+<div style="color:var(--mut);font-size:12px;margin-top:12px">Cloud places are off until an admin turns them on. Each person pays their own bill.</div>
+</div>
+</div>
+
+</div></div>
+</body></html>
