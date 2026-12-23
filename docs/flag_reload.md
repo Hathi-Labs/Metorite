@@ -1648,6 +1648,13 @@ reads it. A reload applies a change. The flip stays OWNER-GATE
 as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
+`FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
+(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
+as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
 `PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one

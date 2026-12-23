@@ -1292,7 +1292,8 @@ Run these for each slice, with the files that §14 names.
 
 ## 19. Places: where an agent runs (FORGE-CLOUD, task 6532)
 
-**Status: DESIGN. The owner has not approved it. Build no slice of §19.8 before the yes on task 6532.**
+**Status: APPROVED by the owner on 2026-12-23 (task 6532, answer 5e833ac8), with the three recommendations of §19.9.**
+CLD-1 is built, dark behind `FORGE_PLACES_ORGS`. The test of a real codespace (CLD-S1) still needs its own yes.
 
 **The owner asked on 2026-12-23** to run, open and steer agent sessions in any place. A place is a PC, a company server, a remote PC or a cloud environment. The research with its sources is the CLOUD-0 comment on task 6532 (read 2026-12-23). The mock-up is `project-docs/research/forge_places_2026-12/index.html`.
 

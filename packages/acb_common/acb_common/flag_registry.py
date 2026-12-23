@@ -2179,6 +2179,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_starts_r8.py.
     forge_orgs: str = ""
 
+    # ── Metorite Forge: the place picker (CLD-1, task 6560,
+    #    metorite_forge.md §19) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-access/connections` gives each place as before. On, each
+    # place also has `group`, `kind`, `state` and `price`, and the picker
+    # draws one heading for each group. It adds no start and no credential.
+    # The one reader is
+    # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
+    # applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_place.py.
+    forge_places_orgs: str = ""
+
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
     # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
     # It needs PLAYBOOK_ORGS too, as FLEET_PLAYBOOK_ORGS does. Ids with a comma
@@ -3833,6 +3846,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
     agent_ready_orgs
+    forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     app_home_orgs
