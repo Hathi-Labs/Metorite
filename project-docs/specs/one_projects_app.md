@@ -1793,7 +1793,7 @@ Each fence is advisory until its slice builds (R7).
 
 ## 9f. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
-**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 804), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 to PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 804), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 to PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 
@@ -1877,6 +1877,9 @@ all projects or only the project that they have been added to.
 - A person whose access comes from a project above shows under the name of that project, read-only. A hidden project above shows as "a space you cannot see" (§14.9 rule 4 of `project_management_app.md`).
 - A viewer and a member read the same dialog with no controls. One line names the project admins to ask.
 - A personal project has no Share button (D-OP-2).
+- Share is also in the row menu of the sidebar, for a space, a folder and a project. A phone uses that menu.
+- The row of the project lead has no role picker and no Remove. The lead is a project admin by the lead (rule 3).
+- The tree read carries `members_on` while the flag holds the organization. The clients draw Share only then.
 - `GET /nodes/{id}/members` (new in PJM-2) is the one read of the dialog. It gives the people and groups of the project, and of each project above it, with the role. A person's name shows also when their access comes from a hidden space. The name of that space never shows (task 3885).
 - It writes through `POST` and `DELETE /nodes/{id}/grants`. A `POST` for a subject that has a grant changes its role. A `POST` with no role keeps the stored role.
 

@@ -125,7 +125,7 @@ describe("the words", () => {
   });
 });
 
-describe("the product words (§9f.6)", () => {
+describe("the product words (§9f.7)", () => {
   // A comment may name the permission. A sentence for a person may not.
   const code = (text: string) =>
     text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
