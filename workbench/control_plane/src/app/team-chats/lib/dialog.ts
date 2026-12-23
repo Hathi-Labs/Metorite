@@ -62,9 +62,29 @@ export function startDialog(me: Person | null): DialogState {
   };
 }
 
+/**
+ * The dialog of a file that the share sheet gave (TC-L7). `code` is the reason
+ * why the file cannot be sent, or null. The person still presses the button.
+ */
+export function startShared(adding: boolean, me: Person | null, fileName: string, code: string | null): DialogState {
+  const step = dialogStep(adding);
+  return step(startDialog(me), code ? { type: "refused", code } : { type: "picked", fileName });
+}
+
+/**
+ * The one group that a shared file belongs to, by its name, or null. Two groups
+ * with that name give null, so the admin decides.
+ */
+export function groupOfFile(chats: readonly TeamChat[], fileName: string): TeamChat | null {
+  const name = groupNameFromFile(fileName).toLowerCase();
+  if (!name) return null;
+  const same = chats.filter((c) => c.title.trim().toLowerCase() === name);
+  return same.length === 1 && same[0].can_read ? same[0] : null;
+}
+
 const PLACES: ReadonlyMap<string, ErrorPlace> = new Map([
   ...[
-    "not_a_chat_file", "no_file", "no_messages", "too_large", "too_many_messages",
+    "not_a_chat_file", "share_lost", "no_file", "no_messages", "too_large", "too_many_messages",
     "zip_bad", "zip_encrypted", "zip_no_chat", "zip_many_chats",
   ].map((code): [string, ErrorPlace] => [code, "file"]),
   ["title_taken", "title"],

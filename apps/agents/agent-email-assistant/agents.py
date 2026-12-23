@@ -3446,6 +3446,10 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
     for key in ("counterpart", "title"):
         if row.get(key):
             parts.append(clean(row.get(key)))
+    # MIQ-9b: the CRM company of the mail thread, or no word of it.
+    customer = row.get("customer")
+    if isinstance(customer, dict) and customer.get("name"):
+        parts.append(f"customer {clean(customer.get('name'))}")
     if row.get("ref"):
         parts.append(f"ref {clean(row.get('ref'))}")
     if row.get("amount") and row.get("currency"):
@@ -3554,24 +3558,24 @@ async def query_insights(
     account_id: str | None = None,
     offset: int = 0,
 ) -> str:
-    """Read the stored FACTS from mail: invoices, payment requests, purchase
-    orders, payments and credit notes, and later deadlines and deals.
-
-    When it has data, use it first for a question about invoices, payments,
-    deadlines or deals, such as "what invoices are due this week?". If it
-    says that it has no data, use query_inbox, and do not call it again.
-      domain: finance | projects | sales | company
+    """Read the stored FACTS from mail. When it has data, use it first for a
+    question about invoices, purchase orders or payments. If it says that it
+    has no data, use query_inbox, and do not call it again.
+      domain: finance | projects | sales | company. Only finance holds facts
+        today. Another domain is empty, which is not "none": use query_inbox.
       fact_type: a type of the domain, for example invoice, payment_request,
         purchase_order, payment_confirmation or credit_note
-      window: overdue | next_7_days | next_30_days | open (each open fact) |
-        all (each fact, also done and dismissed)
-      counterpart: part of a company name or a sender address
+      window, by due date: overdue | next_7_days | next_30_days | open |
+        all (also done and dismissed)
+      counterpart: part of a company or CRM customer name, or sender address
       account_id: one mailbox. Leave it out in All inboxes.
-      limit: facts in one page, from 1 to 500 (20 when you give none).
-      offset: facts to skip. The answer names the next offset when more match.
-    The answer gives the totals from the database, one for each currency and
-    direction. Use them as they are, and never add amounts yourself. Each fact
-    names its source mail as email_id, and its quote is text from that mail.
+      limit: facts in one page, 1 to 500
+      offset: facts to skip. The answer names the next.
+    The database gives the totals, one for each currency and direction.
+    Never add amounts yourself. No filter by mail date exists, so say that a
+    total covers all dates. email_id is the source mail of a fact, and its
+    quote is text from that mail. "customer" is the CRM company of the
+    thread. With none, name no customer.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
