@@ -3,6 +3,7 @@
  * The job runner: start, list, read, wait, tell and stop.
  * A job is a folder. State moves only through files in it.
  */
+import { cliFacts } from './clis.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -332,6 +333,7 @@ export function agentsReport() {
       id: a.id, label: a.label, found: Boolean(path_), path: path_, version, signedIn,
       can: { start: Boolean(a.start), message: Boolean(a.resume), stop: true },
       proof: a.proof, source: a.source, notes: a.notes, custom: Boolean(a.custom),
+      ...(path_ ? cliFacts(a.id, path_) : {}),
     };
   });
   return { agents: rows, problems };
