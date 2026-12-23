@@ -448,6 +448,36 @@ jobs:
           fi
           python3 scripts/ci_unit_guard.py r8-covered --junit junit --list r8_files.txt
 
+      # ── Each test file ran in one shard (CIV-4g, task 6477) ─────────────
+      # Each shard picks its own files. When that cut breaks, a shard is
+      # green and a file runs nowhere. So this step compares the 8 reports
+      # with the files of the tested commit. For a file with no test case,
+      # it asks pytest whether the file holds a test. That needs the deps.
+      # An older tested commit has no such check, and it passes.
+      # Fence: test_deploy_pipeline.py, test_ci_unit_guard.py.
+      - name: Install uv for the file check
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          enable-cache: true
+
+      - name: Each test file ran in one shard
+        env:
+          PYTEST_PATHS: ${{ inputs.paths }}
+        run: |
+          set -euo pipefail
+          if [ "$PYTEST_PATHS" != "tests/unit/" ]; then
+            echo "::notice::the batch ran $PYTEST_PATHS and not the suite, so no file check"
+            exit 0
+          fi
+          if ! grep -q -e '"batch-complete"' scripts/ci_unit_guard.py; then
+            echo "::notice::the tested commit has no file check (CIV-4g)"
+            exit 0
+          fi
+          IGNORED="$(python3 scripts/fences.py pytest-ignore)"
+          uv python install 3.12
+          uv sync
+          uv run python scripts/ci_unit_guard.py batch-complete --junit junit "--ignored=$IGNORED"
+
       # The range step of the next batch reads this notice. It is the
       # notice of the job that the range step finds green.
       - name: Name the tested commit
