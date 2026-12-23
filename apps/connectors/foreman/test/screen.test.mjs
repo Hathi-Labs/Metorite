@@ -183,7 +183,8 @@ test('the package: it holds the screen and no add-on, no login file, no switch',
 });
 
 test('foreman open starts the screen once, and foreman screen --stop ends only that screen', { timeout: 60000 }, async () => {
-  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(48100 + (process.pid % 500)) } });
+  // Below the ports that a system gives to outgoing calls, so no other call holds it.
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(28100 + (process.pid % 500)) } });
   try {
     const a = sb.run(['open', '--json']);
     assert.equal(a.code, 0, a.out + a.err);
