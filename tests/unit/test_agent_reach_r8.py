@@ -31,7 +31,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
-from gateway.routes.projects import agent_reach, agent_runs
+from gateway.routes.projects import agent_reach
 from pydantic import ValidationError
 from sqlalchemy import text
 
@@ -237,9 +237,14 @@ class TestReach:
             got = await call(s.agent, "POST", _route(run), {})
         assert got.status_code == 422, got.text
 
-    def test_the_column_takes_only_an_object(self, s) -> None:
+    async def test_the_column_takes_only_an_object(self, s) -> None:
         import sqlalchemy
 
+        async with _session(s.p) as call:
+            run = await _open(s, call)
+        stmt = text("UPDATE pm_agent_runs SET reach = CAST(:v AS jsonb)"
+                    " WHERE id = CAST(:r AS uuid)")
+        with s.p.admin_engine.begin() as c:
+            assert c.execute(stmt, {"v": "{}", "r": run}).rowcount == 1
         with pytest.raises(sqlalchemy.exc.DBAPIError), s.p.admin_engine.begin() as c:
-            c.execute(text("UPDATE pm_agent_runs SET reach = CAST('[1]' AS jsonb)"
-                           " WHERE task_id = CAST(:t AS uuid)"), {"t": s.task})
+            c.execute(stmt, {"v": "[1]", "r": run})
