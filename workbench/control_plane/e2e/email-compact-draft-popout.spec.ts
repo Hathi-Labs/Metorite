@@ -194,7 +194,7 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
     const { box, puts, release } = await openPoppedOut(page, FULL, ONE, ONE, true);
     const want = `${TEXT}\n\n${HOME_SIG}`;
     await page.getByRole("button", { name: /^Send from/ }).last().click();
-    await page.getByRole("option", { name: /Home/ }).click();
+    await page.getByRole("option", { name: /home\.example/ }).click();
     await expect(box).toHaveValue(want);
     release();
     await page.waitForTimeout(500);
@@ -211,7 +211,7 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
   test("slow read, and a From change of an unsigned text: the new mailbox signs", async ({ page }) => {
     const { box, release } = await openPoppedOut(page, "", ONE, ONE, true);
     await page.getByRole("button", { name: /^Send from/ }).last().click();
-    await page.getByRole("option", { name: /Home/ }).click();
+    await page.getByRole("option", { name: /home\.example/ }).click();
     await expect(box).toHaveValue(`${TEXT}\n\n${HOME_SIG}`);
     release();
     await page.waitForTimeout(500);
