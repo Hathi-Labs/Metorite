@@ -298,9 +298,13 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
 
     WS-STU I10c-1 (a deliberate change of this pin): the skills to reconnect
     of the parent drop too. Mutation: drop ``SKILL_RECONNECT_KEY`` from
+    ``_without_pack_keys`` -> red.
+
+    WS-STU BRAIN-1 (a deliberate change of this pin): the app index of the
+    parent drops too. Mutation: drop ``_app_index.KEY`` from
     ``_without_pack_keys`` -> red."""
     from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
-    from orchestrator import executor
+    from orchestrator import _app_index, executor
     from orchestrator._tool_injection import (
         _APP_RECORDS_KEY,
         _APP_VIEWER_KEY,
@@ -309,7 +313,8 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
     )
 
     dropped = {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-               _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None}
+               _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None,
+               _app_index.KEY: None}
     job = sc.Job(1, "Read.", (), "fast", packs=("crm-records",),
                  pack_tools=(counted("get_record", []),), pack_run="key-child")
     with artifact_context_scope():
@@ -323,7 +328,8 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
                                                          SKILL_RUN_NOTES_KEY: None,
                                                          _APP_RECORDS_KEY: None,
                                                          _APP_VIEWER_KEY: None,
-                                                         SKILL_RECONNECT_KEY: None}
+                                                         SKILL_RECONNECT_KEY: None,
+                                                         _app_index.KEY: None}
         assert executor._without_pack_keys("projects-assistant") == dropped
         assert executor._without_pack_keys() == dropped
     assert executor._job_pack_keys("worker", {sc.JOB_KEY: job}) == {PACK_RUN_KEY: "key-child"}

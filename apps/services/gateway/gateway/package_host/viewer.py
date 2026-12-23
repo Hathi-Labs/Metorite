@@ -329,14 +329,18 @@ def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
     return out
 
 
-async def app_skills(db: Any, *, viewer: str) -> list[AppSkill]:
+async def app_skills(db: Any, *, viewer: str,
+                     rows: list[resolve.InstallRow] | None = None) -> list[AppSkill]:
     """The skill of the installed version of each app that *viewer* sees and
     does not own, for the chat (WS-STU F10b-3, :func:`skill_rows`).
 
     *db* is the tenant session of the turn, and the caller opens a SAVEPOINT.
     *viewer* is the verified member of the run, never request input. A viewer
-    that is not an address reads nothing and runs no statement."""
+    that is not an address reads nothing and runs no statement. BRAIN-1: *rows*
+    are the ``visible_installs`` of this member that the turn read already."""
     member = (viewer or "").strip().lower()
     if "@" not in member:
         return []
-    return skill_rows(await resolve.visible_installs(db, viewer=member), member)
+    if rows is None:
+        rows = await resolve.visible_installs(db, viewer=member)
+    return skill_rows(rows, member)

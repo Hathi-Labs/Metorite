@@ -2281,6 +2281,16 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
+(`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
+owns and the apps installed for them. `GET /studio/packages?scope=seen` then
+lists the installed apps too. `*` lists every org, and the default is empty, so
+no turn runs the read. Its one reader is `acb_common.studio_flags.app_index_on`.
+
+The read of `STUDIO_APP_INDEX_ORGS` also needs `STUDIO_ORGS` and the pack
+`studio-more`. The installed half also needs `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
 (`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
 app maps members and groups to roles with

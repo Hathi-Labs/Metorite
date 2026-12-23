@@ -501,7 +501,7 @@ from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
-from acb_common.studio_flags import app_roles_on, code_first_on
+from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -526,7 +526,13 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
-from gateway.studio import account_approvals, layout_reports, objects_store, screen_checks
+from gateway.studio import (
+    account_approvals,
+    app_index,
+    layout_reports,
+    objects_store,
+    screen_checks,
+)
 from gateway.studio import catalog as studio_catalog
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
@@ -1230,16 +1236,36 @@ async def create_from_template(
     return {"package": created["package"], **published}
 
 
+async def _installed_out(db: Any, user: UserContext) -> dict[str, Any]:
+    """BRAIN-1. ``{"installed": [...]}``: the apps that *user* sees through an install
+    (``app_index.index_rows``), or ``{}`` for an org off ``STUDIO_APP_INDEX_ORGS``. A fault
+    gives ``{}`` too, so the list of the member's own apps still answers."""
+    if not app_index_on(user.organization_id):
+        return {}
+    try:
+        async with db.begin_nested():
+            _owned, rows = await app_index.index_rows(
+                db, user.email, host=package_host_allowed(user.organization_id))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("studio.installed_unread", error_type=type(exc).__name__)
+        return {}
+    return {"installed": [{"id": r.id, "name": r.name, "version": r.version,
+                           "purpose": r.purpose, "objects": list(r.objects),
+                           "access": viewer.VIEWER} for r in rows]}
+
+
 @router.get("/packages")
 async def list_packages(
-    scope: str | None = Query(default=None, pattern="^org$"),
+    scope: str | None = Query(default=None, pattern="^(org|seen)$"),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The packages of the caller in the bound org, newest change first. The
     answer holds no manifest. With ``scope=org`` a holder of the admin right
     gets every package of the org with its owner, runs and last error, and
     ``admin`` is true (J4). Any other caller gets the same list as without the
-    scope, and ``admin`` is false."""
+    scope, and ``admin`` is false. BRAIN-1: with ``scope=seen`` and the org on
+    ``STUDIO_APP_INDEX_ORGS``, ``installed`` also holds the apps that the caller
+    sees through an install. With the flag off it is the plain list."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     async with _tenant_session() as db:
@@ -1248,7 +1274,9 @@ async def list_packages(
             return {"packages": [admin_list.row_out(r, user.email) for r in rows],
                     "admin": True, "truncated": more}
         found = await store.list_summaries(db, user.email)
+        installed = await _installed_out(db, user) if scope == "seen" else {}
     out: dict[str, Any] = {"packages": [_summary_out(f) for f in found]}
+    out |= installed
     if scope == "org":
         out["admin"] = False
     return out

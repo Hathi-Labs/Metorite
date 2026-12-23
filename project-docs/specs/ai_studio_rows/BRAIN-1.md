@@ -21,21 +21,23 @@ Rung: 1 of the group. It ends in the demo of the group.
    - The installs that `resolve.visible_installs` gives the member. It leaves out an app that the member owns, and a draft install.
 2. **The manifest is of the live or installed version, never of the draft.** The exposure is the one of the door: `viewer.installed_app` reads the same installs.
 3. **The caps bind the chat block only.**
-   - At most 20 apps. Installs keep 5 of the 20 places.
-   - At most 6 object names for each app, and 140 characters of purpose.
+   - At most 20 apps. One of each 4 places goes to an install, so installs keep 5 of the 20 places.
+   - At most 6 object names for each app, and 80 characters of purpose. The package list gives 140.
+   - Each app gets its id and its name first. The free space then takes the objects, and last the purposes.
    - At most 3,000 characters for the block.
    - When apps are left out, one line gives the count.
 4. **The text is data.** The rows sit in one `UntrustedFrame`.
    - A name must pass `skill_packs.check_viewer_name`, or the app gives no line.
    - The purpose shows for an owned app, and for an install that passes `resolve.org_install_approved`. Each other install gives its name, its id and its objects. This amends F10b-3 too, which reads approved installs only.
    - A purpose with a control or a hidden character is left out, and the line stays.
-   - An object name must have the name grammar.
+   - An object name must have the name grammar, and a declared list action must read the object.
 5. **The rule beside the block** is our own text, outside the frame. When a question can be about the data of one of these apps, Mira reads that app first. She loads `studio-more` when the turn does not hold the record tools.
 6. **Where it goes.** `_turn_with_skills` reads it in the tenant session of the turn, in a SAVEPOINT. The block goes in the run binding, as `SKILL_RECONNECT_KEY` does. The context adds it after the cache break. A delegated or spawned run drops the key.
-7. **The cost.** One turn calls `visible_installs` once, shared with F10b-3. The index has its own `try`, so a fault of the skills read does not drop the block. Before the flip, measure a member with 200 installs (item 11 of F10b).
+7. **The cost.** One turn calls `visible_installs` once, shared with F10b-3. The index has its own `try`, so a fault of the skills read does not drop the block. Before the flip, measure a member with 200 installs (item 11 of F10b), and a member with 100 owned apps. Each statement of the read has 800 ms.
 8. **The package list.** `GET /studio/packages?scope=seen` adds a second key, `installed`, to the list of today. The owned rows do not change, and they keep the drafts. `studio_package_get` with no id then also gives the installed apps, paged and in a frame. With the flag off, the answer is the one of today.
 9. **The flag.** `STUDIO_APP_INDEX_ORGS`, empty by default. The read also needs `STUDIO_ORGS`, the pack `studio-more` in the allow list, and a member with `feature:studio`. `_apply_tool_packs` passes the allow list. The installed half also needs `PACKAGE_HOST_ORGS`.
 10. **A fault** of the read gives no block, and one log line with the class of the error only.
+11. **The writes of `studio-more`.** A record can hold text that another person wrote. So with the flag on, three writes always show their card. They are a skill save, a skill pause, and a keep or restore of an app. The chat is not marked, so its memory and its delegated runs do not change. Task 4399 holds the full mark, which also covers `STUDIO_APP_SKILLS_ORGS`.
 
 ## Not in scope
 

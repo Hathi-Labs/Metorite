@@ -3089,6 +3089,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU BRAIN-1 (task 6533): STUDIO_APP_INDEX_ORGS lists the org ids where
+    # each chat turn of Mira holds the index of the Studio apps that the member
+    # can open, and where the package list shows the installed apps. `*` opens
+    # every org. Empty opens none, and then no turn runs the read. Reader:
+    # `acb_common.studio_flags.app_index_on`. The read also needs STUDIO_ORGS
+    # and the pack `studio-more`, and its installed half needs
+    # PACKAGE_HOST_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # A flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/BRAIN-1.md.
+    studio_app_index_orgs: str = ""
+
     # SHARE-1a (task 6550): STUDIO_APP_ROLES_ORGS lists the org ids where a
     # Studio app gives a member the roles of its install. The owner maps
     # members and groups to roles (`/studio/packages/{id}/install/roles`), and
