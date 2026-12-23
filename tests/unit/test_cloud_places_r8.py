@@ -140,17 +140,6 @@ def test_the_admin_list_has_no_cloud_places() -> None:
     assert "cloud_places" not in agent_access.AgentConnectionsOut.model_fields
 
 
-def test_only_the_one_module_writes_the_table() -> None:
-    """The member purge builds its DELETE from ``_PersonRows``, so no
-    statement text of it names the table."""
-    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
-    root = _MIGRATIONS.parents[1]
-    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
-             if "node_modules" not in p.parts
-             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
-    assert found == ["agent_cloud_places.py"]
-
-
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_cloud_places_r8.py" in r8_lists.must_run()
 

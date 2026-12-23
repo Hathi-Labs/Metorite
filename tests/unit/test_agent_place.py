@@ -7,9 +7,11 @@ holds the label of a session that a member starts.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -328,3 +330,16 @@ class TestTheCloudPlace:
     def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
         row = ap.make_cloud_place("p-1", "claude_cloud")
         assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]
+
+
+def test_only_the_one_module_writes_the_cloud_place_table() -> None:
+    """CLD-3a. The member purge builds its DELETE from ``_PersonRows``, so no
+    statement text of it names the table. It sits here and not in the R8 suite,
+    because a test that lists Python files is a scanner (``affected_tests.py``)."""
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
+             if "node_modules" not in p.parts
+             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert found == ["agent_cloud_places.py"]
+
