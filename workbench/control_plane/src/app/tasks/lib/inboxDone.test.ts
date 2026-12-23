@@ -111,6 +111,26 @@ describe("Done on an inbox row", () => {
     expect(apiPatchItem).toHaveBeenCalledWith("a", { disposition: "INBOX" });
   });
 
+  it("an Undo before the write answers still leaves the row on screen", async () => {
+    let answer = () => {};
+    vi.mocked(apiBulkDispose).mockImplementationOnce(
+      (ids) =>
+        new Promise((resolve) => {
+          answer = () => {
+            status.a = "done";
+            resolve(ids.map(serverRow));
+          };
+        }),
+    );
+    state().quickDispose("a", "DONE");
+    await flush();
+    state().undoLastChange();
+    answer();
+    await flush();
+    expect(inboxIds()).toEqual(["a", "b"]);
+    expect(status.a).toBe("todo");
+  });
+
   it("asks first on a parent with open subtasks, and writes nothing", async () => {
     useTaskStore.setState({ items: [capture({ subtaskCount: 3, subtaskDone: 1 })] });
     state().quickDispose("a", "DONE");
@@ -153,7 +173,7 @@ describe("the card and the table draw the one control", () => {
   it("which calls the store's DONE path and keeps Enter off the row", () => {
     const src = read("InboxDoneButton.tsx");
     expect(src).toContain('quickDispose(id, "DONE")');
-    expect(src).toContain("onKeyDown={(e) => e.stopPropagation()}");
+    expect(src).toContain('if (e.key === "Enter" || e.key === " ") e.stopPropagation();');
     expect(src).toContain("max-sm:min-h-11");
   });
 });

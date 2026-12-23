@@ -3944,7 +3944,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               if (prior && REOPENING.has(prior)) keptClosed.push(id);
               return get().refreshItem(id);
             }
-            return apiPatchItem(id, { disposition: prior ?? null }).catch(() => {});
+            // MW-1. An Undo can come before the write answers, and that late
+            // answer draws the closed row again. So a status write is read back.
+            return apiPatchItem(id, { disposition: prior ?? null })
+              .catch(() => {})
+              .then(() => (statusRevert ? get().refreshItem(id) : undefined));
           }),
         ).then(() => {
           if (keptClosed.length) get().reportSyncFailure(STAYS_CLOSED);

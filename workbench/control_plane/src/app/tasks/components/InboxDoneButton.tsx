@@ -22,9 +22,11 @@ export function InboxDoneButton({ id }: { id: string }) {
       icon="Check"
       // 44 px for a finger on a phone.
       className="shrink-0 max-sm:min-h-11"
-      // The row, and the Inbox's window listener, also act on Enter. Stop
-      // the key here, so Enter on this button presses only this button.
-      onKeyDown={(e) => e.stopPropagation()}
+      // The row, and the Inbox's window listener, also act on Enter and Space.
+      // Stop those two, so they press only this button. Ctrl+Z still passes.
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+      }}
       onClick={(e) => {
         e.stopPropagation();
         quickDispose(id, "DONE");

@@ -1701,7 +1701,7 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 
 ### 9d.6 Fences
 
-- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row. `tests/unit/test_chat_parity.py` stays green, because the request already exists.
+- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row (`app/tasks/lib/inboxDone.test.ts`). `tests/unit/test_chat_parity.py` stays green, because the request already exists.
 - MW-2: a vitest of the chip-to-disposition rule. An R8 test that the create route stores the disposition that it takes.
 - MW-3: a vitest that each name and tip comes from its one constant, and that the rail draws no native `title`.
 - MW-4: `lib/nav.test.ts` (`LIVE_SET`), and a vitest of the active rule for `app=my-tasks`.
