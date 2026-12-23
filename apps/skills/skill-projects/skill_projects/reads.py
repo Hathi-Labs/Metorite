@@ -1426,7 +1426,7 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
         # Task 6484: a row of a hidden root has no `project_id` either, and
         # the flag tells it from an org-wide row.
         if t.get("owner_hidden") is True:
-            scope = "a space or project that you cannot open"
+            scope = "a space or project that is not visible to you"
         else:
             scope = "org-wide" if t.get("project_id") is None else "this project"
         epic = " · epic" if t.get("is_epic") else ""

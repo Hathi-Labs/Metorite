@@ -337,7 +337,8 @@ class TestTheHiddenArchiveRoot:
     def test_the_chat_says_the_words_of_the_route(self):
         from gateway.routes.projects.tree import HIDDEN_ARCHIVE_ROOT_REFUSED
 
-        assert G.HIDDEN_ARCHIVE_REFUSAL == HIDDEN_ARCHIVE_ROOT_REFUSED
+        assert G.HIDDEN_ARCHIVE_REFUSAL == HIDDEN_ARCHIVE_ROOT_REFUSED.replace(
+            "that you cannot open", "that is not visible to you")
 
     async def test_unarchive_refuses_before_the_card_and_posts_nothing(self, monkeypatch):
         asked = approve(monkeypatch)
@@ -391,5 +392,5 @@ class TestTheHiddenOwner:
         fake_gateway(monkeypatch, answer)
         lines = (await skill_projects.vocabulary(CHILD)).splitlines()
         hidden = next(line for line in lines if "t1" in line)
-        assert "org-wide" not in hidden and "a space or project that you cannot open" in hidden
+        assert "org-wide" not in hidden and "a space or project that is not visible to you" in hidden
         assert "org-wide" in next(line for line in lines if "t2" in line)

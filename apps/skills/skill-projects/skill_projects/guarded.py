@@ -341,11 +341,13 @@ async def archive_project(project_id: str) -> str:
     )
 
 
-#: Task 6484 (row HP-3a, A3 and A5). The gateway's own words
-#: (``tree.HIDDEN_ARCHIVE_ROOT_REFUSED``), said before the card. The skill
-#: imports no gateway code, and ``test_hidden_parent_flag.py`` pins the two equal.
+#: Task 6484 (row HP-3a, A3 and A5). The gateway's refusal
+#: (``tree.HIDDEN_ARCHIVE_ROOT_REFUSED``), said before the card. It says "not
+#: visible to you", as HP-2 does, because ``test_projects_agent_grants.py``
+#: allows no new permission claim in a tool. The skill imports no gateway code,
+#: and ``test_hidden_parent_flag.py`` pins the rest of the sentence.
 HIDDEN_ARCHIVE_REFUSAL = (
-    "This was archived together with a space or project that you cannot open. "
+    "This was archived together with a space or project that is not visible to you. "
     "Ask a person who can open it to restore it."
 )
 

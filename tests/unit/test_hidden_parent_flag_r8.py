@@ -623,7 +623,7 @@ async def test_r8_hp3a_an_archive_root_in_another_members_personal_tree(live) ->
 async def test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name(
         live, monkeypatch) -> None:  # noqa: F811
     """A3 and A5. The route answers 422 in the spec's words and changes no
-    row. The chat says the same words before any card."""
+    row. The chat refuses too, before any card."""
     from skill_projects import guarded as G
 
     name = _name()
@@ -636,7 +636,8 @@ async def test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name(
     assert space not in r.text and name not in r.text
     asked = approve(monkeypatch)
     out = await _chat(live, monkeypatch, OUTSIDER, lambda: G.unarchive_project(child))
-    assert out == _asks_somebody() and asked == []
+    assert out == G.HIDDEN_ARCHIVE_REFUSAL and asked == []
+    assert space not in out and name not in out
     assert _filed(live, child) == (True, space) and _filed(live, space) == (True, space)
     # The control: a member who sees the root keeps the refusal of today.
     seen = await _as(live, LEAD, "POST", f"/projects/nodes/{child}/unarchive")
@@ -742,7 +743,7 @@ async def test_r8_hp3a_the_chat_refuses_an_edit_before_its_card(live, monkeypatc
         lambda: G.merge_tags(child, names["tags"], second),
     ):
         out = await _chat(live, monkeypatch, OUTSIDER, act)
-        assert "belongs to a space or project that you cannot open" in out, out
+        assert "belongs to a space or project that is not visible to you" in out, out
         assert "organization" not in out.lower() and space not in out, out
     assert asked == []
 

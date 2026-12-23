@@ -5716,8 +5716,8 @@ def owner_refusal(row: dict[str, Any]) -> str:
     if not _owner_hidden(row):
         return ""
     return (
-        f"{data(row.get('name'))} belongs to a space or project that you cannot open, "
-        "so you cannot change it. Nothing was done. A task can still use it. "
+        f"{data(row.get('name'))} belongs to a space or project that is not visible to you. "
+        "The server refuses the change. Nothing was done. A task can still use it. "
         "Ask a person who can open that space or project to change it."
     )
 

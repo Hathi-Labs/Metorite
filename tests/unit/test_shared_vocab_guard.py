@@ -241,7 +241,7 @@ async def test_a_row_of_a_hidden_root_is_refused_before_the_card(
     calls = fake_gateway(monkeypatch, answer)
     out = await getattr(skill_projects, tool)(**SEVEN[tool])
     assert asked == [] and writes(calls) == [], tool
-    assert "belongs to a space or project that you cannot open" in out, out
+    assert "belongs to a space or project that is not visible to you" in out, out
     assert "organization" not in out.lower() and SPACE not in out, out
 
 
