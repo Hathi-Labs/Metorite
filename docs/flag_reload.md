@@ -2569,8 +2569,18 @@ OWNER-GATE (`enforcement-flip`).
 ⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
 decides who may read a value, and SHARE-2c-1 decides where the value may go.
 Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
-from before SHARE-2c-2 can title a card with a value. Code from before SHARE-2a
-ignores the level, and it drops a grant that has `reveal`.
+from before SHARE-2c-2 can title a card with a value, and a save there can clear a
+hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
+has `reveal`.
+
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
+facts hold.
+
+- A saved view can store a filter value of a `personal` field. A change of a view can lose
+  a hidden condition.
+- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
+  That view then fails for each reader with no right.
+- The words for the builder do not explain a level.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no

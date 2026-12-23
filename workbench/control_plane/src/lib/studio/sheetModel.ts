@@ -23,6 +23,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, labelOf } from "./blocks";
 import { doorPrefix, type Row, type StudioDataDoor } from "./dataDoor";
 import { checkValue, type FieldSpec } from "./fieldCheck";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { isInlineEditable } from "./inlineEdit";
 import { MAX_TABLE_COLUMNS, tableFields } from "./packagePreview";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -101,8 +102,10 @@ export function fromStored(rows: readonly Row[]): SheetBuffer {
  * Join fresh stored rows to the buffer. An edit stays, unless the stored value now equals it. A
  * stored row that the buffer lacks joins at the end. A row with an id that is no longer stored
  * leaves, unless it holds edits. A saved new row leaves, because the stored row replaces it.
+ * SHARE-2c-2: a sensitive value that the member cleared stays cleared when the fresh read hides it.
  */
-export function syncStored(buf: SheetBuffer, stored: readonly Row[]): SheetBuffer {
+export function syncStored(buf: SheetBuffer, stored: readonly Row[], fields: readonly FieldSpec[] = []): SheetBuffer {
+  const sensitive = new Set(fields.filter(isSensitive).map((f) => f.key));
   const byId = new Map<string, Row>();
   for (const r of stored) if (typeof r.id === "string") byId.set(r.id, r);
   const seen = new Set<string>();
@@ -121,7 +124,10 @@ export function syncStored(buf: SheetBuffer, stored: readonly Row[]): SheetBuffe
     const { id: _id, ...base } = s;
     void _id;
     const edits: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row.edits)) if (!same(v, base[k])) edits[k] = v;
+    for (const [k, v] of Object.entries(row.edits)) {
+      const cleared = v === null && sensitive.has(k) && base[k] === undefined && row.base[k] != null;
+      if (cleared || !same(v, base[k])) edits[k] = v;
+    }
     rows.push({ ...row, base, edits });
   }
   for (const [id, s] of byId) {
@@ -143,6 +149,12 @@ export function addRow(buf: SheetBuffer): SheetBuffer {
 export function valueOf(row: SheetRow, key: string): unknown {
   return key in row.edits ? row.edits[key] : row.base[key];
 }
+
+/**
+ * SHARE-2c-2. The value of a cell for the grid and its editor. A new row holds no stored value, so an
+ * empty sensitive cell there is empty (null) and never "Hidden".
+ */
+export const cellOf = (row: SheetRow, key: string): unknown => valueOf(row, key) ?? (row.id === null ? null : undefined);
 
 /** The state of a row for the status column. */
 export function rowState(row: SheetRow): "new" | "changed" | "saved" | "" {
@@ -195,12 +207,21 @@ export function withValue(buf: SheetBuffer, uid: string, key: string, value: unk
   };
 }
 
+/**
+ * SHARE-2c-2. Is this draft blank over a stored value that the server kept back? The cell then goes back to the
+ * stored value, so a save never clears a value that the member cannot see.
+ */
+export function blankOverWithheld(row: SheetRow | undefined, field: FieldSpec, draft: Draft): boolean {
+  return !!row && row.id !== null && isWithheld(field, row.base[field.key]) && draftToValue(field, draft) === undefined;
+}
+
 /** Commit the draft of one cell into the buffer. A bad value gives a sentence and leaves the buffer. */
 export function setCell(
   buf: SheetBuffer, uid: string, field: FieldSpec, draft: Draft,
 ): { buf: SheetBuffer; error: string | null } {
   const row = buf.rows.find((r) => r.uid === uid);
   if (!row) return { buf, error: null };
+  if (blankOverWithheld(row, field, draft)) return { buf: withValue(buf, uid, field.key, row.base[field.key]), error: null };
   const checked = cellValue(field, draft);
   if (!checked.ok) return { buf, error: `${labelOf(field)}: ${checked.message}` };
   return { buf: withValue(buf, uid, field.key, checked.value), error: null };
