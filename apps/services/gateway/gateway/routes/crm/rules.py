@@ -210,11 +210,13 @@ _NO_QUOTES = dict.fromkeys(map(ord, "\"'`\u00ab\u00bb\u2018\u2019\u201a\u201b\u2
 def clean_body(raw: Any) -> str | None:
     """The words of a rule, or None when they are no rule: a string of 1 to
     :data:`BODY_MAX` characters after the spaces fold, with no control
-    character and no mark that hides text."""
+    character and no mark that hides text. A format mark (the class ``Cf``,
+    task 6483) is such a mark: ``member_said`` drops it before it compares."""
     if not isinstance(raw, str):
         return None
     text_ = unicodedata.normalize("NFC", raw)
-    if _HIDDEN.search(text_.replace("\n", " ").replace("\t", " ")):
+    if _HIDDEN.search(text_.replace("\n", " ").replace("\t", " ")) or any(
+            unicodedata.category(c) == "Cf" for c in text_):
         return None
     folded = " ".join(text_.split())
     return folded if 0 < len(folded) <= BODY_MAX else None

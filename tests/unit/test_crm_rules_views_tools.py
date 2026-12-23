@@ -172,7 +172,7 @@ def test_the_limits_are_the_limits_of_the_routes() -> None:
 @pytest.mark.parametrize("raw", [
     "All amounts net of GST", "  All   amounts\nnet of\tGST  ", "x" * 300, "x" * 301,
     "", "   ", "Café rule", "hidden​mark", "bell\x07here", "rtl‮mark",
-    "word⁠joiner", 7, None,
+    "word⁠joiner", "iso\u2066late", "pop\u2069end", "soft\u00adhyphen", "bom\ufeff", 7, None,
 ])
 def test_the_rule_words_are_the_words_of_the_route(raw: Any) -> None:
     """The card shows the words that the route stores (``rules.clean_body``).
@@ -181,6 +181,19 @@ def test_the_rule_words_are_the_words_of_the_route(raw: Any) -> None:
     from gateway.routes.crm import rules
 
     assert _M._rule_words(raw) == rules.clean_body(raw)
+
+
+@pytest.mark.parametrize("mark", ["\u2066", "\u2067", "\u2068", "\u2069", "\u00ad", "\ufeff",
+                                  "\u061c", "\U000e0041"])
+def test_no_rule_holds_a_format_mark(mark: str) -> None:
+    """Task 6483: a model cannot add a mark that no person sees to the words
+    of the member. Mutation: drop the ``Cf`` check of either copy -> red."""
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    from gateway.routes.crm import rules
+
+    raw = f"All amounts{mark} net of GST"
+    assert rules.clean_body(raw) is None
+    assert _M._rule_words(raw) is None
 
 
 # ── Business rules ──────────────────────────────────────────────────────────

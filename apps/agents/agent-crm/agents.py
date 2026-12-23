@@ -8110,7 +8110,8 @@ def _rule_words(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     text_ = unicodedata.normalize("NFC", raw)
-    if _RULE_HIDDEN.search(text_.replace("\n", " ").replace("\t", " ")):
+    if _RULE_HIDDEN.search(text_.replace("\n", " ").replace("\t", " ")) or any(
+            unicodedata.category(c) == "Cf" for c in text_):
         return None
     folded = " ".join(text_.split())
     return folded if 0 < len(folded) <= _RULE_BODY_MAX else None
