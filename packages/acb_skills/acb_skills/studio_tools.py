@@ -14477,8 +14477,7 @@ def _rev_part_lines(word: str, now: Any, back: Any) -> list[str]:
             rest = [{k: v for k, v in d[name].items() if k != "fields"}
                     if isinstance(d[name], dict) else d[name] for d in (a, b)]
             if fields[0] != fields[1]:
-                out += [f"{label}, {line[:1].lower()}{line[1:]}"
-                        for line in _rev_part_lines("Field", *fields)]
+                out += [f"{label}, {line}" for line in _rev_part_lines("field", *fields)]
             if rest[0] != rest[1]:
                 out.append(f"{label}: changes back")
     return out or [f"{word}s: the order changes back"]
