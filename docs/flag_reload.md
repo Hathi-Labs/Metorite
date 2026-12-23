@@ -2153,7 +2153,7 @@ gate ask it at each card, so a reload applies to the next card. A flip stays
 OWNER-GATE (`enforcement-flip`, EAC-7).
 
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
-project (`one_projects_app.md` §9f, D-OP-18). For each listed org, a person
+project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
 admin. `*` lists every org, and the default is empty. Empty means that a stored
 role changes nothing. Its one reader is

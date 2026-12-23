@@ -1,6 +1,6 @@
 """WS-64 PJM-2: the one read of the Members dialog (D-OP-18 rule 7).
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3. The world is the one of
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3. The world is the one of
 ``test_project_members_r8.py``: the real gateway app, a role that does not
 bypass RLS, and a space ``top`` with a project ``sub`` below it.
 
@@ -20,6 +20,7 @@ Run it as that file says.
   ``test_the_read_says_what_the_reader_loses``.
 * P7. ``authority.py`` ``PROJECT_ADMINS_SQL``: no ``owned_by`` line on a person.
   ``test_a_stray_grant_on_a_personal_tree_makes_no_member``.
+* P8. ``P`` ``stays_admin``: always ``None``. ``test_the_read_says_who_stays_an_admin``.
 """
 
 from __future__ import annotations
@@ -174,6 +175,22 @@ class TestTheRead:
             got = [(r["role"], r["lead"], r["source"] and r["source"]["id"])
                    for r in read["rows"] if r["subject"] == m.LEAD]
             assert got == [("admin", True, source)]
+
+    async def test_the_read_says_who_stays_an_admin(self, on):
+        """A lower role on the sub-project takes nothing from these people."""
+        t = m._tree(on)
+        on.seeder.one("UPDATE pm_project_grants SET role = 'admin' WHERE id = CAST(:g AS uuid)"
+                      " RETURNING id", g=t.grants["crew"])
+        # PADMIN is an admin of the space, LEAD leads it, GROUPIE is in the crew.
+        for who in (m.PADMIN, m.LEAD, m.GROUPIE, m.VIEWER):
+            m._grant(on, t.sub, who, role="admin")
+        read = await self._read(on, m.PADMIN, t.sub)
+        got = {r["subject"]: r["stays_admin"] for r in read["rows"] if r["grant_id"]}
+        assert {who: got[who] for who in (m.PADMIN, m.LEAD, m.GROUPIE, m.VIEWER)} == {
+            m.PADMIN: "above", m.LEAD: "above", m.GROUPIE: "group", m.VIEWER: None}
+        rows = {r["subject"]: r for r in (await self._read(on, m.PADMIN, t.top))["rows"]}
+        assert rows[m.LEAD]["stays_admin"] == "lead"
+        assert rows[m.PADMIN]["stays_admin"] is None
 
     async def test_the_read_says_what_the_reader_loses(self, on):
         """The dialog asks before a write that takes the reader's own access."""

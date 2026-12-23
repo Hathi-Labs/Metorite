@@ -1,6 +1,6 @@
 /**
  * WS-64 PJM-3 (D-OP-18) — what the sidebar draws, and what Browse lists.
- * Spec: project-docs/specs/one_projects_app.md §9f.3 rule 9.
+ * Spec: project-docs/specs/one_projects_app.md §9g.3 rule 9.
  */
 import { describe, expect, it } from "vitest";
 

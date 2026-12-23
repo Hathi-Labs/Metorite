@@ -2,7 +2,7 @@
 -- 806_user_settings_projects_scope.sql - which projects the sidebar of a
 -- person draws (WS-64 PJM-3, task 6513)
 -- ============================================================================
--- Spec: project-docs/specs/one_projects_app.md §9f.3 rule 9 (D-OP-18)
+-- Spec: project-docs/specs/one_projects_app.md §9g.3 rule 9 (D-OP-18)
 -- · R5 · R6 · R8. R1: booked 2026-12-23. Check the number again at merge
 -- (scripts/premerge.sh).
 --

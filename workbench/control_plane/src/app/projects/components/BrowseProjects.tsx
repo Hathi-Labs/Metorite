@@ -4,7 +4,7 @@
  * Projects · Browse projects: the open projects that I am not in, each with
  * Join (WS-64 PJM-3, D-OP-18).
  *
- * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rule 9. Join is my own
+ * Spec: `project-docs/specs/one_projects_app.md` §9g.3 rule 9. Join is my own
  * grant through the one grant route, and the server decides
  * (`authority.assert_may_add_grant`). A refusal shows in the words of the
  * server. A press on the name opens the project without a join, because the

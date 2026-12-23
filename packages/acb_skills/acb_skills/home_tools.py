@@ -124,6 +124,7 @@ PREF_KEYS: dict[str, str] = {
     "rule_mutes": "rules",
     "hide_push_details": "flag",
     "block_notify": "flag",
+    "team_digest_line_off": "flag",
 }
 PREF_LABELS = {
     "mutes": "Card kinds that Home mutes",
@@ -132,6 +133,7 @@ PREF_LABELS = {
     "rule_mutes": "Alert rules that never notify you",
     "hide_push_details": "Hide the details in a notification",
     "block_notify": "Notify before each block of the calendar",
+    "team_digest_line_off": "Leave my line out of team standups",
 }
 #: The right of the route of the sidebar default (``package_host.shell_layout``).
 LAYOUT_RIGHT = "admin:settings:manage"
@@ -788,9 +790,10 @@ async def home_prefs(key: str, value_json: str) -> dict[str, Any]:
 
     key is one of: mutes and open_in_app (lists of card kinds), corrections
     (lines that say how to rank cards), rule_mutes (a list of alert rules),
-    hide_push_details or block_notify (true or false). value_json is the whole
-    new value as JSON text. Read the settings first. It shows a card only in
-    a chat that must ask first.
+    hide_push_details, block_notify or team_digest_line_off (true or false;
+    the last leaves the member's line out of team standups). value_json is the
+    whole new value as JSON text. Read the settings first. It shows a card
+    only in a chat that must ask first.
     """
     name = str(key or "").strip()
     if name not in PREF_KEYS:

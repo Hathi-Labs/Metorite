@@ -1,7 +1,7 @@
 /**
  * Projects · the members of a project (WS-64 PJM-2, D-OP-18).
  *
- * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rules 6 and 7.
+ * Spec: `project-docs/specs/one_projects_app.md` §9g.3 rules 6 and 7.
  *
  * The words and the rules of the Share button and the Members dialog. Pure, so
  * a test reads each sentence. The server decides who is a member and who may

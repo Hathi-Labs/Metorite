@@ -1,7 +1,7 @@
 /**
  * Projects · my projects, and the projects to join (WS-64 PJM-3, D-OP-18).
  *
- * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rule 9. The server says
+ * Spec: `project-docs/specs/one_projects_app.md` §9g.3 rule 9. The server says
  * on each node of the tree whether the reader is in it (`my_role`) and whether
  * everyone can open it (`open_to_all`). This file chooses what the sidebar
  * draws from that. It is a view filter: it gives no right and hides no link.

@@ -1,6 +1,6 @@
 """WS-64 PJM-3: my projects, Browse, Join, Leave and the admin switch (R8).
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3 rule 9 (D-OP-18). The
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3 rule 9 (D-OP-18). The
 world is the one of ``test_project_members_r8.py``: the real gateway app and a
 role that does not bypass RLS. A space ``top`` is open to everyone, and it
 holds a project ``sub``.

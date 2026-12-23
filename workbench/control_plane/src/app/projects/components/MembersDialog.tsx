@@ -3,7 +3,7 @@
 /**
  * Projects · the Members dialog (WS-64 PJM-2, D-OP-18).
  *
- * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rule 7. It answers two
+ * Spec: `project-docs/specs/one_projects_app.md` §9g.3 rule 7. It answers two
  * questions in one place: who can see this project, and who runs it.
  *
  * `MembersView` draws one state from props and calls nothing, so a test draws
@@ -292,11 +292,22 @@ export function MembersView({
 }
 
 /** The dialog before its answer: a wait, or why the read failed. */
-export function MembersWait({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+export function MembersWait({
+  error,
+  onRetry,
+  stale = false,
+}: {
+  error: string | null;
+  onRetry: () => void;
+  /** An older list shows below, so the words must say that it is old. */
+  stale?: boolean;
+}) {
   if (!error) return <SkeletonRows count={3} className="p-3" label="Loading the members" />;
   return (
     <div role="alert" className="space-y-2 p-3 text-sm text-foreground">
-      <p>The members did not load. {error}</p>
+      <p>
+        {stale ? "This list may be old. The new one did not load." : "The members did not load."} {error}
+      </p>
       <Button size="sm" variant="secondary" onClick={onRetry}>
         Try again
       </Button>
@@ -396,6 +407,7 @@ export function MembersDialog({
   return (
     <>
       <Modal open onClose={onClose} title={`Share ${project.name}`} icon="Users" size="md">
+        {read && readError ? <MembersWait error={readError} onRetry={onRetry} stale /> : null}
         {read ? (
           <MembersView
             read={read}
