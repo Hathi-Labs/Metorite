@@ -1842,7 +1842,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   gives the rows, or throws. A write gives res.ok and res.message: show it if
   not ok. A list gives 25 rows, and 100 at most: pass args {limit: 100, offset}
   and read the next page until one is short. A total or a count covers every
-  page, or comes from object:<o>.aggregate with {measures: [{op: "count"}]}.
+  page, or comes from a declared object:<o>.aggregate, {measures: [{op: "count"}]}.
 - FORMS. The save button of a form is <Button type="submit">, and onSubmit calls
   e.preventDefault() first. Every other button in a form is type="button".
 - WHO MAY ACT. Approve, reject, pay and close compare useMe().email with the

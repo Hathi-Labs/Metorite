@@ -2111,7 +2111,7 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     # DATA: the page of a list, and where a total comes from.
     assert "A list gives 25 rows, and 100 at most" in rules and "{limit: 100, offset}" in rules
-    assert "object:<o>.aggregate" in rules
+    assert "a declared object:<o>.aggregate" in rules  # an aggregate with no manifest action is a 403
     # FORMS: the frame sends a submit only for an explicit submit button (task 6604).
     assert '<Button type="submit">' in rules and 'type="button"' in rules
     # WHO MAY ACT: the viewer is checked, and nobody approves their own record.
