@@ -261,8 +261,8 @@ _KIT_SUFFIXES = {".ts", ".json", ".mjs"}
 #: ``{"codeFirst": code_first_on(org)}``. ``npm run check`` (``outsideKit/screenCheck.ts``) reads it, and a
 #: preview passes it to the mock door. Off, Studio refuses each curated library, and the real door takes
 #: only ``{data}`` or ``{id, data}``. No stamp reads as off, as the server reader fails closed.
-#: STU-MAPS MAPS-4 (task 6252): the stamp also holds ``maps`` and ``mapsRoute``, the map facts of the org. Both are
-#: off without ``codeFirst``.
+#: STU-MAPS MAPS-4 (task 6252): the stamp also holds ``maps`` and ``mapsRoute``, the map facts of the org. MAPS-3b
+#: (task 6452) adds ``mapsPlace``. Each one is off without ``codeFirst``.
 KIT_STAMP = "kit.json"
 
 
@@ -347,9 +347,10 @@ def studio_package(imports: dict | None = None, *, maps: bool = False) -> dict:
             "devDependencies": {k: dev[k] for k in sorted(dev)}}
 
 
-def maps_section(imports: dict) -> str:
-    """The map part of ``AGENTS.md``, for an org with maps on (MAPS-4). The rule is ``STUDIO_MAP_RULES``, never a copy."""
-    from acb_common.studio_map_rules import STUDIO_MAP_RULES
+def maps_section(imports: dict, *, place: bool = False) -> str:
+    """The map part of ``AGENTS.md``, for an org with maps on (MAPS-4). The rule is ``STUDIO_MAP_RULES``, never a copy.
+    *place* adds ``STUDIO_PLACE_RULES`` and the lines of the place search (MAPS-3b)."""
+    from acb_common.studio_map_rules import STUDIO_MAP_RULES, STUDIO_PLACE_RULES
 
     lines = ["### Maps", "", "Maps are on for your organization (`maps` in `kit.json`), so a screen may also import:", ""]
     for v in (v for v in imports["dark_vendors"] if v["dark"] == "maps"):
@@ -362,11 +363,17 @@ def maps_section(imports: dict) -> str:
         "- `useRoute` gives an `error` when `mapsRoute` is `false` in `kit.json`. Show its words.",
         "- The mock gives a blank tile and a straight sample route. Look at the real map in the Studio preview.",
     ]
+    if place:
+        lines += [
+            STUDIO_PLACE_RULES.strip(),
+            "- `PlaceSearch` calls `cc.maps.place({q})`. The mock and the Studio preview give one sample place.",
+        ]
     return "\n".join(lines)
 
 
-def libraries_section(imports: dict | None = None, *, maps: bool = False) -> str:
-    """The libraries of ``AGENTS.md``, made from ``screen_imports.json``. *maps* adds :func:`maps_section`."""
+def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False) -> str:
+    """The libraries of ``AGENTS.md``, made from ``screen_imports.json``. *maps* adds :func:`maps_section`, and
+    *maps_place* its place rule."""
     data = imports if imports is not None else screen_imports()
     runtime = ", ".join(f"`{s}`" for s in data["runtime"])
     lines = [
@@ -385,16 +392,16 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False) -> str
         lines.append(f"| `{v['spec']}` | {v['version']} | {shares} |")
     lines += ["", "`package.json` pins each library at this version, so `tsc` reads the same types."]
     if maps:
-        lines += ["", maps_section(data)]
+        lines += ["", maps_section(data, place=maps_place)]
     return "\n".join(lines)
 
 
-def studio_agents_md(imports: dict | None = None, *, maps: bool = False) -> str:
+def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False) -> str:
     """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker."""
     body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")
     if body.count(LIBRARIES_MARKER) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold the line {LIBRARIES_MARKER} once")
-    return body.replace(LIBRARIES_MARKER, libraries_section(imports, maps=maps))
+    return body.replace(LIBRARIES_MARKER, libraries_section(imports, maps=maps, maps_place=maps_place))
 
 
 def _needs_maps(files: dict[str, str]) -> bool:
@@ -464,16 +471,18 @@ def studio_readme_name() -> str:
     return f"{_brand.product_name().upper()}_STUDIO_KIT.md"
 
 
-def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = False) -> str:
+def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = False,
+                 maps_place: bool = False) -> str:
     """The text of :data:`KIT_STAMP`: the contract of the org that downloads the kit."""
     body = {"$comment": "The contract of the organization that downloaded this kit. npm run check reads it. "
                         "Pass it to the mock door. Do not edit it.",
-            "codeFirst": bool(code_first), "maps": bool(maps), "mapsRoute": bool(maps_route)}
+            "codeFirst": bool(code_first), "maps": bool(maps), "mapsRoute": bool(maps_route),
+            "mapsPlace": bool(maps_place)}
     return json.dumps(body, indent=2) + "\n"
 
 
 def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                       maps_route: bool = False) -> dict[str, bytes]:
+                       maps_route: bool = False, maps_place: bool = False) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
     *live* replaces the live manifest schema, for a test only. *code_first* is
@@ -482,18 +491,20 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
     *maps* and *maps_route* are ``maps_on`` and ``route_on`` of the same org (MAPS-4). They do nothing
     without *code_first*, and the routes need the maps, as in the shell facts. With maps, ``AGENTS.md``,
-    ``package.json`` and the examples hold the map parts too. Off, those files name no map.
+    ``package.json`` and the examples hold the map parts too. Off, those files name no map. *maps_place* is
+    ``place_on`` of the org (MAPS-3b). It needs the maps and not the routes, and it adds the place rule.
     """
     maps = bool(code_first and maps)
     maps_route = bool(maps and maps_route)
+    maps_place = bool(maps and maps_place)
     imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": studio_agents_md(imports, maps=maps),
+        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
         "package.json": json.dumps(studio_package(imports, maps=maps), indent=2) + "\n",
-        KIT_STAMP: studio_stamp(code_first, maps=maps, maps_route=maps_route),
+        KIT_STAMP: studio_stamp(code_first, maps=maps, maps_route=maps_route, maps_place=maps_place),
     }
     for path, schema in studio_file_schemas(live).items():
         text[path] = json.dumps(schema, indent=2, sort_keys=True) + "\n"
@@ -511,6 +522,6 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
 
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                         maps_route: bool = False) -> bytes:
+                         maps_route: bool = False, maps_place: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
-    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route))
+    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place))

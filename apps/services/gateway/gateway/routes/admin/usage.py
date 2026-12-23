@@ -111,11 +111,12 @@ org.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -192,6 +193,42 @@ CSV_HEADINGS: tuple[str, ...] = (
 #: ``test_org_usage_sql.py`` holds the two equal. Only the company line of
 #: the CSV shows a rupee value (D273 point 5).
 RUPEES_PER_CREDIT = Decimal(10)
+
+
+def _intl(x: float, places: int, keep_zeros: bool) -> str:
+    """*x* as ``Intl.NumberFormat("en-IN")`` writes it with at most *places*
+    digits after the point. ICU rounds the SHORTEST decimal text of the
+    double (``repr``, which is the text of JavaScript's ``String(x)``), with a
+    tie away from zero. The exact binary value gives another paisa on about
+    one value in ten. The whole part takes the one Indian grouping,
+    ``number_system.group``. With *keep_zeros*, the fraction keeps all
+    *places* digits, as a currency does.
+    """
+    from acb_common import number_system
+
+    cut = Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    whole, _, part = format(abs(cut), "f").partition(".")
+    if not keep_zeros:
+        part = part.rstrip("0")
+    body = number_system.group(Decimal(whole), "indian") + (f".{part}" if part else "")
+    return f"-{body}" if cut < 0 else body
+
+
+def usage_credits_text(credits: Any) -> str:
+    """The credits as the tab writes them: ``formatCredits(Number(credits))``
+    of ``billing.ts``. One digit below 100 for a number with a fraction, and
+    none from 100 (ORG-USAGE-4a)."""
+    x = float(Decimal(str(credits)))
+    places = 1 if abs(x) < 100 and not x.is_integer() else 0
+    return _intl(x, places, keep_zeros=False)
+
+
+def usage_rupees_text(credits: Any) -> str:
+    """The rupee value of *credits* as the tab writes it:
+    ``formatRupees(creditsToRupees(Number(credits)))``. The product is a
+    double, as in the browser, so the card and the tab agree to the paisa."""
+    x = float(Decimal(str(credits))) * float(RUPEES_PER_CREDIT)
+    return f"\u20b9{_intl(x, 2, keep_zeros=True)}"
 
 #: The words of the rest line, as the tab writes them (``restLine``).
 CSV_REST_WORDS = "Credits with no member, or of people who are not on the roster"
@@ -435,21 +472,28 @@ def _money(value: Decimal) -> str:
 
 
 async def _console_credits(
-    actor_email: str, start: date, end: date
+    actor_email: str, start: date, end: date, *, limit_s: float | None = None
 ) -> dict[str, Decimal] | None:
     """The credits of each member over the window, keyed by lower-cased email.
 
     ``None`` when the Console gives no answer that the report can use: an
     unwired box, an outage, a refusal, or an answer of another window. The
     key ``unattributed`` holds the credits of no member.
+
+    ``limit_s`` cuts the hop shorter than the door's own 5.0 s timeout. The
+    weekly card of My Day gives it (ORG-USAGE-4a), because the feed gives a
+    provider 2.0 s. A hop past the limit reads as no answer: ``None``. With
+    no limit, the tab and the CSV wait as before.
     """
     if not is_wired():
         _log.warning("usage_report.console_unwired")
         return None
     try:
-        status_code, payload = await billing_read_on_console(
+        hop = billing_read_on_console(
             "usage_members", actor_email=actor_email, window=(start, end),
         )
+        status_code, payload = await (hop if limit_s is None
+                                      else asyncio.wait_for(hop, limit_s))
     except ConsoleBillingUnavailable as exc:
         _log.warning("usage_report.console_unavailable", error=str(exc)[:200])
         return None
@@ -739,7 +783,10 @@ async def usage_status(
     return {"on": True}
 
 
-async def _report(admin: UserContext, start: date | None, end: date | None) -> dict[str, Any]:
+async def _report(
+    admin: UserContext, start: date | None, end: date | None, *,
+    console_limit_s: float | None = None,
+) -> dict[str, Any]:
     """The report of both forms: the rows, the company line and the rest line.
 
     ``usage_members`` answers it as JSON, and ``usage_members_csv`` renders
@@ -753,7 +800,8 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
         counts = await _read_counts(db, org_id, lo, hi)
 
     # The Console hop runs after the session closed.
-    credits = await _console_credits(admin.email or "", start, end)
+    credits = await _console_credits(admin.email or "", start, end,
+                                     limit_s=console_limit_s)
 
     rows: list[dict[str, Any]] = []
     shown_credits = Decimal(0)
@@ -783,6 +831,20 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
         },
         "ai": {"available": credits is not None},
     }
+
+
+async def company_report(
+    admin: UserContext, start: date, end: date, *, console_limit_s: float | None = None
+) -> dict[str, Any]:
+    """The report of a range, for the weekly card of My Day (ORG-USAGE-4a).
+
+    It calls ``_report`` and does nothing more. So the card reads the same
+    rows, with the same SQL and the same Console hop, as the tab. The caller
+    gates the flag and ``admin:audit:read`` before it calls this, and it
+    reads only ``company``, never a row of a member. ``console_limit_s`` cuts
+    the Console hop short (``_console_credits``).
+    """
+    return await _report(admin, start, end, console_limit_s=console_limit_s)
 
 
 @router.get(

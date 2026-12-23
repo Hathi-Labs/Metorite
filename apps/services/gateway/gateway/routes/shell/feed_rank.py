@@ -154,6 +154,10 @@ BASE: dict[str, int] = {
     # WS-53 CRM-Q28 item 14: the weekly CRM digest is ready. A thing to
     # know, so it sits below every MD-3 kind.
     "digest_ready": 24,
+    # ORG-USAGE-4a (launch_surface.md §12.8): the totals of last week for an
+    # admin, on a Monday. A thing to know, between the CRM digest and the
+    # open questions of the CRM.
+    "usage_week": 23,
     # WS-53 CRM-Q32-4: the CRM holds a new question about the data of the
     # org, for a CRM admin. One card a day at most, below `digest_ready`.
     "crm_open_questions": 22,
@@ -331,7 +335,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # PW-1: the offer is work that Mira can prepare, so it is ready.
         return "ready"
     if kind in ("stale_next", "deal_quiet", "colleague_out", "digest_ready", "kb_gap",
-                "doc_needs_review", "doc_shared_with_me"):
+                "doc_needs_review", "doc_shared_with_me", "usage_week"):
+        # ORG-USAGE-4a: the weekly totals are a thing to know for an admin.
         return "fyi"
     if kind == "deals_waiting":
         return "needs_you"  # CRM-M7 item 3: the member sets the next steps.

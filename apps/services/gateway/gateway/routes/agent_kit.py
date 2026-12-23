@@ -37,7 +37,7 @@ from typing import Any
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common.brand import current_brand
 from acb_common.db import current_tenant, tenant_session
-from acb_common.maps_flag import maps_on, route_on
+from acb_common.maps_flag import maps_on, place_on, route_on
 from acb_common.studio_flags import code_first_on
 from acb_playbook import CLIENTS, build_kit_zip, build_studio_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -128,11 +128,12 @@ studio_router = APIRouter(
 @studio_router.get("/app.zip")
 async def studio_kit_download(user: UserContext = Depends(get_current_user)) -> Response:
     """The zip of the Studio app kit. ``kit.json`` holds ``code_first_on``,
-    ``maps_on`` and ``route_on`` of the bound tenant (R5: never a value of the
+    ``maps_on``, ``route_on`` and ``place_on`` of the bound tenant (R5: never a value of the
     request). The map parts of the kit follow ``maps_on``."""
     org = current_tenant() or getattr(user, "organization_id", None)
     return Response(
-        content=build_studio_kit_zip(code_first=code_first_on(org), maps=maps_on(org), maps_route=route_on(org)),
+        content=build_studio_kit_zip(code_first=code_first_on(org), maps=maps_on(org), maps_route=route_on(org),
+                                     maps_place=place_on(org)),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{current_brand().key}-studio-app-kit.zip"',

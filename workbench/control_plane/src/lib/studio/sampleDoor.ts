@@ -14,8 +14,9 @@
  * a picture that ships in this repo (`fileAddress`). No real door has one.
  *
  * A road route of a screen (STU-MAPS MAPS-2 D6) is a straight sample line (`sampleRoute`). The door asks no
- * route service, so a preview never spends a lookup.
+ * route service, so a preview never spends a lookup. A place lookup (MAPS-3b D5) is one sample place (`samplePlaces`).
  */
+import { samplePlaces, type PlaceDoor } from "@/lib/maps/place";
 import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
@@ -184,7 +185,7 @@ export function makeSampleDoor(
   rows: Row[] = SAMPLE_ROWS,
   delayMs = 350,
   codeFirst = false,
-): StudioDataDoor & RouteDoor {
+): StudioDataDoor & RouteDoor & PlaceDoor {
   const store: Row[] = rows.map((r) => ({ ...r }));
   const wait = () => new Promise<void>((r) => setTimeout(r, delayMs));
   let next = store.length + 1;
@@ -196,6 +197,8 @@ export function makeSampleDoor(
     fileAddress: sampleFileAddress,
     // STU-MAPS MAPS-2 D6: a straight sample line with `provider: "sample"`. The preview asks no route service.
     route: sampleRoute,
+    // STU-MAPS MAPS-3b D5: one marked sample place. The preview looks up nothing.
+    place: (request) => samplePlaces(request),
     async read(source) {
       await wait();
       if (source?.action.endsWith(".aggregate")) return [sampleAggregate(store, source.args)];

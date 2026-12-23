@@ -67,7 +67,7 @@ import { productName } from "@/lib/brand";
  * one opens. CRM-FORMS S8 gave `crm` a needs source too (`crm_forms`), and the
  * feed-only `crm` source keeps its line here. `calendar` came with MD-1. `crm`, `people` and `chat` come with
  * MD-3b (§5.8 item 6), before any of their kinds. `knowledge` comes with
- * WS-61 KB-9a (`knowledge_base.md` §9). A card's icon is the icon of this
+ * WS-61 KB-9a (`knowledge_base.md` §9), and `organization` with ORG-USAGE-4a. A card's icon is the icon of this
  * pane in the manifest (`feedAppIcon`).
  */
 const FEED_ONLY_APP_HREF = {
@@ -76,6 +76,8 @@ const FEED_ONLY_APP_HREF = {
   people: "/people",
   chat: "/chat",
   knowledge: "/knowledge",
+  // ORG-USAGE-4a: the weekly usage card of an admin opens Organisation.
+  organization: "/settings/organization",
 } as const;
 
 /** The app ids of the feed: the needs apps, and the feed-only apps above. */
@@ -1188,6 +1190,7 @@ export const FEED_APP_NAMES: Readonly<Record<FeedApp, string>> = {
   people: "People",
   chat: "Chat",
   knowledge: "Knowledge",
+  organization: "Organisation",
 };
 
 /** A card's icon: its app's own icon from the manifest, never a second list. */
@@ -1259,6 +1262,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   server_down: "Server not answering",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
+  // ORG-USAGE-4a: the totals of last week for an admin, on a Monday.
+  usage_week: "Weekly usage",
 };
 
 /**
@@ -1316,6 +1321,7 @@ const FEED_ONLY_MISSING: Readonly<Record<keyof typeof FEED_ONLY_APP_HREF, string
   people: "news about colleagues",
   chat: "questions from the assistant",
   knowledge: "pages to review, new pages and unanswered questions",
+  organization: "weekly usage totals",
 };
 
 /**

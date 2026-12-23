@@ -16,6 +16,7 @@ import path from "node:path";
 
 import { MapRequestError } from "@/lib/maps/requests";
 import { createTileLoader } from "@/lib/maps/tileLoader";
+import { PLACE_WORDS, type PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { MapRequest, MapTransport, RouteRequest } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
@@ -520,7 +521,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 // STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
-function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false, mapsRoute = false) {
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false, mapsRoute = false, mapsPlace = false) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -559,7 +560,7 @@ function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, 
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps, mapsRoute });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps, mapsRoute, mapsPlace });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -2458,5 +2459,135 @@ describe("the route lane of the screen dispatcher (MAPS-2 D6)", () => {
     const d = screenDispatcher({ door: real, navigate: () => undefined, maps: true, mapsRoute: true });
     await expect(d(routeCall({ points: [A, B] }))).resolves.toMatchObject({ distance_m: 4301, provider: "openrouteservice" });
     expect(posted).toEqual([{ url: "/api/maps/route", body: { points: [A, B], profile: "car" } }]);
+  });
+});
+
+// ── STU-MAPS MAPS-3b (task 6452): the place lookup of a screen ───────────────────────────────────────────────
+//
+// Mutations run on 2026-12-22, each turns a named case red:
+//   - drop the place fact from the marker (`maps ? MAPS_PLACE_SDK`) -> "is absent off the place fact".
+//   - ask for the route fact too (`route && opts.mapsPlace`) -> "does not need the route fact".
+//   - send the whole request on (`request` -> `args[0]`) -> "sends only the text".
+//   - take from the shared bucket for `maps.place` -> "has its own bucket".
+//   - drop the count of the mount -> "has its own cap for each mount".
+
+describe("cc.maps.place in the screen SDK (MAPS-3b D2)", () => {
+  const sdk = (over: object) => buildScreenSdk({ slug: "fixture", nonce: "n-p", codeFirst: true, ...over });
+
+  it("is absent off the place fact, and the script is the script of before", () => {
+    for (const base of [{ maps: true }, { maps: true, mapsRoute: true }, {}, { mapsPlace: true }]) {
+      const off = sdk({ ...base, ...("maps" in base ? { mapsPlace: false } : {}) });
+      expect(off).not.toMatch(/maps\.place|place:|__SM_/);
+    }
+    expect(sdk({ mapsPlace: true })).toBe(sdk({}));
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce, maps: true, mapsRoute: true, mapsPlace: true })).toBe(script);
+    // On, the script is the off script plus the one method, and nothing else moves.
+    const method = /,\n        place: function \(r\) \{[^\n]*\}/;
+    for (const base of [{ maps: true }, { maps: true, mapsRoute: true }]) {
+      const on = sdk({ ...base, mapsPlace: true });
+      expect(on).toMatch(method);
+      expect(on.replace(method, "")).toBe(sdk(base));
+    }
+    const off = runScreenSdk("n-p", undefined, true, false, true, true, false);
+    expect(Object.keys((off.win.cc as { maps: object }).maps).sort()).toEqual(["openCredit", "route", "tile"]);
+  });
+
+  it("does not need the route fact, and posts only the text", () => {
+    const on = runScreenSdk("n-p", undefined, true, false, true, false, true);
+    const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
+    expect(Object.keys(maps).sort()).toEqual(["openCredit", "place", "tile"]);
+    void maps.place({ q: "Pune", url: "https://evil.example" }).catch(() => undefined);
+    const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[] };
+    expect(sent.method).toBe("maps.place");
+    expect(sent.args.map((a) => ({ ...a }))).toEqual([{ q: "Pune" }]);
+  });
+});
+
+describe("the place lane of the screen dispatcher (MAPS-3b D3)", () => {
+  const PLACE = {
+    lat: 18.51957, lng: 73.85535, label: "Pune, Maharashtra", road: null, area: null, city: "Pune", state: "Maharashtra", postcode: null,
+    country: "IN", kind: "city", provider: "table", at: "2026-12-22T10:00:00Z", approximate: true, attribution: "Places: GeoNames (CC BY 4.0)",
+  };
+  const ANSWER = { matches: [PLACE], exact: true, country_named: false, names: ["pune"], longer: [] };
+  const placeCall = (r: unknown) => ({ method: "maps.place", args: [r] });
+  function placeDoor(answer: () => Promise<unknown> = async () => ANSWER) {
+    const asked: unknown[] = [];
+    const door: StudioDataDoor & RouteDoor & PlaceDoor = { ...quickDoor(async () => []), place: async (r) => { asked.push(r); return (await answer()) as never; } };
+    return { door, asked };
+  }
+  const ON = { navigate: () => undefined, maps: true, mapsPlace: true };
+
+  it("pins its limits", () => {
+    expect(SCREEN_CALL_LIMITS.place_calls_per_second).toBe(2);
+    expect(SCREEN_CALL_LIMITS.places_per_mount).toBe(300);
+  });
+
+  it("is no method off the place fact, or with no maps fact", async () => {
+    const { door, asked } = placeDoor();
+    for (const opts of [{ maps: true, mapsRoute: true }, { mapsPlace: true }, {}]) {
+      const d = screenDispatcher({ door, navigate: () => undefined, ...opts });
+      await expect(d(placeCall({ q: "Pune" }))).rejects.toMatchObject({ code: "door_refused", reason: "A screen has no such method." });
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it("sends only the text, and gives the answer back", async () => {
+    const { door, asked } = placeDoor();
+    const d = screenDispatcher({ door, ...ON });
+    await expect(d(placeCall({ q: "  Pune ", org: "other", lat: 1 }))).resolves.toEqual(ANSWER);
+    expect(asked).toEqual([{ q: "Pune" }]);
+  });
+
+  it("a bad request gets door_refused with plain words, and the door is not asked", async () => {
+    const { door, asked } = placeDoor();
+    const d = screenDispatcher({ door, ...ON, limits: { place_calls_per_second: 1e6 } });
+    for (const r of [null, "Pune", { q: "" }, { q: "a\nb" }, { q: "x".repeat(201) }, { q: 560066 }]) {
+      await expect(d(placeCall(r)), JSON.stringify(r)).rejects.toMatchObject({ code: "door_refused", reason: PLACE_WORDS.bad });
+    }
+    await expect(d({ method: "maps.place", args: [{ q: "Pune" }, 1] })).rejects.toMatchObject({ code: "door_refused" });
+    expect(asked).toEqual([]);
+  });
+
+  it("a door with no place refuses with plain words, and a refusal of the gateway keeps its sentence", async () => {
+    const none = screenDispatcher({ door: quickDoor(async () => []), ...ON });
+    await expect(none(placeCall({ q: "Pune" }))).rejects.toMatchObject({ code: "door_refused", reason: PLACE_WORDS.noPlace });
+    const words = "You asked for many places in a short time. Wait a minute, then try again.";
+    const { door } = placeDoor(async () => { throw Object.assign(new Error(words), { status: 429 }); });
+    await expect(screenDispatcher({ door, ...ON })(placeCall({ q: "Pune" }))).rejects.toMatchObject({ code: "door_refused", reason: words });
+  });
+
+  it("has its own bucket: it takes nothing from the 20 calls a second of the door, and nothing from the routes", async () => {
+    const t = 1000;
+    const { door } = placeDoor();
+    door.route = async () => ({}) as never;
+    const d = screenDispatcher({ door, ...ON, mapsRoute: true, now: () => t });
+    const got: string[] = [];
+    for (let i = 0; i < 3; i++) got.push(await codeOf(d(placeCall({ q: "Pune" }))));
+    expect(got).toEqual(["ok", "ok", "runtime_busy"]);
+    const route = { method: "maps.route", args: [{ points: [{ lat: 1, lng: 2 }, { lat: 3, lng: 4 }] }] };
+    expect([await codeOf(d(route)), await codeOf(d(route))]).toEqual(["ok", "ok"]);
+    const reads: string[] = [];
+    for (let i = 0; i < 21; i++) reads.push(await codeOf(d(READ)));
+    expect(reads.filter((c) => c === "ok")).toHaveLength(20);
+  });
+
+  it("has its own cap for each mount", async () => {
+    const { door, asked } = placeDoor();
+    const d = screenDispatcher({ door, ...ON, limits: { place_calls_per_second: 1e6, places_per_mount: 3 } });
+    for (let i = 0; i < 3; i++) expect(await codeOf(d(placeCall({ q: "Pune" })))).toBe("ok");
+    expect(await codeOf(d(placeCall({ q: "Pune" })))).toBe("runtime_busy");
+    expect(asked).toHaveLength(3);
+  });
+
+  it("the real door posts the text to the BFF, in the body only", async () => {
+    const posted: { url: string; body: unknown }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      posted.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify(ANSWER), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const real = createRealDoor({ packageId: "123e4567-e89b-12d3-a456-426614174000", actions: [], fetchImpl });
+    await expect(screenDispatcher({ door: real, ...ON })(placeCall({ q: "Pune" }))).resolves.toEqual(ANSWER);
+    expect(posted).toEqual([{ url: "/api/maps/place", body: { q: "Pune" } }]);
   });
 });
