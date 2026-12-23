@@ -719,7 +719,6 @@ def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
     from pathlib import Path
 
     import pytest
-
     from acb_common.studio_fields import FieldError, FieldSpec, drop_blank_texts, validate_record
 
     fields = [FieldSpec("name", "text", required=True), FieldSpec("phone", "phone"), FieldSpec("email", "email"),
