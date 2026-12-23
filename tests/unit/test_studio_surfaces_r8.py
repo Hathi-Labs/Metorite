@@ -429,8 +429,12 @@ def test_r8_mira_sums_a_personal_field_with_access_and_not_on_an_open_object(app
                 _clean(said)
 
 
-def test_r8_an_approved_write_of_a_chat_shows_no_value_and_never_stores_the_mark(app) -> None:
+def test_r8_an_approved_write_of_a_chat_shows_no_value_and_never_stores_the_mark(app, monkeypatch) -> None:
     """The card, the stored request, the spend and its echo."""
+    async def old_code(*_a: Any) -> None:
+        return None
+    # A card that older code opened can hold the mark (R6), so the store refuses it at the spend too.
+    monkeypatch.setattr(invoke, "_ask_mark", old_code)
     for org, who in _members(app)[:1] + _members(app)[2:]:
         at = app.at[org]
 
