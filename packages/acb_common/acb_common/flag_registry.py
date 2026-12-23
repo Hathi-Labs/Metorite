@@ -2188,6 +2188,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
     forge_playbook_orgs: str = ""
 
+    # FORGE-STEER (task 6524, `metorite_forge.md` section 11.9): a member opens
+    # the live session of their own run from the task card, and messages it in
+    # one box. Ids with a comma between them, or `*`. Empty, the default, is
+    # off: `report_session_reach` hides, `POST .../agent-runs/{id}/reach`
+    # answers 404, and no run read carries `reach` or `steers`. The one reader
+    # is `acb_auth.agent_oauth.forge_steer_allowed`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). Fence: tests/unit/test_agent_reach_r8.py.
+    forge_steer_orgs: str = ""
+
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
     # A comma list of organization ids, or `*` for each one. The master
@@ -3848,6 +3857,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
+    forge_steer_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs
