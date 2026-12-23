@@ -298,6 +298,14 @@ export interface AgentRun {
    * step is the agent's own: draw it as text and nothing else.
    */
   plan?: AgentPlanStep[] | null;
+  /**
+   * FORGE-STEER (task 6527). How to reach the live session. The key is there
+   * only for the run's own member, while `FORGE_STEER_ORGS` holds the
+   * organization. Read it through `reachOf`.
+   */
+  reach?: unknown;
+  /** FORGE-STEER. That member's newest message to the run, with its state. */
+  steers?: unknown;
   /** The connection that the run was asked on. Display data only. */
   connection_id?: string | null;
   /** The box that the run runs on, from the server's record. Display data only. */
@@ -501,6 +509,9 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
   // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
   if (!("steer_unread" in fresh)) delete next.steer_unread;
+  // FORGE-STEER: the same for the two keys of a flag that can go off.
+  if (!("reach" in fresh)) delete next.reach;
+  if (!("steers" in fresh)) delete next.steers;
   return next;
 }
 
