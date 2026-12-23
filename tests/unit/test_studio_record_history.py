@@ -255,7 +255,8 @@ def test_only_the_spend_and_the_workflow_write_set_via() -> None:
     # passes it on. So no `body["via"]` and no `payload.get("via")`.
     fn = funcs["_do_object_write"]
     assert isinstance(fn, ast.AsyncFunctionDef)
-    assert [a.arg for a in fn.args.kwonlyargs] == ["via"]
+    # `org` is the org of the session, for the roles of a viewer (SHARE-1a).
+    assert [a.arg for a in fn.args.kwonlyargs] == ["via", "org"]
     stores = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "via"
               and isinstance(n.ctx, ast.Store)]
     assert stores == []

@@ -31,6 +31,7 @@ import {
   instructionOf,
   lastPlaceKey,
   machineNameOf,
+  placeGroups,
   placesOf,
   prStateWords,
   readLastPlace,
@@ -604,3 +605,38 @@ describe("the Ask line starts a NEW run (FORGE-9d, task 6133)", () => {
     expect(panel).toContain("startOpen");
   });
 });
+
+describe("placeGroups (CLD-1)", () => {
+  const place = (id: string, group?: string) => ({
+    id,
+    name: id,
+    detail: null,
+    starts: "now" as const,
+    startsText: "",
+    order: 0,
+    group,
+  });
+
+  it("gives one section with no heading when the server sends no group", () => {
+    const got = placeGroups([place("a"), place("b")]);
+    expect(got.map((s) => [s.group, s.places.map((p) => p.id)])).toEqual([[null, ["a", "b"]]]);
+  });
+
+  it("orders the groups and keeps the server order inside each", () => {
+    const got = placeGroups([place("c", "cloud"), place("m", "machines"), place("x", "computers"), place("y", "computers")]);
+    expect(got.map((s) => [s.group, s.places.map((p) => p.id)])).toEqual([
+      ["computers", ["x", "y"]],
+      ["machines", ["m"]],
+      ["cloud", ["c"]],
+    ]);
+  });
+
+  it("leaves out an empty group and reads an unknown one as a computer", () => {
+    const got = placeGroups([place("m", "machines"), place("n", "moon")]);
+    expect(got.map((s) => [s.group, s.places.map((p) => p.id)])).toEqual([
+      ["computers", ["n"]],
+      ["machines", ["m"]],
+    ]);
+  });
+});
+

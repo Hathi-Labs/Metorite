@@ -44,6 +44,7 @@ from acb_common.assistant_profile import CLEAR_FOR_MEMBER_SQL_TEMPLATE, mark_cha
 from fastapi import Depends, HTTPException
 from gateway.assistant_summaries import clear_for_member
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     PURGE_OUTCOME,
     _iso,
@@ -408,6 +409,8 @@ async def update_member(
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
         if patch.status is not None:
+            # SHARE-4: the org lock and an old consent, before the write.
+            await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -421,6 +424,8 @@ async def update_member(
             # naming for a team chat. An active member who stays active keeps it.
             if patch.status != "active" or member["status"] != "active":
                 await drop_team_chat_reads(db, member["id"])
+            # SHARE-4: the run-as consent ends when the access ends.
+            await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
             # WS-63 PZ-9: a removal by PATCH forgets the profile, as the
             # DELETE door does. A suspension keeps it (§7 point 6).
             if patch.status == "removed":
@@ -522,7 +527,8 @@ async def remove_member(
         # Invariant 1, the writes and the seal all live in the shared body.
         # The operator door (`routes/operator.py`) calls the same body, so the
         # two doors cannot come to disagree about what a removal IS.
-        tree_projects = await remove_member_rows(db, org_id, member)
+        tree_projects = await remove_member_rows(
+            db, org_id, member, actor_email=admin.email)
 
     # H6 slice 3a (WS-29, DARK, D48): propagate the off-boarding into the
     # RLS-EXEMPT shadow so `org_membership.status` is 'removed' too, or the H6
@@ -547,7 +553,7 @@ async def remove_member(
 
 
 async def remove_member_rows(
-    db: Any, org_id: str, member: dict[str, Any]
+    db: Any, org_id: str, member: dict[str, Any], *, actor_email: str | None
 ) -> int:
     """The in-transaction body of a removal. Returns the sealed project count.
 
@@ -568,6 +574,8 @@ async def remove_member_rows(
     """
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+    # SHARE-4: the org lock and an old consent, before the write.
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -592,6 +600,8 @@ async def remove_member_rows(
         ),
         {"email": member["email"]},
     )
+    # SHARE-4: the run-as consent ends when the access ends.
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
     # WS-63 PZ-9 (personalization.md §7 point 6): access ended, so the
     # assistant forgets the member at once. The settings row stays.
     await forget_member_profile(db, member["email"])
@@ -1606,8 +1616,12 @@ async def set_member_roles(
         if "owner" not in req.roles:
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await set_roles(db, member["id"], role_ids, admin.email)
         await sync_legacy_role(db, member["id"], role_ids)
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         roles = await roles_for_user(db, member["id"])
 
     invalidate_for(member["email"])
@@ -1831,6 +1845,8 @@ async def set_member_overrides(
                     ),
                 )
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await db.execute(
             text(
                 "DELETE FROM user_permission_override WHERE user_id = CAST(:uid AS uuid)"
@@ -1853,6 +1869,8 @@ async def set_member_overrides(
                 {"uid": member["id"], "perm": perm, "effect": effect,
                  "reason": reason, "by": admin.email},
             )
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("member_overrides_set", email=member["email"], by=admin.email,

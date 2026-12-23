@@ -933,6 +933,10 @@ def test_the_r8_shards_have_pr_checks_two_databases(parsed: dict, pr_check: dict
     # The stock image has no pgvector, and 01_schema.sql cannot build there.
     assert services["tenant-postgres"]["image"] == "pgvector/pgvector:pg16"
     assert services["tenant-postgres"]["ports"] == ["5434:5432"]
+    # CIV-9e: four workers write at once, so the data stays in memory, as in pr-check.
+    for name in ("platform-postgres", "tenant-postgres"):
+        for svc in (services[name], pr_check["jobs"]["test"]["services"][name]):
+            assert "--tmpfs /var/lib/postgresql/data:rw" in svc["options"], name
 
 
 def test_both_gates_run_the_link_suites_on_a_real_redis(parsed: dict, pr_check: dict) -> None:
@@ -1083,7 +1087,9 @@ def test_the_r8_list_holds_the_measured_suites(r8_gate_files: list[str]) -> None
     assert "tests/unit/test_customer_console_hold_settle.py" in r8_gate_files
 
 
-def _run_r8_step(parsed: dict, tmp_path: Path, files: list[str]) -> tuple[int, str, list[str]]:
+def _run_r8_step(
+    parsed: dict, tmp_path: Path, files: list[str], pytest_rc: int = 0, report: str = '<testcase name="t"/>',
+) -> tuple[int, str, list[str]]:
     """Run the R8 step in bash. Shell functions stand in for python3 and uv."""
     step = _job_step(parsed, R8_SUITE, R8_RUN)
     run = step["run"].replace("${{ matrix.shard }}", "3")
@@ -1096,9 +1102,15 @@ def _run_r8_step(parsed: dict, tmp_path: Path, files: list[str]) -> tuple[int, s
         "}\n"
         "uv() {\n"
         "  printf '%s\\n' \"$@\" > \"$UV_LOG\"\n"
+        "  printf '%s\\n' \"$PYTHONHASHSEED\" \"$PYTHONPATH\" > \"$UV_LOG.env\"\n"
+        "  cat \"$SHARD_SELECTED_FILES\" > \"$UV_LOG.selected\"\n"
+        "  mkdir -p junit && printf '%s' \"$FAKE_REPORT\" > junit/r8-shard-3.xml\n"
+        "  return $FAKE_RC\n"
         "}\n"
     )
-    env = {**os.environ, **step["env"], "R8_LIST": " ".join(files), "UV_LOG": log.as_posix()}
+    clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONHASHSEED", "PYTHONPATH", "SHARD_SELECTED_FILES")}
+    env = {**clean, **step["env"], "R8_LIST": " ".join(files), "UV_LOG": log.as_posix(),
+           "FAKE_RC": str(pytest_rc), "FAKE_REPORT": report}
     done = subprocess.run(
         [_BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", shims + run],
         env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path,
@@ -1126,12 +1138,38 @@ def test_the_r8_step_gives_pytest_the_list_the_guard_files_and_the_split(
     code, out, args = _run_r8_step(parsed, tmp_path, files)
     assert code == 0, out
     assert args[:4] == ["run", "python", "-m", "pytest"]
-    also = _guard_also(parsed)
-    assert args[4:4 + len(files) + len(also)] == files + also
-    rest = args[4 + len(files) + len(also):]
+    # CIV-9e: the file list goes through the plugin, and pytest gets the folder.
+    assert args[4:7] == ["tests/unit/", "-p", "pytest_only_selected"]
+    selected = (tmp_path / "uv.log.selected").read_text(encoding="utf-8").split()
+    assert selected == files + _guard_also(parsed)
+    seed, python_path = (tmp_path / "uv.log.env").read_text(encoding="utf-8").splitlines()
+    assert seed == "0", "each worker must collect the same test ids"
+    assert python_path.endswith("/scripts"), "pytest must find the plugin"
+    rest = args[7:]
+    assert rest[rest.index("-n") + 1] == "4", "one worker for each vCPU of the runner"
+    assert rest[rest.index("--dist") + 1] == "loadfile", "a file shares its database rows, so one worker runs it"
     assert rest[rest.index("--group") + 1] == "3"
     assert "--junitxml=junit/r8-shard-3.xml" in rest
     assert "-x" not in rest
+    assert "faulthandler_timeout=900" in rest
+
+
+@needs_bash
+@pytest.mark.parametrize(("pytest_rc", "report", "code"), [
+    (0, '<testcase name="t"/>', 0),
+    (1, '<testcase name="t"/>', 1),
+    (3, "", 3),
+    # Measured: with a conftest that fails in each worker but one, xdist ends
+    # with 0 and a report of zero tests.
+    (0, '<testsuite tests="0"></testsuite>', 1),
+])
+def test_the_r8_step_keeps_the_exit_code_and_fails_with_no_test(
+    parsed: dict, tmp_path: Path, pytest_rc: int, report: str, code: int,
+) -> None:
+    files = [f"tests/unit/test_r{i}.py" for i in range(120)]
+    got, out, _ = _run_r8_step(parsed, tmp_path, files, pytest_rc, report)
+    assert got == code, out
+    assert ("No R8 test ran" in out) == (pytest_rc == 0 and code == 1)
 
 
 # ── CIV-4c: every R8 skip of the `test` job is in the --r8 list ─────────────

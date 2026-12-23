@@ -7,7 +7,7 @@
  * The sending mailbox is visible and never silent. The row shows when the
  * member has two or more mailboxes: the chip of the sending mailbox and the
  * house dropdown (`SelectButton`) of every mailbox, by label with the address
- * as its hint. A mailbox that cannot send until a reconnect is offered but
+ * below it. A mailbox that cannot send until a reconnect is offered but
  * not choosable, and the composer blocks a send from it. One warning at a time
  * shows under the row, with a one-click switch to the mailbox that fits
  * better (`fromWarning` in `lib/mailbox.ts`).
@@ -20,7 +20,7 @@ import { mailboxLabel, sendBlocked, type FromWarning } from "../lib/mailbox";
 import { MailboxChip } from "./MailboxChip";
 
 /** The options of the From dropdown. A mailbox that cannot send stays in the
- *  list, disabled, with the reason as its hint, unless it is the current one,
+ *  list, disabled, with the reason below its name, unless it is the current one,
  *  so the member can see why the send stops. */
 export function fromOptions(
   accounts: ReadonlyArray<EmailAccount>,
@@ -32,7 +32,9 @@ export function fromOptions(
     return {
       value: a.id,
       label: mailboxLabel(a),
-      hint: blocked ? `${a.emailAddress} · reconnect to send` : a.emailAddress,
+      // Below the name, not beside it: on a phone a long address beside the
+      // name left no room for the name.
+      description: blocked ? `${a.emailAddress} · reconnect to send` : a.emailAddress,
       keywords: a.emailAddress,
       disabled: blocked && a.id !== value,
     };
@@ -65,7 +67,9 @@ export function FromRow({
   const switchTo = warning?.switchTo;
   return (
     <div className="space-y-1">
-      <div className="flex min-w-0 items-center gap-2">
+      {/* The row wraps inside its own width (M11). On a phone the dropdown takes
+          a second line and cuts a long label, so its arrow stays visible. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className={labelClassName}>From</span>
         {current ? <MailboxChip account={current} /> : null}
         <SelectButton
@@ -73,24 +77,26 @@ export function FromRow({
           value={value}
           defaultValue={defaultValue ?? value}
           options={fromOptions(accounts, value, authErrors)}
-          widthClass="max-w-[18rem]"
+          widthClass="min-w-0 max-w-[18rem]"
           onChange={onChange}
         />
       </div>
       {blocked && current ? (
-        <p role="alert" className="text-[11px] text-destructive">
+        <p role="alert" className="text-[11px] text-destructive [overflow-wrap:anywhere]">
           Reconnect {mailboxLabel(current)} to send from it, or choose another mailbox.
         </p>
       ) : warning ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-foreground">
-          <span className="min-w-0 flex-1">{warning.text}</span>
+          {/* The basis keeps the text readable: without room for it, the button
+              goes to the next line. */}
+          <span className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">{warning.text}</span>
           {switchTo ? (
             <Button
               variant="text"
               size="none"
               layout=""
               type="button"
-              className="whitespace-nowrap px-1"
+              className="min-w-0 max-w-full px-1 text-left [overflow-wrap:anywhere]"
               onClick={() => onChange(switchTo)}
             >
               Send from {warning.switchLabel}
