@@ -215,10 +215,10 @@ def _parse(records: Sequence[Any], call: _Call) -> list[tuple[int, str | None, A
 
 def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
            data: Mapping[str, Any], old: Mapping[str, Any],
-           guard: objects_store.MoveGuard) -> dict[str, Any] | None:
+           guard: objects_store.MoveGuard, *, stays: bool) -> dict[str, Any] | None:
     """The values to stage for one record of the table *name*, or None with a
-    problem. *old* is the record of the backup in this table, and it is empty for
-    a new record and for one that comes from another table.
+    problem. *stays* is True for a record of the backup in this table, and *old* is
+    then that record. For any other record *old* is empty.
 
     ⚠️ No answer depends on a hidden value, because the agent writes the draft and
     could then read the value from the answers (SHARE-2). So the check never
@@ -239,10 +239,12 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
         if key in old and any(f.key == key for f in draft.fields):
             values[key] = old[key]
     # A record of this table keeps its hidden values, so only the others must fit.
-    fields = [f for f in draft.fields if not (old and f.key in secret)]
+    fields = [f for f in draft.fields if not (stays and f.key in secret)]
     try:
         whole = validate_record(fields, values)
         record_json(whole)
+        if stays:
+            objects_store.check_move_size(draft.fields, secret, whole, old)
     except FieldError as exc:
         call.refuse(i, rid, exc.field, exc.message)
         return None
@@ -341,7 +343,8 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
         elif home not in (None, name) and home in guard.stay:
             call.refuse(i, rid, None, SENSITIVE_STAYS.format(name=home))
         else:
-            values = _check(call, draft, name, i, rid, data, before if home == name else {}, guard)
+            values = _check(call, draft, name, i, rid, data, before if home == name else {}, guard,
+                            stays=home == name)
             if values is None:
                 continue
             made = rid or new_id(backup.id, name, key, i)

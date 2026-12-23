@@ -6,6 +6,7 @@ guess. The guard decides from the definitions only.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -96,3 +97,59 @@ def test_a_table_that_a_hidden_relation_names_loses_no_record() -> None:
                              "sensitivity": "personal"})
     guard = _guard(old, old)
     assert guard.stay == {"pay", "other", "line"}
+
+
+@pytest.mark.parametrize("target", ["salary", "hours"])
+def test_no_new_rule_fills_a_hidden_or_a_pinned_key(target) -> None:
+    """A new formula over visible fields writes over each hidden value, or it sets the
+    pinned key that an import may not set."""
+    old = [_sum("total", "salary", "hours")]
+    guard = _guard(_pay(old), _pay([*old, _sum(target, "bonus", "bonus")]))
+    assert ("pay", target) in {p[:2] for p in guard.problems}
+
+
+def test_no_new_rollup_fills_a_pinned_key() -> None:
+    old = [_sum("total", "salary", "bonus")]
+    assert [p[:2] for p in _guard(_pay(old), _pay([*old, ROLL])).problems] == [("pay", "bonus")]
+
+
+def test_a_pinned_key_keeps_its_definition_and_may_go_with_its_rule() -> None:
+    old = [_sum("total", "salary", "hours")]
+    new = _pay(old)
+    new[0]["fields"][2]["required"] = True
+    assert [p[:2] for p in _guard(_pay(old), new).problems] == [("pay", "hours")]
+    new = _pay([])
+    new[0]["fields"].pop(2)
+    assert _guard(_pay(old), new).problems == ()
+
+
+def _rule(**kw: Any) -> Any:
+    rule = parse_rules([_sum("total", "bonus", "hours")])[0]
+    return dataclasses.replace(rule, **{"expr": None, **kw})
+
+
+def test_a_rule_that_reads_a_hidden_key_of_its_source_pins_what_it_reads(monkeypatch) -> None:
+    """A lookup that finds its row by a hidden key answers a guess, and a roll-up of
+    hidden amounts answers by the lines that the agent picks."""
+    secret = {"pay": frozenset({"salary"}), "line": frozenset({"cost"})}
+    look = _rule(name="look", kind="lookup", target="memo", source="pay", field="hours")
+    roll = _rule(name="roll", kind="rollup", target="bonus", source="line")
+    monkeypatch.setattr(objects_store, "rule_reads",
+                        lambda r: frozenset({"ref"}) if r.kind == "lookup" else frozenset())
+    monkeypatch.setattr(objects_store, "source_reads",
+                        lambda r: ("salary", "hours") if r.kind == "lookup" else ("cost", "pay", "state"))
+    assert objects_store._pinned([("other", look), ("pay", roll)], secret) == {
+        "other": {"ref"}, "pay": {"hours"}, "line": {"pay", "state"}}
+
+
+def test_the_size_of_a_hidden_value_decides_no_answer() -> None:
+    fields, _ = objects_store.manifest_object({"name": "note", "fields": [
+        {"key": "pay", "type": "number", "sensitivity": "personal"},
+        {"key": "body", "type": "longText"}, {"key": "more", "type": "longText"}]}, None)
+    big = "x" * (objects_store.MAX_RECORD_BYTES - 30)
+    for before in ({}, {"pay": 1}, {"pay": 10**14}):
+        objects_store.check_move_size(fields, {"pay"}, {"body": "x"}, before)
+        with pytest.raises(objects_store.RecordError):
+            objects_store.check_move_size(fields, {"pay"}, {"body": big}, before)
+        # A record that is this large already may stay as it is.
+        objects_store.check_move_size(fields, {"pay"}, {"body": big}, {**before, "body": big})
