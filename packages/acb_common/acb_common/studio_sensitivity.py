@@ -16,8 +16,8 @@ A2 (``studio_manifest.py``) and the object store
 a copy. A2 sees the manifest only. The store adds the stored levels, so a level
 that the manifest leaves out still binds.
 
-⚠️ No reader of a value asks this module yet. SHARE-2b and SHARE-2c hide the
-value. Pure: no gateway import, no SQL and no I/O.
+⚠️ No reader of a value asks this module. ``_View`` of the store hides the value,
+from the stored levels (SHARE-2b, ``studio_access.scope_for``). Pure: no gateway import, no SQL and no I/O.
 Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_r8.py``.
 """
 
