@@ -534,6 +534,19 @@ class Scope:
             return frozenset()
         return writers[0].intersection(*writers[1:])
 
+    def closed_keys(self) -> frozenset[str]:
+        """SHARE-1f. The keys that no write of the viewer sets, on any record: the
+        keys of :meth:`maybe_hidden`, the keys that EACH write grant hides, and
+        the person fields that :meth:`write_problem` guards. Empty for an open
+        scope. A form leaves them out, and an upload to one is refused."""
+        if self.open:
+            return frozenset()
+        writers = [frozenset(g.hide) for g in self.grants if g.write]
+        out = self.maybe_hidden()
+        if writers:
+            out |= writers[0].intersection(*writers[1:])
+        return out if self.write_all else out | (self.guarded - set(self.write_keys))
+
     def create_widens(self, data: Mapping[str, Any]) -> bool:
         """Fix round 3 (rule 5). True when a grant that reads the new record
         *data* hides a key that another grant that reads it shows. The new

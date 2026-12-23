@@ -39,6 +39,12 @@ on a difference. With the flag off, a member who does not own the app has no
 role, as before SHARE-1a. :func:`may_write` says if those roles write an
 object at all. The action door asks it, and the store decides each record.
 
+**What the screen may draw (SHARE-1f, task 6600).** :func:`can_do` gives the
+verbs of the member for each object. It is an answer only: no route takes it
+from a body, and no table stores it. It holds no address, no group and no role.
+It asks the same helpers as the door: :func:`row_viewer`, :func:`may_save` and
+``scope_for``. Fence: ``test_r8_can_equals_what_the_door_allows``.
+
 **Tenancy (R5).** The caller opens the session with ``tenant_session()``,
 and the viewer is ``user.email``, never request input. The read folds the
 address to lower case. A viewer with no ``@`` reads nothing.
@@ -59,15 +65,24 @@ F10b-3: ``tests/unit/test_package_skill_packs_r8.py``.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.studio_access import EDITOR, Grant, Viewer, stored_access
+from acb_common.studio_access import (
+    EDITOR,
+    AccessChanged,
+    Grant,
+    Scope,
+    Viewer,
+    scope_for,
+    stored_access,
+)
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_flags import app_roles_on
-from acb_common.studio_manifest import manifest_hash
-from acb_common.studio_rules import ConstraintError, Rule, parse_rules, stored_rules
+from acb_common.studio_manifest import manifest_hash, parse_uses, reads_core
+from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
 from gateway.studio.objects_store import Record, StudioObject
@@ -77,6 +92,10 @@ _log = get_logger(__name__)
 
 #: The access of a member who reads an app through an install.
 VIEWER = "viewer"
+
+#: SHARE-1f. The verbs that :func:`can_do` names, in the order of its answer.
+READ_VERBS = ("list", "get")
+WRITE_VERBS = ("create", "update", "delete")
 
 
 @dataclass(frozen=True)
@@ -248,6 +267,88 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
     if grants is None:
         return EDITOR in viewer.roles
     return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
+
+
+def may_save(app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
+    """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks
+    (``reads_core``): the door saves nothing for a viewer of such an app
+    (BRAIN-8a). The upload and :func:`can_do` ask it. ``invoke._check`` asks the
+    same two functions, because it also refuses a logic module. Pure."""
+    return may_write(viewer, object_name) and not reads_core(app.manifest)
+
+
+def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
+    """SHARE-1f. The scope of *viewer*, who does not own the app, on the STORED
+    object row *obj*, as the store builds it for a read and a write. Raises
+    ``AccessChanged`` when the stored grants differ from the installed ones."""
+    return scope_for(obj.access, viewer, owner=False, rules=obj.constraints, name=obj.name,
+                     sensitive={f.key for f in obj.fields if f.level != NORMAL})
+
+
+def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:
+    """The verbs that the actions of the installed version declare, by object."""
+    out: dict[str, set[str]] = {}
+    actions = app.manifest.get("actions")
+    for entry in actions if isinstance(actions, list) else []:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, Mapping) else None
+        if ref is not None and ref.source == "object":
+            out.setdefault(str(ref.object), set()).add(str(ref.op))
+    return out
+
+
+def _write_stops(viewer: Viewer, name: str, rows: Sequence[StudioObject]) -> bool:
+    """True when a write of *name* stops because the access of a roll-up parent
+    changed. The store builds the scope of each such parent too."""
+    try:
+        for parent in rows:
+            if any(r.kind == ROLLUP and r.source == name for r in parent.constraints):
+                object_scope(viewer, parent)
+    except AccessChanged:
+        return True
+    return False
+
+
+def can_do(app: InstalledApp, viewer: Viewer,
+           rows: Sequence[StudioObject]) -> dict[str, dict[str, list[str]]] | None:
+    """SHARE-1f. What *viewer* may do on each object of the installed version, or
+    None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. Pure.
+
+    *viewer* comes from :func:`row_viewer`, and *rows* are the stored objects of
+    the package, before :meth:`InstalledApp.project`. Each entry holds:
+
+    * ``verbs``: the declared verbs of :data:`READ_VERBS` and :data:`WRITE_VERBS`
+      that the door runs for some record. The row rule still decides each record.
+      An object that a logic module writes has no write verb, and an append-only
+      object has no ``update`` and no ``delete``.
+    * ``closed``: the installed keys that no write of the member sets
+      (``Scope.closed_keys``). Empty with no write verb.
+
+    A changed access gives an entry with no verb, as no role does. ⚠️ A key that
+    only the surface withholds (``withheld_keys``) is not in ``closed``, because
+    the store takes a write of it. A need of a connection is not in the answer."""
+    if viewer.installed is None:
+        return None
+    declared, out = _declared_verbs(app), {}
+    for obj in rows:
+        if obj.name not in app.object_names:
+            continue
+        mine = declared.get(obj.name, set())
+        verbs: list[str] = []
+        closed: frozenset[str] = frozenset()
+        try:
+            scope = object_scope(viewer, obj)
+        except AccessChanged:
+            scope = Scope(viewer.email, False)
+        if scope.reads:
+            verbs += [v for v in READ_VERBS if v in mine]
+        if scope.writes and obj.writer is None and may_save(app, viewer, obj.name) \
+                and not _write_stops(viewer, obj.name, rows):
+            writes = [v for v in WRITE_VERBS if v in mine
+                      and not (obj.append_only and v != "create")]
+            verbs += writes
+            closed = scope.closed_keys() & app.field_keys(obj.name) if writes else closed
+        out[obj.name] = {"verbs": verbs, "closed": sorted(closed)}
+    return out
 
 
 def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:

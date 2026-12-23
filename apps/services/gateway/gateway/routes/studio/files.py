@@ -60,7 +60,10 @@ GET.
 step 9 binds each row whose ``source`` is not ``'upload'``: a render, and a
 render from before migration 673 (NULL). An upload row has no version
 compare, because it holds no value of the record. Steps 4 to 7 still bind it,
-so a later publish that hides the field hides the file too. A staged row
+so a later publish that hides the field hides the file too. SHARE-1f: a viewer
+of an older version reads an upload only while ``STUDIO_APP_ROLES_ORGS`` holds
+the org. Then the store compares the installed access with the stored one, so
+no later rule is missed. With the flag off, that viewer gets 404. A staged row
 (no record) and a released row never answer: ``read_file`` binds the record
 and skips a released row.
 
@@ -123,6 +126,17 @@ create or update of the member claims it (Q3). Dark behind
    lock (``objects_store.lock_package``), the limits again, the staged row and
    the audit row. All of it commits together.
 
+**The upload of a member who does not own the app (SHARE-1f, task 6600).** While
+``STUDIO_APP_ROLES_ORGS`` holds the org, :func:`_viewer_refusal` opens the route
+for a member whose role writes the object. It asks the helpers of the door:
+``viewer.may_save`` and ``viewer.object_scope``. A field that is no file field
+of the INSTALLED version gets the one text of a field that takes no file. A key
+that no write of the member sets (``Scope.closed_keys``) is refused. That holds a
+sensitive key too, if a file field ever takes a level (SHARE-2a refuses one
+today). The claim binds the member who uploaded, so nobody attaches the file of
+another member. A staged row answers nobody. Flag off: ``read_only``.
+Fences: part m of ``test_studio_file_upload_r8.py``.
+
 Each upload that reaches session A writes one ``app_audit`` row, also a refused
 one. The row holds ids, the type, the size and the digest. It never holds the
 name of the file or its bytes. After a put, it holds the random part of the
@@ -148,7 +162,7 @@ from urllib.parse import quote
 
 from acb_auth import UserContext, get_current_user
 from acb_common import object_store, studio_residency
-from acb_common.studio_access import AccessChanged
+from acb_common.studio_access import AccessChanged, Viewer
 from acb_common.studio_fields import NAME_PATTERN, storable_text
 from acb_common.studio_manifest import parse_uses
 from acb_skills.untrusted import is_invisible
@@ -181,6 +195,7 @@ from gateway.routes.studio.invoke import (
     READ_ONLY,
     REFUSALS,
     STORE_BUSY,
+    _access_changed,
     _Fail,
     _needs_connection,
     _Outcome,
@@ -260,6 +275,8 @@ UPLOAD_BUSY_TEXT = "Other uploads run now, so try this upload again in a moment.
 ENCODER_BUSY_TEXT = (
     "This photo cannot be read now, so try again in a moment, or choose a smaller photo.")
 UPLOAD_FIELD_TEXT = "Field `{key}` of this app takes no file, so open the app again."
+#: SHARE-1f. The refusal of a field that no write of the member sets.
+UPLOAD_CLOSED_TEXT = "Your roles in this app cannot set `{key}` of `{name}`."
 STAGED_TEXT = (
     f"You have {MAX_STAGED} uploaded files that no record holds yet. Save them in a record, "
     f"or wait {files_store.STAGED_HOURS} hours, then try again.")
@@ -516,15 +533,16 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
     if obj is None:
         return None
     live = None
+    who = _viewer.row_viewer(user.email, package, user.organization_id)
     if is_viewer:
         # D13c round 2 (P0): a viewer reads a file only at the live version.
         live = await _resolve.live_version(db, app_id=pid)
-        if live is None or live.version != package.version:
+        # SHARE-1f: with the roles on, the store compares the access itself, so an
+        # upload stays open at an older version. A render never does (see below).
+        if live is None or (live.version != package.version and who.installed is None):
             return None
     try:
-        rec = await objects_store.get_record(
-            db, obj.id, rid, package_id=pid,
-            viewer=_viewer.row_viewer(user.email, package, user.organization_id))
+        rec = await objects_store.get_record(db, obj.id, rid, package_id=pid, viewer=who)
     except AccessChanged:
         return None  # SHARE-1a: the access changed after the install, so no file
     except objects_store.StoreBusy:
@@ -555,7 +573,7 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
             # version compare. A NULL source is a render from before 673.
             if found is not None and live is not None \
                     and found.source != files_store.SOURCE_UPLOAD \
-                    and found.app_version != live.version:
+                    and not found.app_version == live.version == package.version:
                 return None
             return found
     return None
@@ -688,6 +706,25 @@ def _write_action(manifest: dict[str, Any], object_name: str) -> str | None:
     return None
 
 
+def _viewer_refusal(app: _viewer.InstalledApp, who: Viewer, up: _Upload,
+                    obj: objects_store.StudioObject) -> _Fail | None:
+    """SHARE-1f. The refusal of an upload to *obj* by a member who does not own
+    the app, or None. The caller asked ``viewer.may_save`` first. *who* comes from
+    ``viewer.row_viewer``, so the roles are those of the install now. The store
+    checks the record again when a write claims the file."""
+    if app.field_types(obj.name).get(up.field) != "file":
+        return _refused(FIELD_INVALID, UPLOAD_FIELD_TEXT.format(key=up.field), field=up.field)
+    try:
+        # The stored grants equal the installed ones that ``may_save`` read.
+        scope = _viewer.object_scope(who, obj)
+    except AccessChanged:
+        return _access_changed()
+    if up.field in scope.closed_keys():
+        return _refused(ACCESS_DENIED, UPLOAD_CLOSED_TEXT.format(key=up.field, name=obj.name),
+                        field=up.field)
+    return None
+
+
 async def _may_upload(db: Any, user: UserContext, up: _Upload
                       ) -> tuple[_Fail | None, objects_store.StudioObject | None]:
     """The door of an upload (Q2 step 7), in the order of ``invoke._check``: the
@@ -711,12 +748,19 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
             status_code=CONNECTION_STATUS, detail=_refusal_detail(out, CONNECTION_TEXT))), None
     if action is None:
         return _answer(403, NOT_DECLARED, REFUSALS[NOT_DECLARED]), None
-    if reached.app is not None:
-        # J2a: a viewer writes nothing, so no write of a viewer claims a file.
+    app = reached.app
+    who = None if app is None else _viewer.row_viewer(user.email, app, user.organization_id)
+    if app is not None and who is not None and not _viewer.may_save(app, who, up.object_name):
+        # J2a: no write of this viewer claims a file. SHARE-1f: a role that writes
+        # the object opens the upload, behind STUDIO_APP_ROLES_ORGS.
         return _answer(403, READ_ONLY, REFUSALS[READ_ONLY]), None
     obj = await objects_store.get_object_by_name(db, up.object_name, package_id=up.package_id)
     if obj is None:
         return _Fail("not_found", OBJECT_MISSING, _not_found()), None
+    if app is not None and who is not None:
+        fail = _viewer_refusal(app, who, up, obj)
+        if fail is not None:
+            return fail, None
     if not any(f.key == up.field and f.type == "file" for f in obj.fields):
         return _refused(FIELD_INVALID, UPLOAD_FIELD_TEXT.format(key=up.field),
                         field=up.field), None

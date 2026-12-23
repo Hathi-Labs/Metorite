@@ -248,6 +248,7 @@ from acb_auth.permissions import normalize_grant_subject
 from acb_common.app_manifests.shell_manifest import SystemContribution, load_contributes
 from acb_common.db import TenantUnbound
 from acb_common.studio_access import EDITOR
+from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import CONTRIBUTION_POINTS
 from sqlalchemy import text
 
@@ -1881,7 +1882,8 @@ MAX_MAP_SUBJECTS = 200
 #: The map of one install of the bound org and the roles of its installed
 #: version. ``ORDER BY`` is not needed: the id is the primary key.
 _ROLE_MAP_SQL = (
-    "SELECT package_install.role_map, package_install.version, v.manifest->'roles' "
+    "SELECT package_install.role_map, package_install.version, v.manifest->'roles', "
+    "package_install.scope_kind, package_install.scope_subject "
     "FROM package_install LEFT JOIN app_versions AS v "
     "ON v.organization_id = package_install.organization_id "
     "AND v.app_id = package_install.app_id AND v.version = package_install.version "
@@ -1900,7 +1902,28 @@ _SET_ROLE_MAP_SQL = (
 class RoleMapRefused(InstallError):
     """A role map that the store does not take (422). The codes: ``bad_role_map``,
     ``unknown_role``, ``unknown_group``, ``not_a_member`` and ``no_version``. No
-    message names an address."""
+    message names an address.
+
+    SHARE-1f. A refusal of one subject holds ``place``: the ``role``, and the
+    ``position`` in the list that the caller sent, from 1. A screen marks that
+    entry. A role that does not read as a role name is left out."""
+
+    def __init__(self, code: str, message: str, *, role: str | None = None,
+                 position: int | None = None) -> None:
+        super().__init__(code, message)
+        self.place: dict[str, Any] | None = None if position is None else {
+            "role": role if role is not None and _reads_as_role(role) else None,
+            "position": position}
+
+    def detail_for(self, viewer: str) -> dict[str, Any]:
+        out = super().detail_for(viewer)
+        return out if self.place is None else {**out, "place": self.place}
+
+
+def _reads_as_role(role: str) -> bool:
+    """True for ``+editor`` and for a name of the role grammar. So no address
+    that the caller sent as a role comes back."""
+    return role == EDITOR or re.fullmatch(NAME_PATTERN, role, re.ASCII) is not None
 
 
 @dataclass(frozen=True)
@@ -1964,17 +1987,32 @@ def clean_role_map(raw: Any) -> dict[str, tuple[str, ...]]:
                 clean.add(normalize_grant_subject(str(subject)))
             except ValueError:
                 raise RoleMapRefused(
-                    "bad_role_map", f"Subject {place} of role {i} is not org, group:<slug> "
-                    "or an address.") from None
+                    "bad_role_map", f"Entry {place}{_of_role(role, i)} is not a person, a group "
+                    "or everyone, so pick it again.", role=role, position=place) from None
         if clean:
             out[role] = tuple(sorted(clean))
     return out
 
 
-async def _check_map_groups(db: Any, role_map: Mapping[str, tuple[str, ...]]) -> None:
+def _of_role(role: str, i: int) -> str:
+    """The place words of the role *role*, or of the role at place *i*."""
+    return f" of the role `{role}`" if _reads_as_role(role) else f" of role {i}"
+
+
+def _first_of(raw: Mapping[str, Any], gone: set[str]) -> tuple[str, int, str]:
+    """SHARE-1f. The role, the place from 1 and the folded subject of the first
+    entry of *raw* that *gone* holds. *raw* is the map as the caller sent it, and
+    :func:`clean_role_map` passed it. *gone* holds a subject of it."""
+    return next((role, place, clean) for role, subjects in sorted(raw.items())
+                for place, subject in enumerate(subjects, start=1)
+                if (clean := normalize_grant_subject(str(subject))) in gone)
+
+
+async def _check_map_groups(db: Any, raw: Any, role_map: Mapping[str, tuple[str, ...]]) -> None:
     """Refuse a group that the bound org does not have, through the one group
     list (:func:`group_exists` reads the same list). A group of another org is
-    unknown too. A map with no group reads nothing."""
+    unknown too. A map with no group reads nothing. The refusal names the place
+    in *raw*, the map as the caller sent it."""
     named = {s for subjects in role_map.values() for s in subjects if _kind_of(s) == "group"}
     if not named:
         return
@@ -1983,10 +2021,13 @@ async def _check_map_groups(db: Any, role_map: Mapping[str, tuple[str, ...]]) ->
     if not org:
         raise TenantUnbound("a group read needs a session bound to a tenant")
     known = {f"group:{str(g['slug']).lower()}" for g in await org_groups(db, org)}
-    missing = sorted(named - known)
+    missing = named - known
     if missing:
+        role, place, group = _first_of(raw, missing)
         raise RoleMapRefused(
-            "unknown_group", f"Your organization has no group {missing[0]!r}.")
+            "unknown_group", f"Entry {place} of the role `{role}` names the group "
+            f"{group.removeprefix('group:')!r}, and your organization has no such group. "
+            "Remove it, then save again.", role=role, position=place)
 
 
 #: The members of the bound org among ``:emails`` who are not removed. The twin
@@ -2011,12 +2052,11 @@ async def _check_map_people(db: Any, raw: Any, role_map: Mapping[str, tuple[str,
     found = {str(r[0]) for r in (await db.execute(
         text(_MEMBERS_SQL), {"emails": sorted(named)})).all()}
     gone = named - found
-    for i, (_role, subjects) in enumerate(sorted(raw.items()), start=1):
-        for place, subject in enumerate(subjects, start=1):
-            if normalize_grant_subject(str(subject)) in gone:
-                raise RoleMapRefused(
-                    "not_a_member",
-                    f"Subject {place} of role {i} is no member of your organization.")
+    if gone:
+        role, place, _address = _first_of(raw, gone)
+        raise RoleMapRefused(
+            "not_a_member", f"Entry {place} of the role `{role}` is a person who is not in your "
+            "organization. Remove that person, then save again.", role=role, position=place)
 
 
 async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[RoleMap, dict[str, int]]:
@@ -2028,7 +2068,9 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
     first statement. Then it takes the org lock and the row lock, and checks
     each role against the version that the install runs. A draft install has no
     version, so it takes no map. Under the same lock it refuses an unknown group
-    and an address that is no member (SHARE-1d). An id that no install of the bound org has
+    and an address that is no member (SHARE-1d). SHARE-1f: an install at a group
+    that is gone takes no map, because a new group with that slug would get its
+    roles. A clear passes. An id that no install of the bound org has
     raises :class:`InstallNotFound`. Each refusal writes nothing.
 
     The store does not check who calls. The route owns that check."""
@@ -2047,7 +2089,11 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
             raise RoleMapRefused(
                 "unknown_role", f"Role {place} of the map is no role of the installed version. "
                 f"Use one of: {', '.join(roles)}.")
-    await _check_map_groups(db, clean)
+    if clean and row[3] == "group" and not await group_exists(db, group=str(row[4])):
+        raise RoleMapRefused(
+            "unknown_group", "The group of this install is gone, so it takes no roles. "
+            "Install the app for a group that your organization has.")
+    await _check_map_groups(db, role_map, clean)
     await _check_map_people(db, role_map, clean)
     await db.execute(text(_SET_ROLE_MAP_SQL), {
         "install": install,

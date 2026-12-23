@@ -76,7 +76,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
    - `reach.reach_package`. No package gives 404. A paused package of the owner gives 423 `package_paused`.
    - The connection gate of I1a (`invoke._needs_connection`), with the id of the declared write. A refusal gives 409 `needs_connection`.
    - The declaration. The manifest must declare `object:<name>.create` or `object:<name>.update`. Else 403 `not_declared`, as the door and the CSV import (C11b) answer.
-   - A viewer of an install gets 403 `read_only`. J2a says that a viewer writes nothing, and `invoke.refusal_for` refuses each class B and C action of a viewer.
+   - A viewer of an install gets 403 `read_only`. J2a says that a viewer writes nothing, and `invoke.refusal_for` refuses each class B and C action of a viewer. SHARE-1f (task 6600) opens the upload for a member whose role writes the object, behind `STUDIO_APP_ROLES_ORGS`.
    - The object of the package. None gives 404.
    - The field must be a `file` field of the object. Else 422 `field_invalid`.
    - An object with a `writer` gets 422 `access_denied`, as the render of D13c does. Only its module writes it, so no screen write can claim a file there.
@@ -699,7 +699,7 @@ The owner answered on 2026-12-09: "Approve all three recommendations". So option
 ## Non-goals
 
 - No move of the render PDFs from `content` to the store. Task 701 (MT-1g) owns it.
-- No upload by a viewer of an install. J2a refuses each write of a viewer, and this row follows the door.
+- No upload by a viewer of an install. J2a refuses each write of a viewer, and this row follows the door. SHARE-1f (task 6600) adds that upload.
 - No file over 10,000,000 bytes, no video and no put in parts.
 - No restricted file and no encryption (C9, FO-10).
 - No original of a photo (FO-67).
