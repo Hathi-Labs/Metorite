@@ -278,13 +278,12 @@ def keep_held_expression(automated: bool, column: str, new: str) -> str:
 
 
 def automated_reason(reason: str) -> str:
-    """The reason that an automated write may store. The marks of the member
-    are the member's alone. A model writes the reason of a rule match, so mail
-    text must not be able to hold a thread or claim a move back. With the flag
-    off the reason stands."""
-    if reason in _MEMBER_REASONS and mark_done_on():
-        return "Auto-classified"
-    return reason
+    """The reason that a machine write may store. The marks of the member are
+    the member's alone. A model writes the reason of a rule match, so mail text
+    must not be able to hold a thread, claim a move back, or void the reply job
+    of the member (EM-T4a-3 PR 3). It holds with the flag on and off, because
+    the reply job reads these marks with the flag off too."""
+    return "Auto-classified" if reason in STATUS_REASONS_WITH_LABELS else reason
 
 
 def hold_matches(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:

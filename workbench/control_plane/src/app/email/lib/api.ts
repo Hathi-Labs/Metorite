@@ -1909,7 +1909,14 @@ export async function submitRuleFeedback(params: {
   sender?: string;
   /** Set when the correction was a conversation-status fix (thread status set
    *  directly, since learned patterns are overridden for those rules). */
-  status_correction?: { ok: boolean; status?: string; label?: string } | null;
+  status_correction?: {
+    ok: boolean;
+    status?: string;
+    label?: string;
+    /** Only sent as `false`: the status was saved, and the thread still has
+     *  its old label. */
+    label_changed?: boolean;
+  } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
   label_correction?: { removed: string[]; added: string[] } | null;

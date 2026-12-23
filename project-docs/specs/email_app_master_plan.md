@@ -2530,7 +2530,8 @@ What a member does: a member sends a reply, or fixes the status of a thread. The
 - A message that loses one label and gets another one now needs one `set_labels` call, not two.
 - A rotated token has a short block of its own right after the sign-in, and again after a push that rotated it. A failed sign-in stores it too. The write gets one retry.
 - After a push, a short block looks again. It sends only what differs, for three rounds at most, and it ends with no error. The normal case is one look and no extra provider call. A push that changes nothing has no look.
-- The look takes the message rows with `NOWAIT`. When another writer holds one, it waits 0.5 s, 1 s and 2 s with no session open, and then it ends.
+- Each block locks the message rows first, and it reads the status row and the labels after that. A read before the wait for a lock is old when the lock arrives, so it decides no label.
+- The lock takes each row of the thread with `NOWAIT`, or none. When another writer holds a row, the job waits with no session open and tries again. The first block waits 60 s at most, and a look waits 15.5 s at most. When the first block gives up, the status stays saved, the label stays old, and the answer says so.
 
 **Which write wins (PR 3).** Two tests use the author and the time that the status row records.
 
@@ -2538,26 +2539,51 @@ What a member does: a member sends a reply, or fixes the status of a thread. The
 2. **After the status write.** The job compares `classified_at` with the value of its own write, in the block that sets the labels.
    - The row is the same, or a newer automated write chose the same status: the job sets its label.
    - A member wrote later, or a closed task did: the job changes no label, because that write brings its own labels in its own job. A thread that is held gets "Done".
-   - An automated write came later with another status: the job takes off each label that the new status does not allow, and it adds none.
+   - An automated write came later with another status: the job takes off each label that the new status does not allow, and it adds none. The label that the new status needs stays.
 
 The third case exists because some automated writers bring no label. They are the filed threads (`_write_filed_fyi`), mail that no conversation rule matched, a rule that only proposes, and the backfill with Auto-run off. Without it, a thread kept an old label for good.
+
+**The lock order (PR 3).** The other writers take the message rows of a thread in different orders. The rules job and `_reconcile_labels_bg` take them by `received_at`, and then the row that gets the new label. The sync takes them in the order of its mails. A Done by hand takes the status row, and then the message rows with `NOWAIT`. A closed task holds the status row while its label job waits for the message rows. So no fixed order fits all of them. The PR 3 job holds nothing while it waits, and it only reads the status row. So it is in no cycle. `test_the_split_writers_deadlock_with_nobody` counts the deadlocks of the server.
+
+**Do two writers agree at the end (PR 3)?** Not in every order. `test_the_final_state_of_two_writers` runs each pair of six writers in both orders, with each message row held, and with `EMAIL_MARK_DONE_ORGS` on and off. It compares the status, the local label and the provider. "Now" is this PR, and "main" is `1197cee230` with #4798.
+
+| Pair | Main | Now |
+|---|---|---|
+| Fix and reply | Wrong: two labels | Right, in both orders |
+| Fix or reply, with the rules job | Wrong: two labels | Right, in both orders |
+| Fix or reply, with a dismiss | Wrong: two labels | Right, in both orders |
+| Fix or reply, with a closed task | Wrong when the Fix or the reply came first | Right, in both orders |
+| Fix or reply, with a Done by hand | Wrong with the flag off. With the flag on, a Fix after a Done left an old label at the provider | Right, in both orders |
+| Dismiss and a Done by hand | Wrong with the flag off. With the flag on, a dismiss after a Done leaves an old label at the provider | The same as main |
+| Dismiss and the rules job | Wrong: two labels | The same as main |
+| Dismiss, and then a closed task | Wrong: two labels | The same as main |
+| Done by hand, and then the rules job | Wrong with the flag off: two labels | The same as main |
+| Rules job and a closed task, flag on | 🔴 Both wait for good, or two labels | The same as main |
+| Done by hand and a closed task | Right | Right |
+
+Each pair that is still wrong has no Fix and no reply in it. Its writers read the labels before they wait for a row. PR 5 splits the rules job, and EM-T4a-4 splits `_reconcile_labels_bg`. They must use `label_settle`, and then they leave `_STILL_WRONG` in the test.
+
+🔴 **OPEN, not from this PR: the rules job and a closed task can wait for each other for good.** It needs the flag on. The rules job holds the message rows and waits for the status row. The close of the task holds the status row in one session, and it waits in a second session for the message rows. Postgres sees no deadlock, because one of the two waits is in the application. Two connections and the request then hang. `propagate_task_done_to_thread` must commit the status before it starts the label job. This needs a task of its own.
 
 **The Fix route (PR 3).** `rule_feedback` held one block across the whole correction. Now block 1 checks the owner and the pair. The correction runs with no session open in the route. Block 2 checks the owner and the pair again, and it stores the lesson. A Fix that sets no conversation status keeps its one block. `correct_applied_labels` still calls the provider inside the block. EM-T4a-4 owns that call.
 
 **What a member can see (PR 3).**
 
 - A Fix whose status was saved is a success now, also when the labels or the lesson fail. Before PR 3, a failed label step answered `ok: false` for a status that was saved.
-- When the lesson fails after the status was saved, the answer holds `lesson_saved: false`, and `learned` names the status only. The Fix dialog then adds "The rest of your correction was not saved." Each other text is the same.
+- When the lesson fails after the status was saved, the answer holds `lesson_saved: false`, and `learned` names the status only. When the label step could not run, `status_correction` holds `label_changed: false`.
+- In both cases the Fix dialog stays open with the text of the member. A warning beside the success line names what failed, and the button says "Send again". Sending again is safe, because the same Fix gives the same result.
 - A Fix during the model call of a reply job stays. Before PR 3, the reply replaced it.
 - A provider that refuses the sign-in changes no label, here or there, as before. A message that the provider refuses is skipped, and its local label stays, as before.
 
 **Known limits of PR 3.**
 
-- **The Fix route waits for the provider.** It sends one `set_labels` for each message that changed, one after the other. Outlook makes two Graph calls for each one. The proxy ends a request at 30 s, and the work then goes on with no answer. The owner of the task makes a separate task for this.
-- **The wait for a connection.** The route has no background gate, so each block waits 10 s at most for the pool. When the pool stays full after the status write, the account read ends the label step after 10 s. Block 2 then waits 20 s, with its retry. When the pool fills after the sign-in, the token write and the first label block wait 20 s each. So the longest wait after the status write is 60 s.
+- **The Fix route waits for the provider.** It sends one `set_labels` for each message that changed, one after the other. Outlook makes two Graph calls for each one. The proxy ends a request at 30 s, and the work then goes on with no answer. A busy row adds its wait to this. A separate task owns it.
+- **The wait for a connection.** The route has no background gate, so each block waits 10 s at most for the pool. When the pool stays full after the status write, the account read ends the label step after 10 s. Block 2 then waits 20 s, with its retry. When the pool fills after the sign-in, the token write and the first label block wait 20 s each. So the longest wait for connections after the status write is 60 s. The waits for busy rows come on top.
 - **A Done with the flag off.** With `EMAIL_MARK_DONE_ORGS` off, a Done or a reopen of a thread that has a status row keeps the old reason. The row cannot say that a member wrote it, so the reply wins, as before PR 3. The first Done of a thread with no row stores "Marked done", and it wins. A closed task ("Task completed") does not void the reply, as before.
-- **The label learner.** It stores "Fix correction", as the Fix does. So a label that the member put on in the mail client counts as an act of the member.
-- **A rules job that holds the rows.** Until PR 5, `_run_rules_job` keeps the message rows locked across its provider calls. The first label block can wait for it, as before. When the rows stay busy, the look ends, and the job that holds them has the last word.
+- **The label learner.** It stores "Fix correction", as the Fix does. So a label that the member put on in the mail client counts as an act of the member. No other automated write can store a reason of the member or of a closed task. `mark_done.automated_reason` changes it to "Auto-classified", with the flag on and off.
+- **A provider that keeps both labels.** Another writer can send its labels, and hold the rows after that. When a push of this job lands later, the look corrects it. When that writer holds the rows for more than 15.5 s, nobody corrects it, and the provider shows both labels until the next change. The log `email.label_look_gave_up` names the mailbox and the thread. PR 5 and EM-T4a-4 end the long holds.
+- **A label that a message refuses.** A provider that refuses one message keeps the old label there. The answer does not say so.
+- **A sync that read the mail before the push.** It can write the old label back into the app. The label learner then reads it as an act of the member, and it undoes the Fix. This was so before PR 3. Task 6501 owns the repair.
 
 **Fences of PR 3 (R7).** `email-label-settle-no-session-across-io`, `email-label-settle-mirror-first`, `email-label-settle-saved-is-saved` and `email-label-settle-newest-wins`, all in `tests/unit/test_email_label_settle.py`. The R8 class is `TestTheLabelsOnPostgres`.
 

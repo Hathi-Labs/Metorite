@@ -6,8 +6,8 @@ this: ``replyzero._mark_thread_replied`` and
 ``replyzero.apply_thread_status_correction``. Each one commits its status row
 first. Then :func:`settle_thread` works in rounds:
 
-1. One short block sets the LOCAL labels to the status row of now. It returns
-   what changed.
+1. One short block locks the message rows, reads the status row, and sets the
+   LOCAL labels to it. It returns what changed.
 2. The provider gets those changes, with no session open.
 3. A new short block looks again. While the labels differ from what the
    provider got, it sends the difference.
@@ -19,7 +19,14 @@ error when two workers still disagree.
 **The status row decides, not the job.** Between two blocks another write can
 change the thread. The job compares ``classified_at`` with the value of its
 own write (:func:`_mirror_step`), so an older result never replaces the labels
-of a newer one, here or at the provider.
+of a newer one here. The look puts the provider right.
+
+**The lock comes before each read.** A read before the wait for a lock is old
+when the lock arrives, so it must decide no label. The lock is
+``mark_done._take_thread_rows``: each row of the thread with ``NOWAIT``, or
+none. The other writers take the rows in other orders, and some hold them
+across provider calls. A job that waits while it holds a row could deadlock with
+them. This one holds nothing while it waits, so it is in no cycle.
 
 The rule of the labels stays in ``replyzero._reconcile_thread_labels``. This
 module reaches it through ``mark_done.settle_labels``.
@@ -52,10 +59,13 @@ NO_CONNECTION = (BackgroundSlotTimeout, PoolTimeout)
 #: The blocks of :func:`settle_thread`: one mirror, and two looks at most.
 _ROUNDS = 3
 
-#: The waits, in seconds, before each look while another writer holds a
-#: message row of the thread. The rules job holds its rows across its provider
-#: calls until EM-T4a-3 PR 5. A thread that nobody holds waits 0 s.
-_BUSY_DELAYS: tuple[float, ...] = (0, 0.5, 1, 2)
+#: The waits, in seconds, between the tries to lock the message rows, with no
+#: session open. The rules job holds its rows across its provider calls until
+#: EM-T4a-3 PR 5, and ``_reconcile_labels_bg`` until EM-T4a-4. Rows that nobody
+#: holds wait 0 s. The first block is the only one that sets the labels, so it
+#: waits 60 s at most. A look waits 15.5 s at most.
+_FIRST_DELAYS: tuple[float, ...] = (0, 0.1, 0.4, 1, 2, 4, 8, 8, 8, 8, 10, 10.5)
+_LOOK_DELAYS: tuple[float, ...] = (0, 0.5, 1, 2, 4, 8)
 
 #: The labels that a status write can add or remove.
 _LABELS = frozenset((*mark_done._CONVERSATION_LABELS, *CLEANUP_CATEGORIES))
@@ -150,8 +160,9 @@ async def _labels_of(db: Any, account_id: str, thread_id: str) -> _State:
 async def _apply(
     db: Any, account_id: str, thread_id: str, row: Any,
     status: str, label: str, written_at: Any,
-) -> list[mark_done.LabelChange]:
-    """Set the local labels for the status row *row*, as the block reads it.
+) -> None:
+    """Set the local labels for the status row *row*. The block holds the
+    message rows, and it read *row* after it got them.
 
     - The row is still the one of this job, or there is no row: *label* goes
       on the thread, as before the split. The same for a newer automated write
@@ -163,56 +174,43 @@ async def _apply(
     - An automated write came later with another status. Some of these writes
       bring no label: a filed thread, mail that no conversation rule matched,
       or Auto-run off. So this takes off each label that the new status does
-      not allow, and it adds none. No old label stays for good.
+      not allow, and it adds none. The label that the new status needs stays.
     """
     if (row is None or getattr(row, "classified_at", None) == written_at
             or (row.status == status
                 and row.reason not in mark_done.STATUS_REASONS_WITH_LABELS)):
-        return await mark_done.settle_labels(db, account_id, thread_id, label)
-    if row.reason in mark_done.STATUS_REASONS_WITH_LABELS:
+        await mark_done.settle_labels(db, account_id, thread_id, label)
+    elif row.reason in mark_done.STATUS_REASONS_WITH_LABELS:
         if await mark_done.thread_is_held(db, account_id, thread_id):
-            return await mark_done.settle_labels(
-                db, account_id, thread_id, "Done")
-        return []
-    await mark_done.strip_labels(
-        db, account_id, thread_id, _STATUS_LABELS.get(row.status))
-    return []
+            await mark_done.settle_labels(db, account_id, thread_id, "Done")
+    else:
+        await mark_done.strip_labels(
+            db, account_id, thread_id, _STATUS_LABELS.get(row.status))
 
 
 async def _mirror_step(
-    db: Any, account_id: str, thread_id: str,
-    status: str, label: str, written_at: Any,
-) -> tuple[_Push, _State]:
-    """The local labels in the caller's block. Returns what the provider must
-    hear, and the labels of the thread after the step.
+    account_id: str, thread_id: str, status: str, label: str, written_at: Any,
+) -> tuple[_State, _State] | None:
+    """One block: lock the message rows, then read, then set the local labels.
+    Returns the labels before and after, or None when another writer holds a
+    row.
 
-    It reads the status row again after it wrote the labels. The write can
-    wait for a row that another writer holds, and that writer can commit a
-    newer status meanwhile. Then the step runs once more for that status."""
-    before = await _labels_of(db, account_id, thread_id)
-    dropped: dict[str, set[str]] = {}
-    row = await _status_row(db, account_id, thread_id)
-    for _ in range(2):
-        for change in await _apply(
-                db, account_id, thread_id, row, status, label, written_at):
-            dropped.setdefault(change.message_id, set()).update(change.remove)
-        seen = row
+    ⚠️ The lock is the first statement. Each read after it sees what the last
+    holder committed, its status row too (READ COMMITTED). While the block
+    holds the rows, no other writer changes a label of the thread."""
+    async with _tenant_session() as db:
+        if not await mark_done._take_thread_rows(db, account_id, thread_id):
+            return None
+        before = await _labels_of(db, account_id, thread_id)
         row = await _status_row(db, account_id, thread_id)
-        if (getattr(row, "classified_at", None)
-                == getattr(seen, "classified_at", None)):
-            break
-    after = await _labels_of(db, account_id, thread_id)
-    # A label that another writer put on during the step is not in `before`.
-    base = {
-        mid: (pmid, before.get(mid, (None, frozenset()))[1]
-              | (dropped.get(mid, set()) & _LABELS))
-        for mid, (pmid, _labels) in after.items()}
-    return _difference(base, after), after
+        await _apply(
+            db, account_id, thread_id, row, status, label, written_at)
+        return before, await _labels_of(db, account_id, thread_id)
 
 
 def _difference(old: _State, new: _State) -> _Push:
     """What turns the labels *old* into *new*, for each message of *new*. A
-    message that *old* does not know is left out."""
+    message that *old* does not know arrived later, and it is left out."""
     push: _Push = []
     for mid, (pmid, labels) in new.items():
         if not pmid or mid not in old:
@@ -223,63 +221,76 @@ def _difference(old: _State, new: _State) -> _Push:
     return push
 
 
-async def _look(
-    account_id: str, thread_id: str, status: str, label: str, written_at: Any,
-    sent: _State,
-) -> tuple[_Push, _State] | None:
-    """The block after a push: set the local labels again if a newer write
-    came, and return what the provider still has to hear.
-
-    A writer that holds a message row has not committed its labels, and they
-    can be at the provider already. So the block takes the rows with
-    ``NOWAIT``, and it waits between the tries with no session open. None when
-    the rows stay busy: that writer then has the last word."""
-    for delay in _BUSY_DELAYS:
+async def _when_free[T](
+    step: Callable[[], Awaitable[T | None]], delays: tuple[float, ...],
+) -> T | None:
+    """Run *step* until it gets the message rows. It sleeps with no session
+    open. None when they stay busy after the last of *delays*."""
+    for delay in delays:
         if delay:
             await asyncio.sleep(delay)
-        async with _tenant_session() as db:
-            if not await mark_done._take_thread_rows(db, account_id, thread_id):
-                continue
-            own, state = await _mirror_step(
-                db, account_id, thread_id, status, label, written_at)
-        known = {pmid for pmid, _labels in sent.values()}
-        return (_difference(sent, state)
-                + [p for p in own if p[0] not in known]), state
-    _log.info("email.label_rows_busy", account_id=account_id)
+        got = await step()
+        if got is not None:
+            return got
     return None
 
 
 async def settle_thread(
     mailbox: Mailbox, thread_id: str, *, status: str, label: str,
     written_at: Any,
-) -> None:
+) -> bool:
     """Put the labels of a committed status write on the thread, here first and
     then at the provider. *written_at* is :func:`status_stamp` of that write.
+    False when the local labels could not be set, because another writer held a
+    message row for the whole wait.
 
     A message that the provider refuses is skipped, and the others go on. Its
     local label stays, as before the split. A block that gets no connection
     passes its error up: the first one after one retry. The status row is
-    committed by then, so the caller must not report it as lost."""
+    committed by then, so the caller must not report it as lost. A look that
+    fails raises nothing, because the local labels are right by then.
+
+    ⚠️ One case leaves the provider wrong. A writer that holds the rows can
+    send its labels BEFORE a push of this job lands. When it then holds the rows
+    for longer than the look waits, nobody corrects this push, and the provider
+    shows both labels until the next change. The log
+    ``email.label_look_gave_up`` names the thread."""
     account_id = mailbox.account_id
 
-    async def _mirror() -> tuple[_Push, _State]:
-        async with _tenant_session() as db:
-            return await _mirror_step(
-                db, account_id, thread_id, status, label, written_at)
+    async def _step() -> tuple[_State, _State] | None:
+        return await _mirror_step(
+            account_id, thread_id, status, label, written_at)
 
-    push, sent = await once_more(_mirror)
+    first = await _when_free(lambda: once_more(_step), _FIRST_DELAYS)
+    if first is None:
+        _log.warning("email.label_rows_busy", account_id=account_id,
+                     thread_id=thread_id)
+        return False
+    there, here = first
     for turn in range(1, _ROUNDS + 1):
+        push = _difference(there, here)
         if not push:
-            return
+            return True
         for pmid, add, remove in push:
             with contextlib.suppress(Exception):  # best effort, each message
                 await mailbox.provider.set_labels(pmid, add=add, remove=remove)
         await mailbox.keep()
+        there = here
         if turn == _ROUNDS:
-            _log.info("email.label_rounds_spent", account_id=account_id)
-            return
-        looked = await _look(
-            account_id, thread_id, status, label, written_at, sent)
+            _log.info("email.label_rounds_spent", account_id=account_id,
+                      thread_id=thread_id)
+            return True
+        why = "rows_busy"
+        try:
+            looked = await _when_free(_step, _LOOK_DELAYS)
+        except Exception as exc:
+            looked, why = None, type(exc).__name__
         if looked is None:
-            return
-        push, sent = looked
+            _log.warning("email.label_look_gave_up", account_id=account_id,
+                         thread_id=thread_id, why=why)
+            return True
+        # A message that arrived since the push has the labels of its sync, so
+        # only what this look changed on it is news for the provider.
+        before, here = looked
+        there = {**before, **there}
+    return True
