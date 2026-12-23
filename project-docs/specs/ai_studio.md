@@ -1780,7 +1780,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
-| **SHARE-1e** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
+| **SHARE-1e** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
 | **SHARE-1g** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
 | **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
