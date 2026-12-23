@@ -1788,17 +1788,6 @@ Apply migration 733 before a flip. With no index, the read sorts the whole
 scope, and company search names the meaning half `timed_out`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
-`MAIL_SENT_VECTOR_ORGS` moves the Sent examples of a draft to that vector read
-(task 6178). For each listed org, `_read_sent_fewshot` reads the Sent mail of
-the mailbox on the same two paths. A read that passes its limit gives no
-examples, and the draft goes on. `*` lists every org, and the default is empty.
-Empty keeps the old read, with the same SQL text.
-
-Its one reader is `gateway.routes.email.transport.search.sent_vector_allowed`.
-Apply migration 733 before a flip, and measure the read on the largest mailbox
-first. A reload applies a change. The flip stays OWNER-GATE
-(`enforcement-flip`).
-
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
 mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
@@ -1810,6 +1799,17 @@ Empty keeps the old read.
 Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
 the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAIL_SENT_VECTOR_ORGS` moves the Sent examples of a draft to that vector read
+(task 6178). For each listed org, `_read_sent_fewshot` reads the Sent mail of
+the mailbox on the same two paths. A read that passes its limit gives no
+examples, and the draft goes on. `*` lists every org, and the default is empty.
+Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.search.sent_vector_allowed`.
+Apply migration 733 before a flip, and measure the read on the largest mailbox
+first. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `MAPS_ORGS` turns on the map of a Studio screen and of the chat (STU-MAPS
 MAPS-1a D1, task 6249). For each listed org, the tile and boundary routes of

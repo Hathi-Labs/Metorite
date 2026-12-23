@@ -424,13 +424,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # exact read or the quantized index of migration 733. It moves a tenant
     # read, so only the operator writes it.
     "MAIL_SEARCH_VECTOR_ORGS",
-    # Task 6178: the orgs whose drafts find their Sent examples with that
-    # vector read. It moves a tenant read, so only the operator writes it.
-    "MAIL_SENT_VECTOR_ORGS",
     # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.
     "MAIL_SEARCH_WINDOWS_ORGS",
+    # Task 6178: the orgs whose drafts find their Sent examples with that
+    # vector read. It moves a tenant read, so only the operator writes it.
+    "MAIL_SENT_VECTOR_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.

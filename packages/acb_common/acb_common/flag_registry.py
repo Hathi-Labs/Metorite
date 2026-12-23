@@ -2442,16 +2442,6 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_company_search_vector_read_r8.py.
     mail_search_vector_orgs: str = ""
 
-    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
-    # drafts find their "how I write" Sent examples with the vector read of
-    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
-    # the read sends the SQL of before. The one reader is
-    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
-    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
-    # and it needs migration 733 applied first. Fence:
-    # tests/unit/test_email_sent_vector_read_r8.py.
-    mail_sent_vector_orgs: str = ""
-
     # `MAIL_SEARCH_WINDOWS_ORGS` (FS-2, task 5829) lists the organization ids
     # whose chat full-text mail read goes in windows of `received_at`, newest
     # first (one month, three months, one year, then the rest), within a time budget. `*`
@@ -2462,6 +2452,16 @@ class FlagRegistry(BaseSettings):
     # applies a change. Fences: tests/unit/test_email_search_windows.py and
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
+
+    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
+    # drafts find their "how I write" Sent examples with the vector read of
+    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
+    # the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fence:
+    # tests/unit/test_email_sent_vector_read_r8.py.
+    mail_sent_vector_orgs: str = ""
 
     # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
     # whose Studio screens and chat may draw a map, with a comma between ids,
