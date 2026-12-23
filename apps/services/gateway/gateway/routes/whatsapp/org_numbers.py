@@ -50,7 +50,7 @@ from fastapi import Depends, HTTPException
 from gateway.routes.integrations import MANAGE_PERMISSION
 from gateway.routes.whatsapp import org_events, reauth
 from gateway.routes.whatsapp.core import _tenant_session, router
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from sqlalchemy import text
 
 _log = get_logger("gateway.whatsapp.org_numbers")
@@ -100,9 +100,10 @@ class OrgNumberConnect(BaseModel):
 
 
 class OrgNumberReconnect(BaseModel):
-    """The one thing an admin sends to connect an org number again."""
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-
+    """The one thing an admin sends to connect an org number again. No other
+    key is read. An unknown key is not refused, because the refusal would name
+    the key, and a token can sit there. The router keeps the refused value out
+    of a 422 (``gateway/no_echo.py``)."""
     access_token: str
 
 

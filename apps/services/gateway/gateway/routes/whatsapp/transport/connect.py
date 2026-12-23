@@ -422,6 +422,9 @@ class EmbeddedSignupResponse(BaseModel):
     # 'requested' when Meta took both sync calls, 'failed' when it refused
     # one, and 'pending' when the server does not run the sync.
     history_sync: Literal["requested", "failed", "pending"] | None = None
+    # WS-20 WA-C4a. True when a number that Meta refused came back in place,
+    # with its chats. No history sync starts then, so `history_sync` is None.
+    reconnected: bool = False
 
 
 # ── WS-20 WA-C3: the coexistence history sync (spec §12.4.1 P1, P3, P4) ──────
@@ -716,4 +719,4 @@ async def embedded_signup(
     return EmbeddedSignupResponse(
         account_id=acct.id, display_name=acct.display_name,
         phone_number=acct.phone_number, subscribed=True,
-        history_sync=history_sync)
+        history_sync=history_sync, reconnected=reconnected)

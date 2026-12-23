@@ -1126,16 +1126,18 @@ Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROW
 - `updated_at` moves on the first mark only.
 - It returns `not_refused`, `marked`, `stale` or `mark_failed`, and it raises only a cancel. `mark_failed` means that the database refused the write. The caller acts as for `marked`, and the next call tries again.
 
-**The stop.** With the flag on, `core._provider_for_account` answers 409 for a marked number, before it decrypts. `org_send` refuses with `number_reauth`. The media sweep leaves out the rows of a marked number, and a 190 adds no try. A voice note stays `pending`.
+**The stop.** With the flag on, `core._provider_for_account` answers 409 for a marked number, before it decrypts. `org_send` refuses with `number_reauth`. The media sweep leaves out the rows of a marked number, and a 190 adds no try. A voice note stays `pending`. A broadcast that sent nothing answers `ok: False` with the fixed words, so its approval row ends `failed`.
 
 **The way back.** Neither path needs the flag, so a flip back leaves no number stuck.
 
-- **Member.** Both member connect routes find the member's own marked row first, after Meta confirms the new token. They save the token in that row and set `live`. The chats and the history state stay. The history sync never starts. A number that is not marked still answers 409.
+- **Member.** Both member connect routes find the member's own marked row first, after Meta confirms the new token. They save the token in that row and set `live`. The chats and the history state stay. The history sync never starts, and the embedded answer says `reconnected: true`. A `history_sync_error` with the fixed words goes to NULL, and another text stays. A number that is not marked still answers 409.
 - **Company.** `POST /whatsapp/org/numbers/{account_id}/reconnect` takes only `{access_token}`. It reads both ids from the row. Then it uses the steps, the lock, the right and the flag `WHATSAPP_BOTS_ORGS` of the first connect (`whatsapp_bots.md` §14.3 WB-1b). The state goes to `importing`, and `account_state` keeps a ban.
 
 **The flag.** `WHATSAPP_REAUTH_ORGS` holds org ids, or `*` for each org. It is empty by default. `reauth.reauth_enabled` is its one reader. Only the gateway reads it, so the env file of the edge does not need it. It gates the mark, the refusal before a call, the media hold, the bell and the fixed words for a new token in the older connect routes. It does not gate the display of a marked row or the clear on a connect.
 
-**The security rules.** No log line, response, `sync_error` or audit row holds a token, a ciphertext or the text of Meta. A log line holds the account id, the numeric code, the numeric subcode and the outcome.
+⚠️ If the flag goes off while a company number is marked, the sweep spends its three tries and the open media ends `failed`. Connect the number again first.
+
+**The security rules.** No 422 of a `/whatsapp` route sends a refused value back (`gateway/no_echo.py`). No log line, response, `sync_error` or audit row holds a token, a ciphertext or the text of Meta. A log line holds the account id, the numeric code, the numeric subcode and the outcome.
 
 **Acceptance of WA-C4a.**
 

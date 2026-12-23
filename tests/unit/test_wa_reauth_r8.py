@@ -28,6 +28,8 @@ R7 fences named here:
 * ``wa-reauth-dark``: with the flag empty, each path acts as before.
 * ``wa-reauth-logs``: no line, answer or column holds a token, a ciphertext or
   the text of Meta.
+* ``wa-reauth-422``: a body that a token route refuses never comes back, over
+  HTTP and through the real router.
 
 Run (real Postgres)::
 
@@ -59,6 +61,7 @@ from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are fixtures used by name, so the import is
 # load-bearing even though ruff reads it as unused.
+from tests.unit.test_action_broker_execute_tenant_r8 import broker_on_promoted  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
     _DB_GATE,
@@ -157,6 +160,15 @@ def keys(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(get_settings(), "acb_master_key", "wac4-r8-master", raising=False)
     store = key_store.ProviderKeyStore()
+    encrypt = store.encrypt
+
+    def _seen(value: str) -> str:
+        cipher = encrypt(value)
+        _CIPHERS.append(cipher)
+        return cipher
+
+    monkeypatch.setattr(store, "encrypt", _seen)
+    monkeypatch.setattr(f"{__name__}._CIPHERS", [])
     monkeypatch.setattr(key_store, "get_key_store", lambda: store)
     return store
 
@@ -319,11 +331,25 @@ async def _refused(awaitable: Any) -> HTTPException:
     return err.value
 
 
+#: Each ciphertext that the key store gave in this test, by a seed or a route.
+_CIPHERS: list[str] = []
+
+
 def _clean(*texts: Any) -> None:
-    """wa-reauth-logs: no secret and no text of Meta."""
+    """wa-reauth-logs: no secret and no text of Meta. The first 24 characters
+    of a ciphertext count as the ciphertext."""
     blob = json.dumps([str(t) for t in texts])
-    for word in (_OLD, _NEW, _BAD, "METATEXT", "Error validating", "gAAAA"):
-        assert word not in blob, f"{word} leaked"
+    assert _CIPHERS, "the scan knows no stored value"
+    for word in (_OLD, _NEW, _BAD, "METATEXT", "Error validating",
+                 *{c[:24] for c in _CIPHERS}):
+        assert word not in blob, f"{word[:12]} leaked"
+
+
+def test_the_scan_finds_a_stored_ciphertext(keys):
+    cipher = keys.encrypt("{}")
+    with pytest.raises(AssertionError):
+        _clean("fine", f"DETAIL: Failing row contains ({cipher[:60]}")
+    _clean("fine")
 
 
 def test_the_suite_runs_as_a_role_with_no_bypass(granted, app_engine):  # noqa: F811
@@ -426,6 +452,52 @@ async def test_a_refusal_of_org_a_touches_no_row_of_org_b(world):
     out = await _bound(world.p, world.p.org_b, lambda: reauth.note_refusal(
         _exc190(), _ref(c, org=world.p.org_b)))
     assert out == "stale" and c.state() == ("live", None)
+
+
+@pytest.mark.parametrize("ambient", [None, "org_b"])
+async def test_the_mark_goes_to_the_org_of_the_row(world, ambient):
+    """The sweep binds no request tenant. The mark never reads that one."""
+    from gateway.routes.whatsapp import reauth
+
+    n = world.number()
+    if ambient:
+        out = await _bound(world.p, world.p.org_b,
+                           lambda: reauth.note_refusal(_exc190(), _ref(n)))
+    else:
+        async with tenant_engine_scope(world.p.app_url.render_as_string(hide_password=False)):
+            out = await reauth.note_refusal(_exc190(), _ref(n))
+    assert out == "marked" and n.state() == MARKED
+
+
+@pytest.fixture()
+def mark_down(world, monkeypatch):
+    """The database refuses each write of a mark."""
+    from gateway.routes.whatsapp import reauth
+
+    def _down(*_args: Any) -> Any:
+        raise RuntimeError("the pool is full")
+
+    monkeypatch.setattr(reauth, "tenant_session", _down)
+    return world
+
+
+@pytest.fixture()
+def open_at_mark(world, monkeypatch):
+    """The open transactions of the app role at each mark. A caller that marks
+    before its own session closes holds two connections."""
+    from gateway.routes.whatsapp import reauth
+
+    seen: list[int] = []
+    real = reauth.tenant_session
+
+    def _spy(org: str) -> Any:
+        seen.append(_one(world.p, "SELECT count(*) AS n FROM pg_stat_activity WHERE "
+                         "datname = current_database() AND usename = :r "
+                         "AND state LIKE 'idle in transaction%'", r=_APP_ROLE).n)
+        return real(org)
+
+    monkeypatch.setattr(reauth, "tenant_session", _spy)
+    return seen
 
 
 # ── wa-reauth-race (case 3: A8) ─────────────────────────────────────────────
@@ -575,8 +647,19 @@ async def test_a_member_connects_a_marked_number_again_in_place(
     assert (blob["access_token"], blob["phone_number_id"], blob["waba_id"]) == (
         _NEW, n.pnid, n.waba)
     assert not [x for x in w.meta.paths() if "smb_app_data" in x]
+    if route == "embedded":
+        assert (out.reconnected, out.history_sync) == (True, None)
     # The number sends again.
     assert (await _member_send(n))["send_regime"] == "session"
+
+
+async def test_a_first_embedded_connect_is_no_reconnect(embedded):
+    w = embedded
+    n = w.number()
+    _exec(w.p, "DELETE FROM wa_accounts WHERE id = CAST(:i AS uuid)", i=n.id)
+    w.meta.lists[n.waba] = [n.pnid]
+    out = await _connect_member(n, route="embedded")
+    assert out.reconnected is False and out.account_id != n.id
 
 
 @pytest.mark.parametrize("route", ["manual", "embedded"])
@@ -631,6 +714,42 @@ async def test_with_the_flag_off_a_refused_new_token_answers_as_before(world, mo
     _reauth(monkeypatch, "")
     err = await _refused(_connect_member(world.number(), route="manual", token=_BAD))
     assert (err.status_code, err.detail) == (400, f"{_META_TEXT} (Meta code 190)")
+
+
+# ── wa-reauth-422 (A13) ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("body", [
+    {"access_token": [_NEW]}, {"token": _NEW}, {"access_token": {"value": {"deep": _NEW}}},
+    [_NEW], _NEW, {_NEW: "1"}, {"credentials": _NEW, "code": [_NEW]},
+], ids=["list", "wrong-key", "nested", "list-body", "text-body", "as-key", "other-fields"])
+@pytest.mark.parametrize("path", [
+    "org/numbers/{id}/reconnect", "org/numbers", "accounts", "accounts/verify",
+    "connect/embedded"])
+async def test_a_body_that_a_token_route_refuses_never_comes_back(world, path, body):
+    """Over HTTP, through the real router. FastAPI puts the refused input in
+    its 422, and ``NoEchoRoute`` takes it out."""
+    from acb_auth import get_current_user
+    from fastapi import FastAPI
+    from gateway.routes.whatsapp import router
+
+    n = world.number(kind="org")
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: _user(
+        "admin@wac4-r8.test", n.org, "integrations:manage", "feature:whatsapp")
+
+    async def _post() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://gateway.test") as client:
+            return await client.post(f"/whatsapp/{path.format(id=n.id)}", json=body)
+
+    resp = await _bound(world.p, n.org, _post)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] and all(
+        set(e) == {"type", "loc", "msg"} for e in resp.json()["detail"])
+    _clean(resp.text)
+    assert world.meta.requests == [] and n.row().cipher == n.cipher
 
 
 # ── wa-reauth-company (case 5: A10) ─────────────────────────────────────────
@@ -705,10 +824,10 @@ async def test_the_company_route_needs_the_right_the_flag_and_the_org(world, mon
     denied = await _refused(checks[0](user=_user("m@wac4-r8.test", world.org, "feature:whatsapp")))
     assert denied.status_code == 403
     assert await checks[0](user=_user("a@wac4-r8.test", world.org, "integrations:manage"))
-    # The body takes the token and no id.
+    # The body takes the token and no id. Another key is not read.
     assert set(OrgNumberReconnect.model_fields) == {"access_token"}
-    with pytest.raises(ValueError):
-        OrgNumberReconnect(access_token="t", waba_id="1")
+    assert OrgNumberReconnect.model_validate(
+        {"access_token": "t", "waba_id": "1"}).model_dump() == {"access_token": "t"}
 
     n, member = world.number(kind="org"), world.number()
     for kwargs in ({"org": world.p.org_b}, {"account": str(uuid.uuid4())},
@@ -719,6 +838,34 @@ async def test_the_company_route_needs_the_right_the_flag_and_the_org(world, mon
     assert (await _refused(_reconnect(n, _NEW))).status_code == 403
     assert world.meta.requests == [], "a refusal called Meta"
     assert n.row().cipher == n.cipher and member.row().cipher == member.cipher
+
+
+async def test_a_refused_new_company_token_gives_fixed_words_with_the_flag_off(
+    world, monkeypatch,
+):
+    from gateway.routes.whatsapp import reauth
+
+    _reauth(monkeypatch, "")
+    n = world.number(kind="org")
+    n.mark()
+    err = await _refused(_reconnect(n, _BAD))
+    assert (err.status_code, err.detail) == (400, reauth.WORDS_NEW_TOKEN)
+    assert n.state() == MARKED
+
+
+async def test_a_company_row_that_went_away_gets_no_new_row(world):
+    n = world.number(kind="org")
+    n.mark()
+    world.meta.lists[n.waba] = [n.pnid]
+
+    async def _gone() -> None:
+        _exec(world.p, "DELETE FROM wa_accounts WHERE id = CAST(:i AS uuid)", i=n.id)
+
+    world.meta.before = _gone
+    err = await _refused(_reconnect(n, _NEW))
+    assert (err.status_code, err.detail) == (404, "Account not found")
+    assert _one(world.p, "SELECT count(*) AS n FROM wa_accounts WHERE phone_number_id = :num",
+                num=n.pnid).n == 0
 
 
 # ── wa-reauth-media (case 6: A6) ────────────────────────────────────────────
@@ -780,6 +927,39 @@ async def test_a_number_marked_between_the_read_and_the_driver_adds_no_try(world
     assert _media(world.p, media) == (None, None, 0) and world.meta.requests == []
 
 
+async def test_a_late_refusal_in_the_sweep_adds_no_try(world):
+    """The token changed during the call. The next pass fetches the row."""
+    n = world.number(kind="org")
+    media = n.message(kind="image", media="image/png")[1]
+
+    async def _swap() -> None:
+        _save_new_token(n)
+
+    world.meta.before = _swap
+    store = _Store(types.SimpleNamespace(open=0))
+    assert await _sweep(world.p, n.org, store) == {"rows": 1, "held": 1}
+    assert _media(world.p, media) == (None, None, 0) and n.state() == ("live", None)
+    world.meta.before = None
+    assert await _sweep(world.p, n.org, store) == {"rows": 1, "stored": 1}
+
+
+async def test_a_mark_that_fails_in_the_sweep_adds_no_try(mark_down):
+    n = mark_down.number(kind="org")
+    media = n.message(kind="image", media="image/png")[1]
+    out = await _sweep(mark_down.p, n.org, _Store(types.SimpleNamespace(open=0)))
+    assert out == {"rows": 1, "held": 1}
+    assert _media(mark_down.p, media) == (None, None, 0) and n.state() == ("live", None)
+
+
+async def test_with_the_flag_off_the_sweep_reads_a_marked_number(world, monkeypatch):
+    _reauth(monkeypatch, "")
+    n = world.number(kind="org", token=_NEW)
+    media = n.message(kind="image", media="image/png")[1]
+    n.mark()
+    out = await _sweep(world.p, n.org, _Store(types.SimpleNamespace(open=0)))
+    assert out == {"rows": 1, "stored": 1} and _media(world.p, media)[0] == "stored"
+
+
 # ── The company send and the hand-over row (case 7: A3, A5) ─────────────────
 
 
@@ -809,6 +989,16 @@ async def test_a_company_send_with_an_old_token_keeps_the_new_one(world):
     result = await _company_send(n)
     assert (result.sent, result.reason) == (False, "send_refused")
     assert n.state() == ("live", None) and len(world.meta.requests) == 1
+
+
+async def test_a_send_whose_mark_fails_still_says_connect_again(mark_down):
+    from gateway.routes.whatsapp import reauth
+
+    company, member = mark_down.number(kind="org"), mark_down.number()
+    assert (await _company_send(company)).reason == "number_reauth"
+    err = await _refused(_member_send(member))
+    assert (err.status_code, err.detail) == (409, reauth.WORDS_SEND)
+    assert company.state() == member.state() == ("live", None)
 
 
 async def test_a_hand_over_row_ends_failed_with_number_reauth(world):
@@ -884,6 +1074,18 @@ async def test_a_voice_note_by_request_stays_pending(world):
         assert len(world.meta.requests) == 1
 
 
+async def test_a_late_refusal_of_a_voice_note_asks_for_a_new_try(world):
+    n = world.number()
+    message, media = n.message(kind="voice", media="audio/ogg")
+
+    async def _swap() -> None:
+        _save_new_token(n)
+
+    world.meta.before = _swap
+    assert (await _refused(_voice_route(n, message))).status_code == 422
+    assert _voice(world.p, media) == "pending" and n.state() == ("live", None)
+
+
 async def test_a_voice_batch_stops_and_leaves_each_note_pending(world, bound_get_db):
     from gateway.routes.whatsapp.automation.transcription import transcribe_pending
 
@@ -925,15 +1127,89 @@ def _broadcast(n: Number, targets: int = 3) -> Any:
         types.SimpleNamespace(payload=payload)))
 
 
-async def test_a_broadcast_stops_at_the_first_refusal(world, bound_get_db):
+async def test_a_broadcast_stops_at_the_first_refusal(world, bound_get_db, open_at_mark):
     n = world.number()
     bound_get_db(n.org)
+    from gateway.routes.whatsapp import reauth
+
+    refused = {"ok": False, "error": reauth.WORDS_SEND, "sent": 0, "failed": 3, "total": 3}
     with structlog.testing.capture_logs() as events:
-        assert await _broadcast(n) == {"sent": 0, "failed": 3, "total": 3}
+        assert await _broadcast(n) == refused
     assert n.state() == MARKED and len(world.meta.requests) == 1
-    err = await _refused(_broadcast(n))
-    assert err.status_code == 409 and len(world.meta.requests) == 1
-    _clean(events, err.detail)
+    assert open_at_mark == [0], "the mark opened a second connection"
+    assert await _broadcast(n) == refused and len(world.meta.requests) == 1
+    _clean(events, refused)
+
+
+async def test_a_broadcast_with_an_old_token_asks_for_a_new_one(world, bound_get_db):
+    from gateway.routes.whatsapp import reauth
+
+    n = world.number()
+    bound_get_db(n.org)
+
+    async def _swap() -> None:
+        _save_new_token(n)
+
+    world.meta.before = _swap
+    out = await _broadcast(n)
+    assert (out["ok"], out["error"]) == (False, reauth.WORDS_SEND_STALE)
+    assert n.state() == ("live", None)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_the_approval_row_of_a_refused_broadcast_ends_failed(
+    world, bound_get_db, broker_on_promoted, marked,  # noqa: F811
+):
+    """The REAL broker and the REAL queue. ``approve`` writes ``approved``
+    first, and ``execute`` has no ``try``: a raise of the handler would leave
+    the row ``approved`` for ever."""
+    from acb_audit import log as audit
+    from action_broker import broker
+    from gateway.routes.whatsapp import reauth
+    from gateway.routes.whatsapp.automation.outbound import (
+        WA_BROADCAST,
+        register_whatsapp_handlers,
+    )
+
+    n = world.number()
+    if marked:
+        n.mark()
+    bound_get_db(n.org)
+    register_whatsapp_handlers()
+    target = f"account:{n.id}"
+
+    async def _go() -> tuple[str, dict]:
+        proposal = broker.propose(
+            f"user:{_MEMBER}", WA_BROADCAST, target,
+            {"account_id": n.id, "text": "Monsoon delay",
+             "targets": [{"wa_chat_id": n.phone, "chat_id": n.chat}] * 2},
+            authority=broker.AuthorityTier.SUGGEST)
+        action = broker.enqueue(proposal)
+        assert action
+        try:
+            return action, await broker.approve(action, "boss@wac4-r8.test")
+        finally:
+            await audit.drain()
+
+    try:
+        failure: Exception | None = None
+        try:
+            _, out = await _bound(world.p, n.org, _go)
+        except HTTPException as exc:
+            failure = exc
+        row = _one(world.p, "SELECT status, result::text AS result FROM pending_actions "
+                   "WHERE target = :t", t=target)
+        assert (row.status, failure) == ("failed", None)
+        assert (out["ok"], out["status"], out["error"]) == (False, "failed", reauth.WORDS_SEND)
+        assert json.loads(row.result)["result"]["failed"] == 2
+        assert n.state() == MARKED and len(world.meta.requests) == (0 if marked else 1)
+        audits = _one(world.p, "SELECT string_agg(a::text, ' ') AS t FROM audit_event a "
+                      "WHERE target = :t", t=target).t
+        assert audits
+        _clean(out, row.result, audits)
+    finally:
+        _exec(world.p, "DELETE FROM audit_event WHERE target = :t", t=target)
+        _exec(world.p, "DELETE FROM pending_actions WHERE target = :t", t=target)
 
 
 async def test_a_broadcast_keeps_what_it_sent_before_the_refusal(world, bound_get_db):
@@ -976,6 +1252,39 @@ async def test_a_history_retry_stores_fixed_words_and_then_stops(world, monkeypa
     assert (err.status_code, err.detail) == (409, reauth.WORDS_CALL)
     assert len(world.meta.requests) == 1
     _clean(events, out.model_dump_json(), row.history_sync_error)
+
+
+@pytest.mark.parametrize("route", ["manual", "embedded"])
+async def test_a_new_token_ends_the_fixed_words_of_the_history(embedded, route):
+    from gateway.routes.whatsapp import reauth
+
+    w = embedded
+    n, other, connect = (w.number(history="failed") for _ in range(3))
+    assert (await _history(n)).history_sync_error == reauth.WORDS_CALL
+    for row, words in ((other, "Meta said no (Meta code 131000)"),
+                       (connect, reauth.WORDS_NEW_TOKEN)):
+        _exec(w.p, "UPDATE wa_accounts SET history_sync_error = :e WHERE id = "
+              "CAST(:i AS uuid)", e=words, i=row.id)
+        row.mark()
+    for row, left in ((n, None), (other, "Meta said no (Meta code 131000)"), (connect, None)):
+        w.meta.lists[row.waba] = [row.pnid]
+        await _connect_member(row, route=route)
+        after = row.row()
+        assert (after.sync_status, after.history_sync_state, after.history_sync_error) == (
+            "live", "failed", left)
+
+
+async def test_a_late_refusal_of_a_history_retry_stores_no_text(world, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
+    n = world.number(history="failed")
+
+    async def _swap() -> None:
+        _save_new_token(n)
+
+    world.meta.before = _swap
+    out = await _history(n)
+    assert (out.history_sync, out.history_sync_error) == ("failed", None)
+    assert n.row().history_sync_error is None and n.state() == ("live", None)
 
 
 # ── wa-reauth-dark (case 9: A12) ────────────────────────────────────────────

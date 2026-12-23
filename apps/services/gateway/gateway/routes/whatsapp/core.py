@@ -39,12 +39,16 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # owns the number, read through a SECURITY DEFINER resolver. The two post-sync
 # hooks then open `_tenant_session()` under that binding.
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.no_echo import NoEchoRoute
 from pydantic import BaseModel
 
 _log = get_logger("gateway.whatsapp")
 
 router = APIRouter(
     prefix="/whatsapp", tags=["whatsapp"],
+    # Four connect routes take a Meta token in the body, so no 422 of this
+    # package sends the refused value back (WS-20 WA-C4a, A13).
+    route_class=NoEchoRoute,
     # Org access control: the whole surface needs `feature:whatsapp`, so a new
     # endpoint added here is gated by default. The provider webhook is exempt —
     # it arrives from Meta with no session and no internal token, and it

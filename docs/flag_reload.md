@@ -3025,7 +3025,8 @@ refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
 error 190 marks the number `reauth_needed`. Its sends and its media fetch then
 wait for a new token. `*` lists every org, and the default is empty. Empty
 means that no number is marked. A new token clears a mark with the flag on or
-off. Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and
+off. ⚠️ If the flag goes off while a company number is marked, the sweep spends
+its three tries and the open media ends failed. Connect the number again first. Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and
 only the gateway reads it, so the env file of the edge does not need it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after
 the owner preview of WA-C4b.

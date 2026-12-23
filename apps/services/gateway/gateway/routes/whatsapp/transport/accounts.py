@@ -267,9 +267,16 @@ _OWN_REFUSED_SQL = f"""SELECT id, waba_id FROM wa_accounts
       AND sync_status = '{_reauth.REAUTH_NEEDED}'
     FOR UPDATE"""
 
+#: The new token also ends the words that a refused token left in
+#: ``history_sync_error`` (the two fixed texts of ``reauth.py``). Another
+#: text stays. An org row never holds one, because the history sync serves a
+#: member's row only.
 _RECONNECT_SQL = f"""UPDATE wa_accounts
     SET credentials_encrypted = :creds, waba_id = :waba,
-        sync_status = 'live', sync_error = NULL, updated_at = now()
+        sync_status = 'live', sync_error = NULL,
+        history_sync_error = CASE WHEN history_sync_error IN (:words_call, :words_new)
+                                  THEN NULL ELSE history_sync_error END,
+        updated_at = now()
   WHERE id = :id AND user_id = :uid AND sync_status = '{_reauth.REAUTH_NEEDED}'
   RETURNING {_ACCOUNT_COLUMNS}"""
 
@@ -295,6 +302,7 @@ async def reconnect_member_account(
     waba = waba_id or own.waba_id
     return (await db.execute(text(_RECONNECT_SQL), {
         "id": own.id, "uid": user_id, "waba": waba,
+        "words_call": _reauth.WORDS_CALL, "words_new": _reauth.WORDS_NEW_TOKEN,
         "creds": _encrypt_credentials(credentials, phone_number_id, waba),
     })).fetchone()
 

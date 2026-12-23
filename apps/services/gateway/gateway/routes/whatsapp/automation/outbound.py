@@ -56,6 +56,11 @@ async def _record_outbound(
     )
 
 
+def _nothing_sent(words: str, total: int) -> dict[str, Any]:
+    """The refusal that the broker reads: the row ends ``failed``."""
+    return {"ok": False, "error": words, "sent": 0, "failed": total, "total": total}
+
+
 async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     """Perform an approved broadcast: send the message to each target chat.
 
@@ -63,6 +68,9 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     recipient never aborts the rest — the result reports per-target outcomes.
     One case stops the rest (WS-20 WA-C4a): Meta refuses the token of the
     number. Each other target would fail the same way, so they count as failed.
+    With nothing sent, the result says ``ok: False``, and the broker marks the
+    row ``failed``. ⚠️ Raise nothing for that case: ``broker.execute`` has no
+    ``try``, so a raise leaves the row ``approved`` for ever.
     """
     payload = proposal.payload or {}
     account_id = payload["account_id"]
@@ -75,7 +83,10 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     refused: Exception | None = None
     db = await _get_db()
     try:
-        provider, _store, _row = await _provider_for_account(db, account_id)
+        try:
+            provider, _store, _row = await _provider_for_account(db, account_id)
+        except reauth.NumberNeedsReauth:
+            return _nothing_sent(reauth.WORDS_SEND, len(targets))
         sent, failed = 0, 0
         for t in targets:
             try:
@@ -94,7 +105,11 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     finally:
         await db.close()
     if refused is not None:
-        await reauth.note_refusal(refused, provider)
+        outcome = await reauth.note_refusal(refused, provider)
+        if not sent:
+            return _nothing_sent(
+                reauth.WORDS_SEND_STALE if outcome == reauth.STALE
+                else reauth.WORDS_SEND, len(targets))
     return {"sent": sent, "failed": failed, "total": len(targets)}
 
 
