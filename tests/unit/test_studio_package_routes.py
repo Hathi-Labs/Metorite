@@ -1217,6 +1217,7 @@ def test_define_object_has_one_caller():
 # The store statements of A5. RLS is the backstop, and it hides a missing org
 # filter from each test on a real database, so a source fence holds it.
 _A5_SQL = [(objects_store, "_LIST_OBJECTS_SQL"), (objects_store, "_LIST_FIELDS_SQL"),
+           (objects_store, "_LIST_OBJECTS_OF_SQL"), (objects_store, "_LIST_FIELDS_OF_SQL"),
            (store, "_SUMMARY_SQL"), (store, "_VERSION_LIST_SQL")]
 
 

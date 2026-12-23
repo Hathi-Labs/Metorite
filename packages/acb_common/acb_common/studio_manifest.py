@@ -371,14 +371,19 @@ def _reads_export(ref: UsesRef) -> bool:
 EXPORT_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file"})
 
 
-def exported_fields(manifest: object, object_name: str) -> frozenset[str] | None:
+def exported_fields(manifest: object, object_name: str,
+                    levels: Mapping[str, Mapping[str, str]] | None = None,
+                    ) -> frozenset[str] | None:
     """BRAIN-9a. The field keys that *manifest* lets other apps read of the object
     *object_name*, or None when it exports nothing of that object.
 
     Pure, and it fails closed: a key that the object does not declare, or whose
     type no export gives, leaves the answer. So does a field that is ``personal`` or
     ``restricted`` in *manifest*, computed fields included (SHARE-2a). ⚠️ The stored
-    level can be higher, so a reader asks ``studio/app_exports.py`` and not this alone."""
+    level can be higher, so a reader asks ``studio/app_exports.py`` and not this alone.
+
+    *levels* is ``manifest_levels`` of the objects of *manifest*, for a caller that asks
+    for more than one object. None computes it here."""
     if not isinstance(manifest, Mapping):
         return None
     entries, objects = manifest.get("exports"), manifest.get("objects")
@@ -393,9 +398,9 @@ def exported_fields(manifest: object, object_name: str) -> frozenset[str] | None
         return None
     open_keys = {f["key"] for f in fields if isinstance(f, Mapping) and isinstance(f.get("key"), str)
                  and f.get("type") not in EXPORT_REFUSED_TYPES and not f.get("lines")}
-    levels = manifest_levels(objects).get(object_name, {})
+    own = (manifest_levels(objects) if levels is None else levels).get(object_name, {})
     return frozenset(k for k in asked if isinstance(k, str) and k in open_keys
-                     and levels.get(k) == NORMAL) or None
+                     and own.get(k) == NORMAL) or None
 
 
 def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:

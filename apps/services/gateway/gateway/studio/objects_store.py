@@ -762,6 +762,12 @@ _LIST_FIELDS_SQL = (
     "AND package_id = CAST(:pid AS uuid)) ORDER BY object_id, position, key"
 )
 
+#: BRAIN-9a. The two reads above for a list of packages, for :func:`list_objects_of`.
+_LIST_OBJECTS_OF_SQL = _LIST_OBJECTS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+_LIST_FIELDS_OF_SQL = _LIST_FIELDS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+
 _FIELDS_SQL = (
     "SELECT key, type, spec, hot FROM studio_object_fields "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
@@ -1987,8 +1993,29 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
+    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+
+
+async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
+    """:func:`list_objects` of each package of *package_ids*, by package id, in two
+    statements for any number of packages (BRAIN-9a). A package with no object in the
+    bound org has no entry. The caller reads each package as its member first."""
+    pids = sorted({_uuid(p, "package_id") for p in package_ids})
+    if not pids:
+        return {}
+    rows = (await db.execute(text(_LIST_OBJECTS_OF_SQL), {"pids": pids})).all()
+    if not rows:
+        return {}
+    out: dict[str, list[StudioObject]] = {}
+    for obj in _with_fields(
+            rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
+        out.setdefault(obj.package_id, []).append(obj)
+    return out
+
+
+def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+    """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    found = (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all()
     for oid, key, kind, spec, hot in found:
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))

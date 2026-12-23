@@ -39,6 +39,9 @@ In this row, app A gives the records and app B reads them.
 - A chat, a search, a workflow, a skill, a form and an outside agent read no export.
 - A member with no access to A gets no row of A in B. The card of B does not name A to this member.
 - The approval card in the chat shows the package id of A and not its name.
+- **Old values of a dropped rule can stay open.** Version 1 computes `total` from `salary`. Version 2 drops the formula and exports `total`. Version 3 marks `salary` as `personal`. The store then holds no link between the two fields.
+  - The owner of A, and each member on version 2 or later, still gets the old totals. SHARE-2a has the same limit (`objects_store._plan_levels`). A member on version 1 does not get them.
+  - The way out is to mark `total` itself.
 - A row cap and a reader slot limit the speed of a bulk read, and not its volume. The audit shows each read.
 
 ## Traps

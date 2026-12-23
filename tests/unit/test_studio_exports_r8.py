@@ -36,6 +36,9 @@ Without the database every test SKIPS. A skip is not a pass.
 * M8, the stored level at the publish. The publish route: drop ``exports`` of the call of
   ``sync_objects``. ``test_r8_a_level_that_comes_later_closes_the_field_for_an_older_install``
   goes red.
+* M9, the app of each object. ``objects_store.list_objects_of``: give each object to the
+  first package. M10, a field with no stored row: ``app_exports._normal`` reads it as normal.
+  ``test_r8_the_catalog_reads_the_levels_of_each_app_in_two_statements`` goes red for each.
 """
 
 from __future__ import annotations
@@ -566,6 +569,56 @@ def test_r8_an_export_with_no_field_left_is_the_one_404(apps, levels_on) -> None
     before, listed, after, gone, one, asked = _run(w, go)
     assert before[1]["records"][0]["data"] == {"salary": 7100} and len(listed) == 2
     assert after == one == asked == MISS and gone == []
+
+
+class _Counted:
+    """The session with a log of each statement."""
+
+    def __init__(self, db: Any) -> None:
+        self.db, self.sql = db, []
+
+    async def execute(self, statement: Any, *args: Any, **kw: Any) -> Any:
+        self.sql.append(str(statement))
+        return await self.db.execute(statement, *args, **kw)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.db, name)
+
+
+def test_r8_the_catalog_reads_the_levels_of_each_app_in_two_statements(apps, levels_on) -> None:
+    """Three apps hold an object ``item`` each, with other levels, and none gets the level of
+    its neighbour. The catalog costs the same statements for 1 app and for 3. A field with
+    no stored row counts as restricted. Mutations M9 and M10."""
+    w = apps
+
+    async def rows() -> tuple[set[str], int, int]:
+        async with tenant_session(w.a) as real:
+            db = _Counted(real)
+            found = await app_exports.export_rows(db, member=ANA, org=str(w.a))
+        fields = sum("FROM studio_object_fields" in q for q in db.sql)
+        return {r["id"].split(":")[1].split(".")[0] for r in found}, len(db.sql), fields
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {"one": await rows()}
+        for name in ("marked", "open"):
+            mid = _mid()
+            pid = await _app(w, OWEN, _staff(mid, ["salary"]))
+            out[name] = pid
+            if name == "marked":
+                status, got = await _publish(w, OWEN, pid, _staff(mid, [], level="personal"))
+                assert status == 200, got
+        out["three"] = await rows()
+        _admin(w, "DELETE FROM studio_object_fields f USING studio_objects o WHERE o.id = "
+                  "f.object_id AND f.key = 'salary' AND o.package_id = CAST(:p AS uuid)",
+               p=out["open"])
+        out["gone"] = await rows()
+        return out
+
+    got = _run(w, go)
+    (one, total, fields), (three, total3, fields3) = got["one"], got["three"]
+    assert one == {w.stock} and three == {w.stock, got["open"]}
+    assert got["gone"][0] == {w.stock}
+    assert (total, fields) == (total3, fields3) and fields == 1
 
 
 def test_r8_a_rule_that_a_later_version_dropped_still_hides_its_values(apps, levels_on) -> None:

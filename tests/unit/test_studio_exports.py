@@ -12,15 +12,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from acb_common import get_settings
+from acb_common import get_settings, studio_sensitivity
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.no_person import no_person_scope
 from acb_common.studio_consent import consent
+from acb_common.studio_fields import stored_field
 from acb_common.studio_manifest import exported_fields, parse_uses, reads_core, validate_manifest
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
-from gateway.studio import app_index, package_search
+from gateway.studio import app_exports, app_index, package_search
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG = "00000000-0000-4000-8000-00000000009a"
@@ -230,6 +231,23 @@ def test_no_export_gives_a_field_with_a_level_or_what_it_fills(level):
     assert consent(doc(level))["exports"] == [{"object": "item", "fields": ["title"]}]
     only = {**doc(level), "exports": [{"object": "item", "fields": ["cost", "total"]}]}
     assert exported_fields(only, "item") is None and "exports" not in consent(only)
+
+
+def test_the_levels_of_an_app_are_computed_once_for_all_its_exports(monkeypatch):
+    """50 exported objects cost one pass of the manifest and one of the store. Mutation:
+    let ``_open_now`` call ``exported_fields`` with no levels -> red."""
+    names = [f"o{n}" for n in range(5)]
+    doc = {"objects": [{"name": n, "fields": [{"key": "a", "type": "text"}]} for n in names],
+           "exports": [{"object": n, "fields": ["a"]} for n in names]}
+    stored = [SimpleNamespace(name=n, constraints=(), access=None, fields=(
+        stored_field("a", "text", {}, False),)) for n in names]
+    seen = []
+    real = studio_sensitivity.package_levels
+    monkeypatch.setattr(studio_sensitivity, "package_levels", lambda o: seen.append(1) or real(o))
+    monkeypatch.setattr(app_exports, "package_levels", lambda o: seen.append(1) or real(o))
+    assert app_exports._open_now(doc, stored, names) == dict.fromkeys(names, frozenset({"a"}))
+    assert len(seen) == 2
+    assert app_exports._open_now(doc, [], names) == {}
 
 
 def test_the_publish_refuses_an_export_of_a_field_that_takes_a_level():
