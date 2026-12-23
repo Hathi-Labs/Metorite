@@ -23,6 +23,8 @@
  * copy that another member left in a shared browser is dropped at `restore`.
  */
 
+import { dropSharedFile } from "@/lib/sharedFile";
+
 /** Which backend the default outbox uses. D-HRD-17-1 default: `"session"`. */
 export const OUTBOX_STORAGE: "session" | "memory" = "session";
 /** A waiting message older than this is not sent. It comes back as expired. */
@@ -413,6 +415,7 @@ export function getOutbox(): Outbox {
  */
 export function clearOutbox(): number {
   try {
+    dropSharedFile(); // TC-L7: no shared chat file outlives the member
     const n = getOutbox().clearForMemberSwitch();
     // A copy that this page never loaded must go too.
     if (typeof window !== "undefined") window.sessionStorage.removeItem(OUTBOX_KEY);
