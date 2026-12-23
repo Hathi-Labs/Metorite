@@ -356,6 +356,45 @@ function useBlobUrl(bytes: ArrayBuffer | null | undefined, type: string): string
   return url;
 }
 
+export interface AppImageProps {
+  door?: StudioDataDoor;
+  /** The name of the graphic in the manifest key `assets`. */
+  name: string;
+  /** The words for a screen reader. Empty marks the picture as decoration. */
+  alt?: string;
+  /** Drawn when the app has no graphic of this name, or while it loads. */
+  fallback?: ReactNode;
+  className?: string;
+}
+
+const APP_IMAGE: PartSpec = {
+  known: ["door", "name", "alt", "fallback", "className"],
+  aliases: { src: "name", asset: "name" },
+  hint: "Use door, name (of a graphic of the app), alt, fallback and className.",
+};
+
+/**
+ * STU-ART. One graphic of the app. It reads the bytes through the door and draws a `blob:` URL, as
+ * FileView does. A screen must look right without it, so a missing name draws the fallback.
+ */
+export function AppImage(raw: AppImageProps): ReactElement | null {
+  const { door, name, alt = "", fallback = null, className } = kitProps("AppImage", raw, APP_IMAGE);
+  const [got, setGot] = useState<{ name: string; bytes: ArrayBuffer; mime: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    setGot(null);
+    if (typeof name !== "string" || typeof door?.asset !== "function") return;
+    door.asset(name).then(
+      (a) => { if (live && a) setGot({ name, bytes: a.bytes, mime: a.mime }); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [door, name]);
+  const url = useBlobUrl(got?.bytes ?? null, got?.mime ?? "image/webp");
+  if (!url || got?.name !== name) return <>{fallback}</>;
+  return <img src={url} alt={alt} className={cx("max-w-full", className)} />;
+}
+
 export interface FileFieldProps {
   /** The door of the screen: `door` of `export default function Screen({ door })`. */
   door: StudioDataDoor;

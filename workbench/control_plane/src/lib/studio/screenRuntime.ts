@@ -37,7 +37,7 @@ import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
 import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
-import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import type { ActionResult, AssetBytes, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
@@ -52,6 +52,7 @@ interface ScreenSdk {
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
     /** STU-FILE Q6. Old pages have none. */
     pickFile?(req: PickRequest): Promise<unknown>;
+    asset?(name: string): Promise<unknown>;
     file?(ref: FileRef): Promise<unknown>;
     download?(ref: FileRef): Promise<unknown>;
   };
@@ -222,6 +223,20 @@ function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
   };
 }
 
+/** STU-ART. `door.asset`, only when the SDK of the frame holds it (an org on STUDIO_CODE_FIRST_ORGS). */
+function assetMethod(): Pick<StudioDataDoor, "asset"> {
+  const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
+  const read = door?.asset;
+  if (!read) return {};
+  return {
+    asset: async (name: string): Promise<AssetBytes | null> => {
+      const a = (await read(name)) as { mime?: unknown; bytes?: unknown } | null;
+      if (!a || !(a.bytes instanceof ArrayBuffer)) return null;
+      return { mime: typeof a.mime === "string" ? a.mime : "image/webp", bytes: a.bytes };
+    },
+  };
+}
+
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
   const on = codeFirstFrame();
@@ -259,6 +274,7 @@ export function frameDoor(): StudioDataDoor {
       }
     },
     ...files,
+    ...assetMethod(),
   };
 }
 

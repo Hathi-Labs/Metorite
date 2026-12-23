@@ -60,7 +60,7 @@ import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
-import { isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { ASSET_NAME, type AssetBytes, isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -554,7 +554,7 @@ __CF_FAIL__      e.code = code;
     window.cc = Object.freeze({
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
-        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES__
+        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES____SA_ASSET__
       })__CF_CC____SM_MAPS__
     });
   })();
@@ -616,6 +616,13 @@ const FILE_SDK: Readonly<Record<"SF_PICK" | "SF_FILES", string>> = {
         download: function (r) { r = r || {}; return call("door.download", [{ object: r.object, record: r.record, field: r.field, id: r.id }]); }`,
 };
 
+/**
+ * STU-ART (task 6545). `cc.door.asset`: the bytes of a graphic of the app. It is in the script only for an org
+ * on STUDIO_CODE_FIRST_ORGS and on STUDIO_ART_ORGS. Else `cc.door` has no `asset`, and `AppImage` draws its fallback.
+ */
+const ASSET_SDK = `,
+        asset: function (name) { return call("door.asset", [name]); }`;
+
 export interface BuildScreenSdkOpts {
   /** The id of the screen. The broker answers only this id ({@link acceptsBridgeMessage}). */
   slug: string;
@@ -638,6 +645,11 @@ export interface BuildScreenSdkOpts {
    * It does nothing without `codeFirst`. Absent or false: the script has no file method.
    */
   uploads?: boolean;
+  /**
+   * STU-ART. True for an org with the `studio_art` fact. It does nothing without `codeFirst`. Absent or false:
+   * the script has no `cc.door.asset`.
+   */
+  art?: boolean;
   /**
    * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. It does nothing without `codeFirst`. Absent or
    * false: `cc.maps` is absent ({@link MAPS_SDK}).
@@ -670,6 +682,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
     .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
+    .replace("__SA_ASSET__", on && opts.art === true ? ASSET_SDK : "")
     .replace("__SM_MAPS__", maps ? MAPS_SDK : "")
     .replace("__SM_ROUTE__", route ? MAPS_ROUTE_SDK : "")
     .replace("__SM_PLACE__", place ? MAPS_PLACE_SDK : "");
@@ -1661,6 +1674,25 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         if (gone.aborted) throw gone.reason;
         if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
         return new TransferAnswer({ name: got.name, mime: got.mime, size: got.bytes.byteLength, bytes: got.bytes }, [got.bytes]);
+      }, gone);
+    },
+    // STU-ART: one graphic of the app, in a slot of the read queue. A host with no asset read gives null.
+    "door.asset": async (args, gone) => {
+      const name = args[0];
+      if (typeof name !== "string" || !ASSET_NAME.test(name)) return null;
+      const read = opts.door.asset;
+      if (!read) return null;
+      return reads.run(async () => {
+        let got: AssetBytes | null;
+        try {
+          got = await read.call(opts.door, name);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+        if (gone.aborted) throw gone.reason;
+        if (!got) return null;
+        if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
+        return new TransferAnswer({ mime: got.mime, bytes: got.bytes }, [got.bytes]);
       }, gone);
     },
     // STU-FILE Q6. The parent reads the file through the same checks as `door.file`, then saves it with a

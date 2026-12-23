@@ -64,6 +64,7 @@ import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
   withMeta, withRecordMeta,
+  ASSET_NAME, type AssetBytes,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
@@ -459,6 +460,37 @@ export function actionUrl(packageId: string, actionId: string): string {
   return `/api/studio/apps/${packageId}/actions/${actionId}`;
 }
 
+/** STU-ART. The most bytes of one stored graphic (`gateway/studio/art.py` MAX_ASSET_BYTES). */
+export const MAX_ASSET_BYTES = 600_000;
+
+/** STU-ART. The bytes of one graphic through the BFF, or null when the app has none of that name. */
+async function readAsset(
+  fetchImpl: typeof fetch, packageId: string, name: string, view: "draft" | "live",
+): Promise<AssetBytes | null> {
+  if (!ASSET_NAME.test(name)) return null;
+  let res: Response;
+  try {
+    res = await fetchImpl(`/api/studio/packages/${packageId}/assets/${name}?view=${view}`, { method: "GET" });
+  } catch {
+    throw new DoorReadError(ACTION_FAILED, 0);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new DoorReadError(ACTION_FAILED, res.status);
+  const mime = (res.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  if (mime !== "image/webp") {
+    await res.body?.cancel?.().catch(() => undefined);
+    throw new DoorReadError(ACTION_FAILED, 502);
+  }
+  return { mime, bytes: await boundedBytes(res, MAX_ASSET_BYTES) };
+}
+
+/** STU-ART. `door.asset` over the draft of a package. The preview doors of the IDE use it. */
+export function draftAsset(
+  packageId: string, fetchImpl: typeof fetch = (...a: Parameters<typeof fetch>) => fetch(...a),
+): (name: string) => Promise<AssetBytes | null> {
+  return async (name) => (PACKAGE_ID.test(packageId) ? readAsset(fetchImpl, packageId, name, "draft") : null);
+}
+
 /** STU-L1c D3. Is `action` a write that a screen may ask for? */
 export function isAskAction(action: unknown): action is string {
   return typeof action === "string" && ASK_ACTION.test(action);
@@ -695,6 +727,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     },
 
     fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
+    // STU-ART: a live app reads the map of the live version.
+    asset: (name: string): Promise<AssetBytes | null> => readAsset(fetchImpl, opts.packageId, name, "live"),
     // STU-MAPS MAPS-2 D6: the one door that asks the route service. The gateway holds the flag and the caps.
     route: (request: RouteRequest): Promise<RouteResult> => fetchRoute(request, fetchImpl),
     // STU-MAPS MAPS-3b D5: the one door that looks up a place.
@@ -766,6 +800,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     ...(base.route ? { route: base.route } : {}),
     // STU-MAPS MAPS-3b D5: the sample place of the base door.
     ...(base.place ? { place: base.place } : {}),
+    // STU-ART: the preview shows the graphics of the draft, which only the owner reads.
+    ...(open ? { asset: draftAsset(opts.packageId, fetchImpl) } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
