@@ -44,7 +44,7 @@ describe("scripts/typecheck.mjs", () => {
     expect(tsc.code).toBe(0);
     expect(parts.code).toBe(0);
     expect(parts.out).toContain("part 3 of 3");
-    expect(parts.out).toMatch(/0 errors, 3 of \d+ files checked, peak \d+ MB of \d+ MB/);
+    expect(parts.out).toMatch(/0 errors, \d+ files, peak \d+ MB of \d+ MB/);
   });
 
   it("finds the errors of tsc in the first, the middle and the last part", () => {
@@ -64,6 +64,22 @@ describe("scripts/typecheck.mjs", () => {
     expect(both().parts.code).toBe(2);
     write("a.ts", "export const a = { name: 'x' };\n");
     write("tsconfig.json", JSON.stringify({ compilerOptions: { noSuchOption: true, noEmit: true }, include: ["*.ts"] }));
+    expect(both().parts.code).not.toBe(0);
+  });
+
+  it("checks the TypeScript source of a package, as tsc does", () => {
+    mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
+    write("node_modules/pkg/package.json", JSON.stringify({ name: "pkg", main: "i.ts" }));
+    write("node_modules/pkg/i.ts", "export const p: number = 's';\n");
+    write("c.ts", "import { p } from 'pkg';\nexport const c: number = p;\n");
+    const { tsc, parts } = both();
+    expect(errorsOf(tsc.out)).toHaveLength(1);
+    expect(errorsOf(parts.out)).toEqual(errorsOf(tsc.out));
+    expect(parts.code).toBe(2);
+  });
+
+  it("refuses an option whose errors it cannot give", () => {
+    write("tsconfig.json", JSON.stringify({ compilerOptions: { declaration: true }, include: ["*.ts"] }));
     expect(both().parts.code).not.toBe(0);
   });
 

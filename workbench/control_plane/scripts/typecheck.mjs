@@ -13,6 +13,10 @@
  * the code.
  *
  * Each part sees the WHOLE program, so a file gets the same errors as with tsc.
+ * One known exception: a circular type (for example a `ReturnType` that reads
+ * itself) that crosses two parts. TypeScript gives such a type the value `any` at
+ * the place where the check enters the circle, so the order of the check decides
+ * what it reports. A full `npx tsc --noEmit` shows it.
  * Exit codes: 0 no error, 2 a type error, as tsc.
  *
  * Usage: node scripts/typecheck.mjs [tsconfig.json]
@@ -54,15 +58,19 @@ function main() {
     configFileParsingDiagnostics: config.errors, projectReferences: config.projectReferences,
   });
 
+  // tsc also reports declaration errors with these options, and this script does not.
+  if (ts.getEmitDeclarations(config.options)) throw new Error("typecheck.mjs does not support `declaration` or `composite`");
+
   let program = newProgram();
-  const names = program.getSourceFiles().map((f) => f.fileName);
   const parts = [[]];
   let nodes = 0;
   for (const f of program.getSourceFiles()) {
-    if (program.isSourceFileFromExternalLibrary(f) || program.isSourceFileDefaultLibrary(f)) continue;
-    if (nodes + f.nodeCount > PART_NODES && parts.at(-1).length) { parts.push([]); nodes = 0; }
+    // TypeScript decides which files it skips (`skipLibCheck`), and a skipped file
+    // costs nothing. So each file is in a part, a `.ts` file of a package too.
+    const weight = f.isDeclarationFile ? 0 : f.nodeCount;
+    if (nodes + weight > PART_NODES && nodes > 0) { parts.push([]); nodes = 0; }
     parts.at(-1).push(f.fileName);
-    nodes += f.nodeCount;
+    nodes += weight;
   }
 
   const found = [...program.getConfigFileParsingDiagnostics(), ...program.getOptionsDiagnostics(), ...program.getSyntacticDiagnostics()];
@@ -77,12 +85,13 @@ function main() {
     console.log(`typecheck: part ${i + 1} of ${parts.length}, ${part.length} files, ${heapMb()} MB, ${Math.round(process.uptime())} s`);
   });
 
+  if (!checked) throw new Error("typecheck.mjs found no file to check");
   const errors = ts.sortAndDeduplicateDiagnostics(found).filter((d) => d.category === ts.DiagnosticCategory.Error);
   if (errors.length) {
     console.log(ts.formatDiagnostics(errors, { getCurrentDirectory: () => process.cwd(), getCanonicalFileName: (f) => f, getNewLine: () => "\n" }));
   }
   const limit = Math.round(v8.getHeapStatistics().heap_size_limit / 1024 / 1024);
-  console.log(`typecheck: ${errors.length} errors, ${checked} of ${names.length} files checked, peak ${peak} MB of ${limit} MB, ${Math.round(process.uptime())} s`);
+  console.log(`typecheck: ${errors.length} errors, ${checked} files, peak ${peak} MB of ${limit} MB, ${Math.round(process.uptime())} s`);
   if (peak > Number(process.env.TYPECHECK_WARN_MB || limit * WARN_SHARE)) {
     console.log(`::warning title=The type check is near its memory limit::It keeps ${peak} MB of ${limit} MB. Lower PART_NODES in scripts/typecheck.mjs, or find what grew (task 6684).`);
   }
