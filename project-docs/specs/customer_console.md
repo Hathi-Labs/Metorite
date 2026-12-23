@@ -10430,6 +10430,11 @@ organization key only.
   the serve capability names the box. The Console derives the organization
   from `X-CC-Member` through `deployment_visible_orgs`. On that arm
   `X-CC-Member` is **required**, and the caller makes no tenant claim (R11).
+- **A deleted organization is not a second choice** (task 6641). Each door that
+  uses `auth._caller_for_member` drops it before the count. When one live
+  organization is left, that one pays. Two that can sign in answer 409. A
+  member who is `removed` or `suspended` in the one that is left gets 403.
+  Fence: `tests/unit/test_router_deployment_arm.py`.
 - **The organization arm still works**, for a box with one tenant.
 - `X-CC-Agent`, `X-CC-Module` and `X-CC-Run` work as they do on chat.
 

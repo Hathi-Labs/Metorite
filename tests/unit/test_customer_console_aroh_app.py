@@ -856,9 +856,13 @@ class TestADeletedOrgOnTheArohBox:
                 "SELECT count(*) FROM usage_event WHERE organization_id = :o"),
                 {"o": org["id"]}).scalar_one())
 
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
     @pytest.mark.parametrize("dead", [0, 1])
     def test_deleted_plus_live_serves_and_bills_the_live_one(
-            self, client, db, aroh_key, platform_credential, priced_card, pair, dead):
+            self, request, client, db, platform_credential, priced_card, pair,
+            dead, box_key):
+        """Both arms: the app box reads `org_app`, the other `org_placement`."""
+        key = request.getfixturevalue(box_key)
         email, orgs = pair
         gone, live = orgs[dead], orgs[1 - dead]
         for org in orgs:
@@ -868,7 +872,7 @@ class TestADeletedOrgOnTheArohBox:
         _set_org_status(db, live, "trial")
         gone_before, live_before = _balance(db, gone), _balance(db, live)
 
-        r = _chat(client, aroh_key, email)
+        r = _chat(client, key, email)
         assert r.status_code == 200, r.text
         assert live_before - _balance(db, live) == Decimal("1.29")
         assert _balance(db, gone) == gone_before
@@ -889,6 +893,8 @@ class TestADeletedOrgOnTheArohBox:
         _set_status(db, live, email, "removed")
         r = _chat(client, aroh_key, email)
         assert r.status_code == 403, r.text
+        # The app read hides the removed row, so only the deleted org is left.
+        assert r.json()["detail"] == "organization is deleted"
         assert self._calls(db, live) == 0
 
     def test_two_live_orgs_are_still_409(self, client, db, aroh_key, pair):
