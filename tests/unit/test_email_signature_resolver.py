@@ -1941,7 +1941,8 @@ def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
     import re
 
     rnd = random.Random(6608)
-    parts = [_NAME, _NAME, "will", "will", "\u00e9vite", "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
+    parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will", "\u00e9vite",
+             "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
              "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
     forms, differ = _NAME_BOXES["pasted"], 0
     for _ in range(6000):
