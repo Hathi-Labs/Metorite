@@ -369,6 +369,7 @@ _READERS = {
     "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "GRAPH_STUDIO_ORGS": ("gateway.kb_entities.graph", "studio_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),

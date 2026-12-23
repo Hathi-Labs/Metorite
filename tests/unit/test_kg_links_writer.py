@@ -50,7 +50,7 @@ _INSERT = re.compile(r"\bINSERT\s+INTO\s+kb_links\b", re.IGNORECASE)
 #: `RELATIONS`.
 PINNED = ("links_to", "deal_contact", "deal_company", "contact_company",
           "activity_on", "origin", "task_link", "attendee", "participant",
-          "domain_company", "books_customer")
+          "domain_company", "books_customer", "studio_relation")
 
 
 def _migration() -> str:

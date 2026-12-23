@@ -1,0 +1,319 @@
+"""R8 — WS-STU BRAIN-7: the Studio records in the graph, on a real database.
+
+Spec: ``project-docs/specs/ai_studio.md`` §14 BRAIN-7 and
+``knowledge_graph.md`` §4.1. Code: ``graph.STUDIO_FORMS``,
+``gateway/studio/graph_records.py`` and ``visibility.shown_links``. The checks
+with no database are in ``test_kg_studio_records.py``.
+
+The packages, the installs and the records go through the real routes and the
+real store, as the app role, so FORCE RLS binds. The read is the related step
+of company search on a CRM company.
+
+⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import Viewer
+from gateway.kb_entities import graph
+from gateway.retrieval import company as search
+from gateway.retrieval.sources import Hit
+from gateway.studio import objects_store
+from sqlalchemy import text
+
+from tests.unit import test_studio_search_r8 as base
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_search_r8 import (  # noqa: F401
+    ANA,
+    BEN,
+    OPS,
+    OWEN,
+    PUBLISHER,
+    ZED,
+    _run,
+    world,
+)
+
+pytestmark = _DB_GATE
+
+NAME = f"brain7-{base.TAG}"
+
+
+def _manifest(mid: str, *, customer: bool = True, read: bool = True,
+              search_list: list[str] | None = None) -> dict[str, Any]:
+    fields: list[dict[str, Any]] = [{"key": "title", "type": "text"}]
+    if customer:
+        fields += [{"key": "customer", "type": "relation", "to": "crm.company"},
+                   {"key": "people", "type": "relation", "to": "crm.contact", "many": True},
+                   {"key": "job", "type": "relation", "to": "task"}]
+    doc: dict[str, Any] = {
+        "studio": 1, "id": mid, "name": "Claims", "purpose": "Track claims.",
+        "objects": [
+            {"name": "claim", "label": "Claim", "fields": fields},
+            # The app declares its own `task`, so `to: task` is not a core task.
+            {"name": "task", "fields": [{"key": "title", "type": "text"}]}],
+        "actions": [{"id": "claims", "uses": "object:claim.list"}] if read else
+                   [{"id": "tasks", "uses": "object:task.list"}],
+    }
+    if search_list is not None:
+        doc["shell"] = {"search": search_list}
+    return doc
+
+
+async def _app(org: str, owner: str, **kw: Any) -> str:
+    mid = f"c5a{base.TAG}-app{next(base._COUNTER)}"
+    status, got = await base._call("create_package", org, owner, payload=_manifest(mid, **kw))
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    base._MIDS[pid] = mid
+    await _publish(org, owner, pid)
+    return pid
+
+
+async def _publish(org: str, owner: str, pid: str) -> None:
+    status, got = await base._call("publish", org, owner, pid, payload={})
+    assert status == 200, got
+
+
+async def _install(org: str, owner: str, pid: str) -> None:
+    status, got = await base._call("install_package", org, owner, pid,
+                                   payload={"scope": OPS}, grants=PUBLISHER)
+    assert status == 201, got
+
+
+async def _object(db: Any, pid: str, name: str = "claim") -> Any:
+    obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+    assert obj is not None
+    return obj
+
+
+async def _change(org: str, pid: str, rid: str, data: dict[str, Any]) -> None:
+    async with tenant_session(org) as db:
+        obj = await _object(db, pid)
+        assert await objects_store.update_record(
+            db, OWEN, obj.id, rid, data, package_id=pid, viewer=Viewer(OWEN)) is not None
+
+
+async def _sweep(org: str) -> Any:
+    async with tenant_session(org) as db:
+        result = await graph.sweep_org(db, org)
+    assert "studio_relation" not in result.failed
+    return result
+
+
+def _edges(w: Any, org: str) -> set[tuple[str, str, str]]:
+    with w.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT * FROM kb_links WHERE organization_id = CAST(:o AS uuid) "
+            "AND relation = 'studio_relation'"), {"o": org}).mappings().all()
+    for r in rows:
+        assert r["source_kind"] == "studio_record" and r["page_id"] is None
+        assert r["label"] is None and r["provenance"] == "EXTRACTED" and r["confidence"] == 1.0
+        assert r["created_by"] == graph.RESOLVER
+    return {(r["source_id"], r["target_kind"], r["target_id"]) for r in rows}
+
+
+async def _seen(org: str, email: str, company: str) -> list[tuple[str, str]]:
+    """``(record id, title)`` of each Studio neighbour of *company*."""
+    user = base._user(org, email)
+    anchor = Hit(app="crm", kind="company", id=company, title="", hint="", href="")
+    token = bind_tenant(org)
+    try:
+        got = await search._related_step(
+            user, [anchor], ["acme"], since=None,
+            until=asyncio.get_running_loop().time() + 60.0)
+    finally:
+        release_tenant(token)
+    for h in got:
+        assert h.kind == "studio_record" and h.edge == "studio_record_of"
+        assert "names" not in h.as_dict(stamp=True, find=True)
+    return [(h.id, h.title) for h in got]
+
+
+@pytest.fixture
+def crm(world, monkeypatch):  # noqa: F811
+    for flag in ("graph_studio_orgs", "graph_search_orgs", "graph_sweep_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*", raising=False)
+    ids: dict[str, str] = {}
+    with world.p.admin_engine.begin() as c:
+        for key, org in (("one", world.a), ("two", world.a), ("b", world.b)):
+            ids[key] = str(c.execute(text(
+                "INSERT INTO crm_companies (name, organization_id) "
+                "VALUES (:n, CAST(:o AS uuid)) RETURNING id"), {"n": NAME, "o": org}).scalar_one())
+        for key in ("meera", "ravi"):
+            ids[key] = str(c.execute(text(
+                "INSERT INTO crm_contacts (first_name, organization_id) "
+                "VALUES (:n, CAST(:o AS uuid)) RETURNING id"),
+                {"n": NAME, "o": world.a}).scalar_one())
+    yield ids
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM kb_links WHERE relation = 'studio_relation'"))
+        c.execute(text("DELETE FROM crm_contacts WHERE first_name = :n"), {"n": NAME})
+        c.execute(text("DELETE FROM crm_companies WHERE name = :n"), {"n": NAME})
+
+
+def test_r8_a_relation_gives_one_edge_that_moves_and_goes(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        rid = await base._write(world.a, OWEN, pid, "claim", {
+            "title": "Broken pump", "customer": {"id": crm["one"]},
+            "people": [{"id": crm["meera"].replace("-", "").upper()}, {"id": crm["ravi"]}],
+            "job": {"id": str(uuid.uuid4())}})
+        first = await _sweep(world.a)
+        one = _edges(world, world.a)
+        second = await _sweep(world.a)
+        await _change(world.a, pid, rid, {"customer": {"id": crm["two"]}, "people": []})
+        await _sweep(world.a)
+        moved = _edges(world, world.a)
+        async with tenant_session(world.a) as db:
+            obj = await _object(db, pid)
+            assert await objects_store.delete_record(
+                db, OWEN, obj.id, rid, package_id=pid, viewer=Viewer(OWEN))
+        await _sweep(world.a)
+        return rid, first, second, one, moved, _edges(world, world.a)
+
+    rid, first, second, one, moved, gone = _run(world, go)
+    # The app's own object named `task` gives no edge to a core task.
+    assert one == {(rid, "company", crm["one"]), (rid, "contact", crm["meera"]),
+                   (rid, "contact", crm["ravi"])}
+    assert first.written["studio_relation"] == 3
+    assert second.changes == 0
+    assert moved == {(rid, "company", crm["two"])}
+    assert gone == set()
+
+
+def test_r8_an_id_of_another_org_or_of_no_record_gives_no_edge(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        for target in (crm["b"], str(uuid.uuid4())):
+            await base._write(world.a, OWEN, pid, "claim",
+                              {"title": "Odd", "customer": {"id": target}})
+        await _sweep(world.a)
+        await _sweep(world.b)
+
+    _run(world, go)
+    assert _edges(world, world.a) == set() and _edges(world, world.b) == set()
+
+
+def test_r8_only_a_member_who_reads_the_record_sees_the_edge(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        before = await _seen(world.a, ANA, crm["one"])
+        await _install(world.a, OWEN, pid)
+        return (rid, before, await _seen(world.a, OWEN, crm["one"]),
+                await _seen(world.a, ANA, crm["one"]), await _seen(world.a, BEN, crm["one"]),
+                await _seen(world.b, ZED, crm["one"]))
+
+    rid, before, owen, ana, ben, zed = _run(world, go)
+    assert before == []
+    assert owen == ana == [(rid, "Broken pump")]
+    assert ben == [] and zed == []
+
+
+def test_r8_a_relation_that_the_installed_version_does_not_hold_shows_no_edge(
+        world, crm) -> None:  # noqa: F811
+    """The viewer opens the record, but not the field, so the edge would tell a
+    value that the viewer may not read."""
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN, customer=False)
+        await _install(world.a, OWEN, pid)
+        status, got = await base._call("save_draft", world.a, OWEN, pid,
+                                       payload=_manifest(base._MIDS[pid]))
+        assert status == 200, got
+        await _publish(world.a, OWEN, pid)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        from gateway.studio import graph_records
+
+        token = bind_tenant(world.a)
+        try:
+            opened = await graph_records.open_records(base._user(world.a, ANA), [rid])
+        finally:
+            release_tenant(token)
+        return rid, opened, await _seen(world.a, ANA, crm["one"]), \
+            await _seen(world.a, OWEN, crm["one"])
+
+    rid, opened, ana, owen = _run(world, go)
+    assert [o.record_id for o in opened] == [rid] and opened[0].names == frozenset()
+    assert ana == [] and owen == [(rid, "Broken pump")]
+
+
+def test_r8_a_row_rule_hides_the_edge(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        await _install(world.a, OWEN, pid)
+        await base._write(world.a, OWEN, pid, "claim",
+                          {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        open_ = await _seen(world.a, ANA, crm["one"])
+        async with tenant_session(world.a) as db:
+            obj = await _object(db, pid)
+            assert await objects_store.set_access(
+                db, obj.id, [{"role": "hr", "read": "all"}], package_id=pid)
+        return open_, await _seen(world.a, ANA, crm["one"]), await _seen(world.a, OWEN, crm["one"])
+
+    open_, ana, owen = _run(world, go)
+    assert len(open_) == 1 and ana == [] and len(owen) == 1
+
+
+def test_r8_a_change_after_the_sweep_hides_the_old_edge_at_once(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        await _change(world.a, pid, rid, {"customer": {"id": crm["two"]}})
+        return await _seen(world.a, OWEN, crm["one"])
+
+    assert _run(world, go) == []
+
+
+def test_r8_no_read_action_and_an_empty_search_list_show_no_edge(world, crm) -> None:  # noqa: F811
+    async def go() -> Any:
+        out = []
+        for kw in ({"read": False}, {"search_list": []}, {"search_list": ["task"]}):
+            pid = await _app(world.a, OWEN, **kw)
+            await base._write(world.a, OWEN, pid, "claim",
+                              {"title": str(kw), "customer": {"id": crm["one"]}})
+            await _sweep(world.a)
+            out.append(len(await _seen(world.a, OWEN, crm["one"])))
+        return out
+
+    assert _run(world, go) == [0, 0, 1]
+
+
+def test_r8_the_flag_off_writes_no_edge_and_opens_no_record(
+        world, crm, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN)
+        await base._write(world.a, OWEN, pid, "claim",
+                          {"title": "Broken pump", "customer": {"id": crm["one"]}})
+        monkeypatch.setattr(get_settings(), "graph_studio_orgs", world.b)
+        await _sweep(world.a)
+        dark = _edges(world, world.a)
+        monkeypatch.setattr(get_settings(), "graph_studio_orgs", world.a)
+        await _sweep(world.a)
+        on = await _seen(world.a, OWEN, crm["one"])
+        monkeypatch.setattr(get_settings(), "graph_studio_orgs", "")
+        return dark, on, await _seen(world.a, OWEN, crm["one"])
+
+    dark, on, off = _run(world, go)
+    assert dark == set() and len(on) == 1 and off == []

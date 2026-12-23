@@ -1449,7 +1449,8 @@ async def _related_step(
     # member opened both ends, and never when it is AMBIGUOUS. The one rule is
     # visibility.shown_links. The chosen hits are the member's own answer,
     # opened through their apps. A live link stays under find.only_opened.
-    kept = {e[:2] for link in visibility.shown_links(stored, opened_refs | set(chosen))
+    kept = {e[:2] for link in visibility.shown_links(
+        stored, opened_refs | set(chosen), visibility.evidence_of(records))
             if (e := visibility.link_ends(link)) is not None}
     hidden = {p for p in pairs if p not in kept and p[1] not in live}
     links = {owner: [(e, r) for e, r in mine if (owner, r) not in hidden]

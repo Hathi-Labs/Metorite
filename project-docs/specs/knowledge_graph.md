@@ -285,11 +285,19 @@ evidence (§4.3).
 | `participant` | `email` or `whatsapp` → `person` or `contact` | An exact address or phone match. No email or WhatsApp table holds a person or contact id | KG-5 | EXTRACTED, or AMBIGUOUS with two candidates |
 | `domain_company` | `email` → `company` | the sender domain against the website host of a CRM company | KG-5 | EXTRACTED. A host that two companies share gives no row |
 | `books_customer` | `connection_record` → `company`, `contact` | the address, the domain, the website host and the E.164 phone of a Books customer, with the KG-5 and KG-21 identifier forms. The GSTIN of `gst_no` against the certified tax id field of a CRM company (KG-21) | Built (KG-20, KG-21), dark | EXTRACTED. Two candidates give AMBIGUOUS. A key that five records share gives no row |
+| `studio_relation` | `studio_record` → `lead`, `contact`, `company`, `deal`, `task`, `project`, `person` | the id in a relation field of a Studio record (`studio_object_fields`, `studio_records.data`) | Built (BRAIN-7, task 6540), dark | EXTRACTED |
 | `mentions` | `page` or `email` → any node | a code match on aliases and names | KG-10 | INFERRED |
 | `relates_to` | `page` → `entity` or a record | the cheap tier, on a Knowledge page save | KG-10 | INFERRED |
 
 Re-verify each column name at dispatch, because the code is the fact.
 
+- **`studio_relation` needs live evidence (BRAIN-7).** The link tells the
+  value of one field, and the row rules of the app can hide that field from a
+  member. So two open ends are not enough. `visibility.shown_links` keeps the
+  link only while the record, as the member reads it now, names the other end.
+  The review routes answer 404 for such an edge. No source opens a `project`,
+  so an edge to a project never shows. Fences: `test_kg_studio_records.py` and
+  `test_kg_studio_records_r8.py` (R8).
 - `meeting.attendee_ids` has no foreign key, and it dates from the legacy
   schema of `01_schema.sql`. So KG-4 checks each id against `people` before
   it writes an edge.
@@ -518,6 +526,7 @@ Each flag names orgs. Empty is off, and a star is every org.
 | `GRAPH_SWEEP_ORGS` | empty | The KG-4 and KG-5 sweeps, and the code half of KG-10. They spend nothing | AGENT-SAFE. Flip under the `enforcement-flip` grant, staging first |
 | `GRAPH_SEARCH_ORGS` | empty | The stored edges in the related step (CI-R1b, §9.1) and `get_entity` (KG-7) | AGENT-SAFE. Same rule |
 | `GRAPH_CONNECTION_ORGS` | empty | The nightly pass of KG-20: the Books customers become `connection_record` nodes. It also needs `GRAPH_SWEEP_ORGS` and `API_CONNECTIONS_ORGS`. It spends calls of the org read share of the connection | AGENT-SAFE under the `enforcement-flip` grant, after the owner sees the first live Zoho consent |
+| `GRAPH_STUDIO_ORGS` | empty | The Studio forms of the nightly sweep, and the open reader of a `studio_record` (BRAIN-7). To write, it needs `GRAPH_SWEEP_ORGS`. To show, it needs `GRAPH_SEARCH_ORGS`, `STUDIO_ORGS` and `STUDIO_SEARCH_ORGS`. It calls no model and spends nothing | The owner approves the flip (D218.5) |
 | `GRAPH_NAME_MATCH_ORGS` | empty | The scorer of KG-22a in the nightly `graph.sweep` job. It writes the score of one pick for each AMBIGUOUS set of an email. The pick stays AMBIGUOUS, so search shows no pick. It also needs `GRAPH_SWEEP_ORGS`. It calls no model and spends nothing | AGENT-SAFE dark. The owner approves the flip (D218.5, `semantic_model.md` §15.7 and §15.8) |
 | `GRAPH_REVIEW_ORGS` | empty | The review routes of KG-23a: the candidate sets, confirm, remove and their undo, for a `knowledge:manage` holder | AGENT-SAFE. Flip under the `enforcement-flip` grant. The screen (KG-23b) needs owner preview first |
 | `GRAPH_EXTRACT_ORGS` | empty | The model half of KG-10. It spends credits, with a cap for each org and a usage row (D-KC-9) | **OWNER-GATE** |

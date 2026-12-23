@@ -889,6 +889,13 @@ _GET_RECORDS_SQL = (
 )
 _GET_RECORDS_SCOPED_SQL = f"{_GET_RECORDS_SQL} AND {_ACCESS_ROW_SQL}"
 
+#: BRAIN-7. The object and the package of each record id. It reads no value.
+_RECORD_PLACES_SQL = (
+    "SELECT r.id::text, r.object_id::text, o.name, o.package_id::text FROM studio_records r "
+    f"JOIN studio_objects o ON o.organization_id = {_BOUND_ORG} AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.id = ANY(CAST(:rids AS uuid[]))"
+)
+
 #: A batch locks each record that it changes, before its first write.
 _LOCK_RECORD_SQL = _GET_RECORD_SQL + " FOR NO KEY UPDATE"
 
@@ -3164,6 +3171,52 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
         for given in by_uuid.get(str(uuid.UUID(rec.id)), ()):
             out[given] = title
     return out
+
+
+@dataclass(frozen=True)
+class RecordPlace:
+    """BRAIN-7. Where a record lives. Ids and the object name only."""
+
+    record_id: str
+    object_id: str
+    object_name: str
+    package_id: str
+
+
+async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
+    """BRAIN-7. The place of each record id of the bound org, at most
+    :data:`RELATION_NAMES_CAP`. It is no read of a record and no proof that a
+    member may see one: the caller passes each place to
+    :func:`read_records_by_id` with a viewer, after its own check of the app.
+    Each id is a UUID that the caller checked."""
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    if not rids:
+        return []
+    rows = (await db.execute(text(_RECORD_PLACES_SQL), {"rids": rids})).all()
+    return [RecordPlace(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+
+async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
+                             viewer: Viewer, budget_s: float) -> list[Record]:
+    """BRAIN-7. The records *ids* of one object as *viewer* reads them, at
+    most :data:`RELATION_NAMES_CAP`. The view and the row rule are those of
+    :func:`get_record`: a record that the viewer may not read is left out, and
+    each hidden key leaves the record. The statements run in a SAVEPOINT under
+    *budget_s* seconds, as in :func:`record_titles`."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+    if not rids:
+        return []
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return []
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": rids}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    return [view.shown(_record(r)) for r in rows]
 
 
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,

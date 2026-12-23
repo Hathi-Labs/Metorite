@@ -48,6 +48,13 @@ id field of a CRM company (:func:`tax_id_keys`, :func:`company_tax_keys`).
 That match runs in the pass of KG-20, because only that pass holds the keys
 of a Books customer.
 
+**The Studio records (WS-STU BRAIN-7).** Behind ``GRAPH_STUDIO_ORGS``
+(:func:`studio_allowed`), :data:`STUDIO_FORMS` write ``studio_relation``: a
+relation field of a Studio record to the core record that it names. The rows
+hold the two ids only. ``gateway/studio/graph_records.py`` opens a node as the
+member, and ``visibility.shown_links`` keeps the link only while the record,
+as the member reads it, still names the other end.
+
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
@@ -120,6 +127,12 @@ from acb_common.edge_vocabulary import (
     PROVENANCES,
     RELATIONS,
     Relation,
+)
+from acb_common.studio_fields import (
+    CORE_BARE_TARGETS,
+    CORE_RELATION_TARGETS,
+    CORE_TARGET_ALIASES,
+    core_record_kind,
 )
 from sqlalchemy import text
 
@@ -713,12 +726,71 @@ def keys_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+# ── The Studio forms: a relation field that names a core record (BRAIN-7) ───
+#
+# The relation field of a Studio record holds the id of the core record, so
+# the record is the evidence (§4.3). A form reads the id and nothing else of
+# the record. Each form is an identifier form, so its rows follow the data: a
+# changed relation moves the edge, and a deleted record loses it. A form has no
+# ambiguous row, because a stored id names one record.
+
+#: The table of each core target. Its row must be there, in the same org.
+_STUDIO_TARGET_TABLES: dict[str, str] = {
+    "crm.lead": "crm_leads", "crm.contact": "crm_contacts",
+    "crm.company": "crm_companies", "crm.deal": "crm_deals",
+    "task": "pm_tasks", "project": "pm_projects", "person": "people",
+}
+
+
+def _studio_form(target: str) -> EdgeForm:
+    """The form of the core target *target* (``studio_fields``). It reads each
+    spelling of the target. A bare name that is an object of the same app
+    means that object, so it gives no row (``studio_fields.core_kind_of``)."""
+    spellings = (target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target))
+    names = ", ".join(f"'{s}'" for s in spellings)
+    own = ("" if target not in CORE_BARE_TARGETS else
+           " AND NOT EXISTS (SELECT 1 FROM studio_objects o "
+           "JOIN studio_objects d ON d.organization_id = o.organization_id "
+           f"AND d.package_id = o.package_id AND d.name = '{target}' "
+           "WHERE o.organization_id = f.organization_id AND o.id = f.object_id)")
+    return EdgeForm(
+        "studio_relation", "studio_record", core_record_kind(target),
+        "SELECT r.id::text AS s, t.id::text AS t, 1 AS n FROM studio_object_fields f "
+        "JOIN studio_records r ON r.organization_id = f.organization_id "
+        "AND r.object_id = f.object_id "
+        "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) "
+        "WHEN 'array' THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) AS v(one) "
+        f"JOIN {_STUDIO_TARGET_TABLES[target]} t ON t.organization_id = f.organization_id "
+        "AND replace(t.id::text, '-', '') = replace(lower(v.one ->> 'id'), '-', '') "
+        "WHERE f.organization_id = CAST(:org AS uuid) AND f.type = 'relation' "
+        f"AND f.spec ->> 'to' IN ({names}){own}",
+        identifier=True)
+
+
+#: One form for each core target, because the reconcile of a form owns every
+#: row of its ends and its relation.
+STUDIO_FORMS: tuple[EdgeForm, ...] = tuple(_studio_form(t) for t in CORE_RELATION_TARGETS)
+
+
+def studio_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_STUDIO_ORGS`` holds the org, or holds ``*``. Default
+    OFF. The one reader of the setting. It reads the setting on each call, so
+    a reload takes effect with no restart. Off, the sweep runs no Studio form
+    and the ``studio`` source opens no node."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_studio_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     """The forms of the sweep of one org. With the org off
-    ``GRAPH_KEYS_ORGS`` it is :data:`SWEEP_FORMS`, the same tuple."""
-    if not keys_allowed(organization_id):
-        return SWEEP_FORMS
-    return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+    ``GRAPH_KEYS_ORGS`` and ``GRAPH_STUDIO_ORGS`` it is :data:`SWEEP_FORMS`,
+    the same tuple."""
+    forms = SWEEP_FORMS
+    if keys_allowed(organization_id):
+        forms = tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+    return (*forms, *STUDIO_FORMS) if studio_allowed(organization_id) else forms
 
 # ── The KG-20 forms: the customers of a Books connection ────────────────────
 #
