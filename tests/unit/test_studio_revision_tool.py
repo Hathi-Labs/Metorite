@@ -583,6 +583,14 @@ def test_a_level_and_another_change_give_two_lines() -> None:
      "role «hr» reads only the records where «boss» is the person"),
     ([{**HR, "read": {"where": "boss = $me"}}], [{**HR, "read": {"where": "site = $me"}}],
      "role «hr» reads the records by «site», not by «boss»", None),
+    # A row rule that widens, with the write right in both. Mutation: ``reads = "reads"`` -> red.
+    ([{**HR, "read": {"where": "boss = $me"}, "write": "all"}], [{**HR, "write": "all"}],
+     "role «hr» reads and changes all records, not only some", None),
+    ([{**HR, "read": {"where": "boss = $me"}, "write": "all"}],
+     [{**HR, "read": {"where": "site = $me"}, "write": "all"}],
+     "role «hr» reads and changes the records by «site», not by «boss»", None),
+    ([{**HR, "read": {"where": "boss = $me"}, "write": "all"}], [HR],
+     "role «hr» reads all records, not only some", "role «hr» cannot change records"),
     ([HR], [{**HR, "write": "all"}], "role «hr» can change records", None),
     ([{**HR, "write": "all"}], [HR], None, "role «hr» cannot change records"),
     ([{**HR, "hide": ["ssn"]}], [HR], "role «hr» sees «ssn»", None),
@@ -623,6 +631,32 @@ def test_a_changed_access_names_each_sensitive_field(level, now, after, opens, c
     want = [(st.REV_OPENS, f"Record type «visit», access opens: {opens}")] if opens else []
     want += [(st.REV_GUARDS, f"Record type «visit», access closes: {closes}")] if closes else []
     assert st._rev_app_lines(_visit(level, access=now), _visit(level, access=after)) == want
+
+
+def test_a_lower_level_tells_who_now_reads_the_value_in_the_chat() -> None:
+    """Mutation: return no line for each equal access in ``_rev_access_lines`` -> red."""
+    grants = [HR | {"role": "lead"}, SEES]
+    assert st._rev_app_lines(_visit("restricted", access=grants), _visit("personal", access=grants)) == [
+        (st.REV_OPENS, "Record type «visit», access opens: role «hr» sees «ssn» (personal) also in the chat"),
+        (st.REV_OPENS, "Record type «visit», field «ssn»: level restricted now, personal after")]
+    assert [at for at, _ in st._rev_app_lines(
+        _visit("personal", access=grants), _visit("restricted", access=grants))] == [st.REV_GUARDS]
+
+
+@pytest.mark.parametrize(("now", "after", "place", "words"), [
+    ("post", None, st.REV_OPENS, "records can change without the module «post»"),
+    ("post", "load", st.REV_OPENS, "the module «load» can change records, not «post»"),
+    (None, "post", st.REV_GUARDS, "only the module «post» can change records"),
+])
+def test_a_changed_writer_says_who_can_change_records(now, after, place, words) -> None:
+    """The store refuses each other path (``objects_store._check_writer``). Mutation: drop
+    the ``writer`` branch of ``_rev_change`` -> red."""
+    def app(writer: str | None) -> dict[str, Any]:
+        made = _visit()
+        made["objects"][0].update({"writer": writer} if writer else {})
+        return made
+
+    assert st._rev_app_lines(app(now), app(after)) == [(place, f"Record type «visit»: {words}")]
 
 
 def test_a_sensitive_field_that_comes_back_with_its_right_names_the_role() -> None:

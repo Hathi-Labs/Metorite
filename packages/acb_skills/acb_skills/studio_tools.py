@@ -14647,13 +14647,14 @@ def _rev_row_words(a: Grant, b: Grant) -> tuple[list[str], list[str]]:
     """What a role gets, and what it loses, of the RECORDS when its grant *a* becomes *b*."""
     more: list[str] = []
     less: list[str] = []
+    reads = "reads and changes" if a.write and b.write else "reads"
     if a.where != b.where:
         if b.where is None:
-            more.append("reads all records, not only some")
+            more.append(f"{reads} all records, not only some")
         elif a.where is None:
-            less.append(f"reads only the records where {_shown(b.where)} is the person")
+            less.append(f"{reads} only the records where {_shown(b.where)} is the person")
         else:
-            more.append(f"reads the records by {_shown(b.where)}, not by {_shown(a.where)}")
+            more.append(f"{reads} the records by {_shown(b.where)}, not by {_shown(a.where)}")
     if a.write != b.write:
         (more if b.write else less).append("can change records" if b.write else "cannot change records")
     return more, less
@@ -14690,9 +14691,15 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
         a, b = parse_access(now.get("access")), parse_access(back.get("access"))
     except AccessError:
         return [(REV_OPENS, f"{label}: who can see it changes back")]
-    if same_access(a, b):
-        return []
     old, new = _rev_levels(now), _rev_levels(back)
+    if same_access(a, b):
+        # Each changed level has a line of its own. That line does not tell that a role with
+        # the right now reads the value in the chat, where it read the mark of a restricted one.
+        told = {k for k in old.keys() & new.keys()
+                if (old[k], new[k]) == (studio_fields.RESTRICTED, studio_fields.PERSONAL)}
+        if a is None or not told:
+            return []
+        old, new = ({k: levels[k] for k in told} for levels in (old, new))
     before, after = _rev_reach(a, old), _rev_reach(b, new)
     was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
     more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
@@ -14758,6 +14765,15 @@ def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
     if word == "Record type" and (lines := _rev_access_lines(label, a, b)):
         told.add("access")
         out += lines
+    if word == "Record type" and a.get("writer") != b.get("writer"):
+        # OPM-1a: only this logic module writes the records, and with none each path does.
+        told.add("writer")
+        was, will = (_shown(_clip(x.get("writer"), 60)) for x in (a, b))
+        out.append((REV_GUARDS, f"{label}: only the module {will} can change records")
+                   if a.get("writer") is None else
+                   (REV_OPENS, f"{label}: records can change without the module {was}")
+                   if b.get("writer") is None else
+                   (REV_OPENS, f"{label}: the module {will} can change records, not {was}"))
     if word == "Connection":
         for key, what in (("scopes", "the permissions that it asks for change back"),
                           ("as", "the account that it uses changes back")):
