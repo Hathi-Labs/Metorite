@@ -313,13 +313,14 @@ export function indiaToday(now: Date = new Date()): string {
  * Today for the range check and the inputs' max (ORG-USAGE-2d fix round 1).
  * The tab reads it at each use, never once at mount, so a tab open past
  * midnight in India takes the new day. It is the later of the clock's day and
- * the end day of the report on screen, so a clock that runs behind the server
- * does not refuse the day that the server calls today.
+ * `serverToday`, so a clock that runs behind the server does not refuse the
+ * day that the server calls today. `serverToday` is the end day of the last
+ * DEFAULT report, or "". The end day of a chosen range never goes in it,
+ * because a link can name a later day.
  */
-export function rangeToday(now: Date, report: UsageReport | null): string {
+export function rangeToday(now: Date, serverToday: string): string {
   const today = indiaToday(now);
-  const end = report?.window.end ?? "";
-  return /^\d{4}-\d{2}-\d{2}$/.test(end) && end > today ? end : today;
+  return /^\d{4}-\d{2}-\d{2}$/.test(serverToday) && serverToday > today ? serverToday : today;
 }
 
 /** The day number of an ISO day, or null for text that is not a real day. */
@@ -332,6 +333,23 @@ function dayNumber(iso: string): number | null {
   // A day that rolled over, such as 31 Feb, is not a real day.
   if (day.getUTCFullYear() !== y || day.getUTCMonth() !== m - 1 || day.getUTCDate() !== d) return null;
   return day.getTime() / 86_400_000;
+}
+
+/**
+ * The range that a link names with `start` and `end` (ORG-USAGE-4b), or null.
+ * Both must be present and real days, with `start` on or before `end`. The
+ * other rules stay with the server (`usage.py`, `requested_window`), which
+ * answers 422 with its reason: a range of at most 365 days, a start on or
+ * after 2000-01-01, and an end at most 365 days after today. So the server
+ * takes an end after today. Fence: `usageRangeFromSearch.test.ts`.
+ */
+export function usageRangeFromSearch(search: string): UsageRange | null {
+  const params = new URLSearchParams(search);
+  const start = params.get("start") ?? "";
+  const end = params.get("end") ?? "";
+  const a = dayNumber(start);
+  const b = dayNumber(end);
+  return a === null || b === null || b < a ? null : { start, end };
 }
 
 /**
