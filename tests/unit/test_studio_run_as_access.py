@@ -202,6 +202,13 @@ def test_each_writer_of_a_removal_drops_the_app_roles():
         f"each writer that removes a member or a group calls _run_as.{DROP}, and no other")
 
 
+def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
+    source = (ROOT / GW / "package_host/store.py").read_text(encoding="utf-8")
+    save = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "set_role_map")
+    line = {_called(n): n.lineno for n in ast.walk(save) if _called(n)}
+    assert line["_lock_org"] < line["_check_map_people"]
+
+
 def test_the_unshare_drops_the_app_roles_of_the_person():
     source = (ROOT / GW / "package_host/promotion.py").read_text(encoding="utf-8")
     unshare = next(n for n in ast.parse(source).body
