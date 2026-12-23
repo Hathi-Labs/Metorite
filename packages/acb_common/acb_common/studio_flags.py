@@ -31,6 +31,11 @@ file save of a draft shows its card.
 install dialog of ``NEXT_PUBLIC_STUDIO_INSTALL_WORDS`` does:
 :func:`install_words_on`. ``acb_skills.studio_tools`` reads it. Default OFF,
 and off means that the card lists the raw terms, as before.
+
+``STUDIO_APP_ROLES_ORGS`` (SHARE-1a, task 6550) gives a member the roles that
+the role map of an install names: :func:`app_roles_on`. The package host
+(``gateway/package_host/viewer.py``) reads it, and it imports no routes layer.
+Default OFF, and off means that a member who does not own an app only reads it.
 """
 
 from __future__ import annotations
@@ -130,4 +135,16 @@ def install_words_on(organization_id: str | None) -> bool:
         listed = _parse_orgs(str(getattr(get_settings(), "studio_install_words_orgs", "") or ""))
     except Exception:  # never change the card after a fault
         return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_roles_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_ROLES_ORGS`` holds the org, or holds ``*``
+    (SHARE-1a, task 6550). Default OFF: no org, and an org off the list, give
+    no member a role, so a member who does not own an app only reads it. The
+    one reader of the setting. The org comes from the session, never from
+    request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_roles_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

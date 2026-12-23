@@ -2483,6 +2483,19 @@ Its one reader is `acb_common.studio_flags.install_words_on`, and each install
 card asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
+(`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
+app maps members and groups to roles with
+`PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
+then create, change and delete records of the app. `*` lists every org, and the
+default is empty. Empty means that each member who does not own the app only
+reads it, and that both roles routes answer 404.
+
+The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
+`acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
+the flag, the stored maps stay and give no role. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
