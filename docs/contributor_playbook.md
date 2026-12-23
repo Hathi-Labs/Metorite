@@ -118,6 +118,8 @@ company, and exactly one copy may run:
 
 - The release timer `metorite-nightly-release.timer`. Two timers dispatch a
   release twice.
+- Its backup `metorite-release-backup.timer`. One other machine of the company
+  may run it, and the owner chooses that machine (task 5669).
 - The merge bot timer and the lane keeper of the home box.
 - A GitHub Actions runner with the label `metorite-box`.
   `vars.USE_BOX_RUNNERS` sends jobs to every runner with that label, so your

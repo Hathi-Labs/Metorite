@@ -629,40 +629,44 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
 
 
-# --- Task 6415 (STU-CF-EX-3): the purchase requests reference app ----------------
+# --- Tasks 6415 and 6419 (STU-CF-EX-3 and 4): a reference app replaces a block template --
 # M11: serve a replaced block template to a code-first org. The 422 case goes red.
 # M12: ask `_template_listed` in the publish. The republish case goes red.
 
-PURCHASE = "purchasing"
-REPLACED = "purchase-requests"
+#: Each reference app of a replace, with the objects that its install makes.
+HEIRS: dict[str, list[str]] = {"purchasing": ["request", "request_item", "vendor_quote"],
+                               "expenses": ["claim", "expense_line"]}
 
 
-def test_r8_the_purchase_app_installs_with_its_files_and_three_objects(world, monkeypatch) -> None:
+@pytest.mark.parametrize("heir", sorted(HEIRS))
+def test_r8_a_replacing_app_installs_with_its_files_and_its_objects(world, monkeypatch, heir: str) -> None:
     _code_first(world, monkeypatch, code_right=True)
-    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": PURCHASE}))
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": heir}))
     assert status == 200, got
     pid = got["package"]["id"]
     assert got["version"]["version"] == 1
-    assert sorted(o["name"] for o in got["objects"]) == ["request", "request_item", "vendor_quote"]
+    assert sorted(o["name"] for o in got["objects"]) == HEIRS[heir]
     files, sha = _version_files(world, pid)
-    assert files == reg.get_template_files(PURCHASE)
+    assert files == reg.get_template_files(heir)
     assert isinstance(sha, str) and len(sha) == 64
 
 
-def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeypatch) -> None:
+@pytest.mark.parametrize("replaced", sorted(reg.REPLACED_BY))
+def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeypatch, replaced: str) -> None:
     _code_first(world, monkeypatch, code_right=True)
-    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": REPLACED}))
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": replaced}))
     assert status == 422, got
     assert _apps(world) == []
 
 
-def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch) -> None:
+@pytest.mark.parametrize("replaced", sorted(reg.REPLACED_BY))
+def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch, replaced: str) -> None:
     """Off the flag, org A installs the block template as before. After the flag flip, the
     owner still publishes that package: the publish asks `_template_served`, not
     `_template_listed`, so the answer is never 422 `template_off`."""
-    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": REPLACED}))
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": replaced}))
     assert status == 200, got
-    assert sorted(o["name"] for o in got["objects"]) == ["request"]
+    assert sorted(o["name"] for o in got["objects"]) == sorted(o["name"] for o in reg.get_template(replaced)["objects"])
     pid = got["package"]["id"]
     _code_first(world, monkeypatch, code_right=True)
 
