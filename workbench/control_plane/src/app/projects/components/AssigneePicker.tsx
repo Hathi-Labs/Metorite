@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/Input";
 
 import { projectsApi } from "../lib/api";
 import {
+  ASSIGN_ADD_REFUSED,
   type PickerResponse,
   describePickerRow,
   pickerGroups,
@@ -29,6 +30,7 @@ import {
 } from "../lib/assignees";
 import {
   type CandidatesResponse,
+  candidateLocked,
   describeCandidate,
   shouldAskForFit,
   suggestedRows,
@@ -36,6 +38,12 @@ import {
 import { useAccess } from "@/components/AccessProvider";
 
 const DEBOUNCE_MS = 200;
+
+/** One row of the list. A locked row stays readable, and it takes no pick. */
+const rowClass = (locked: boolean) =>
+  `cc-control flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left ${
+    locked ? "cursor-not-allowed opacity-60" : "hover:bg-muted/40"
+  }`;
 
 interface Props {
   value: string;
@@ -88,6 +96,11 @@ interface Props {
    */
   peopleOnly?: boolean;
   /**
+   * PJM-4: the project of the task. In a members-only project the list then
+   * draws Members, Other people and Agents. The server decides who is which.
+   */
+  projectId?: string | null;
+  /**
    * AP-9c (P1-4): a counter. Each new value above zero puts the focus in
    * the field, on mount too. "Wait on someone" raises it for the key `W`,
    * the menu and the button, so each one puts the caret in "Who".
@@ -116,6 +129,7 @@ export function AssigneePicker({
   taskId,
   assigned,
   peopleOnly = false,
+  projectId = null,
   focusRequest = 0,
   escapeClosesListOnly = false,
 }: Props) {
@@ -158,7 +172,7 @@ export function AssigneePicker({
         setFailed(false);
         try {
           setRes(await projectsApi.suggestAssignees(
-            value.trim(), due ? due.slice(0, 10) : null));
+            value.trim(), due ? due.slice(0, 10) : null, projectId));
         } catch {
           // Suggestions are a convenience and the input still works without
           // them — but the member is TOLD, rather than left looking at a
@@ -171,7 +185,7 @@ export function AssigneePicker({
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [value, open, due]);
+  }, [value, open, due, projectId]);
 
   /**
    * "Suggested", fetched once per open. It does not depend on the typed text:
@@ -201,7 +215,7 @@ export function AssigneePicker({
   }, [open, taskId, due, askForFit]);
 
   // One rule, tested without a DOM — see `pickerGroups`.
-  const groups = pickerGroups(res).filter((g) => !peopleOnly || g.heading === "People");
+  const groups = pickerGroups(res).filter((g) => !peopleOnly || g.kind === "people");
   // And one more — see `suggestedRows`. Empty without the HR grant.
   const suggested = taskId && askForFit
     ? suggestedRows(fit?.taskId === taskId ? fit.res : null, { assigned, query: value })
@@ -281,17 +295,21 @@ export function AssigneePicker({
               <p className="px-2 pb-0.5 pt-1.5 text-[10px] font-medium uppercase text-muted-foreground">
                 Suggested
               </p>
-              {suggested.map((c) => (
+              {suggested.map((c) => {
+                const locked = candidateLocked(fit?.res ?? null, c);
+                return (
                 <button
                   key={c.email}
                   type="button"
+                  aria-disabled={locked || undefined}
                   // onMouseDown for the reason the rows below give.
                   onMouseDown={(e) => {
                     e.preventDefault();
+                    if (locked) return;
                     setOpen(false);
                     onPick(c.email);
                   }}
-                  className="cc-control flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/40"
+                  className={rowClass(locked)}
                 >
                   <span className="flex items-center gap-1.5 text-xs text-foreground">
                     <Icon name="Sparkles" className="size-3 shrink-0 text-muted-foreground" />
@@ -302,10 +320,11 @@ export function AssigneePicker({
                       c.warnings.length ? "text-foreground" : "text-muted-foreground"
                     }`}
                   >
-                    {describeCandidate(c)}
+                    {locked ? ASSIGN_ADD_REFUSED : describeCandidate(c)}
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
           {groups.map((group) => (
@@ -313,20 +332,25 @@ export function AssigneePicker({
               <p className="px-2 pb-0.5 pt-1.5 text-[10px] font-medium uppercase text-muted-foreground">
                 {group.heading}
               </p>
+              {group.note && (
+                <p className="px-2 pb-1 text-[10px] text-muted-foreground">{group.note}</p>
+              )}
               {group.rows.map((row) => {
                 const line = describePickerRow(row);
                 return (
                   <button
                     key={row.assignee}
                     type="button"
+                    aria-disabled={group.locked || undefined}
                     // onMouseDown, not onClick: the input's blur fires first
                     // otherwise and unmounts the list under the pointer.
                     onMouseDown={(e) => {
                       e.preventDefault();
+                      if (group.locked) return;
                       setOpen(false);
                       onPick(row.assignee);
                     }}
-                    className="cc-control flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/40"
+                    className={rowClass(group.locked)}
                   >
                     <span className="flex items-center gap-1.5 text-xs text-foreground">
                       <Icon

@@ -93,6 +93,7 @@ Fences: ``tests/unit/test_projects_write_authority.py`` (R8),
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -451,6 +452,132 @@ async def project_admins(
         "max_depth": APP_WALK_MAX_DEPTH,
     })).fetchall()
     return [str(r.email) for r in rows if r.granted or not granted_only]
+
+
+#: Each address that a grant lets into one project, on it or above it (PJM-4):
+#: a person by name, with a login or not, and each active person of a group.
+#: The lead is in it (rule 3). ``org`` is not: :data:`OPEN_PROJECTS_SQL` has it.
+PROJECT_PEOPLE_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}, named AS (
+    SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
+    WHERE g.organization_id = CAST(:org AS uuid) AND g.subject <> 'org'
+)
+SELECT lower(btrim(lead)) AS email FROM up WHERE nullif(btrim(lead), '') IS NOT NULL
+UNION
+SELECT lower(subject) FROM named
+WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned_by)
+UNION
+SELECT lower(gu.email)
+FROM named n
+JOIN org_group og ON 'group:' || og.slug = n.subject
+                 AND og.organization_id = CAST(:org AS uuid)
+JOIN org_group_member ogm ON ogm.group_id = og.id
+JOIN app_user gu ON gu.id = ogm.user_id
+WHERE gu.status = 'active' AND gu.organization_id = CAST(:org AS uuid)
+  AND (n.owned_by IS NULL OR lower(gu.email) = n.owned_by)
+"""
+
+
+#: The 403 of an assign that would add a person to the project. (Rule 10.)
+ASSIGN_ADD_REFUSED = "Only a project admin can add people."
+
+
+@dataclass(frozen=True)
+class AssignScope:
+    """Who a task of one project may go to without a new member. (Rule 10.)"""
+
+    people: frozenset[str]
+    may_add: bool
+
+    def joiners(self, user: Any, asked: Iterable[str]) -> list[str]:
+        """The people of *asked* whom an assign would make members, sorted.
+
+        Never the caller, an agent, or a free text name (a delegation to
+        "Bob"), which can never be a member.
+        """
+        clean = {str(a).strip().lower() for a in asked} - {_me(user)}
+        return sorted(
+            a for a in clean - self.people if "@" in a and not a.startswith("agent:"))
+
+
+async def assign_scope(db: Any, user: Any, project_id: Any) -> AssignScope | None:
+    """The one answer for the picker and for each assign door. (Rule 10.)
+
+    ``None`` when the rule does not apply: the flag is off, the project is
+    open to everyone, or it is in a personal tree, which has its own guard
+    (``core.assert_assignable_here``).
+    """
+    if not project_id or not members_on(user):
+        return None
+    node = {"id": str(project_id)}
+    if node["id"] in await open_projects(db, user) or await in_personal_tree(db, node):
+        return None
+    rows = (await db.execute(text(PROJECT_PEOPLE_SQL), {
+        "pid": node["id"], "org": str(user.organization_id),
+        "max_depth": APP_WALK_MAX_DEPTH,
+    })).fetchall()
+    return AssignScope(
+        people=frozenset(str(r.email) for r in rows),
+        may_add=await may_write_grant(db, user, node),
+    )
+
+
+async def admit_assignees(
+    db: Any, user: Any, project_id: Any, added: Iterable[str], *, write: bool = True,
+) -> list[dict[str, str]]:
+    """Make each new assignee a member of the project, or refuse. (Rule 10.)
+
+    Each door calls it in the transaction of the assign and before its first
+    write, so the member and the assign commit together or not at all. The
+    answer names each grant that it wrote, for Undo.
+
+    The caller is never refused: "Assign to me" works for each person who sees
+    the task. A signed agent adds nobody, and
+    ``tasks._refuse_agent_assignees`` is its guard. ``user`` is ``None`` for a
+    subtask that a checked move carries. With *write* false it only refuses, for
+    the bulk door, which checks a task before it edits the task.
+    """
+    if user is None or not members_on(user) or getattr(user, "agent", None) is not None:
+        return []
+    asked = list(added)
+    scope = await assign_scope(db, user, project_id) if asked else None
+    joiners = scope.joiners(user, asked) if scope is not None else []
+    if scope is None or not joiners:
+        return []
+    if not scope.may_add:
+        who = ", ".join(joiners)
+        admins = await project_admins(db, user.organization_id, project_id)
+        raise HTTPException(status_code=403, detail=" ".join(filter(None, (
+            f"Not in this project: {who}.", ASSIGN_ADD_REFUSED,
+            f"Ask {', '.join(admins)}." if admins else "",
+        ))))
+    # Imported here: `core` and `activities` import this module's callers.
+    from gateway.routes.projects.core import record_activity, validate_grant_subject
+
+    subjects = [validate_grant_subject(who) for who in joiners]
+    if not write:
+        return []
+    await lock_grants(db, user, project_id)
+    written: list[dict[str, str]] = []
+    for subject in subjects:
+        row = (await db.execute(
+            text(
+                "INSERT INTO pm_project_grants (project_id, subject, created_by, role) "
+                "VALUES (CAST(:pid AS uuid), :subject, :who, 'member') "
+                "ON CONFLICT (project_id, subject) DO NOTHING RETURNING id"
+            ),
+            {"pid": str(project_id), "subject": subject, "who": actor(user)},
+        )).fetchone()
+        if row is None:
+            continue
+        written.append({
+            "grant_id": str(row.id), "subject": subject, "project_id": str(project_id),
+        })
+        await record_activity(
+            db, activity_type="system", created_by=actor(user),
+            project_id=str(project_id), body=f"Granted to {subject} with a task",
+        )
+    return written
 
 
 async def grant_lead(db: Any, user: Any, project: Any) -> None:

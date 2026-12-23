@@ -27,6 +27,8 @@
 
 import { type UndoEntry, inversePatch } from "@/lib/undo";
 
+import type { MemberAdded } from "./assignees";
+
 export const STALE_MESSAGE = "It changed since — open it";
 
 /**
@@ -77,6 +79,8 @@ export interface EditIo {
     ifMatch: string | null,
   ) => Promise<{ updated_at?: string | null } | unknown>;
   setAssignees: (id: string, assignees: string[], ifMatch: string | null) => Promise<unknown>;
+  /** PJM-4: take back one membership that an assign made. */
+  removeMember: (projectId: string, grantId: string) => Promise<unknown>;
   read: (id: string) => Promise<{ assignees?: string[] | null; updated_at?: string | null }>;
   /** Where each write notes the version it got, and each undo reads it. */
   versions: VersionLedger;
@@ -228,6 +232,31 @@ export interface AssigneesEdit {
   before: readonly string[];
   next: readonly string[];
   label: string;
+  /** PJM-4: the members that the write added to the project. */
+  added?: readonly MemberAdded[];
+}
+
+/** What Undo says when the assign went back and a membership did not. */
+export const MEMBER_STAYS =
+  "The assignment is undone, but the person is still in the project. Remove them in Share.";
+
+/**
+ * Take back the memberships that an assign made (PJM-4). One that is gone
+ * already (404) is no failure. True when none is left.
+ */
+export async function removeAdded(
+  io: Pick<EditIo, "removeMember">,
+  added: readonly MemberAdded[],
+): Promise<boolean> {
+  let clean = true;
+  for (const one of added) {
+    try {
+      await io.removeMember(one.project_id, one.grant_id);
+    } catch (err) {
+      if ((err as { status?: number } | null)?.status !== 404) clean = false;
+    }
+  }
+  return clean;
 }
 
 /**
@@ -259,14 +288,18 @@ export function recordAssigneesEdit(
   hooks: EditHooks,
   edit: AssigneesEdit,
 ): UndoEntry {
+  // The memberships of the LAST forward write. A redo writes new grants.
+  let added = edit.added ?? [];
   const swap = async (from: readonly string[], to: readonly string[]) => {
+    let back: readonly MemberAdded[] = [];
     const now = await io.read(edit.id);
     if (!sameList(now.assignees ?? [], from)) {
       hooks.notify(STALE_MESSAGE);
       return false;
     }
     try {
-      await io.setAssignees(edit.id, [...to], now.updated_at ?? null);
+      const got = await io.setAssignees(edit.id, [...to], now.updated_at ?? null);
+      back = (got as { members_added?: MemberAdded[] } | null)?.members_added ?? [];
     } catch (err) {
       if (isStale(err)) {
         hooks.notify(STALE_MESSAGE);
@@ -274,12 +307,92 @@ export function recordAssigneesEdit(
       }
       throw err;
     }
-    return true;
+    return back;
   };
   return register(hooks, {
     label: edit.label,
-    revert: () => swap(edit.next, edit.before),
-    reapply: () => swap(edit.before, edit.next),
+    // The assign first, so nobody holds a task of a project they left.
+    revert: async () => {
+      if (!(await swap(edit.next, edit.before))) return false;
+      if (!(await removeAdded(io, added))) hooks.notify(MEMBER_STAYS);
+      added = [];
+      return true;
+    },
+    reapply: async () => {
+      const back = await swap(edit.before, edit.next);
+      if (!back) return false;
+      added = back;
+      return true;
+    },
+  });
+}
+
+/** One task of a bulk answer, as far as an assign Undo reads it. */
+export interface BulkAssigned {
+  task_id: string;
+  changed: readonly string[];
+  members_added?: readonly MemberAdded[];
+}
+
+/** The tasks that one person got from a bulk assign. */
+export interface BulkGroup {
+  who: string;
+  taskIds: string[];
+}
+
+/**
+ * Who got which task (PJM-4). A task that the person held before is not in it,
+ * so Undo takes no one off a task that they already had.
+ */
+export function bulkAssignGroups(
+  people: readonly string[],
+  before: readonly { id: string; assignees?: string[] | null }[],
+  results: readonly BulkAssigned[],
+): BulkGroup[] {
+  const held = new Map(before.map((t) => [t.id, new Set(assigneeSet(t.assignees ?? []))]));
+  return assigneeSet(people)
+    .map((who) => ({
+      who,
+      taskIds: results
+        .filter((r) => r.changed.includes("assignees") && held.get(r.task_id)?.has(who) === false)
+        .map((r) => r.task_id),
+    }))
+    .filter((g) => g.taskIds.length > 0);
+}
+
+/**
+ * Undo of a bulk assign that made members (PJM-4, rule 10). It takes the people
+ * off the tasks that they got, then takes back the memberships.
+ */
+export function recordBulkAssign(
+  io: Pick<EditIo, "removeMember"> & {
+    bulk: (
+      taskIds: string[],
+      key: "assignees_add" | "assignees_remove",
+      who: string,
+    ) => Promise<{ results: readonly BulkAssigned[] }>;
+  },
+  hooks: EditHooks,
+  edit: { groups: readonly BulkGroup[]; added: readonly MemberAdded[]; label: string },
+): UndoEntry {
+  let added = edit.added;
+  return register(hooks, {
+    label: edit.label,
+    revert: async () => {
+      for (const g of edit.groups) await io.bulk(g.taskIds, "assignees_remove", g.who);
+      if (!(await removeAdded(io, added))) hooks.notify(MEMBER_STAYS);
+      added = [];
+      return true;
+    },
+    reapply: async () => {
+      const made: MemberAdded[] = [];
+      for (const g of edit.groups) {
+        const got = await io.bulk(g.taskIds, "assignees_add", g.who);
+        for (const r of got.results) made.push(...(r.members_added ?? []));
+      }
+      added = made;
+      return true;
+    },
   });
 }
 

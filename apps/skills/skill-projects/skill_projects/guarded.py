@@ -89,6 +89,7 @@ from skill_projects.writes import (
     _REOPENING,
     CARD_CONTEXT_LIMIT,
     FORGED_BATCH_ROWS,
+    JOINS_KEY,
     MAX_BATCH,
     OVERLAY_ARGUMENTS,
     REPORT_CHANGE_REFUSED,
@@ -101,6 +102,7 @@ from skill_projects.writes import (
     _held_chat,
     _held_param_refusal,
     _int_or_none,
+    _join_rows,
     _my_reminder,
     _node,
     _not_confirmed,
@@ -1222,6 +1224,14 @@ def _bulk_changes(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def _bulk_joins(tasks: list[dict[str, Any]], who: list[str]) -> dict[str, str]:
+    """Who a bulk assign adds, over each project of the selection (PJM-4)."""
+    joins: list[str] = []
+    for home in dict.fromkeys(str(t.get("project_id") or "") for t in tasks) if who else ():
+        joins += (await _join_rows(home, who)).values()
+    return {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+
+
 @_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 @takes_priority
 @agent_assignee_refusal_as_text
@@ -1303,6 +1313,7 @@ async def bulk_update(
     # before the Approve. One lookup. A change with no address to add reads
     # nothing. One fence round a comma list, and each address once.
     rest.update(await _assignee_rows(list(dict.fromkeys(body.get("assignees_add") or []))))
+    rest.update(await _bulk_joins(tasks, body.get("assignees_add") or []))
     # Whole titles when the card holds them, and the UI cuts a long one with
     # its full title as the tooltip. Only a card too long for the limit clips
     # the titles, and the clip comes BEFORE the fence (owner, 2026-10-07).

@@ -13,9 +13,13 @@ import { useUndo } from "@/components/UndoProvider";
 import type { UndoEntry } from "@/lib/undo";
 
 import { type TaskRow, projectsApi } from "../lib/api";
+import { type MemberAdded, assignedReceipt } from "../lib/assignees";
 import {
+  type BulkAssigned,
   type EditIo,
+  bulkAssignGroups,
   recordAssigneesEdit,
+  recordBulkAssign,
   recordTaskEdit,
   taskVersions,
 } from "../lib/taskUndo";
@@ -23,6 +27,7 @@ import {
 export const taskEditIo: EditIo = {
   patch: (id, payload, ifMatch) => projectsApi.patchTask(id, payload, { ifMatch }),
   setAssignees: (id, list, ifMatch) => projectsApi.setAssignees(id, list, { ifMatch }),
+  removeMember: (projectId, grantId) => projectsApi.revokeAccess(projectId, grantId),
   read: (id) => projectsApi.task(id),
   versions: taskVersions,
 };
@@ -85,15 +90,66 @@ export function useTaskUndo() {
       id: string,
       before: readonly string[],
       next: readonly string[],
-      opts: { label: string; after: () => Promise<void> | void },
+      opts: {
+        label: string;
+        after: () => Promise<void> | void;
+        /** PJM-4: `members_added` of the answer. Undo takes them back too. */
+        added?: readonly MemberAdded[];
+      },
     ) {
       const entry = recordAssigneesEdit(taskEditIo, hooksFor(opts.after), {
         id,
         before,
         next,
         label: opts.label,
+        added: opts.added,
       });
-      offer(id, "Assignees changed", entry);
+      offer(id, assignedReceipt(opts.added), entry);
+    },
+    /**
+     * A bulk assign landed. Only one that added a person to the project gets
+     * an Undo (PJM-4). `before` is the selection as it was before the write.
+     */
+    bulkAssigned(
+      people: readonly string[],
+      before: readonly TaskRow[],
+      results: readonly BulkAssigned[],
+      after: () => Promise<void> | void,
+    ) {
+      const added = results.flatMap((r) => r.members_added ?? []);
+      if (added.length === 0) return;
+      const entry = recordBulkAssign(
+        {
+          removeMember: taskEditIo.removeMember,
+          bulk: (ids, key, who) => projectsApi.bulkEdit({ task_ids: ids, [key]: [who] }),
+        },
+        hooksFor(after),
+        {
+          groups: bulkAssignGroups(people, before, results),
+          added,
+          label: "assigned the selected tasks",
+        },
+      );
+      offer("bulk-assign", assignedReceipt(added), entry);
+    },
+    /**
+     * The assignees of a task that a quick add just made. It is silent, as
+     * before, unless the assign added a person to the project (PJM-4). Then
+     * the member is told, and Undo takes back both.
+     */
+    async assignNew(
+      task: { id: string; title: string },
+      assignees: string[],
+      after: () => Promise<void> | void,
+    ) {
+      const saved = await projectsApi.setAssignees(task.id, assignees);
+      if (saved.members_added?.length) {
+        this.assigneesEdited(task.id, [], saved.assignees ?? assignees, {
+          label: `changed assignees of ${task.title}`,
+          after,
+          added: saved.members_added,
+        });
+      }
     },
   };
 }

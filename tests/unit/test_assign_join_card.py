@@ -1,0 +1,95 @@
+"""WS-64 PJM-4: the card of an assign names who joins the project (hermetic).
+
+Code: ``skill_projects.writes._join_rows`` and its callers (create, assign, the
+bulk card and the batch card). The server decides (``authority.assign_scope``),
+and its R8 suite is ``test_project_assign_adds_r8.py``.
+
+Mutations (R7): drop the ``may_add`` test in ``_join_rows``; drop its call in
+``assign``, in ``create_task``, in ``bulk_update`` or in ``create_tasks``.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+
+import pytest
+
+pytest.importorskip("skill_projects", reason="skill-projects not installed")
+
+import skill_projects
+from skill_projects import forms, writes
+
+from tests.unit._projects_agent_fakes import approve, fake_gateway
+from tests.unit.test_projects_agent_writes import UUID, responder
+
+NEW = "new@y.test"
+
+
+def _server(may_add: bool | None) -> Any:
+    def answer(call: dict) -> Any:
+        if call["path"].endswith("/audience"):
+            asked = str(call["params"]["people"]).split(",")
+            return {"joins": asked, "may_add": may_add} if may_add is not None else {}
+        # A copy: `assign` writes the new set into the task that it read.
+        return copy.deepcopy(responder(call))
+    return answer
+
+
+async def _batch(monkeypatch) -> tuple[Any, list[str]]:
+    cards: list[str] = []
+
+    async def ticks_all(*_a: Any, **kw: Any) -> frozenset[str]:
+        cards.append(str(kw["context"]))
+        return frozenset(r["id"] for r in kw["rows"])
+    monkeypatch.setattr(forms, "_confirm", ticks_all)
+    out = await skill_projects.create_tasks(
+        UUID, json.dumps([{"title": "One", "assignees": NEW}]))
+    return out, cards
+
+
+DOORS = {
+    "create": lambda: skill_projects.create_task(UUID, "Survey", assignees=NEW),
+    "assign": lambda: skill_projects.assign(UUID, NEW),
+    "bulk": lambda: skill_projects.bulk_update(UUID, assignees_add=NEW),
+}
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+async def test_the_card_names_who_joins(monkeypatch, door) -> None:
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, _server(True))
+    await DOORS[door]()
+    assert f"joins the project: «{NEW}»" in str(asked[-1])
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+async def test_a_plain_member_is_refused_before_the_card(monkeypatch, door) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _server(False))
+    out = await DOORS[door]()
+    assert "Only a project admin can add people" in out and NEW in out
+    assert asked == [] and all(c["method"] == "GET" for c in calls)
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+async def test_no_row_when_nobody_joins(monkeypatch, door) -> None:
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, _server(None))
+    await DOORS[door]()
+    assert asked and "joins the project" not in str(asked[-1])
+
+
+async def test_the_batch_card(monkeypatch) -> None:
+    fake_gateway(monkeypatch, _server(True))
+    _, cards = await _batch(monkeypatch)
+    assert f"joins the project: «{NEW}»" in cards[-1]
+    fake_gateway(monkeypatch, _server(False))
+    out, more = await _batch(monkeypatch)
+    assert more == [] and "Only a project admin can add people" in out
+
+
+async def test_an_agent_and_a_name_are_not_asked_about(monkeypatch) -> None:
+    calls = fake_gateway(monkeypatch, _server(True))
+    assert await writes._join_rows(UUID, ["agent:x", "Bob"]) == {}
+    assert calls == []

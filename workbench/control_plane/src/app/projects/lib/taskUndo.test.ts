@@ -32,6 +32,9 @@ import {
   taskInverse,
   type EditHooks,
   type EditIo,
+  MEMBER_STAYS,
+  bulkAssignGroups,
+  recordBulkAssign,
 } from "./taskUndo";
 
 type Row = Record<string, unknown>;
@@ -84,6 +87,7 @@ function fakeServer(rows: Record<string, Row>) {
       return fieldWrite(id, payload);
     }),
     setAssignees: vi.fn(async () => ({})),
+    removeMember: vi.fn(async () => ({})),
     read: vi.fn(async (id: string) => ({
       ...structuredClone(state.get(id)!.row),
       updated_at: state.get(id)!.updated_at,
@@ -121,6 +125,7 @@ function rig(over: Partial<EditIo> = {}) {
       return { updated_at: `v${calls.length + 1}` };
     }),
     setAssignees: vi.fn(async () => ({})),
+    removeMember: vi.fn(async () => ({})),
     read: vi.fn(async () => ({ assignees: ["b@x.io"], updated_at: "r" })),
     versions: createVersionLedger(),
     ...over,
@@ -544,5 +549,88 @@ describe("the doors wire the helper (source)", () => {
     const page = read("page.tsx");
     expect(page).not.toMatch(/receipt: "Task moved"/);
     expect(page).toMatch(/Moved to \$\{statuses\.find/);
+  });
+});
+
+// PJM-4 (one_projects_app.md §9g rule 10): Undo reverses the assign AND the
+// membership that it made. Mutations: drop `removeAdded` from the revert; keep
+// the old `added` in the redo; count a task that the person held before.
+describe("PJM-4: Undo of an assign that added a member", () => {
+  const grant = (id: string) => ({ grant_id: id, subject: "b@x.io", project_id: "p1" });
+  const edit = {
+    id: "t1", before: ["a@x.io"], next: ["a@x.io", "b@x.io"], label: "x", added: [grant("g1")],
+  };
+  function board(over: Partial<EditIo> = {}) {
+    let now = [...edit.next];
+    const acts: string[] = [];
+    let made = 1;
+    const r = rig({
+      read: vi.fn(async () => ({ assignees: now, updated_at: "r" })),
+      setAssignees: vi.fn(async (_id: string, list: string[]) => {
+        acts.push(`put ${list.join("+")}`);
+        const adds = list.includes("b@x.io") && !now.includes("b@x.io");
+        now = list;
+        return { assignees: list, ...(adds ? { members_added: [grant(`g${++made}`)] } : {}) };
+      }),
+      removeMember: vi.fn(async (_p: string, id: string) => void acts.push(`drop ${id}`)),
+      ...over,
+    });
+    return { ...r, acts };
+  }
+
+  it("puts the assignees back first, and then removes the member", async () => {
+    const r = board();
+    await recordAssigneesEdit(r.io, r.hooks, edit).undo();
+    expect(r.acts).toEqual(["put a@x.io", "drop g1"]);
+    expect(r.notify).not.toHaveBeenCalled();
+  });
+
+  it("removes the NEW membership on an undo after a redo", async () => {
+    const r = board();
+    const entry = recordAssigneesEdit(r.io, r.hooks, edit);
+    await entry.undo();
+    await entry.redo();
+    await entry.undo();
+    expect(r.acts.filter((a) => a.startsWith("drop"))).toEqual(["drop g1", "drop g2"]);
+  });
+
+  it("removes nobody when the task changed since", async () => {
+    const r = board({ read: vi.fn(async () => ({ assignees: ["z@x.io"], updated_at: "r" })) });
+    await recordAssigneesEdit(r.io, r.hooks, edit).undo();
+    expect(r.acts).toEqual([]);
+  });
+
+  it("says that the person stays when the member cannot be removed", async () => {
+    const r = board({ removeMember: vi.fn(async () => { throw Object.assign(new Error("no"), { status: 409 }); }) });
+    await recordAssigneesEdit(r.io, r.hooks, edit).undo();
+    expect(r.notify).toHaveBeenCalledWith(MEMBER_STAYS);
+  });
+
+  it("is silent when somebody removed the member already", async () => {
+    const r = board({ removeMember: vi.fn(async () => { throw Object.assign(new Error("no"), { status: 404 }); }) });
+    await recordAssigneesEdit(r.io, r.hooks, edit).undo();
+    expect(r.notify).not.toHaveBeenCalled();
+  });
+
+  it("takes a bulk assign back only from the tasks that the person got", async () => {
+    const groups = bulkAssignGroups(
+      ["B@x.io"],
+      [{ id: "t1", assignees: [] }, { id: "t2", assignees: ["b@x.io"] }, { id: "t3", assignees: [] }],
+      [
+        { task_id: "t1", changed: ["assignees"] },
+        { task_id: "t2", changed: ["assignees"] },
+        { task_id: "t3", changed: ["status"] },
+      ],
+    );
+    expect(groups).toEqual([{ who: "b@x.io", taskIds: ["t1"] }]);
+    const r = board();
+    const bulk = vi.fn(async () => ({ results: [] }));
+    const entry = recordBulkAssign(
+      { removeMember: r.io.removeMember, bulk }, r.hooks,
+      { groups, added: [grant("g1")], label: "x" },
+    );
+    await entry.undo();
+    expect(bulk).toHaveBeenCalledWith(["t1"], "assignees_remove", "b@x.io");
+    expect(r.acts).toEqual(["drop g1"]);
   });
 });

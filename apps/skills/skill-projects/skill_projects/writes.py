@@ -732,6 +732,34 @@ async def _assignee_rows(who: list[str]) -> dict[str, str]:
     return rows
 
 
+#: The card's key for the people whom an assign makes members of the project.
+JOINS_KEY = "joins the project"
+
+
+class AssignRefused(AgentAssigneeRefused):
+    """The member may not add this person to the project (PJM-4, rule 10)."""
+
+
+async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
+    """The card row for the people whom this assign adds to the project.
+
+    Empty when nobody is added. The server answers, from the rule that the
+    write reads (``authority.assign_scope``). A member who may not add people
+    gets the refusal before the card, because a Confirm could only fail.
+    """
+    people = [a for a in dict.fromkeys(who) if "@" in a and not a.startswith("agent:")]
+    if not people or not project_id:
+        return {}
+    pid = uuid_of(str(project_id), "project_id")
+    view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
+    joins = ", ".join(str(a) for a in view.get("joins") or [])
+    if joins and view.get("may_add") is False:
+        raise AssignRefused(
+            f"{joins} is not in this project. Only a project admin can add people. "
+            "Nothing was changed.")
+    return {JOINS_KEY: data(joins)} if joins else {}
+
+
 def _split(csv: str) -> list[str]:
     return [part.strip() for part in str(csv or "").split(",") if part.strip()]
 
@@ -1371,6 +1399,7 @@ async def create_task(
     card["status"] = new.status_label
     card.update(new.extra.card)
     card.update(await _assignee_card_lines(new.who))
+    card.update(await _join_rows(pid, new.who))
     card.update(repeating.card_lines())
     # Owner, 2026-10-09: a FLAG, never a block. The member decides.
     twin = (await choices.twin_flags(get, pid, [name])).get(0)
@@ -2598,6 +2627,7 @@ async def assign(task_id: str, assignees: str) -> str:
     agents = [a for a in who if a.startswith("agent:") and a not in current]
     shown: dict[str, Any] = {"assignees": ", ".join(who) or "(nobody)"}
     added = [a for a in who if a not in current]
+    shown.update(await _join_rows(task.get("project_id"), added))
     if added and await _held_chat():
         # An assignment opens the task to its assignee (`grant_holders`).
         access = await _access_lines(str(task.get("project_id")), added)

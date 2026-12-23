@@ -201,6 +201,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "new name": { label: "New name" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
+  // PJM-4: the people whom an assign makes members of the project.
+  "joins the project": { label: "Joins the project", kind: "person", many: true },
   "no longer the default": { label: "No longer the default" },
   "not in the directory": { label: "Not in the directory", kind: "person", many: true },
   "note": { label: "Note" },

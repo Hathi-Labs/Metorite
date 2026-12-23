@@ -41,6 +41,7 @@ from gateway.routes.projects.authority import (
     assert_may_move_project,
     assert_may_name_lead,
     assert_may_revoke_grant,
+    assign_scope,
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
@@ -2543,10 +2544,16 @@ async def read_project_audience(
         node = await load_visible_project(db, vis, project_id)
         if beyond:
             await load_visible_project(db, vis, beyond)
-        return await project_audience(
+        answer = await project_audience(
             db, str(node.id), vis.organization_id, people=asked,
             beyond=str(beyond).strip().lower(),
         )
+        scope = await assign_scope(db, user, node.id) if asked else None
+        if scope is not None:
+            # PJM-4 (rule 10): the card of an assign names who becomes a member.
+            answer["joins"] = scope.joiners(user, asked)
+            answer["may_add"] = scope.may_add
+        return answer
 
 
 def _grant_echo(user: UserContext, row: Any) -> dict:

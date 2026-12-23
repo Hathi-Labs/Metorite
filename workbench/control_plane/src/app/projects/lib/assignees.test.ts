@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,8 +11,12 @@ import {
   withAssignee,
   withoutAssignee,
   describePickerRow,
+  ASSIGN_ADD_REFUSED,
+  assignedReceipt,
   pickerGroups,
 } from "./assignees";
+import { candidateLocked } from "./candidates";
+import { describeOutcome, soleProject } from "./selection";
 
 describe("normalize", () => {
   it("matches the server: trimmed and lowercased", () => {
@@ -192,5 +199,74 @@ describe("pickerGroups — the crash that blanked the whole panel", () => {
 
   it("returns nothing before anything has loaded", () => {
     expect(pickerGroups(null)).toEqual([]);
+  });
+});
+
+// PJM-4 (one_projects_app.md §9g rule 10). Mutations: ignore `may_add`; lock
+// the group for an admin; read a missing `member` as "other".
+describe("pickerGroups in a members-only project", () => {
+  const row = (name: string, member?: boolean) =>
+    ({ assignee: `${name}@x.io`, name, kind: "person", has_login: true,
+       top_skills: [], warnings: [], member }) as never;
+  const res = (may_add: boolean | null) =>
+    ({ people: [row("ana", true), row("bo", false)], agents: [row("triage")],
+       hr_visible: false, may_add }) as never;
+
+  it("draws Members, Other people and Agents, in that order", () => {
+    const groups = pickerGroups(res(true));
+    expect(groups.map((g) => g.heading)).toEqual(["Members", "Other people", "Agents"]);
+    expect(groups.map((g) => g.rows.map((r) => r.name))).toEqual([["ana"], ["bo"], ["triage"]]);
+    expect(groups.every((g) => !g.locked)).toBe(true);
+    expect(groups[1].note).toBe("Assigning adds them to the project");
+  });
+
+  it("greys only Other people for a plain member, and says why", () => {
+    const groups = pickerGroups(res(false));
+    expect(groups.map((g) => g.locked)).toEqual([false, true, false]);
+    expect(groups[1].note).toBe(ASSIGN_ADD_REFUSED);
+  });
+
+  it("keeps People and Agents when nobody has to be added", () => {
+    expect(pickerGroups(res(null)).map((g) => g.heading)).toEqual(["People", "Agents"]);
+  });
+
+  it("names the people who came in, once each, on the toast", () => {
+    const one = { grant_id: "g", subject: "bo@x.io", project_id: "p" };
+    expect(assignedReceipt([one, one])).toBe("Assigned, and added bo@x.io to the project");
+    expect(assignedReceipt([])).toBe("Assignees changed");
+  });
+});
+
+describe("a locked suggestion and the bulk refusal", () => {
+  it("locks only a person who is not a member, when the caller may not add", () => {
+    const c = (member?: boolean) => ({ member }) as never;
+    expect(candidateLocked({ may_add: false } as never, c(false))).toBe(true);
+    expect(candidateLocked({ may_add: false } as never, c(true))).toBe(false);
+    expect(candidateLocked({ may_add: true } as never, c(false))).toBe(false);
+    expect(candidateLocked({} as never, c())).toBe(false);
+  });
+
+  it("says why a bulk assign failed, and names one project only", () => {
+    const failed = [{ task_id: "t", reason: `403: Not in this project: bo. ${ASSIGN_ADD_REFUSED}.` }];
+    expect(describeOutcome({ requested: 1, applied: 0, skipped: [], failed }))
+      .toBe(`0 of 1 updated, 1 failed. ${ASSIGN_ADD_REFUSED}.`);
+    expect(soleProject([{ project_id: "a" }, { project_id: "a" }])).toBe("a");
+    expect(soleProject([{ project_id: "a" }, { project_id: "b" }])).toBeNull();
+    expect(soleProject([])).toBeNull();
+  });
+});
+
+describe("the picker component", () => {
+  const src = readFileSync(join(__dirname, "../components/AssigneePicker.tsx"), "utf8");
+  it("takes no pick on a locked row", () => {
+    expect(src).toContain("if (group.locked) return;");
+    expect(src).toContain("if (locked) return;");
+  });
+  it.each([
+    ["TaskBody", "projectId={task.project_id}"],
+    ["PromoteFields", "projectId={destinationId}"],
+    ["BulkBar", "projectId={projectId}"],
+  ])("%s tells the picker the project", (name, prop) => {
+    expect(readFileSync(join(__dirname, `../components/${name}.tsx`), "utf8")).toContain(prop);
   });
 });

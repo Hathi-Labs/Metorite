@@ -3058,9 +3058,10 @@ export const projectsApi = {
    * field is. Warnings are shown, never enforced — the picker warns and still
    * lets you assign.
    */
-  suggestAssignees: (q: string, due?: string | null) =>
+  suggestAssignees: (q: string, due?: string | null, projectId?: string | null) =>
     call<import("./assignees").PickerResponse>(
-      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}`
+      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`
     ),
 
   /**
@@ -3183,7 +3184,12 @@ export const projectsApi = {
    * means the old request exactly. UNDO-1 sends it on an undo.
    */
   setAssignees: (taskId: string, assignees: string[], opts?: { ifMatch?: string | null }) =>
-    call<{ task_id: string; assignees: string[] }>(`tasks/${taskId}/assignees`, {
+    call<{
+      task_id: string;
+      assignees: string[];
+      /** PJM-4: the people whom this assign made members, for Undo. */
+      members_added?: import("./assignees").MemberAdded[];
+    }>(`tasks/${taskId}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees }),
       ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
@@ -3274,7 +3280,12 @@ export const projectsApi = {
       {
         requested: number;
         applied: number;
-        results: Array<{ task_id: string; changed: string[]; status?: string | null }>;
+        results: Array<{
+          task_id: string;
+          changed: string[];
+          status?: string | null;
+          members_added?: import("./assignees").MemberAdded[];
+        }>;
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport

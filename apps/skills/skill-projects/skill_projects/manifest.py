@@ -1377,7 +1377,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "emails": "A card passes the assignees that it names (task 3636)."},
     # RX-1: a held card reads these. No tool argument names them.
     ("GET", "/projects/nodes/{project_id}/audience"): {
-        "people": _HELD_CARD_REASON,
+        "people": "A card passes its assignees (RX-1, and PJM-4: who joins the project).",
         "beyond": _HELD_CARD_REASON,
     },
     ("GET", "/projects/tasks/{task_id}/watchers"): {"audience": _HELD_CARD_REASON},
