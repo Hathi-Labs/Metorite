@@ -3339,8 +3339,8 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c is on each box: until then the chat and the search give a
-    # value to each viewer with the right.
+    # before SHARE-2c-1 AND SHARE-2c-2 are on each box: older code gives a value
+    # to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
@@ -3868,7 +3868,9 @@ class FlagRegistry(BaseSettings):
     # `channel.message` topic, byte for byte as before. On, rule 5a of
     # `routes/whatsapp/org_handover.py` starts each published workflow of
     # the org with the event trigger `whatsapp` / `channel.message`, with
-    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # four ids and no text. A run that waits at "Wait for a message" goes on
+    # with the next message of the same chat. The step is in the editor only
+    # for an org on this flag. A run also needs the org on WHATSAPP_BOTS_ORGS
     # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
     # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
     # reload applies a change (`gateway/flag_reload.py`). The flip is

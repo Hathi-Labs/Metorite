@@ -500,7 +500,8 @@ def test_each_statement_of_the_store_names_the_bound_org() -> None:
                  "_UPDATE_SQL", "_DELETE_SQL"):
         sql = getattr(views_store, name)
         assert f"organization_id = {views_store._BOUND_ORG}" in sql, name
-    assert "organization_id" not in views_store._INSERT_SQL
+    # SHARE-2c: only the RETURNING part names the org, for the level of each field.
+    assert "organization_id" not in views_store._INSERT_SQL.split("RETURNING")[0]
     assert "(shared OR owner_email = :me)" in views_store._LIST_SQL
     assert "(shared OR owner_email = :me)" in views_store._GET_SQL
 
