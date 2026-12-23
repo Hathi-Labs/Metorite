@@ -119,6 +119,7 @@ from gateway.routes.email.automation import replyzero as replyzero_mod
 from gateway.routes.email.automation import rules as rules_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as senders_mod
+from gateway.routes.email.automation.drafting import _NO_FORMS
 from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
@@ -3605,7 +3606,7 @@ def _fu_env(monkeypatch, *, held_on: bool = True, db: _FuDb | None = None,
 
     monkeypatch.setattr(email_core, "_store_hydrated_body", _store_body)
     monkeypatch.setattr(followups_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", _NO_FORMS)))
     monkeypatch.setattr(followups_mod, "resolve_self", AsyncMock(
         return_value=followups_mod.SelfIdentity(address="me@contoso.test")))
     drafts: list[dict] = []

@@ -228,6 +228,9 @@ describe("containFocus (task 4909)", () => {
       // CRX-HELP (task 6300): the help popover has text and one button, and focus goes in and back.
       "app/crm/components/ModuleHelpLine.tsx",
       "app/crm/components/forms/PlacePicker.tsx",
+      // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
+      "app/projects/components/AgentOpenSession.tsx",
+      "app/projects/components/SheetButton.tsx",
       "components/ui/SelectButton.tsx",
     ]);
   });

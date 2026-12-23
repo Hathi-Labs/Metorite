@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from gateway.routes.email.automation import runner as r
+from gateway.routes.email.automation.drafting import _NO_FORMS
 
 _R = SimpleNamespace(
     id="m1", provider_message_id="PMID", thread_id="t1", subject="Hi",
@@ -61,7 +62,7 @@ async def _run_apply(matches, **kw):
         await r._apply_matches(
             db, object(), _R, _FRM, _EMAIL, matches,
             apply=kw.get("apply", True), dry_run=kw.get("dry_run", False),
-            about="", signature="", account_user="u", account_id="acc",
+            about="", forms=_NO_FORMS, account_user="u", account_id="acc",
             log_no_match=kw.get("log_no_match", True),
             cold_blocker=kw.get("cold_blocker"),
         )

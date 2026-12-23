@@ -2359,6 +2359,15 @@ The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
 `PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
 a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_ART_ORGS` opens the graphics of a Studio app (`ai_studio.md` §14,
+Group ART, task 6523). For each listed org, the owner makes, uploads and deletes
+icons, illustrations, banners and covers. Each new picture costs one picture,
+and counts against the daily cap of the logo. `*` lists every org, and the
+default is empty. Empty means that each asset route answers 404.
+Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
+`STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -3024,6 +3033,15 @@ parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
 or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
 brings back the old flags, because it does no render.
+
+`BC_CONNECTOR_ORGS` has its own key too, `aroh-bc-connector-orgs` (task 6632).
+`AROH_BC_CONNECTOR_ORGS` in `gcp.prod.conf` holds the list of tenant org ids, and
+it refuses `*`. Add an org only after a named yes for that org.
+
+⚠️ A merge and a release do not change this list. Run `infra.sh configure
+<live SHA>` before the release, as in `docs/team_chats_runbook.md` §4. Else the
+old list stays, and an org that you took out stays open. After the release,
+`infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

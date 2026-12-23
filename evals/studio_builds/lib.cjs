@@ -27,22 +27,66 @@ function appUrl() {
 // SwiftShader draws WebGL (the 3D viewer of an STL app) with no GPU.
 const LAUNCH = { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] };
 
-// The light look. The member's look is a choice of the shell, so the capture asks for light.
+// The look of a capture. The web app keeps light or dark in localStorage ("theme", and a copy
+// for each account as "theme:<scope>"), not in prefers-color-scheme (next-themes with
+// enableSystem off). So each page writes the look before any script of the app runs.
 async function newPage(browser, width, height, { light = true } = {}) {
-  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme: light ? "light" : "dark" });
+  const mode = light ? "light" : "dark";
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme: mode });
+  await ctx.addInitScript((m) => {
+    try {
+      localStorage.setItem("theme", m);
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("theme:")) localStorage.setItem(k, m);
+      }
+    } catch (e) { /* a sandboxed frame has no storage */ }
+  }, mode);
   return ctx.newPage();
 }
 
-// The first frame of the page whose body holds text: the app frame of the IDE or of the app page.
+// Close what covers the page on a first visit: the "What will you do most here?" choice of the
+// shell. It changes the sidebar only. A capture under it shows nothing of the app.
+async function settle(page) {
+  for (const name of [/^skip for now$/i]) {
+    const b = page.getByRole("button", { name }).first();
+    if (await b.isVisible().catch(() => false)) {
+      await b.click().catch(() => {});
+      await page.waitForTimeout(800);
+    }
+  }
+}
+
+// The app frame of the IDE or of the app page: the LARGEST VISIBLE child frame whose body holds
+// text. The IDE also holds a hidden frame for its own screen check (opacity 0, pointer events
+// off). Round 5's first walk took that one, so every click timed out and every capture showed the
+// first view (the reviewer's rev-walk.cjs found it). A frame counts as visible when no ancestor is
+// hidden and the product of the opacities is above 0.05.
 async function paintedFrame(page, maxMs = 100000) {
   const t0 = Date.now();
   while (Date.now() - t0 < maxMs) {
     await page.waitForTimeout(3000);
+    let best = null, bestArea = 0;
     for (const fr of page.frames()) {
       if (fr === page.mainFrame()) continue;
+      const el = await fr.frameElement().catch(() => null);
+      if (!el) continue;
+      const area = await el.evaluate((e) => {
+        let n = e, op = 1;
+        while (n && n.nodeType === 1) {
+          const s = getComputedStyle(n);
+          op *= Number(s.opacity);
+          if (s.visibility === "hidden" || s.display === "none") return 0;
+          n = n.parentElement;
+        }
+        const r = e.getBoundingClientRect();
+        return op > 0.05 ? r.width * r.height : 0;
+      }).catch(() => 0);
+      if (area <= bestArea) continue;
       const t = await fr.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "");
-      if (t.trim().length > 40) return { frame: fr, seconds: Math.round((Date.now() - t0) / 1000) };
+      if (t.trim().length > 40) { best = fr; bestArea = area; }
     }
+    if (best) return { frame: best, seconds: Math.round((Date.now() - t0) / 1000) };
   }
   return { frame: null, seconds: Math.round((Date.now() - t0) / 1000) };
 }
@@ -60,4 +104,4 @@ function stamp() {
   return new Date().toISOString().slice(11, 19);
 }
 
-module.exports = { REPO, playwright, appUrl, LAUNCH, newPage, paintedFrame, watch, stamp };
+module.exports = { REPO, playwright, appUrl, LAUNCH, newPage, settle, paintedFrame, watch, stamp };

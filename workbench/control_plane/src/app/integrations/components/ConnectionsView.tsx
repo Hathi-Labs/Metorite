@@ -32,6 +32,7 @@
  */
 
 import { useRouter, useSearchParams } from "next/navigation";
+import { usesOwnApp } from "../lib/catalog";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
@@ -118,6 +119,7 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
+  shellWaits = false,
   guideOn = false,
   onLinkReconnect,
   onAddOffice,
@@ -127,6 +129,8 @@ export default function ConnectionsView({
   onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
+  /** INT-SHAPE: the shell read did not answer yet, so `catalog` is not known. */
+  shellWaits?: boolean;
   /** LCJ-5: the connect guide is on (`connect_guide` and `link_connectors`). */
   guideOn?: boolean;
   /** LCJ-5: "Connect again" of a link row. The page opens the guide dialog on the code step. */
@@ -152,6 +156,9 @@ export default function ConnectionsView({
   }, [res.data]);
   // IN-8c: the dialog of a consent, and the start that it runs.
   const [askingConnect, setAskingConnect] = useState(false);
+  // INT-SHAPE: a card or a row asked for the sign-in, so only the dialog opens. A panel that
+  // mounts in the same frame marks the dialog `aria-hidden`, and a screen reader loses it.
+  const [signInOnly, setSignInOnly] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   // IN-8e: the company's own client. `null` while the gateway serves no form.
@@ -187,8 +194,10 @@ export default function ConnectionsView({
       setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
     }
     invalidateConnections();
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
-  }, [searchParams, router, toast, loadedRows, catalog]);
+    // INT-SHAPE: name the view always. `catalog` reads false until the shell read
+    // answers, and the bare address would then become Browse and drop the panel.
+    router.replace(viewHref("connections", {}, true), { scroll: false });
+  }, [searchParams, router, toast, loadedRows]);
 
   // INT-UX: the server that a catalog card names, once per address, and only
   // when the list holds it. CSY-12: the bell row of a server that stopped
@@ -198,6 +207,8 @@ export default function ConnectionsView({
   useEffect(() => {
     const target = serverToOpen(searchParams, loadedRows, catalog, canManage);
     if (!target) return;
+    // The shell read says if the catalog is on. A sign-in waits for it, so a slow read does not drop the ask.
+    if (shellWaits && searchParams.get("signin") === "1") return;
     const key = searchParams.toString();
     if (opened.current === key) return;
     opened.current = key;
@@ -206,10 +217,10 @@ export default function ConnectionsView({
     if (signIn) {
       void askConnect(name, searchParams.get("own") === "1");
     }
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
+    router.replace(viewHref("connections", {}, true), { scroll: false });
     // `askConnect` changes on each render. The key holds the one ask.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, router, loadedRows, catalog, canManage]);
+  }, [searchParams, router, loadedRows, catalog, canManage, shellWaits]);
 
   // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
   // "Connect an API" starts. Salesforce has a form, so its dialog opens.
@@ -452,11 +463,13 @@ export default function ConnectionsView({
     name: string | null = open ? mcpName(open) : null,
     ownFirst: boolean = false,
   ) {
+    const openName = open ? mcpName(open) : null;
     setConnectError(null);
     setOwnForm(null);
     setOwnInput({ clientId: "", secret: "" });
     setOwnOpen(false);
     setAskingConnect(true);
+    setSignInOnly(name !== openName);
     if (!name) return;
     const form = await api.getMcpOAuthClient(name).catch(() => null);
     setOwnForm(form);
@@ -514,8 +527,10 @@ export default function ConnectionsView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {all.length > 0 && (
-        <>
+      {/* INT-SHAPE: a filter shows only when it can narrow the list. "All" and
+          one choice give the same rows. */}
+      <>
+        {appPills(all).length > 2 ? (
           <FilterPills
             items={appPills(all)}
             activeId={app}
@@ -524,13 +539,15 @@ export default function ConnectionsView({
               setStatus("all");
             }}
           />
+        ) : null}
+        {statusPills(all, app).length > 2 || status !== "all" ? (
           <FilterPills
             items={statusPills(all, app)}
             activeId={status}
             onChange={(id) => setStatus(id as StatusFilter)}
           />
-        </>
-      )}
+        ) : null}
+      </>
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
@@ -564,6 +581,12 @@ export default function ConnectionsView({
         reconnecting={reconnecting}
         guideOn={guideOn}
         onLinkReconnect={onLinkReconnect}
+        onMcpReconnect={(row) => {
+          const name = mcpName(row);
+          if (!name) return;
+          setOpenId(row.id);
+          void askConnect(name, usesOwnApp(name));
+        }}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -624,7 +647,7 @@ export default function ConnectionsView({
           ) : null}
         </ConfirmDialog>
       )}
-      {open && (
+      {open && !(signInOnly && askingConnect && connectCopy) && (
         <ConnectionSheet
           row={open}
           canManage={canManage}
@@ -686,6 +709,7 @@ export default function ConnectionsView({
             if (connecting) return;
             setAskingConnect(false);
             setConnectError(null);
+            if (signInOnly) setOpenId(null);
           }}
         >
           {ownForm ? (

@@ -1744,7 +1744,7 @@ def test_every_table_with_a_person_column_is_on_a_list() -> None:
 #: purge that clears it. A purge keeps the row, because other people use the
 #: install, and clears the column in place.
 _RUN_AS_CLEARED_IN_PLACE = {
-    "package_install": "purge_package_run_as (store.clear_run_as_of, store.set_run_as)",
+    "package_install": "purge_package_run_as (store.clear_run_as_of, store._take_out)",
 }
 
 
@@ -1762,7 +1762,10 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
 
     from tests.unit._schema_cascade import columns_of, tables
 
-    assert {t for t in tables() if "run_as" in columns_of(t)} == set(_RUN_AS_CLEARED_IN_PLACE)
+    # SHARE-1d: ``role_map`` is JSON, so no rule on a person column sees its
+    # addresses. The same update clears it.
+    for column in ("run_as", "role_map"):
+        assert {t for t in tables() if column in columns_of(t)} == set(_RUN_AS_CLEARED_IN_PLACE)
     body = inspect.getsource(members.purge_member_rows)
     assert "purge_package_run_as(db, addr, actor_email)" in body
     # The order of the locks: the scrub first, then invariant 1, then the clear.
@@ -1771,7 +1774,11 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
             < body.index("await purge_package_run_as("))
     assert "clear_run_as_of(" in inspect.getsource(members.purge_package_run_as)
     assert "record_app_audit_in(" in inspect.getsource(members.purge_package_run_as)
-    assert "set_run_as(" in inspect.getsource(store.clear_run_as_of)
+    assert "leaver=True, purged_by=by" in inspect.getsource(store.clear_run_as_of)
+    assert inspect.getsource(store._take_out).count("await db.execute(text(_TAKE_OUT_SQL)") == 1
+    for column in ("run_as", "run_as_consented_at", "run_as_declined_at"):
+        assert f"{column} = CASE WHEN CAST(:" in store._TAKE_OUT_SQL
+    assert "SET role_map = CAST(:map AS jsonb)" in store._TAKE_OUT_SQL
     # STU-B6c-2: the consent of the member is a column of the same row. The
     # clear of set_run_as sets it NULL, so a purge never keeps a consent.
     assert "run_as_consented_at" in columns_of("package_install")
@@ -1798,7 +1805,7 @@ async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB
     assert db.install_locks == [f"package_install:{ORG}"]
     owner_check = next(i for i, s in enumerate(db.statements) if "r.slug = 'owner'" in s)
     lock = next(i for i, s in enumerate(db.statements) if "pg_advisory_xact_lock" in s)
-    read = next(i for i, s in enumerate(db.statements) if "run_as = :member" in s)
+    read = next(i for i, s in enumerate(db.statements) if "run_as = :subject" in s)
     assert owner_check < lock < read
 
 

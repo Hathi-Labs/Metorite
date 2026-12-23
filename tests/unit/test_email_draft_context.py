@@ -254,7 +254,7 @@ async def test_compose_assist_reply_empty_body_uses_shared_reply_drafter() -> No
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
@@ -291,7 +291,7 @@ async def test_compose_assist_improve_passes_reply_to_body() -> None:
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
@@ -324,7 +324,7 @@ async def test_compose_assist_reply_empty_body_passes_user_instruction() -> None
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft):
@@ -379,7 +379,7 @@ async def test_compose_assist_signature_only_body_is_a_fresh_draft() -> None:
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "Best,\nVijay"))), \
+                         AsyncMock(return_value=("about", SignatureForms("Best,\nVijay", "Best,\nVijay")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
