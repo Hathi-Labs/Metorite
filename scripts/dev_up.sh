@@ -21,6 +21,10 @@
 #     --model            a real AI model: the local router on the model port, with
 #                        YOUR key from ~/.metorite/secrets/llm.env (DEV_MODEL_KEY_FILE).
 #                        --no-model turns it off. The key never goes on argv or in a log.
+#                        Each model call adds one line to .dev_up/model-spend.jsonl: the
+#                        model, the tokens and the time (evals/studio_builds/spend.py).
+#                        DEV_MODEL_MAX_BUDGET_USD=10 caps the router at USD 10 (in memory,
+#                        from 0 at each start). A running router keeps its cap: --restart model.
 #     --profile <name>   the switches of a feature for the orgs of this stack, from
 #                        scripts/dev_up/profiles/<name>.env (studio). --profile none clears.
 #     --files            a local object store (MinIO) on port 6500 + the slot, and the
@@ -464,12 +468,15 @@ web_model_env() {
 }
 
 model_env() {
-  local f
+  local f spend="$STATE_DIR/model-spend.jsonl"
   f="$(key_file)"
   [ "$WIN" = 1 ] && f="$(cygpath -w "$f" 2>/dev/null || printf '%s' "$f")"
+  [ "$WIN" = 1 ] && spend="$(cygpath -w "$spend" 2>/dev/null || printf '%s' "$spend")"
   base_env
   printf '%s\n' \
     "DEV_MODEL_KEY_FILE=$f" \
+    "DEV_MODEL_SPEND_LOG=$spend" \
+    "DEV_MODEL_MAX_BUDGET_USD=${DEV_MODEL_MAX_BUDGET_USD:-}" \
     "DEV_MODEL_PORT=$MODEL_PORT" \
     "LITELLM_MASTER_KEY=$(model_master_key)" \
     "LITELLM_LOCAL_MODEL_COST_MAP=True" \

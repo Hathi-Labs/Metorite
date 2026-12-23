@@ -430,8 +430,8 @@ async def test_the_ai_mirror_and_drafts_save_never_clear_html(
             return {"subject": "Quote", "from": RAVI, "thread_id": "t-r",
                     "self": m.owner, "body": "Can you check?"}
 
-        async def _about(*_a: Any, **_kw: Any) -> tuple[str, str]:
-            return "", ""
+        async def _about(*_a: Any, **_kw: Any) -> tuple[str, Any]:
+            return "", drafting._NO_FORMS
 
         async def _draft(*_a: Any, **_kw: Any) -> str:
             return "The AI reply."

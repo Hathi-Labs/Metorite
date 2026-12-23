@@ -408,7 +408,7 @@ def test_the_compose_stream_task_keeps_the_organization_of_its_request(
     monkeypatch.setattr(drafting_mod, "_tenant_session", _recording_session)
     monkeypatch.setattr(drafting_mod, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_llm_compose_assist",
                         AsyncMock(return_value="Hello Priya"))
     # New mail names the sending mailbox (EM-T8e-1). The block yields a bare

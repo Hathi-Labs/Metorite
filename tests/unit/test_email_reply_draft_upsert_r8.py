@@ -110,8 +110,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, m: Any, texts: list[str]) -> None:
         return {"subject": "Quote", "from": RAVI, "thread_id": "t-r",
                 "self": m.owner, "body": "Can you check?"}
 
-    async def about(*_a: Any, **_k: Any) -> tuple[str, str]:
-        return "", ""
+    async def about(*_a: Any, **_k: Any) -> tuple[str, Any]:
+        return "", drafting._NO_FORMS
 
     async def draft(*_a: Any, **_k: Any) -> str:
         return texts.pop(0)

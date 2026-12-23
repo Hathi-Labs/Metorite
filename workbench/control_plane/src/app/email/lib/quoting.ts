@@ -192,3 +192,50 @@ export function splitQuotedText(text: string): { main: string; quoted: string | 
   const quoted = lines.slice(idx).join("\n").trim();
   return { main, quoted: quoted ? quoted : null };
 }
+
+// ── The trailing quote block ────────────────────────────────────────────────
+// The TypeScript copy of `trailing_quote_start` in the gateway (`quoting.py`,
+// WS-17 SG-5a). The server asks "is this draft signed?" with it, so the two
+// must agree: `signatureCases.json` holds both to one table.
+
+const WROTE_LINE = /^\s*On\b.+\bwrote:\s*$/i;
+const QUOTES_TO_THE_END: RegExp[] = [
+  /^-{2,}\s*Original Message\s*-{2,}/i,
+  /^-{2,}\s*Forwarded message\s*-{2,}/i,
+  /^_{5,}\s*$/,
+];
+
+/** The index where the trailing quote block of `text` starts, or its length.
+ *  A `>` line that the member put above new text is no trailing quote.
+ *  `fromBlockQuotes`: a From and Sent block also quotes above a `>` block. */
+export function trailingQuoteStart(text: string, fromBlockQuotes = false): number {
+  const lines = text.split("\n");
+  const blank = (i: number) => !lines[i].trim();
+  let run = lines.length;
+  while (run > 0 && (blank(run - 1) || lines[run - 1].startsWith(">"))) run--;
+  while (run < lines.length && blank(run)) run++;
+  if (run < lines.length) {
+    let above = run - 1;
+    while (above >= 0 && blank(above)) above--;
+    if (above >= 0 && WROTE_LINE.test(lines[above])) run = above;
+  }
+  const start = lines.findIndex((line, i) => {
+    if (i >= run) return true;
+    if (QUOTES_TO_THE_END.some((re) => re.test(line))) return true;
+    if (WROTE_LINE.test(line)) {
+      return !(lines.slice(i + 1).find((l) => l.trim()) ?? "").startsWith(">");
+    }
+    return (fromBlockQuotes || run === lines.length) && /^From:\s/i.test(line) &&
+      /\n(Sent|Date|To|Subject):/i.test("\n" + lines.slice(i, i + 5).join("\n"));
+  });
+  return start < 0 ? text.length : lines.slice(0, start).reduce((n, l) => n + l.length + 1, 0);
+}
+
+/** `splitQuotedText`, cut where the trailing quote starts. So the words that
+ *  the member wrote under a `>` line stay in `main`. */
+export function splitTrailingQuote(text: string): { main: string; quoted: string | null } {
+  const cut = trailingQuoteStart(text, true);
+  const main = text.slice(0, cut).trimEnd();
+  const quoted = text.slice(cut).trim();
+  return main && quoted ? { main, quoted } : { main: text, quoted: null };
+}
