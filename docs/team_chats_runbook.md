@@ -47,7 +47,16 @@ The flag reloads with no restart (`docs/flag_reload.md`).
 
 Tell the company first. To keep the messages, do not use this list.
 
-**Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at a release, and it does not know this flag. The company then opens again. So do not use this list on Aroh before task 6472.
+**Aroh.** The two steps above are for Metorite. `aroh-prod-1` has no shell, and `deploy/gcp/render_env.sh` writes `.env` again at each boot and each release, from the metadata of the VM. So the list lives in the conf file. The company stays open until the end of step 3, and no faster way exists:
+
+1. Add the org id to `AROH_TEAM_CHATS_OFF_ORGS` in `deploy/gcp/gcp.prod.conf`, with `;` between two ids, and merge it.
+2. From a checkout of that merge, run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live SHA>`. Give the full SHA that the VM runs now. This writes the metadata only. An old checkout writes the old list. With no SHA, the next boot deploys the head of `main`. With no `AROH_CONF`, the command changes the test stack.
+3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <SHA of the merge>` (`deploy/gcp/RELEASE.md` §9.2). The company closes at the switch. A release of the live SHA does nothing. The release also ships each other commit up to that SHA, with its migrations.
+4. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. The line `TEAM_CHATS_OFF_ORGS` must say `n=` and the number of ids.
+
+⚠️ **A rollback opens the company again** when the release before it had the old list. A rollback does no render. After one, do step 4. When the count is wrong, release a new SHA that holds the list.
+
+To give Team chats back on Aroh, get the yes of the owner first. Then take the id out of the conf file, merge it, and do steps 2 to 4. With no id left, the line says `off`.
 
 What the company sees when the flag is off:
 
@@ -171,6 +180,25 @@ A second admin who opens the dialog while a pairing runs sees "A connection is i
 The routes are `/team-chats/whatsapp` and its six sub-paths (`team_chats.md` §7.12.6). Each answer holds `Cache-Control: no-store`. The page writes the line `team_chats.wa_page_control` when the service gave no good answer. It holds the `code` only. The page then says "We cannot reach WhatsApp now" (`wa_unavailable`) or "WhatsApp did not start" (`try_again`). Check that the service runs and that both sides hold the same `WA_GROUP_TRIAL_SECRET`.
 
 The audit rows are `org.team_chat_wa_pairing`, `org.team_chat_linked`, `org.team_chat_unlinked` and `org.team_chat_wa_disconnected`. No row holds a title, a group id or a QR code.
+
+## 6c. Connect WhatsApp: the cap of numbers
+
+The link service of one box holds 20 numbers at most, and one for each company. A pairing that shows its QR code counts too, until it ends. A number that WhatsApp logged out or banned does not count.
+
+Past the cap, the service pairs no more numbers. The admin reads "We cannot connect more numbers now. Try again later." Nothing changes for the companies that are connected. On a box with self-sign-up, any new company can take a place.
+
+**See it.** On Metorite, each log line `team_chats.wa_control` with `path=/v2/pair` and `status=429` is one refusal. This command on the box counts the numbers, and it leaves out each number that WhatsApp ended:
+
+    sudo sh -c 'grep -L "\"ended\":" /var/lib/acb-wa-group-trial/devices/*/state.json | wc -l'
+
+On Aroh, there is no shell, and `infra.sh logs` does not show that line. Read `devices=` of the `AROH-WA` line of the last release. It counts the ended numbers too, so the true count can be lower.
+
+**Raise it.** Do it in one pull request, for the two boxes, in `deploy/hostinger/acb-wa-group-trial.service`:
+
+1. Add the line `Environment=WA_GROUP_TRIAL_MAX_DEVICES=<cap>`. The value is from 1 to 200.
+2. Raise `MemoryMax` and `GOMEMLIMIT` by 20 MB for each number above 20. Now `MemoryMax` is 512 MB, for 20 numbers. Two large voice notes at one time took 430 MB in a test, so never use the free part for more numbers.
+3. Change the two numbers in this section too, and the 512 MB in `tests/unit/test_unit_hardening.py`. The tests fail until all of them agree.
+4. Merge it. The next release of each box installs the unit file and restarts the unit. Each number then connects again.
 
 ## 7. Common questions from an admin
 
