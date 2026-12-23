@@ -527,8 +527,8 @@ from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
-    app_exports,
     account_approvals,
+    app_exports,
     app_index,
     layout_reports,
     objects_store,

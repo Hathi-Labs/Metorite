@@ -164,6 +164,12 @@ parent_id}``. Unlike the aggregate, a viewer of an install (J2a) reads a tree,
 with the values of the installed fields only, because the reader applies the
 row rules and the hidden keys.
 
+**An export of another app (BRAIN-9a, ``ai_studio_rows/BRAIN-9.md``).** One more
+class A read: ``app:<package id>.<object>.list`` or ``.get``. After each check of
+this app, ``studio/app_exports.py`` finds the other app for the same member. Each
+miss there is the one 404. The audit row names both apps and holds no record data.
+An agent, a run with no person present and a run with no viewer get no export.
+
 **The write of a viewer (SHARE-1a).** The door resolves the roles of the member
 from the install that the member sees, at each of the two checks. The write
 runs through the same path as a write of the owner, with three more rules. A
@@ -2850,11 +2856,17 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
 
 
 async def _other_source(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
-                        out: _Outcome, mode: str, admitted: bool) -> None:
+                        out: _Outcome, mode: str, admitted: bool, export_of: str | None) -> None:
     """The second check found a source that is no object and no door op. A logic
     module (B4a) runs for a direct call or a preview, and never for a viewer.
     Each other source, and a logic module that the manifest named during the
-    body read, gets ``source_not_open``."""
+    body read, gets ``source_not_open``.
+
+    BRAIN-9a: an export of another app runs for a read. *export_of* is the org of
+    the session when the first check named the same export, else None."""
+    if ref.source == APP_EXPORT and mode == "read" and export_of is not None:
+        await _run_export(db, member, ref, raw, out, export_of)
+        return
     if ref.source != "logic" or mode not in ("direct", "preview") or not admitted:
         out.refusal = SOURCE_NOT_OPEN
         return
@@ -4265,10 +4277,12 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
         out.fail = _access_changed()
 
 
-def _export_refusal(user: UserContext) -> str | None:
+def _export_refusal(user: UserContext, ref: UsesRef | None) -> str | None:
     """BRAIN-9a. The refusal of a caller that is not a person at a screen, before
     the body read. An outside agent and an agent run read no export of another
-    app, and a run with no person present does not either."""
+    app, and a run with no person present does not either. Each other source: None."""
+    if ref is None or ref.source != APP_EXPORT:
+        return None
     if user.agent is not None or getattr(user, "is_agent", False):
         return OUTSIDE_AGENT
     return SOURCE_NOT_OPEN if no_person_present() else None
@@ -4370,15 +4384,12 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 return
             if mode == DOOR_OP_MODE:
                 door = _held_door_op(ref, out, first_uses, first_cls, door)
-            elif ref.source == APP_EXPORT:
-                if mode != "read" or first_export is None or out.uses != first_uses:
-                    out.refusal = SOURCE_NOT_OPEN
-                    return
-                await _run_export(db, member, ref, raw, out, org)
             elif ref.source != "object":
                 # The action named an object at the first check. The catalog gives
-                # no class in this session. Only a logic module (B4a) has an executor.
-                await _other_source(db, member, package, ref, raw, out, mode, admitted)
+                # no class in this session. Only a logic module (B4a) and an export of
+                # another app (BRAIN-9a) have an executor.
+                export_of = org if first_export is not None and out.uses == first_uses else None
+                await _other_source(db, member, package, ref, raw, out, mode, admitted, export_of)
                 return
             elif (ref.source, ref.op) in DIRECT_EXECUTORS:
                 if not isinstance(package, packages_store.Package):
@@ -5143,12 +5154,6 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.line_rows is not None:
         # D13c-2: the size of the lines table, and no value, label or line id.
         detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
-    if out.from_app is not None:
-        # BRAIN-9a: the app that the action reads, beside the app of the row. A
-        # miss holds no reason, because the owner of this app can read the row.
-        detail["from_app"] = out.from_app
-        if out.from_version is not None:
-            detail["from_version"] = out.from_version
     detail.update(_who_marks(out))
     return detail
 
@@ -5156,13 +5161,20 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
 def _who_marks(out: _Outcome) -> dict[str, Any]:
     """The marks of the audit row that say who sent the call. J2a: the row of a
     viewer names the installed version that it read. STU-L1e: the row of a
-    click write of a custom screen holds ``click: true``, and never the key."""
+    click write of a custom screen holds ``click: true``, and never the key.
+    BRAIN-9a: the row of a read of another app names that app and its version."""
     marks: dict[str, Any] = {}
     if out.viewer:
         marks["viewer"] = True
         marks["version"] = out.version
     if out.click:
         marks["click"] = True
+    if out.from_app is not None:
+        # BRAIN-9a: the app that the action reads, beside the app of the row. A
+        # miss holds no reason, because the owner of this app can read the row.
+        marks["from_app"] = out.from_app
+        if out.from_version is not None:
+            marks["from_version"] = out.from_version
     return marks
 
 
@@ -5365,6 +5377,8 @@ async def invoke_action(
         # STU-L1e: after the first check, so another org got the one 404 and a
         # viewer got read_only first.
         _mark_click(out, ref, click, direct, preview, user.organization_id)
+        # BRAIN-9a: an agent reads no export of another app.
+        out.refusal = out.refusal or _export_refusal(user, ref)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
@@ -5409,12 +5423,8 @@ async def invoke_action(
                     # another source runs, and nothing is sent (G4).
                     out.preview = out.simulated = True
         elif ref is not None and fits and out.refusal is None:
-            if ref.source == APP_EXPORT:
-                out.refusal = _export_refusal(user)
             mode = _mode(ref, direct, delegated, request_id, preview)
-            if out.refusal is not None:
-                pass  # BRAIN-9a: an agent reads no export.
-            elif mode in _DELEGATED_MODES and no_person_present():
+            if mode in _DELEGATED_MODES and no_person_present():
                 # AUTO-7a: nobody sees the card of a run with no person present,
                 # so it opens none and spends none. The mark is a ContextVar: it
                 # binds an in-process caller, and an HTTP call does not carry it.
