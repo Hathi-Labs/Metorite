@@ -1130,10 +1130,12 @@ def test_the_other_callers_of_the_hydrate_keep_their_arguments() -> None:
 
     assert "hydrate_message_body(db,str(message_id),user_email)" in flat(
         actions._apply_rule_actions)
-    # Task 3995: the scan passes the session of its write block (``w``),
-    # which is the block of the scan itself with the flag off.
-    assert "hydrate_message_body(w,str(r.last_message_id),acc.user_id)" in flat(
-        followups._maybe_send_follow_up_reminders)
+    # EM-T4a-3 item 4: the scan holds no session across the provider, so it
+    # runs the split form, with the same message and the same member.
+    assert "BodyFetch.load(db,str(r.last_message_id),scan.user_id)" in flat(
+        followups._full_body)
+    assert "fetch.fetch(bound_s=BODY_FETCH_TIMEOUT_S)" in flat(
+        followups._full_body)
     assert "_build_reply_context(db,account_id,str(message_id),user_email)" in flat(
         actions._apply_rule_actions)
 

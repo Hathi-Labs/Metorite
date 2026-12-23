@@ -65,6 +65,16 @@ leaves:
   rolls back an action that the job already took. A companion plants a
   raise and shows that the fence fails.
 
+**EM-T4a-3, PR 1** (spec §10.4.6, item 4). The follow-up scan:
+
+* ``email-follow-up-scan-no-session-across-io``. Each ``authenticate``,
+  ``set_labels``, ``get_message_body``, model call and ``create_draft`` sees
+  zero open blocks, with mark-done on and off, and no two blocks are open at
+  once. A companion plants a call inside a block.
+* ``email-follow-up-scan-one-nudge``. The stamp is the claim on the draft. A
+  stamp that fails twice saves no draft, and the next scan saves one. R8: two
+  scans at once save one draft, and a thread that changed gets none.
+
 Run (real Postgres)::
 
     bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
@@ -805,7 +815,8 @@ def _open_count_session(state: dict, db):
     """A ``_tenant_session`` double that counts the blocks open right now.
 
     EM-T4a-2 extends it: ``state["opens"]``, when the key is present, counts
-    each block that opened."""
+    each block that opened. EM-T4a-3: ``state["most"]`` keeps the most blocks
+    that were open at one time."""
     from contextlib import asynccontextmanager
 
     @asynccontextmanager
@@ -813,6 +824,8 @@ def _open_count_session(state: dict, db):
         state["open"] += 1
         if "opens" in state:
             state["opens"] += 1
+        if "most" in state:
+            state["most"] = max(state["most"], state["open"])
         try:
             yield db
         finally:
@@ -3451,3 +3464,604 @@ class TestTheStatusSkipWritesItsOwnTenant:
         assert _count_as(p.app_url, p.org_b, stamped, {"a": acc}) == 1
         assert _count_as(p.app_url, p.org_a, stamped, {"a": acc}) == 0
         _isolated(p, "email_executed_rules", acc, expect_b=1)
+
+
+# ── EM-T4a-3 PR 1: the follow-up scan ─────────────────────────────────────
+#
+# Spec: ``email_app_master_plan.md`` §10.4.6, "EM-T4a-3", item 4.
+
+_FU_NEWEST = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+
+
+class _FuDb:
+    """The rows of one mailbox, for the hermetic scan. It answers by the text
+    of the statement, and it keeps the stamp of each thread. The guards
+    themselves run on a real Postgres in the R8 class below."""
+
+    def __init__(self, tids=("t1", "t2"), *, body: str = "") -> None:
+        self.log: list[tuple[str, str | None]] = []
+        self.stamped: set[str] = set()
+        self.held: set[str] = set()
+        self.gone: set[str] = set()  # changed since the read
+        self.creds: list[str] = []
+        self.bodies: list[str] = []
+        self.reminders = SimpleNamespace(
+            follow_up_awaiting_days=1, follow_up_needs_reply_days=0,
+            follow_up_auto_draft=True)
+        self.rows = [SimpleNamespace(
+            thread_id=t, status="AWAITING", last_message_id=f"m-{t}",
+            provider_message_id=f"p-{t}", subject="Quote", from_address={},
+            to_addresses=[{"email": "ravi@contoso.test"}], body_text=body,
+            snippet="snip", newest_at=_FU_NEWEST) for t in tids]
+
+    def _live(self, tid: str) -> bool:
+        return tid not in self.stamped | self.gone
+
+    async def execute(self, clause, params=None):
+        sql, p = " ".join(str(clause).split()), params or {}
+        one, many = None, []
+        if "FROM email_assistant_settings WHERE account_id" in sql:
+            one = self.reminders
+        elif "LEFT JOIN email_messages em ON ts.last_message_id" in sql:
+            many = [r for r in self.rows if r.thread_id not in self.stamped]
+        elif sql.startswith("UPDATE email_thread_status ts SET"):
+            if "RETURNING" not in sql or self._live(p["tid"]):
+                self.stamped.add(p["tid"])
+                self.log.append(("stamp", p["tid"]))
+                one = (1,)
+        elif sql.startswith("SELECT 1 FROM email_thread_status ts"):
+            one = (1,) if self._live(p["tid"]) else None
+        elif sql.startswith("SELECT s.thread_id FROM email_thread_status s"):
+            many = [SimpleNamespace(thread_id=t)
+                    for t in sorted(self.held & set(p.get("tids") or ()))]
+        elif sql.startswith("SELECT provider_message_id, categories FROM"):
+            many = [SimpleNamespace(provider_message_id=f"p-{p['tid']}",
+                                    categories=["Done"])]
+        elif sql.startswith("UPDATE email_accounts"):
+            self.creds.append(p["creds"])
+        elif sql.startswith("SELECT provider, credentials_encrypted, user_id"):
+            one = SimpleNamespace(provider="microsoft", user_id=_DC_OWNER,
+                                  credentials_encrypted="x")
+        elif "em.body_text, em.body_html" in sql:
+            one = SimpleNamespace(body_text="", body_html=None, snippet="snip",
+                                  received_at=None, stored_bytes=0)
+        res = MagicMock()
+        res.fetchone.return_value = one
+        res.fetchall.return_value = many
+        res.scalar.return_value = None
+        return res
+
+
+class _FuProvider(_FakeProvider):
+    """Records each call with the blocks that are open now."""
+
+    def __init__(self, db: _FuDb, state: dict) -> None:
+        super().__init__()
+        self.db, self.state = db, state
+        self.seen: list[tuple[str, int]] = []
+        self.token = "rotated"
+        self.on_label = None
+
+    def _note(self, name: str, tid: str | None = None) -> None:
+        self.seen.append((name, self.state["open"]))
+        self.db.log.append((name, tid))
+
+    async def authenticate(self) -> bool:
+        self._note("authenticate")
+        return True
+
+    def export_credentials(self) -> dict:
+        return {"access_token": self.token}
+
+    async def set_labels(self, pmid, add=None, remove=None):
+        self._note("set_labels", pmid.removeprefix("p-"))
+        if self.on_label is not None:
+            self.on_label(pmid.removeprefix("p-"))
+
+    async def get_message_body(self, pmid):
+        self._note("get_message_body", pmid.removeprefix("p-"))
+        return SimpleNamespace(body_text=f"full {pmid}", body_html=None)
+
+    async def create_draft(self, **kw):
+        self._note("create_draft", kw["thread_id"])
+
+
+def _fu_env(monkeypatch, *, held_on: bool = True, db: _FuDb | None = None,
+            fail=None):
+    """The scan with its real steps. ``fail(n)`` is true for each block, by
+    number, that must raise at its open, as a busy background gate does."""
+    db = db or _FuDb()
+    state = {"open": 0, "opens": 0, "most": 0}
+    provider = _FuProvider(db, state)
+    monkeypatch.setattr(get_settings(), "email_mark_done_orgs",
+                        "*" if held_on else "", raising=False)
+    counted = _open_count_session(state, db)
+
+    def _double():
+        if fail is not None and fail(state["opens"] + 1):
+            state["opens"] += 1
+            raise common_db.BackgroundSlotTimeout(1, 30)
+        return counted()
+
+    _watch_sessions(monkeypatch, state, db, double=_double)
+    _patch_providers(monkeypatch, provider)
+    monkeypatch.setattr(email_core, "_provider_for_message", AsyncMock(
+        side_effect=lambda _db, mid, _u: (
+            provider, mid.replace("m-", "p-"), "acc-fu", _Store())))
+
+    async def _store_body(_db, mid, body, _html, **_kw):
+        db.bodies.append(body)
+
+    monkeypatch.setattr(email_core, "_store_hydrated_body", _store_body)
+    monkeypatch.setattr(followups_mod, "_load_assistant_about",
+                        AsyncMock(return_value=("", "")))
+    monkeypatch.setattr(followups_mod, "resolve_self", AsyncMock(
+        return_value=followups_mod.SelfIdentity(address="me@contoso.test")))
+    drafts: list[dict] = []
+
+    async def _draft(email, *_a, **_kw):
+        provider._note("model", email["thread_id"])
+        drafts.append(email)
+        return "Hi Ravi, any news?"
+
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+    return SimpleNamespace(db=db, provider=provider, state=state, drafts=drafts)
+
+
+async def _fu_scan() -> dict:
+    return await followups_mod._maybe_send_follow_up_reminders("acc-fu")
+
+
+@pytest.mark.parametrize("held_on", [False, True])
+async def test_the_follow_up_scan_holds_no_session_across_io(
+        held_on, monkeypatch, decide_env):
+    """``email-follow-up-scan-no-session-across-io``."""
+    env = _fu_env(monkeypatch, held_on=held_on)
+    result = await _fu_scan()
+    assert result == {"configured": True, "scanned": 2, "labeled": 2,
+                      "drafted": 2}
+    assert {name for name, _n in env.provider.seen} == {
+        "authenticate", "set_labels", "get_message_body", "model",
+        "create_draft"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert env.state["most"] == 1, "two sessions were open at once"
+    assert env.state["open"] == 0
+    # The nudge reads the whole body, and the body is stored.
+    assert [d["body"] for d in env.drafts] == ["full p-t1", "full p-t2"]
+    assert env.db.bodies == ["full p-t1", "full p-t2"]
+    # The act and the record, for each thread.
+    assert [e for e in env.db.log if e[1] == "t1"] == [
+        ("set_labels", "t1"), ("get_message_body", "t1"), ("model", "t1"),
+        ("stamp", "t1"), ("create_draft", "t1")]
+
+
+async def test_the_nudge_model_leaf_runs_with_no_session_open(
+        monkeypatch, decide_env):
+    """The real drafter, down to the model leaf of :func:`_watch_model`."""
+    real = followups_mod._agent_draft_reply
+    env = _fu_env(monkeypatch, db=_FuDb(("t1",), body="Here is the quote."))
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", real)
+    import acb_skills.memory_tools as memory_tools
+    monkeypatch.setattr(memory_tools, "remember", AsyncMock(return_value=""))
+    seen: list[tuple[str, int]] = []
+    _watch_model(monkeypatch, env.state, seen)
+    await _fu_scan()
+    assert seen, "the nudge reached no model leaf"
+    assert _asks_inside_a_block(seen) == []
+    assert env.state["most"] == 1
+
+
+async def test_the_follow_up_fence_can_fail(monkeypatch, decide_env):
+    """A label call and a second block inside a block: both checks see it."""
+    env = _fu_env(monkeypatch)
+    real = followups_mod._look_and_mirror
+
+    async def _inside(scan, r):
+        async with followups_mod._tenant_session():
+            await scan.provider.set_labels(r.provider_message_id)
+            return await real(scan, r)
+
+    monkeypatch.setattr(followups_mod, "_look_and_mirror", _inside)
+    await _fu_scan()
+    assert _asks_inside_a_block(env.provider.seen) == [
+        ("set_labels", 1), ("set_labels", 1)]
+    assert env.state["most"] == 2
+
+
+def _fail_stamps_of(monkeypatch, db: _FuDb, tid: str, times: int) -> list[int]:
+    """The first ``times`` claims of ``tid`` raise, as a busy gate does."""
+    tries: list[int] = []
+    real = followups_mod._stamp
+
+    async def _stamp(scan, r):
+        if r.thread_id == tid:
+            tries.append(1)
+            if len(tries) <= times:
+                raise common_db.BackgroundSlotTimeout(1, 30)
+        return await real(scan, r)
+
+    monkeypatch.setattr(followups_mod, "_stamp", _stamp)
+    return tries
+
+
+async def test_a_stamp_that_fails_once_is_tried_again(monkeypatch, decide_env):
+    env = _fu_env(monkeypatch)
+    tries = _fail_stamps_of(monkeypatch, env.db, "t1", 1)
+    result = await _fu_scan()
+    assert len(tries) == 2
+    assert env.db.stamped == {"t1", "t2"} and result["drafted"] == 2
+
+
+async def test_a_stamp_that_fails_twice_gives_one_draft_over_two_scans(
+        monkeypatch, decide_env):
+    """``email-follow-up-scan-one-nudge``. The first scan labels the thread and
+    saves no draft. The second scan labels it again, which changes nothing,
+    and saves the one draft. The other thread is not touched twice."""
+    env = _fu_env(monkeypatch)
+    tries = _fail_stamps_of(monkeypatch, env.db, "t1", 2)
+    first = await _fu_scan()
+    assert len(tries) == 2, "the retry is bounded at one"
+    assert (first["scanned"], first["drafted"]) == (2, 1)
+    assert env.db.stamped == {"t2"}
+    second = await _fu_scan()
+    assert second["drafted"] == 1
+    drafts = [t for name, t in env.db.log if name == "create_draft"]
+    assert sorted(drafts) == ["t1", "t2"]
+
+
+async def test_a_failed_create_draft_is_a_missed_nudge_and_not_a_second_one(
+        monkeypatch, decide_env):
+    """As before the split: the thread is stamped, and no later scan drafts."""
+    env = _fu_env(monkeypatch, db=_FuDb(("t1",)))
+
+    async def _boom(**kw):
+        env.provider._note("create_draft", kw["thread_id"])
+        raise RuntimeError("503")
+
+    monkeypatch.setattr(env.provider, "create_draft", _boom)
+    assert (await _fu_scan())["drafted"] == 0
+    await _fu_scan()
+    assert [n for n, _ in env.db.log].count("create_draft") == 1
+    assert env.db.stamped == {"t1"}
+
+
+@pytest.mark.parametrize("where", ["t1", "t2"])
+async def test_a_thread_that_fails_leaves_the_others(
+        where, monkeypatch, decide_env):
+    env = _fu_env(monkeypatch)
+    real = followups_mod._look_and_mirror
+
+    async def _look(scan, r):
+        if r.thread_id == where:
+            raise common_db.BackgroundSlotTimeout(1, 30)
+        return await real(scan, r)
+
+    monkeypatch.setattr(followups_mod, "_look_and_mirror", _look)
+    result = await _fu_scan()
+    assert env.db.stamped == {"t1", "t2"} - {where}
+    assert result["drafted"] == 1
+
+
+async def test_a_busy_gate_at_each_block_never_drafts_twice(
+        monkeypatch, decide_env):
+    """One block at a time raises, for each block of the scan. Then a healthy
+    scan runs. Each thread ends with a stamp and one draft at most."""
+    probe = _fu_env(monkeypatch)
+    await _fu_scan()
+    blocks = probe.state["opens"]
+    assert blocks > 10
+    for k in range(1, blocks + 1):
+        env = _fu_env(monkeypatch, fail=lambda n, k=k: n == k)
+        await _fu_scan()
+        await _fu_scan()
+        drafts = [t for name, t in env.db.log if name == "create_draft"]
+        assert sorted(drafts) == ["t1", "t2"], f"block {k}: {drafts}"
+        assert env.db.stamped == {"t1", "t2"}, f"block {k}"
+
+
+@pytest.mark.parametrize("when", ["before", "model"])
+async def test_a_thread_that_changed_meanwhile_gets_no_nudge(
+        when, monkeypatch, decide_env):
+    """Another scan stamped it: before its first act, or during its model call."""
+    env = _fu_env(monkeypatch, held_on=False)
+    real = followups_mod._agent_draft_reply
+
+    async def _draft(email, *a, **kw):
+        if when == "model" and email["thread_id"] == "t1":
+            env.db.stamped.add("t1")
+        if when == "before" and email["thread_id"] == "t1":
+            env.db.stamped.add("t2")
+        return await real(email, *a, **kw)
+
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+    await _fu_scan()
+    acts = [e for e in env.db.log if e[0] in ("set_labels", "create_draft")]
+    if when == "before":
+        assert acts == [("set_labels", "t1"), ("create_draft", "t1")]
+    else:
+        assert ("create_draft", "t1") not in acts
+        assert ("create_draft", "t2") in acts
+
+
+@pytest.mark.parametrize("when", ["label", "model"])
+async def test_a_hold_that_begins_in_the_scan_pushes_with_no_session_open(
+        when, monkeypatch, decide_env):
+    """Mark done during the label call or the model call. "Done" goes back to
+    the provider with no block open, and the thread gets no nudge."""
+    env = _fu_env(monkeypatch, db=_FuDb(("t1",)))
+    settled = AsyncMock()
+    monkeypatch.setattr(followups_mod.mark_done, "settle_labels", settled)
+    real = followups_mod._agent_draft_reply
+
+    async def _draft(*a, **kw):
+        if when == "model":
+            env.db.held.add("t1")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+    if when == "label":
+        env.provider.on_label = env.db.held.add
+    result = await _fu_scan()
+    settled.assert_awaited()
+    names = [name for name, _n in env.provider.seen]
+    assert names.count("set_labels") > 1, "the provider did not hear Done"
+    assert "create_draft" not in names and result["drafted"] == 0
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert env.state["most"] == 1
+    assert env.db.stamped == {"t1"}
+
+
+@pytest.mark.parametrize("off", ["window", "draft"])
+async def test_a_member_who_turns_it_off_gets_no_later_nudge(
+        off, monkeypatch, decide_env):
+    env = _fu_env(monkeypatch)
+
+    def _switch(tid: str) -> None:
+        if off == "window":
+            env.db.reminders.follow_up_awaiting_days = 0
+        else:
+            env.db.reminders.follow_up_auto_draft = False
+
+    env.provider.on_label = _switch  # during the label call of t1
+    result = await _fu_scan()
+    assert result["drafted"] == 0
+    labelled = [t for name, t in env.db.log if name == "set_labels"]
+    # With only the drafts off, the next thread still gets its label.
+    assert labelled == (["t1"] if off == "window" else ["t1", "t2"])
+    assert env.db.stamped == set(labelled)
+
+
+async def test_the_credentials_land_after_a_failure_in_the_middle(
+        monkeypatch, decide_env):
+    """The sign-in rotates the token, and a 401 of the first thread rotates it
+    again. The thread then fails. Both tokens are written, once each."""
+    env = _fu_env(monkeypatch)
+
+    def _rotate(tid: str) -> None:
+        if tid == "t1":
+            env.provider.token = "rotated-again"
+
+    env.provider.on_label = _rotate
+    monkeypatch.setattr(followups_mod, "_held_now",
+                        AsyncMock(side_effect=RuntimeError("lost connection")))
+    await _fu_scan()
+    assert env.db.stamped == set()
+    assert env.db.creds == ['enc:{"access_token": "rotated"}',
+                            'enc:{"access_token": "rotated-again"}']
+
+
+async def test_the_credentials_write_is_tried_once_more(monkeypatch, decide_env):
+    # Block 1 is the read. Block 2 is the write after the sign-in.
+    env = _fu_env(monkeypatch, fail=lambda n: n == 2)
+    await _fu_scan()
+    assert env.db.creds[0] == 'enc:{"access_token": "rotated"}'
+    assert env.db.stamped == {"t1", "t2"}
+
+
+# ── EM-T4a-3 PR 1: R8 ─────────────────────────────────────────────────────
+
+
+@_DB_GATE
+class TestTheFollowUpScanOnPostgres:
+    """The guards and the claim on a real Postgres, as the non-owner role
+    ``acb_app_h3rls`` under FORCE RLS. Only the provider and the model are
+    fakes."""
+
+    @staticmethod
+    def _seed(p, *, threads: int = 2) -> tuple[str, list[tuple[str, str]]]:
+        """Awaiting threads of org B, in the order that the scan reads them."""
+        acc = _seed_account(p.admin_engine, org=p.org_b, owner="b@contoso.test")
+        _seed_settings(p.admin_engine, org=p.org_b, account_id=acc,
+                       follow_up_awaiting_days=1, follow_up_auto_draft=True)
+        out = []
+        for i in range(threads):
+            at = datetime.now(UTC) - timedelta(days=6 + i)
+            tid = f"t-fu{i}-{uuid.uuid4().hex[:8]}"
+            mid = _seed_message(p.admin_engine, org=p.org_b, account_id=acc,
+                                folder="sent", sender="b@contoso.test",
+                                thread_id=tid, received_at=at)
+            with p.admin_engine.begin() as c:
+                c.execute(text(
+                    "INSERT INTO email_thread_status (account_id, thread_id, "
+                    "status, last_message_id, last_message_at, reason, "
+                    "organization_id) VALUES (CAST(:a AS uuid), :t, 'AWAITING', "
+                    "CAST(:m AS uuid), :at, 'seed', CAST(:o AS uuid))"),
+                    {"a": acc, "t": tid, "m": mid, "at": at, "o": p.org_b})
+            out.append((tid, mid))
+        return acc, out
+
+    @staticmethod
+    def _world(monkeypatch, p, *, on_model=None):
+        provider = _FakeProvider()
+        drafts: list[str] = []
+        labelled: list[str] = []
+
+        async def _create(**kw):
+            drafts.append(kw["thread_id"])
+
+        async def _label(pmid, add=None, remove=None):
+            labelled.append(pmid)
+
+        async def _draft(email, *_a, **_kw):
+            if on_model is not None:
+                await on_model(email["thread_id"])
+            return "Hi, any news?"
+
+        provider.create_draft, provider.set_labels = _create, _label
+        _patch_providers(monkeypatch, provider)
+        monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+        return SimpleNamespace(drafts=drafts, labelled=labelled)
+
+    @staticmethod
+    def _stamped(p, acc: str) -> set[str]:
+        return {r["thread_id"] for r in _rows(
+            p.admin_engine, "SELECT thread_id FROM email_thread_status "
+            f"{_BY_ACCOUNT} AND follow_up_reminded_at IS NOT NULL", {"a": acc})}
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_the_label_and_the_stamp_land_in_b(
+        self, held_on, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        _assert_non_priv(app_engine)
+        p = promoted
+        monkeypatch.setattr(get_settings(), "email_mark_done_orgs",
+                            "*" if held_on else "", raising=False)
+        acc, threads = self._seed(p)
+        world = self._world(monkeypatch, p)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(app_dsn):
+            with _bound(p.org_b):
+                result = await followups_mod._maybe_send_follow_up_reminders(acc)
+        assert result == {"configured": True, "scanned": 2, "labeled": 2,
+                          "drafted": 2}
+        assert world.drafts == [t for t, _m in threads]
+        labelled = ("SELECT count(*) FROM email_messages "
+                    f"{_BY_ACCOUNT} AND 'Follow-up' = ANY(categories)")
+        stamped = ("SELECT count(*) FROM email_thread_status "
+                   f"{_BY_ACCOUNT} AND follow_up_reminded_at IS NOT NULL")
+        for sql in (labelled, stamped):
+            assert _count_as(p.app_url, p.org_b, sql, {"a": acc}) == 2
+            assert _count_as(p.app_url, p.org_a, sql, {"a": acc}) == 0
+        assert _scalar(p.admin_engine,
+                       "SELECT credentials_encrypted FROM email_accounts "
+                       "WHERE id = CAST(:a AS uuid)", {"a": acc}
+                       ) == 'enc:{"access_token": "rotated"}'
+
+    @pytest.mark.parametrize("change", [
+        "stamped", "reply", "own_mail", "done", "moved_on", "off", "draft_mail"])
+    @pytest.mark.parametrize("target", [0, 1])
+    async def test_a_thread_that_changed_meanwhile_gets_no_nudge(
+        self, target, change, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The change commits during the model call of the first thread. The
+        target is that thread (the claim refuses it) or the next one (the look
+        before its first act refuses it). A new draft in the thread is no
+        change, and both threads get a nudge."""
+        _assert_non_priv(app_engine)
+        p = promoted
+        monkeypatch.setattr(get_settings(), "email_mark_done_orgs", "",
+                            raising=False)
+        acc, threads = self._seed(p)
+        tid, mid = threads[target]
+        writes = {
+            "stamped": "UPDATE email_thread_status SET follow_up_reminded_at = "
+                       "now() WHERE thread_id = :t AND account_id = CAST(:a AS uuid)",
+            "done": "UPDATE email_thread_status SET status = 'DONE' "
+                    "WHERE thread_id = :t AND account_id = CAST(:a AS uuid)",
+            "moved_on": "UPDATE email_thread_status SET last_message_id = NULL "
+                        "WHERE thread_id = :t AND account_id = CAST(:a AS uuid)",
+            "off": "UPDATE email_assistant_settings SET "
+                   "follow_up_awaiting_days = 0 WHERE account_id = "
+                   "CAST(:a AS uuid) AND :t <> ''",
+        }
+        folders = {"reply": "inbox", "own_mail": "sent", "draft_mail": "drafts"}
+
+        async def _change(thread_id: str) -> None:
+            if thread_id != threads[0][0]:
+                return
+            if change in folders:
+                _seed_message(p.admin_engine, org=p.org_b, account_id=acc,
+                              folder=folders[change], thread_id=tid)
+                return
+            with p.admin_engine.begin() as c:
+                c.execute(text(writes[change]), {"a": acc, "t": tid})
+
+        world = self._world(monkeypatch, p, on_model=_change)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(app_dsn):
+            with _bound(p.org_b):
+                await followups_mod._maybe_send_follow_up_reminders(acc)
+
+        both = [t for t, _m in threads]
+        if change == "draft_mail":
+            assert world.drafts == both
+            assert self._stamped(p, acc) == set(both)
+            return
+        if change == "off":
+            assert world.drafts == []
+            return
+        assert world.drafts == [t for t in both if t != tid]
+        # A thread that changed keeps its own reminder: no stamp of this scan.
+        assert self._stamped(p, acc) == (
+            set(both) if change == "stamped" else set(both) - {tid})
+        if target == 1:
+            cats = _scalar(p.admin_engine, "SELECT categories FROM "
+                           "email_messages WHERE id = CAST(:m AS uuid)",
+                           {"m": mid})
+            assert "Follow-up" not in (cats or [])
+
+    async def test_two_scans_at_once_save_one_draft(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The sync loop and the button. Both scans read the thread and both
+        wait in the model call. One stamp lands, so one draft is saved."""
+        import asyncio
+
+        _assert_non_priv(app_engine)
+        p = promoted
+        acc, threads = self._seed(p, threads=1)
+        inside, both = [], asyncio.Event()
+
+        async def _meet(_tid: str) -> None:
+            inside.append(1)
+            if len(inside) == 2:
+                both.set()
+            await asyncio.wait_for(both.wait(), 30)
+
+        world = self._world(monkeypatch, p, on_model=_meet)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(app_dsn):
+            with _bound(p.org_b):
+                results = await asyncio.wait_for(asyncio.gather(
+                    followups_mod._maybe_send_follow_up_reminders(acc),
+                    followups_mod._maybe_send_follow_up_reminders(acc)), 60)
+        assert len(inside) == 2, "the two scans did not overlap"
+        assert world.drafts == [threads[0][0]]
+        assert sorted(r["drafted"] for r in results) == [0, 1]
+
+    async def test_a_scan_that_dies_keeps_the_stamps_before_it(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The second thread stops the whole task, as a restart does. The first
+        stamp is committed, so the next scan drafts the second thread only."""
+        import asyncio
+
+        _assert_non_priv(app_engine)
+        p = promoted
+        acc, threads = self._seed(p)
+        stop = [True]
+
+        async def _die(thread_id: str) -> None:
+            if stop[0] and thread_id == threads[1][0]:
+                raise asyncio.CancelledError
+
+        world = self._world(monkeypatch, p, on_model=_die)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(app_dsn):
+            with _bound(p.org_b):
+                with pytest.raises(asyncio.CancelledError):
+                    await followups_mod._maybe_send_follow_up_reminders(acc)
+                assert self._stamped(p, acc) == {threads[0][0]}
+                stop[0] = False
+                await followups_mod._maybe_send_follow_up_reminders(acc)
+        assert world.drafts == [t for t, _m in threads]

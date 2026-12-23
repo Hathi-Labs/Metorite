@@ -488,7 +488,7 @@ async def recheck_in_own_block(
     """:func:`recheck_after_io` for a writer that holds no row: each held
     thread settles in a short block of its own, and the provider hears the
     committed state with no block open (:func:`converge`). The follow-up scan
-    uses this with the flag on. No block with the flag off."""
+    uses this. No block with the flag off."""
     ids = sorted({t for t in thread_ids if t})
     if not ids or not mark_done_on():
         return set()
