@@ -38,7 +38,8 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
 from agent_edge import file_upload as door
-from agent_edge import gateway_client, tools
+from agent_edge import tools
+from agent_edge.gateway_client import GatewayUnreachable, stream
 
 _log = get_logger("agent_edge.studio_file_download")
 
@@ -119,7 +120,7 @@ async def _serve(request: Request) -> Response:
             caps=(SENDS_AT_ONCE, SENDS_PER_ORG, SENDS_PER_CONNECTION), text=TEXT_BUSY_SENDS))
         caller = await door._caller(what.organization_id, what.connection_id,
                                     text=TEXT_CONNECTION_OFF)
-        answer = await stack.enter_async_context(gateway_client.stream(
+        answer = await stack.enter_async_context(stream(
             key, caller.lookup, tools.STUDIO_BACKUP_FILE_ROUTE, path_params={
                 "package_id": what.package_id, "backup_id": what.backup_id,
                 "file_id": what.file_id}))
@@ -144,7 +145,7 @@ async def download(request: Request) -> Response:
         return await _serve(request)
     except door._Refused as refused:
         return door._answer({"error": refused.text}, refused.status, refused.retry_after)
-    except gateway_client.GatewayUnreachable:
+    except GatewayUnreachable:
         pass
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("agent_edge.studio_file_failed", error=type(exc).__name__)
