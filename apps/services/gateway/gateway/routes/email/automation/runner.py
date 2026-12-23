@@ -883,7 +883,33 @@ def _past_job_start(
         started_at=_now_iso(),
         finished_at=None if running else _now_iso(),
         error=None,
+        error_cause=None,
     )
+
+
+#: The causes of a failed run, as a member reads them (EM-S11). The sync
+#: banner draws "Sorting stopped: <cause>." ``error`` keeps the raw text for
+#: the logs and for AI settings. A cause holds no exception text and no address.
+PAST_CAUSE_UNKNOWN = "something went wrong while it ran"
+PAST_CAUSE_DOWNLOAD = "the older mail could not be downloaded from your mailbox"
+PAST_CAUSE_BUSY = "another sync of this mailbox was still running"
+PAST_CAUSE_SIGN_IN = "your mailbox sign-in failed"
+
+
+def rules_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
+    """The run that applies rules to *account_id* now, for ``GET /accounts``.
+
+    EM-S11 (D-EM-73, §14.4.6b). ``None`` with no run in flight, for a dry run,
+    and for a run of another member (the owner check of
+    :func:`process_past_status`). It reads memory only, so the list of
+    mailboxes gets no new query.
+    """
+    job = _PAST_JOBS.get(account_id)
+    if (not job or job.get("owner") != owner
+            or job.get("status") != "running" or job.get("dry_run")):
+        return None
+    return {"phase": job.get("phase"), "processed": job.get("processed", 0),
+            "total": job.get("total", 0)}
 
 
 def _past_job_begin_processing(
@@ -923,13 +949,14 @@ def _past_job_tick(
 
 def _past_job_finish(
     account_id: str, *, token: int | None = None, error: str | None = None,
-    drafts_skipped: int = 0,
+    drafts_skipped: int = 0, cause: str | None = None,
 ) -> None:
     job = _PAST_JOBS.guarded(account_id, token)
     if not job:
         return  # gone, or a newer run replaced this one — leave it running
     job["status"] = "error" if error else "done"
     job["error"] = error
+    job["error_cause"] = (cause or PAST_CAUSE_UNKNOWN) if error else None
     # Report suppressed drafting, so a run that deliberately skipped it doesn't
     # read as one where the rules simply ran in full.
     job["drafts_skipped"] = drafts_skipped
@@ -1680,6 +1707,13 @@ async def _download_past_range(
     return failure
 
 
+def _download_cause(failure: str) -> str:
+    """The member sentence for a failed download (``download_failure``)."""
+    from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
+
+    return PAST_CAUSE_BUSY if failure == DOWNLOAD_BUSY_ERROR else PAST_CAUSE_DOWNLOAD
+
+
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls
 async def _process_past_emails_job(
     account_id: str, start: datetime | None, end: datetime | None,
@@ -1716,7 +1750,8 @@ async def _process_past_emails_job(
     # itself stays bounded to [start, end] via _date_range_clause.
     failure = await _download_past_range(account_id, start, job_token)
     if failure:
-        _past_job_finish(account_id, token=job_token, error=failure)
+        _past_job_finish(account_id, token=job_token, error=failure,
+                         cause=_download_cause(failure))
         return
     # The ``finally`` below reads these two. A 401 in the apply loop refreshes
     # the token (EM-T4c), and the new tokens live in the provider only.
@@ -1868,8 +1903,13 @@ async def _process_past_emails_job(
             await _project_thread_status_for_backfill(
                 provider, account_id, latest_by_thread)
 
+        # A failed sign-in applied nothing, so the run did not sort the mail.
+        # It must not read "done" (EM-S11).
+        signed_out = acc is not None and provider is None
         _past_job_finish(account_id, token=job_token,
-                         drafts_skipped=drafts_skipped)
+                         drafts_skipped=drafts_skipped,
+                         error="Provider sign-in failed." if signed_out else None,
+                         cause=PAST_CAUSE_SIGN_IN if signed_out else None)
     except Exception as e:  # noqa: BLE001 — record failure for the UI, don't crash the worker
         _log.warning("email.process_past_failed", account_id=account_id, error=str(e)[:200])
         _past_job_finish(account_id, token=job_token, error=str(e))

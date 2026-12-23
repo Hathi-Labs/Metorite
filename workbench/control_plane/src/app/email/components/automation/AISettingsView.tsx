@@ -27,6 +27,12 @@ interface AISettingsViewProps {
   onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
   /** HIST-3: opens the Cleaner, which holds Clean older mail. */
   onCleanOlder?: () => void;
+  /** EM-S11: open on the History tab, for "See what changed". */
+  openHistory?: boolean;
+  /** Called once it opened there, so the page clears the request. */
+  onHistoryOpened?: () => void;
+  /** EM-S11: a run of Process past emails started here. */
+  onPastRunStarted?: () => void;
 }
 
 type Tab = "rules" | "test" | "history" | "settings";
@@ -181,8 +187,15 @@ export function AISettingsView({
   onCleanOlder,
   mailHistory,
   onExtendHistory,
+  openHistory = false,
+  onHistoryOpened,
+  onPastRunStarted,
 }: AISettingsViewProps) {
-  const [tab, setTab] = useState<Tab>("rules");
+  // EM-S11: "See what changed" of the sync banner opens on History.
+  const [tab, setTab] = useState<Tab>(openHistory ? "history" : "rules");
+  useEffect(() => {
+    if (openHistory) onHistoryOpened?.();
+  }, [openHistory, onHistoryOpened]);
   // A date of Process past emails opens the Rules tab, which opens the
   // dialog (HIST-3: the request can come while another tab shows).
   const [pastSeen, setPastSeen] = useState<string | null>(null);
@@ -260,7 +273,12 @@ export function AISettingsView({
             <RulesTab
               accountId={accountId}
               onSeeHistory={seeHistory}
-              onPastJobStarted={pingPastJob}
+              onPastJobStarted={() => {
+                pingPastJob();
+                // EM-S11: the page reads the mailboxes at once, so the row of
+                // the run shows in the sync banner with no wait.
+                onPastRunStarted?.();
+              }}
               processPastFrom={processPastFrom}
               onProcessPastOpened={onProcessPastOpened}
             />
