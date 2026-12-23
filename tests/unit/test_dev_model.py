@@ -311,7 +311,10 @@ class TestSpendLog:
             "                                      'response_cost': 0, 'messages': 'the secret prompt'}}\n"
             "    for cb in litellm.callbacks:\n"
             "        asyncio.run(cb.async_log_success_event(kw, Resp(), 0, 1))\n"
-            "        cb.log_failure_event(kw, None, 0, 1)\n",
+            "        cb.log_failure_event(kw, None, 0, 1)\n"
+            "        refused = {'model': 'tier-balanced', 'litellm_call_id': 'c-1'}\n"
+            "        cb.log_failure_event(refused, None, 0, 1)\n"
+            "        asyncio.run(cb.async_log_failure_event(refused, None, 0, 1))\n",
             encoding="utf-8")
         return fake
 
@@ -333,7 +336,8 @@ class TestSpendLog:
         text = log.read_text(encoding="utf-8")
         assert KEY not in text and "secret prompt" not in text
         rows = [json.loads(line) for line in text.splitlines()]
-        assert [r["ok"] for r in rows] == [True, False]
+        # The refused call reached both failure methods, and it has one line.
+        assert [r["ok"] for r in rows] == [True, False, False]
         ok = rows[0]
         assert ok["model"] == "gemini-4-hydrogen" and ok["group"] == "tier-balanced"
         assert (ok["prompt_tokens"], ok["completion_tokens"], ok["cached_tokens"]) == (1200, 300, 1000)
@@ -374,17 +378,22 @@ class TestSpendLog:
 
 class TestBudgetCap:
     """Task 6522: DEV_MODEL_MAX_BUDGET_USD caps the local router. LiteLLM's
-    local price map has no price for gemini-4-hydrogen, so a cap with no price
-    would count each call as free and never bind. The runner gives each model
-    the price of the one rate table of the repo."""
+    local price map has no price for gemini-4-hydrogen, so the runner gives
+    each text model the price of the one rate table of the repo. LiteLLM's own
+    max_budget did not bind with no database (measured 2026-12-23), so the
+    spend callback refuses each new call past the cap."""
 
-    def test_the_rates_come_from_answer_limits(self):
+    def test_the_rates_come_from_answer_limits(self, tmp_path):
         """Mutation: rename _FALLBACK_RATES → the runner cannot price a call, and says so."""
-        rates = _runner().read_rates()
-        assert rates["gemini-4-hydrogen"] == (1.5e-06, 7.5e-06, 7.5e-08)
+        runner = _runner()
+        assert runner.read_rates()["gemini-4-hydrogen"] == (1.5e-06, 7.5e-06, 7.5e-08)
+        other = tmp_path / "answer_limits.py"
+        other.write_text("RATES = {}\n", encoding="utf-8")
+        with pytest.raises(RuntimeError):
+            runner.read_rates(other)
 
-    def test_each_text_model_gets_a_price_and_the_cap(self):
-        """Mutation: skip a model with no rate → the cap counts its calls as free."""
+    def test_each_text_model_gets_a_price(self):
+        """Mutation: skip a model with no rate → its calls cost 0 and never reach the cap."""
         runner = _runner()
         rates = {"gemini-4-hydrogen": (1.0, 2.0, 0.5)}
         data = {"model_list": [
@@ -393,10 +402,8 @@ class TestBudgetCap:
             {"model_name": "own", "litellm_params": {"model": "x/y", "input_cost_per_token": 9.0}},
             {"model_name": "tier-image", "litellm_params": {"model": "gemini/img"},
              "model_info": {"mode": "image_generation"}},
-        ], "litellm_settings": {"drop_params": True}}
-        out = runner.apply_budget(data, 10.0, rates)
-        assert out["litellm_settings"] == {"drop_params": True, "max_budget": 10.0, "budget_duration": "30d"}
-        hyd, flash, own, img = (m["litellm_params"] for m in out["model_list"])
+        ]}
+        hyd, flash, own, img = (m["litellm_params"] for m in runner.apply_prices(data, rates)["model_list"])
         assert (hyd["input_cost_per_token"], hyd["output_cost_per_token"], hyd["cache_read_input_token_cost"]) == (
             1.0, 2.0, 0.5)
         assert flash["input_cost_per_token"] == 1.0  # no rate: the ceiling, never 0
@@ -412,20 +419,35 @@ class TestBudgetCap:
         with pytest.raises(ValueError):
             _runner().budget_from(text)
 
-    def test_a_start_with_a_cap_writes_it_into_the_keyed_config(self, tmp_path):
-        """Mutation: drop the budget from keyed_config → the router runs with no cap."""
+    def test_a_start_with_a_cap_refuses_the_call_past_it(self, tmp_path):
+        """A fake LiteLLM plays pre-call checks and two calls of USD 5 under a cap of USD 7.5.
+        Mutation: drop the pre-call check, or count the cost of no call → no REFUSED line."""
         fake = tmp_path / "fake"
-        (fake / "litellm" / "proxy").mkdir(parents=True)
-        (fake / "litellm" / "__init__.py").write_text("", encoding="utf-8")
+        for pkg in ("litellm", "litellm/proxy", "litellm/integrations"):
+            (fake / pkg).mkdir(parents=True, exist_ok=True)
+        (fake / "litellm" / "__init__.py").write_text("callbacks = []\n", encoding="utf-8")
         (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "custom_logger.py").write_text(
+            "class CustomLogger:\n    pass\n", encoding="utf-8")
         (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
-            "import sys, yaml\n"
+            "import asyncio, sys, yaml\n"
+            "import litellm\n"
             "def run_server():\n"
             "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
             "    data = yaml.safe_load(open(cfg, encoding='utf-8'))\n"
-            "    print('CAP', data['litellm_settings']['max_budget'], data['litellm_settings']['budget_duration'])\n"
             "    hyd = [m for m in data['model_list'] if m['model_name'] == 'tier2'][0]['litellm_params']\n"
-            "    print('PRICE', hyd['input_cost_per_token'], hyd['output_cost_per_token'])\n",
+            "    print('PRICE', hyd['input_cost_per_token'], hyd['output_cost_per_token'])\n"
+            "    print('NO-LITELLM-CAP', 'max_budget' not in (data.get('litellm_settings') or {}))\n"
+            "    kw = {'standard_logging_object': {'model': 'gemini-4-hydrogen', 'response_cost': 5.0}}\n"
+            "    for cb in litellm.callbacks:\n"
+            "        for n in range(3):\n"
+            "            try:\n"
+            "                asyncio.run(cb.async_pre_call_hook(None, None, {'n': n}, 'completion'))\n"
+            "                print('PASSED', n)\n"
+            "            except Exception as exc:\n"
+            "                print('REFUSED', n, exc)\n"
+            "            asyncio.run(cb.async_log_success_event(kw, None, 0, 1))\n",
             encoding="utf-8")
         tmp = tmp_path / "tmp"
         tmp.mkdir()
@@ -437,7 +459,9 @@ class TestBudgetCap:
         res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
                              encoding="utf-8", timeout=60, env=env)
         assert res.returncode == 0, res.stderr
-        assert "CAP 7.5 30d" in res.stdout and "PRICE 1.5e-06 7.5e-06" in res.stdout
+        assert "PRICE 1.5e-06 7.5e-06" in res.stdout and "NO-LITELLM-CAP True" in res.stdout
+        assert "PASSED 0" in res.stdout and "PASSED 1" in res.stdout
+        assert "REFUSED 2" in res.stdout and "USD 10.0000 of USD 7.5" in res.stdout
         assert "the budget cap: USD 7.5" in res.stdout
         bad = subprocess.run([sys.executable, RUNNER.as_posix(), "--dry-run"], capture_output=True, text=True,
                              encoding="utf-8", timeout=60, env={**env, "DEV_MODEL_MAX_BUDGET_USD": "ten"})

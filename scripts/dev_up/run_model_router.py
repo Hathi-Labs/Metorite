@@ -37,14 +37,17 @@ It writes no key, no prompt and no answer. ``dev_up.sh`` names
 ``.dev_up/model-spend.jsonl`` of the stack. ``evals/studio_builds/spend.py``
 reads it, so an eval that spends YOUR key counts every call of the stack.
 
-**The budget cap (task 6522).** When ``DEV_MODEL_MAX_BUDGET_USD`` holds a
-number, the runner puts ``max_budget`` and ``budget_duration: 30d`` in the
-keyed tier map, and gives each model its token price, so LiteLLM prices each
-call and refuses a call past the cap. The prices come from ``_FALLBACK_RATES``
-of ``answer_limits.py``, the one rate table of the repo, READ from its source.
-A model with no rate gets the rate of gemini-4-hydrogen, so the cap never
-counts a call as free. LiteLLM keeps the count in memory: a restart of the
-router starts it at 0 again. An eval therefore also counts the spend log.
+**The prices and the budget cap (task 6522).** LiteLLM's local price map has
+no price for gemini-4-hydrogen, so LiteLLM prices its calls at 0. The runner
+gives each text model of the keyed tier map its token price, from
+``_FALLBACK_RATES`` of ``answer_limits.py``, the one rate table of the repo,
+READ from its source. A model with no rate gets the rate of gemini-4-hydrogen,
+never 0. When ``DEV_MODEL_MAX_BUDGET_USD`` holds a number, the spend callback
+also refuses each new call once the calls of this router cost that much.
+LiteLLM's own ``max_budget`` does not bind with no database (measured on
+2026-12-23), so the callback holds the cap. The count is in memory: a restart
+of the router starts it at 0 again, and calls that run at the same time can
+pass the cap by their own cost. An eval therefore also counts the spend log.
 
 ``--dry-run`` prints the plan (the provider, the config, the argv) and starts
 nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
@@ -63,6 +66,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
@@ -174,13 +178,10 @@ def budget_from(text: str | None) -> float | None:
     return value
 
 
-def apply_budget(data: dict, budget: float, rates: dict[str, tuple[float, float, float]]) -> dict:
-    """Put the cap and the token prices into a tier map (LiteLLM proxy config).
-    A price that the map already gives stays. An image model is priced per
-    image, so it keeps its own price."""
-    settings = data.setdefault("litellm_settings", {})
-    settings["max_budget"] = budget
-    settings["budget_duration"] = "30d"
+def apply_prices(data: dict, rates: dict[str, tuple[float, float, float]]) -> dict:
+    """Give each text model of a tier map (LiteLLM proxy config) its token
+    price. A price that the map already gives stays. An image model is priced
+    per image, so it keeps its own price."""
     for model in data.get("model_list") or []:
         if (model.get("model_info") or {}).get("mode") == "image_generation":
             continue
@@ -193,16 +194,17 @@ def apply_budget(data: dict, budget: float, rates: dict[str, tuple[float, float,
     return data
 
 
-def keyed_config(config: Path, key: str, budget: float | None = None) -> Path:
+def keyed_config(config: Path, key: str,
+                 rates: dict[str, tuple[float, float, float]] | None = None) -> Path:
     """A copy of *config* with *key* as the ``api_key`` of each model, in a new
     temp file of mode 0600. LiteLLM then sends the key per call, and the key is
     in no environment. The caller deletes the file (:func:`delete_when_up`).
-    With *budget*, the copy also holds the cap (:func:`apply_budget`)."""
+    With *rates*, each text model also gets its price (:func:`apply_prices`)."""
     import yaml  # LiteLLM's environment has it. The dry run needs no yaml.
 
     data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
-    if budget is not None:
-        apply_budget(data, budget, read_rates())
+    if rates is not None:
+        apply_prices(data, rates)
     for model in data.get("model_list") or []:
         model.setdefault("litellm_params", {})["api_key"] = key
     fd, name = tempfile.mkstemp(prefix="dev-model-", suffix=".yaml")  # mode 0600
@@ -292,29 +294,66 @@ def append_spend(path: Path, row: dict) -> None:
         print(f"run_model_router: the spend log {path} took no line: {exc}", file=sys.stderr, flush=True)
 
 
-def install_spend_log(path: Path) -> None:
-    """Add a LiteLLM callback that writes each call to *path*. The file is made
-    at the start, so a reader knows that the log is on before the first call."""
+def budget_refusal(total: float, cap: float) -> Exception:
+    """The error that refuses a call past the cap: HTTP 429 from the proxy."""
+    text = f"the budget cap of this dev router is spent: USD {total:.4f} of USD {cap:g}"
+    try:
+        from fastapi import HTTPException
+    except ImportError:  # the fake LiteLLM of a test has no fastapi
+        return RuntimeError(text)
+    return HTTPException(status_code=429, detail={"error": text})
+
+
+def install_spend_log(path: Path | None, cap: float | None = None) -> object:
+    """Add a LiteLLM callback that counts each call, writes it to *path* when
+    there is one, and refuses each new call once the calls cost *cap* USD. The
+    file is made at the start, so a reader knows that the log is on before the
+    first call. Returns the callback."""
     import litellm
     from litellm.integrations.custom_logger import CustomLogger
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    seen: deque[str] = deque(maxlen=1024)
 
     class SpendLog(CustomLogger):
+        total = 0.0
+
+        def _record(self, kwargs, response_obj, ok: bool) -> None:
+            # The proxy calls both the sync and the async failure method for one refused call.
+            # One line for each call id.
+            call_id = str((kwargs or {}).get("litellm_call_id") or "")
+            if call_id:
+                if call_id in seen:
+                    return
+                seen.append(call_id)
+            row = spend_row(kwargs, response_obj, ok)
+            self.total += row["cost_usd"] or 0.0
+            if path is not None:
+                append_spend(path, row)
+
         def log_success_event(self, kwargs, response_obj, start_time, end_time):
-            append_spend(path, spend_row(kwargs, response_obj, True))
+            self._record(kwargs, response_obj, True)
 
         def log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            append_spend(path, spend_row(kwargs, response_obj, False))
+            self._record(kwargs, response_obj, False)
 
         async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
-            append_spend(path, spend_row(kwargs, response_obj, True))
+            self._record(kwargs, response_obj, True)
 
         async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
-            append_spend(path, spend_row(kwargs, response_obj, False))
+            self._record(kwargs, response_obj, False)
 
-    litellm.callbacks.append(SpendLog())
+        async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+            if cap is not None and self.total >= cap:
+                raise budget_refusal(self.total, cap)
+            return data
+
+    callback = SpendLog()
+    litellm.callbacks.append(callback)
+    return callback
 
 
 def router_argv(config: Path, port: str) -> list[str]:
@@ -360,15 +399,27 @@ def main(argv: list[str]) -> int:
     # process with no atexit, and the keyed config would stay on disk. This
     # handler exits through atexit. uvicorn installs its own handler later.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    keyed = keyed_config(config, key, budget)
-    if budget is not None:
-        print(f"run_model_router: the budget cap: USD {budget:g} (in memory, from 0 at each start)", flush=True)
+    try:
+        rates = read_rates()
+    except (OSError, RuntimeError, SyntaxError, ValueError) as exc:
+        if budget is not None:
+            print(f"run_model_router: no prices ({exc}), so the budget cap cannot count. Stop.",
+                  file=sys.stderr, flush=True)
+            return 2
+        print(f"run_model_router: warning: no prices ({exc}). LiteLLM prices Gemini 4 at 0.",
+              file=sys.stderr, flush=True)
+        rates = None
+    keyed = keyed_config(config, key, rates)
     delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
     spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
+    if spend_log or budget is not None:
+        install_spend_log(Path(spend_log) if spend_log else None, budget)
     if spend_log:
-        install_spend_log(Path(spend_log))
         print(f"run_model_router: the spend log: {spend_log}", flush=True)
+    if budget is not None:
+        print(f"run_model_router: the budget cap: USD {budget:g} (in memory, from 0 at each start)",
+              flush=True)
     # The import comes after the patch, so LiteLLM loads the widened check.
     from litellm.proxy.proxy_cli import run_server
 
