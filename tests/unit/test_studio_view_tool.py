@@ -369,6 +369,17 @@ async def test_a_list_needs_an_object(gw: Gateway) -> None:
     assert gw.calls == []
 
 
+async def test_a_new_spec_over_a_view_with_hidden_parts_is_refused_before_a_card(gw: Gateway) -> None:
+    """Mutation: drop the read of ``dropped`` -> the PATCH goes out -> red."""
+    for shared in (False, True):
+        vid = gw.add(name=f"View {shared}", shared=shared, dropped=1)
+        out = await _call(op="update", view_id=vid, spec={"layout": "board"})
+        assert out["ok"] is False and out["errors"][0]["message"] == st._VIEW_HIDES_PARTS
+        assert gw.writes() == [] and "decision" not in out
+    vid = gw.add(name="Private", dropped=1)
+    assert (await _call(op="update", view_id=vid, name="New"))["ok"] is True
+
+
 async def test_a_list_pages_with_the_one_pager_and_explains_dropped(gw: Gateway) -> None:
     """The page is cut by ``paged``, with its line. Mutation: slice ``[:25]`` by
     hand -> the line is missing -> red."""

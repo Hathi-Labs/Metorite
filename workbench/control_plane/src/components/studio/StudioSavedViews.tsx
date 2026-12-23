@@ -11,6 +11,8 @@
  * - A private view shows to its owner. A shared view shows to every member who opens the app.
  * - Only the package owner sees Share, and a share shows `SHARE_NOTE` first.
  * - A viewer whose roles hide a field of a shared view sees "n conditions do not apply to you".
+ * - The owner reads a note too when a filter of the view is on a field that is sensitive or gone (SHARE-2c-2).
+ * - A filter on a sensitive field is never in a saved view, and the strip says so before a save.
  * - A view with a part that this list cannot show says so, and "Update view" refuses to drop it.
  *
  * The URL keeps the list state. A view writes its filter, search, sort and layout into the page
@@ -28,7 +30,7 @@ import { invalidateViews, useScopedViews } from "@/lib/savedViews/useScopedViews
 import type { PageState } from "@/lib/studio/pageState";
 import {
   SHARE_NOTE, autoViewId, defaultListState, droppedNote, listDirty, stateToSpec, studioDeleteCopy,
-  unshownNote, unshownParts, updateRefusal, withSavedView, type FieldLike, type StudioSavedView,
+  unsavedNote, unshownNote, unshownParts, updateRefusal, withSavedView, type FieldLike, type StudioSavedView,
 } from "@/lib/studio/savedViewRows";
 import {
   STUDIO_VIEWS_PREFIX, ViewDoorError, createStudioView, deleteStudioView, listFailed, listStudioViewsOrFailed,
@@ -86,6 +88,7 @@ export function StudioSavedViewsStrip({ pkg, object, fields, allLabel, state, ow
     failed ? LIST_FAILED_SENTENCE : null,
     active ? droppedNote(active.dropped, !owner) : null,
     active ? unshownNote(unshownParts(active.spec, fields)) : null,
+    unsavedNote(state, fields),
   ].filter((n): n is string => n !== null);
 
   async function run(act: () => Promise<void>, fallback: string) {
