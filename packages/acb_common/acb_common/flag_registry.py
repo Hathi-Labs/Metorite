@@ -3296,16 +3296,6 @@ class FlagRegistry(BaseSettings):
     # ai_studio_rows/REL-R4a.md.
     studio_core_names_orgs: str = ""
 
-    # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
-    # the owner of a Studio app may back up its records and files, and where an
-    # outside agent of that owner reads the records with `studio_export_data`.
-    # `*` opens every org. Empty opens none: the edge hides the tool, and each
-    # backup route answers 404. Reader: `acb_auth.agent_oauth.studio_handover_allowed`,
-    # which also needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a
-    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
-    # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
-    studio_data_handover_orgs: str = ""
-
     # STU BRAIN-8a (task 6541): STUDIO_CORE_READS_ORGS lists the org ids where
     # a Studio app reads CRM records and project tasks (`crm.<op>` and
     # `projects.<op>`), as the member who uses it. `*` opens every org. Empty,
@@ -3317,6 +3307,16 @@ class FlagRegistry(BaseSettings):
     # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
+
+    # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
+    # the owner of a Studio app may back up its records and files, and where an
+    # outside agent of that owner reads the records with `studio_export_data`.
+    # `*` opens every org. Empty opens none: the edge hides the tool, and each
+    # backup route answers 404. Reader: `acb_auth.agent_oauth.studio_handover_allowed`,
+    # which also needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
+    studio_data_handover_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
