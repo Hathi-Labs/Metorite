@@ -3862,7 +3862,9 @@ class FlagRegistry(BaseSettings):
     # `channel.message` topic, byte for byte as before. On, rule 5a of
     # `routes/whatsapp/org_handover.py` starts each published workflow of
     # the org with the event trigger `whatsapp` / `channel.message`, with
-    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # four ids and no text. A run that waits at "Wait for a message" goes on
+    # with the next message of the same chat. The step is in the editor only
+    # for an org on this flag. A run also needs the org on WHATSAPP_BOTS_ORGS
     # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
     # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
     # reload applies a change (`gateway/flag_reload.py`). The flip is
