@@ -706,3 +706,21 @@ def test_a_coded_value_is_pure_and_keeps_a_many_list() -> None:
     assert sf.max_entry_bytes(f) > sf.max_entry_bytes(_field("coded"))
     packed = sf.record_json({"f_key": {"system": "X-SYS", "code": "c" * sf.MAX_CODED_CHARS}})
     assert len(packed.encode("utf-8")) <= sf.max_entry_bytes(_field("coded")) + 2
+
+
+def test_a_blank_text_in_an_optional_field_means_no_value() -> None:
+    """Task 6674 (round 5 of the Studio build eval). A form gives "" for an empty input. An optional phone or
+    email refused "", so three apps that Mira built could not save a customer with no phone. Now a blank text
+    in an optional field drops, as None does, and a required field still refuses it. Mutation: drop the str
+    branch in validate_record -> red."""
+    from acb_common.studio_fields import FieldError, FieldSpec, validate_record
+
+    fields = [FieldSpec("name", "text", required=True), FieldSpec("phone", "phone"), FieldSpec("email", "email"),
+              FieldSpec("visits", "number")]
+    assert validate_record(fields, {"name": "Asha", "phone": "", "email": "  ", "visits": ""}) == {"name": "Asha"}
+    assert validate_record(fields, {"name": "Asha", "phone": "+919876543210"})["phone"] == "+919876543210"
+    import pytest
+    with pytest.raises(FieldError) as e:
+        validate_record(fields, {"name": "", "phone": ""})
+    assert e.value.field == "name"
+

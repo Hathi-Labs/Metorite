@@ -1368,8 +1368,8 @@ def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
     A key that is not a field is refused. A required field must hold a value
-    that is not empty. A ``None`` value means "no value", and the answer
-    drops it. A lines relation (C13) holds no value, so its key is refused.
+    that is not empty. A ``None`` value and a text of only spaces mean "no
+    value", and the answer drops them. A lines relation (C13) holds no value, so its key is refused.
     Raises :class:`FieldError` or :class:`RecordError`.
     """
     if not isinstance(data, Mapping):
@@ -1389,7 +1389,10 @@ def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
         if is_blank(value):
             if f.required:
                 raise FieldError(f.key, f"Field `{f.key}` is required.")
-            if value is None:
+            # Task 6674: a blank text means no value, as None does. A form gives "" for each empty input, and a
+            # phone or an email refused "" (round 5: three apps could not save a customer with no phone). An
+            # update checks the merge of its changes over the stored record, so "" clears the field, as None does.
+            if value is None or isinstance(value, str):
                 continue
         out[f.key] = check_value(f, value)
     return out

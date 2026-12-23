@@ -566,7 +566,8 @@ export function validateRecord(fields: readonly FieldSpec[], data: unknown): Rec
         problems.push({ field: f.key, message: "This field is required." });
         continue;
       }
-      if (v === null || v === undefined) continue;
+      // Task 6674, as the store: a blank text means no value, as null does (a form gives "" for an empty input).
+      if (v === null || v === undefined || typeof v === "string") continue;
     }
     const r = checkValue(f, v);
     if (r.ok) value[f.key] = r.value;
