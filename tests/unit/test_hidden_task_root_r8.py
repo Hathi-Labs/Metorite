@@ -188,7 +188,8 @@ async def test_r8_no_read_of_a_task_names_the_hidden_root(live, members_flag) ->
             assert (row["root_project_id"], row["root_hidden"]) == (None, True), path
         assert space not in r.text, f"{path} names the hidden space"
     # The feeds and the files carry no root at all.
-    for path in ("/projects/my/today", "/projects/my/led",
+    for path in ("/projects/my/today", "/projects/my/today?with_tasks=true",
+                 "/projects/my/led", f"/projects/my/tasks/{tid}/lanes",
                  f"/projects/tasks/{tid}/subtree", f"/projects/tasks/{tid}/timeline",
                  f"/projects/export/tasks.csv?project_id={child}",
                  f"/projects/tasks/stats?project_id={child}"):
@@ -248,6 +249,14 @@ async def _writes(wld: Any, who: str, child: str, status: str) -> dict[str, tupl
     await call("intake list", asked, "GET", f"/projects/intake?project_id={child}")
     await call("intake accept", asked, "POST", f"/projects/intake/{asked}/accept",
                {"status_id": status})
+    late = (await call("snoozed intake", "", "POST", "/projects/intake",
+                       {"title": _name(), "project_id": child}, code=201)).json()["task"]["id"]
+    await call("intake snooze", late, "POST", f"/projects/intake/{late}/snooze",
+               {"until": "2027-06-01T00:00:00+00:00"})
+    await call("intake duplicate", late, "POST", f"/projects/intake/{late}/duplicate",
+               {"duplicate_of_task_id": tid})
+    await call("organize", asked, "POST", f"/projects/my/tasks/{asked}/organize",
+               {"kind": "someday"})
     return out
 
 
@@ -258,7 +267,7 @@ async def test_r8_no_write_of_a_task_names_the_hidden_root(live, members_flag) -
     for what, (r, tid) in (await _writes(live, OUTSIDER, child, lane["rows"][0]["id"])).items():
         assert space not in r.text, f"the {what} answer names the hidden space"
         rows = _rows(r.json(), tid)
-        if what not in {"assignees", "subtask"}:
+        if what not in {"assignees", "subtask", "snoozed intake"}:
             assert rows, f"the {what} answer holds no task row: {r.text[:400]}"
         for row in rows:
             assert (row["root_project_id"], row["root_hidden"]) == (None, True), what
