@@ -7,6 +7,7 @@
 import type { SelectOption } from "@/components/ui/SelectButton";
 
 import type { TaskTypeRow } from "./api";
+import { orgWide } from "./vocabOwner";
 
 /**
  * The icons a type can wear. A short list on purpose: a picker of every
@@ -70,8 +71,8 @@ export function iconSelectOptions(icon: string | null | undefined): SelectOption
 }
 
 /** A row the whole organization owns. PS-3 edits those; this screen does not. */
-export function typeOrgWide(row: Pick<TaskTypeRow, "project_id">): boolean {
-  return row.project_id === null;
+export function typeOrgWide(row: Pick<TaskTypeRow, "project_id" | "owner_hidden">): boolean {
+  return orgWide(row);
 }
 
 /**

@@ -281,9 +281,14 @@ export interface ProjectRow {
    * filed out of the default surfaces; `archived_root_id` names which project's
    * archive filed it, so a subproject archived on its own survives its parent's
    * restore.
+   *
+   * Task 6484: when the member cannot see that project, the id is null and
+   * `archived_root_hidden` is true. The server then refuses a restore, so no
+   * surface offers one (`archiveBar.ts`, `projectMenu.ts`).
    */
   archived_at?: string | null;
   archived_root_id?: string | null;
+  archived_root_hidden?: boolean | null;
   children?: ProjectRow[];
 }
 
@@ -1838,6 +1843,8 @@ export interface TaskTypeRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id?: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   name: string;
   icon?: string | null;
   color?: string | null;
@@ -2282,6 +2289,12 @@ export interface TagRow {
    * re-exports this type, so both import paths still resolve here.
    */
   project_id: string | null;
+  /**
+   * Task 6484. True for a row of a root that the member cannot see. Then
+   * `project_id` is null too, and the row is NOT org-wide. Read both through
+   * `lib/vocabOwner.ts`, never `project_id === null` alone.
+   */
+  owner_hidden?: boolean;
   name: string;
   color: string;
   description?: string | null;
@@ -2295,6 +2308,8 @@ export interface FieldRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   field_key: string;
   name: string;
   description?: string | null;

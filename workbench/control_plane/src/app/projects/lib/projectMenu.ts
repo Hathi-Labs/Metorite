@@ -478,7 +478,11 @@ export function projectMenuItems(
   }
 
   // WS-64 OP-3 — the personal root is not filed away; its Areas are.
-  if (!isPersonalRoot(project)) groups.push(archiveItems(project, handlers, archived));
+  // Task 6484 — a row that a hidden space or project filed has no Unarchive:
+  // the server refuses it, and the bar on the page says whom to ask.
+  if (!isPersonalRoot(project) && !(archived && project.archived_root_hidden === true)) {
+    groups.push(archiveItems(project, handlers, archived));
+  }
 
   // LAST, and alone in its group, so a separator always stands between Delete
   // and the reversible act above it. Every other group here is conditional,

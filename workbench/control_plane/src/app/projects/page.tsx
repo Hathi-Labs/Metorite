@@ -6630,19 +6630,21 @@ function ProjectsWorkspace() {
         className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-muted px-3 py-1.5 text-xs text-muted-foreground glass:px-4"
       >
         <span className="min-w-0 flex-1">{archiveBarNow.text}</span>
-        <Button
-          variant="secondary"
-          size="sm"
-          icon="ArchiveRestore"
-          className="shrink-0"
-          onClick={() =>
-            projectMenuActions.onUnarchive(
-              archiveBarNow.root ?? (selected as ProjectRow)
-            )
-          }
-        >
-          Restore
-        </Button>
+        {archiveBarNow.canRestore ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="ArchiveRestore"
+            className="shrink-0"
+            onClick={() =>
+              projectMenuActions.onUnarchive(
+                archiveBarNow.root ?? (selected as ProjectRow)
+              )
+            }
+          >
+            Restore
+          </Button>
+        ) : null}
       </div>
     ) : null;
 
