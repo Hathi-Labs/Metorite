@@ -1895,3 +1895,217 @@ async def test_new_inbound_mail_during_a_correction_lets_the_learner_work(
 
     row = _row(db, box, b)
     assert (row.status, row.reason) == ("NEEDS_REPLY", "Fix correction")
+
+
+# ── 9. A sync that read the mail before the push of a Fix (task 6501) ────────
+#
+# Real here: Postgres under RLS, ``scheduler._sync_account`` with its lock and
+# phases, the persist upsert, the label learner hook, the Fix and its label
+# job. Fake: the mail server (``_MailServer``), the key store and the invites
+# hook, which stays unset.
+
+class _MailServer(_Provider):
+    """``_Provider`` with the read of a sync. ``sync_messages`` copies the
+    labels as the server holds them NOW. With ``hold_read``, it then sets the
+    first event and waits for the second, so a write can land after the read."""
+
+    REKEYS_MESSAGE_IDS = False
+
+    def __init__(self, db, *message_ids: str) -> None:
+        super().__init__()
+        self._mails = [_message(db, m) for m in message_ids]
+        _seed_remote(db, self, *message_ids)
+        self.hold_read: tuple[asyncio.Event, asyncio.Event] | None = None
+        #: Each ``set_labels`` raises, as Graph does on a 429 or a 5xx.
+        self.refuse_labels = False
+
+    def export_credentials(self) -> dict:
+        return {}
+
+    async def get_message(self, _pid):
+        raise RuntimeError("no body backfill here")
+
+    async def set_labels(self, pmid, add=None, remove=None) -> None:
+        if self.refuse_labels:
+            raise RuntimeError("the mail server is busy")
+        await super().set_labels(pmid, add, remove)
+
+    async def sync_messages(self, **_kw):
+        from email_ingestion.providers.base import (
+            EmailAddress,
+            EmailMessage,
+            SyncResult,
+        )
+
+        read = [EmailMessage(
+            provider_message_id=m.provider_message_id, thread_id=m.thread_id,
+            folder=m.folder, subject=m.subject, body_text=m.body_text,
+            from_address=EmailAddress(name="", email=THEM),
+            received_at=m.received_at, categories_authoritative=True,
+            categories=sorted(self.remote[m.provider_message_id]))
+            for m in self._mails]
+        if self.hold_read:
+            (entered, release), self.hold_read = self.hold_read, None
+            entered.set()
+            await release.wait()
+        return SyncResult(messages=read, messages_synced=len(read))
+
+
+def _fix_world(db, monkeypatch, *, flag: str, rules: bool = True):
+    """A thread that is FYI here and at the mail server, and a real sync."""
+    import email_ingestion.scheduler as sched
+    from acb_common import get_settings
+    from acb_llm import key_store
+    from email_ingestion.post_sync import hooks
+    from gateway.routes.email import core, scheduler_hooks
+    from gateway.routes.email.automation import mark_done, replyzero
+
+    _flag(monkeypatch, db.org_b if flag == "on" else "")
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", False)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_accounts SET initial_sync_done = true, "
+            "import_phase = 'done', import_since = :s, last_synced_at = now() "
+            "WHERE id = CAST(:a AS uuid)"),
+            {"a": box, "s": NOW - timedelta(days=30)})
+    if rules:
+        for name, key in (("Needs Reply", "REPLY"), ("FYI", "FYI"),
+                          ("Awaiting Reply", "AWAITING_REPLY")):
+            _rule(db, box, name, name, key)
+    thread = f"fx-{uuid.uuid4().hex[:8]}"
+    mail = _mail(db, box, thread, days_ago=2, categories=["FYI"])
+    _status_row(db, box, thread, "FYI", mail, reason="ai", days_ago=1)
+    server = _MailServer(db, mail)
+
+    store = SimpleNamespace(decrypt=lambda _raw: "{}", encrypt=lambda raw: raw)
+    monkeypatch.setattr(key_store, "get_key_store", lambda: store)
+    monkeypatch.setattr(sched, "build_provider", lambda *_a: server)
+    for mod in (core, mark_done, replyzero):
+        monkeypatch.setattr(mod, "_instantiate_provider", lambda *_a, **_kw: server)
+    monkeypatch.setattr(
+        hooks, "learn_label_changes", scheduler_hooks.learn_label_changes)
+
+    async def sync() -> None:
+        got = await sched._sync_account(box, organization_id=db.org_b)
+        assert "error" not in got, got
+
+    async def fix(key: str = "REPLY") -> None:
+        got = await replyzero.apply_thread_status_correction(box, thread, key)
+        assert got["ok"], got
+
+    def state() -> tuple[str, set[str], set[str]]:
+        """The status, the label in the app and the label at the server."""
+        return (_row(db, box, thread).status, _labels(db, mail),
+                server.remote[_pmid(db, mail)])
+
+    return SimpleNamespace(server=server, sync=sync, fix=fix, state=state,
+                           mail=mail, pmid=_pmid(db, mail))
+
+
+_FIXED = ("NEEDS_REPLY", {"Needs Reply"}, {"Needs Reply"})
+
+
+async def _fix_inside_a_read(w) -> None:
+    """A sync reads the mail. Then the whole Fix runs. Then the sync stores."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    w.server.hold_read = (entered, release)
+    sync = asyncio.create_task(w.sync())
+    try:
+        await asyncio.wait_for(entered.wait(), 30)
+        await w.fix()
+        assert w.state() == _FIXED, "the Fix is whole before the sync stores"
+    finally:
+        release.set()
+    await asyncio.wait_for(sync, 60)
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_sync_that_read_before_the_fix_keeps_the_fix(
+    db, monkeypatch, flag,
+):
+    """(6501) The sync read "FYI", and then the member fixed the thread to
+    Needs Reply. Nobody changed a label in the mail client."""
+    w = _fix_world(db, monkeypatch, flag=flag)
+    async with _as_member(db, db.org_b):
+        await _fix_inside_a_read(w)
+    assert w.state() == _FIXED
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_sync_between_the_fix_and_its_push_keeps_the_fix(
+    db, monkeypatch, flag,
+):
+    """(6501) The Fix set the status and the local label. Its push waits at
+    the mail server, and a whole sync reads and stores meanwhile."""
+    w = _fix_world(db, monkeypatch, flag=flag)
+    entered, release = asyncio.Event(), asyncio.Event()
+    w.server.pause = (lambda *_a: True, entered, release)
+    async with _as_member(db, db.org_b):
+        fix = asyncio.create_task(w.fix())
+        try:
+            await asyncio.wait_for(entered.wait(), 30)
+            assert w.state() == ("NEEDS_REPLY", {"Needs Reply"}, {"FYI"})
+            await w.sync()
+        finally:
+            release.set()
+        await asyncio.wait_for(fix, 60)
+    assert w.state() == _FIXED
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_sync_after_a_push_that_never_came_keeps_the_fix(
+    db, monkeypatch, flag,
+):
+    """(6501) The mail server refused the label of the Fix. The next sync
+    reads the old label there."""
+    w = _fix_world(db, monkeypatch, flag=flag)
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        w.server.refuse_labels = False
+        await w.sync()
+    status, here, _there = w.state()
+    assert (status, here) == ("NEEDS_REPLY", {"Needs Reply"})
+
+
+async def test_a_stale_read_does_not_change_the_label_in_the_app(
+    db, monkeypatch,
+):
+    """(6501) The mailbox has no conversation rule, so the learner does
+    nothing. The persist alone must not put the old label in the app."""
+    w = _fix_world(db, monkeypatch, flag="off", rules=False)
+    async with _as_member(db, db.org_b):
+        await _fix_inside_a_read(w)
+    assert w.state() == _FIXED
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+@pytest.mark.parametrize("label,status", [
+    ("Awaiting Reply", "AWAITING"), ("FYI", "FYI")])
+async def test_a_later_change_in_the_mail_client_beats_the_fix(
+    db, monkeypatch, flag, label, status,
+):
+    """(6501) The Fix and its push are whole. Then the member changes the
+    label in the mail client, to a third label or back to the old one. The
+    next sync takes the later act of the member."""
+    w = _fix_world(db, monkeypatch, flag=flag)
+    async with _as_member(db, db.org_b):
+        await w.fix()
+        w.server.remote[w.pmid] = {label}
+        await w.sync()
+    assert w.state() == (status, {label}, {label})
+
+
+async def test_a_second_change_in_the_mail_client_beats_the_first(
+    db, monkeypatch,
+):
+    """(6501) The learner stores "Fix correction" too. So its own write must
+    not protect the thread from the next change in the mail client."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        for label, status in (("Needs Reply", "NEEDS_REPLY"),
+                              ("Awaiting Reply", "AWAITING")):
+            w.server.remote[w.pmid] = {label}
+            await w.sync()
+            assert w.state() == (status, {label}, {label})
