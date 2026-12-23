@@ -477,6 +477,16 @@ async def _history_may_open(account_id: str) -> bool:
     return False
 
 
+def _start_of_read(began: datetime | None, clock: float) -> datetime | None:
+    """The start of the sweep, by the clock of the database (task 6501). The
+    cycle got *began* from the database when ``time.monotonic()`` was *clock*,
+    and an import or a history share can run for minutes since then. The
+    process measures that duration only, and it costs no statement."""
+    if began is None:
+        return None
+    return began + timedelta(seconds=time.monotonic() - clock)
+
+
 def _runs_history(row: Any, *, deep: bool | None, first_import: bool) -> bool:
     """True when this cycle runs a share of the history run (WS-17 HIST-2):
     a cycle with no member act, after the first import, in the phase
@@ -2392,11 +2402,7 @@ async def _sync_cycle(
         # now" run none (review round 1 F6, EM-T4d-f3).
         delta_shadow = _runs_delta_shadow(provider_name, account_id, row,
                                           deep=deep, from_loop=from_loop)
-        # An import or a history share can run for minutes before this read. So
-        # the start moves on by the time that passed. The process measures a
-        # duration only, and it costs no statement (task 6501).
-        if read_from is not None:
-            read_from += timedelta(seconds=time.monotonic() - read_clock)
+        read_from = _start_of_read(read_from, read_clock)
         sync_result = await provider.sync_messages(
             history_id=history_id,
             max_results=100,
