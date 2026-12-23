@@ -186,7 +186,7 @@ def _starts_text(starts: str, last_use: datetime | None, *, grouped: bool = Fals
     if starts == WHEN_OPEN:
         return "Waits until you open it"
     if last_use is None:
-        return "Not connected yet"
+        return "Asleep" if grouped else "Not connected yet"
     words = "Asleep" if grouped else "Not connected"
     return f"{words} since {day_text(last_use)}"
 

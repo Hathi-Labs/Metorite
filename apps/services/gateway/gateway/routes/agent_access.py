@@ -899,6 +899,14 @@ class AgentPlaceOut(BaseModel):
 _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 
+def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
+    """CLD-1. With the flag off, a place reads as it did before."""
+    if not grouped:
+        for key in _GROUPED_KEYS:
+            (connection.get("place") or {}).pop(key, None)
+    return connection
+
+
 class AgentConnectionOut(BaseModel):
     """One live connection, as the AI agents view shows it.
 
@@ -1097,11 +1105,8 @@ async def list_my_connections(
         quick_start=forge_checks.forge_allowed(org),
     )
     out = body.model_dump()
-    if not grouped:
-        # Off, each place reads as it did before CLD-1.
-        for connection in out["connections"]:
-            for key in _GROUPED_KEYS:
-                (connection.get("place") or {}).pop(key, None)
+    for connection in out["connections"]:
+        _as_before(connection, grouped)
     return JSONResponse(out, headers=_NO_STORE)
 
 
@@ -1343,9 +1348,13 @@ async def change_my_connection(
     # on the other rows of the member (a twin name hides), so it is read from
     # the whole list.
     org = str(current_tenant())
+    from gateway.routes.projects import forge_checks
+
     mine = await agent_tokens.list_connections(org, member_email=email)
-    places = await _places_of(mine, email, datetime.now(UTC))
-    return JSONResponse(connection_out(row, places.get(row.id)).model_dump(), headers=_NO_STORE)
+    grouped = forge_checks.places_allowed(org)
+    places = await _places_of(mine, email, datetime.now(UTC), grouped=grouped)
+    answer = connection_out(row, places.get(row.id)).model_dump()
+    return JSONResponse(_as_before(answer, grouped), headers=_NO_STORE)
 
 
 # ── Box tokens (rule 15, EA-19c, D-EA-5, spec §10.9) ────────────────────────

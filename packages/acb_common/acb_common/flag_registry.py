@@ -314,19 +314,6 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_agent_ready_r8.py.
     agent_ready_orgs: str = ""
 
-    # ── Metorite Forge: the place picker (CLD-1, task 6560,
-    #    metorite_forge.md §19) ──────────────────────────────────────────────
-    #
-    # A comma list of organization ids, or `*`. Empty, the default, is off:
-    # `GET /agent-access/connections` gives each place as before. On, each
-    # place also has `group`, `kind`, `state` and `price`, and the picker
-    # draws one heading for each group. It adds no start and no credential.
-    # The one reader is
-    # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
-    # applies a change. The flip is owner-only (`enforcement-flip`).
-    # Fence: tests/unit/test_agent_place.py.
-    forge_places_orgs: str = ""
-
     # `agent_registry_orgs` (2026-10-11, found in the WS-54 IN-7 review) lists
     # the organization ids that may change the agent registry: register, pull,
     # delete and patch on `/agent`. Grammar of `crm_orgs`: ids with a comma
@@ -2191,6 +2178,19 @@ class FlagRegistry(BaseSettings):
     # flip is owner-only (FORGE-11, `enforcement-flip`).
     # Fence: tests/unit/test_forge_starts_r8.py.
     forge_orgs: str = ""
+
+    # ── Metorite Forge: the place picker (CLD-1, task 6560,
+    #    metorite_forge.md §19) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-access/connections` gives each place as before. On, each
+    # place also has `group`, `kind`, `state` and `price`, and the picker
+    # draws one heading for each group. It adds no start and no credential.
+    # The one reader is
+    # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
+    # applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_place.py.
+    forge_places_orgs: str = ""
 
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
     # the topic `foreman` and of its text in the prompt `set_up_agent_team`.

@@ -6,11 +6,17 @@ holds the label of a session that a member starts.
 """
 from __future__ import annotations
 
+import json
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
+import pytest
+from acb_auth import EffectiveAccess, UserContext, UserRole
 from acb_common import get_settings
 from gateway import agent_places as ap
+from gateway.routes import agent_access
 from gateway.routes.projects import agent_runs, forge_checks
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -223,4 +229,76 @@ class TestTheGroups:
         assert forge_checks.places_allowed("org-a")
         assert not forge_checks.places_allowed("org-b")
         assert not forge_checks.places_allowed(None)
+
+    def test_a_box_that_never_connected_reads_asleep(self) -> None:
+        got = ap.make_places([box("b9", "new-box", None)], {}, NOW, grouped=True)
+        assert (got["b9"]["state"], got["b9"]["starts_text"]) == ("asleep", "Asleep")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True])
+class TestTheRoutes:
+    """CLD-1: the list and the change answer with the same place, per the flag."""
+
+    org = "11111111-1111-1111-1111-111111111111"
+
+    def stub(self, monkeypatch, on: bool) -> UserContext:
+        row = box("b1", "aroh-dev-1", ago(minutes=1))
+
+        async def rows(*a, **kw):
+            return [row]
+
+        async def changed(*a, **kw):
+            return SimpleNamespace(after=row, changed=False)
+
+        async def nothing(*a, **kw):
+            return None
+
+        def out(r, place=None):
+            return agent_access.AgentConnectionOut.model_construct(
+                id=r.id,
+                place=agent_access.AgentPlaceOut(**place) if place else None,
+            )
+
+        async def body(request):
+            return SimpleNamespace(
+                scopes=[], pinned_projects=[], left_out_projects=[], include_personal=False
+            )
+
+        monkeypatch.setattr(get_settings(), "forge_places_orgs", self.org if on else "")
+        monkeypatch.setattr(agent_access, "current_tenant", lambda: self.org)
+        monkeypatch.setattr(agent_access.agent_tokens, "list_connections", rows)
+        monkeypatch.setattr(agent_access.agent_tokens, "update_connection_grant", changed)
+        monkeypatch.setattr(agent_access, "audit_new_addresses", nothing)
+        monkeypatch.setattr(agent_access, "connection_out", out)
+        monkeypatch.setattr(agent_access, "_change_body", body)
+        return UserContext(
+            email="member@example.test",
+            role=UserRole.EMPLOYEE,
+            organization_id=self.org,
+            access=EffectiveAccess(is_active=True),
+        )
+
+    def check(self, place: dict, on: bool) -> None:
+        extra = {"group", "kind", "state", "price"}
+        assert extra <= set(place) if on else not extra & set(place)
+
+    async def test_the_list(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+
+        class Body:
+            def __init__(self, connections, **kw):
+                self.connections = connections
+
+            def model_dump(self):
+                return {"connections": [{"place": c.place.model_dump()} for c in self.connections]}
+
+        monkeypatch.setattr(agent_access, "AgentConnectionsOut", Body)
+        answer = await agent_access.list_my_connections(user)
+        self.check(json.loads(answer.body)["connections"][0]["place"], on)
+
+    async def test_the_change(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+        answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
+        self.check(json.loads(answer.body)["place"], on)
 
