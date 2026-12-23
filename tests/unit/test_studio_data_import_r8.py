@@ -44,6 +44,7 @@ from tests.unit.test_studio_file_upload_r8 import (
     OWEN,
     ZED,
     _admin,
+    _record,
     _run,
 )
 from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
@@ -219,28 +220,72 @@ def test_r8_a_file_of_the_backup_moves_with_its_id(world) -> None:
     assert _staged(world, bid)[world.r1][2]["photos"] == [{"id": render}]
 
 
+async def _one(w: Any, change: Any, record: Any, name: str = "invoice") -> Any:
+    bid = (await _export(w))["backup_id"]
+    return bid, await _import(w, bid, await _draft(w, change), [record], name)
+
+
 def test_r8_a_sensitive_value_stays_and_no_import_reaches_it(world) -> None:
     """``title`` is sensitive, and record 1 holds a value in it."""
-    async def go(change: Any, record: Any, name: str = "invoice") -> Any:
-        bid = (await _export(world))["backup_id"]
-        return bid, await _import(world, bid, await _draft(world, change), [record], name)
-
     _level(world, "title", "personal")
     r1 = world.r1
     # Another field changes, and the staged row does not hold the value.
-    bid, got = _run(world, lambda: go(None, {"id": r1, "data": {}}))
+    bid, got = _run(world, lambda: _one(world, None, {"id": r1, "data": {}}))
     assert not isinstance(got, HTTPException), got.detail
     assert _staged(world, bid)[r1] == ("invoice", False, {})
-    for record, name, change, part in (
-            ({"id": r1, "data": {"title": "x"}}, "invoice", None, "no import can set it"),
-            ({"data": {"title": "x"}}, "invoice", None, "no import can set it"),
-            ({"id": r1, "data": None}, "invoice", None, "cannot remove"),
-            ({"id": r1, "data": {"title": "x"}}, "claim", None, "cannot remove"),
-            ({"id": r1, "data": {"name": "x"}}, "invoice", _total, "has no such field")):
-        bid, got = _run(world, lambda r=record, n=name, c=change: go(c, r, n))
-        _, key, message = _problem(got)
-        assert key == "title" and part in message, message
+    for record, name, change, key, part in (
+            ({"id": r1, "data": {"title": "x"}}, "invoice", None, "title", "no import can set it"),
+            ({"data": {"title": "x"}}, "invoice", None, "title", "no import can set it"),
+            ({"id": r1, "data": None}, "invoice", None, None, "cannot remove"),
+            ({"id": r1, "data": {"title": "x"}}, "claim", None, None, "cannot remove"),
+            ({"id": r1, "data": {"name": "x"}}, "invoice", _total, "title", "cannot change or")):
+        bid, got = _run(world, lambda r=record, n=name, c=change: _one(world, c, r, n))
+        _, found, message = _problem(got)
+        assert found == key and part in message, message
         assert _staged(world, bid) == {}
+
+
+def _select(*options: str) -> Any:
+    def change(d: Any) -> None:
+        _object(d, "invoice")["fields"][0] = {
+            "key": "title", "type": "select", "options": list(options)}
+    return change
+
+
+def test_r8_no_answer_tells_what_a_hidden_value_is(world) -> None:
+    """The agent writes the draft, so a check of a hidden value against the draft
+    answers a guess. Each pair is a right guess and a wrong one of the value of
+    record 1, ``One``. The two answers must be equal."""
+    _level(world, "title", "restricted")
+    # Record 3 holds no title at all.
+    r3 = _run(world, lambda: _record(world.a, OWEN, world.pid, "invoice", {}))
+
+    base: list[Any] = []
+
+    def seen(change: Any, record: Any) -> Any:
+        def fresh(d: Any) -> None:
+            # Each case starts from the published objects.
+            base[:] = base or copy.deepcopy(d["objects"])
+            d["objects"] = copy.deepcopy(base)
+            if change is not None:
+                change(d)
+        bid, got = _run(world, lambda: _one(world, fresh, record))
+        if isinstance(got, HTTPException):
+            return got.status_code, got.detail, _staged(world, bid)
+        return got["staged"], got["total"], _staged(world, bid)
+
+    def required(d: Any) -> None:
+        _object(d, "invoice")["fields"][0]["required"] = True
+    guess = {"id": world.r1, "data": {}}
+    right, wrong = seen(_select("gamma", "One"), guess), seen(_select("alpha", "beta"), guess)
+    assert right == wrong and right[0] == 422 and "sensitive" in json.dumps(right[1])
+    for change, data in ((required, {}), (_total, {"name": "x"}), (None, None)):
+        a, b = (json.dumps(seen(change, {"id": r, "data": data})).replace(r, "R")
+                for r in (world.r1, r3))
+        assert a == b and a.startswith("[422")
+    # A new label shows no value, so it passes.
+    ok = seen(lambda d: _object(d, "invoice")["fields"][0].update(label="Name"), guess)
+    assert ok[0] == 1
 
 
 def test_r8_a_moved_record_sets_no_sensitive_field_of_its_new_table(world) -> None:
@@ -367,3 +412,9 @@ def test_r8_the_table_is_of_its_org_and_ends_with_the_backup(world) -> None:
                   "CAST(:b AS uuid) RETURNING 1", b=bid)
     assert _run(world, lambda: data_backups.drop_expired(world.a)) == 1
     assert _admin(world, count)[0][0] == 0
+
+
+def test_the_import_route_asks_the_migration_flag() -> None:
+    """R7. The cases above call ``migrate_user`` themselves, so this one reads the route."""
+    [route] = [r for r in routes.router.routes if r.path.endswith("/backups/{backup_id}/import")]
+    assert routes.migrate_user in [d.call for d in route.dependant.dependencies]
