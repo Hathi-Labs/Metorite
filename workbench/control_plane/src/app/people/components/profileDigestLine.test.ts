@@ -21,6 +21,7 @@ import {
   TeamStandupPanel,
   TeamStandupSection,
   lineOffView,
+  loadLineOffView,
   saveLineOff,
 } from "./TeamStandupSection";
 
@@ -83,6 +84,34 @@ describe("the server decides whether the section draws", () => {
     const r = route(true);
     expect(renderToStaticMarkup(createElement(TeamStandupSection))).toBe("");
     expect(r.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the read of the section keeps the org gate", () => {
+  const answer = (body: unknown, status = 200) =>
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status })));
+
+  it("gives null with no team_digest_open, even with a stored value", async () => {
+    answer({ team_digest_line_off: true });
+    expect(await loadLineOffView()).toBeNull();
+  });
+
+  it("gives null on a failed read", async () => {
+    answer({ team_digest_open: true }, 503);
+    expect(await loadLineOffView()).toBeNull();
+  });
+
+  it.each([true, false])("gives %s in an open org", async (off) => {
+    answer({ team_digest_open: true, team_digest_line_off: off });
+    expect(await loadLineOffView()).toBe(off);
+  });
+
+  it("the effect reads through loadLineOffView only", () => {
+    const src = readFileSync(new URL("./TeamStandupSection.tsx", import.meta.url), "utf8");
+    const effect = src.slice(src.indexOf("useEffect(() => {"), src.indexOf("}, []);"));
+    expect(effect).toContain("loadLineOffView().then(");
+    expect(effect).not.toContain("loadFeedPrefs");
+    expect(effect).not.toContain("team_digest");
   });
 });
 

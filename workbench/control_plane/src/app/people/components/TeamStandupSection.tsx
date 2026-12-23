@@ -36,6 +36,11 @@ export function lineOffView(prefs: FeedPrefs | null): boolean | null {
   return prefs[LINE_OFF_KEY] === true;
 }
 
+/** Read the switch. It is the ONE read of the section, so the org gate holds. */
+export function loadLineOffView(): Promise<boolean | null> {
+  return loadFeedPrefs().then(lineOffView);
+}
+
 /** Save the switch. It gives the stored value, or `null` when the save failed. */
 export async function saveLineOff(next: boolean): Promise<boolean | null> {
   const stored = await saveFeedPref(LINE_OFF_KEY, next);
@@ -49,8 +54,8 @@ export function TeamStandupSection() {
 
   useEffect(() => {
     let live = true;
-    void loadFeedPrefs().then((prefs) => {
-      if (live) setLineOff(lineOffView(prefs));
+    void loadLineOffView().then((view) => {
+      if (live) setLineOff(view);
     });
     return () => {
       live = false;
