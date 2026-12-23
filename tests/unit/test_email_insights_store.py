@@ -1172,12 +1172,15 @@ class TestSentAgainOrOrderedAgain:
             assert len(b.rows()) == 2
 
     async def test_a_mail_that_gives_both_keeps_both_after_an_older_fact(self, b):
-        """The facts with a number go first. Else the plain one joins the fact
-        of December, the number removes it, and a second read makes a row."""
+        """The facts with a number go first. Else the plain one takes the key of
+        the December mail, whose row the number then removes. A second mailbox
+        makes another key, and All inboxes counts the order twice."""
         old, both = b.mail(0, thread="t-1"), b.mail(5, thread="t-1")
         await b.write(old)
+        (december,) = b.rows()
         for _read in (1, 2):
             await b.write(both, self.order(), self.order("PO-77"))
+            assert december["dedupe_key"] not in [r["dedupe_key"] for r in b.rows()]
             assert [str(r["message_id"]) for r in b.rows()] == [both, both]
         assert (await b.write(old)).kept == 1
 
