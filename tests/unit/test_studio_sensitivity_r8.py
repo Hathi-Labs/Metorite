@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -42,7 +43,8 @@ pytestmark = _DB_GATE
 FLAG = "STUDIO_FIELD_SENSITIVITY_ORGS"
 TAG = uuid.uuid4().hex[:8]
 OWNER = f"owner.{TAG}@share2a.test"
-AS_OWNER = Viewer(OWNER)
+#: The right is under test here, so the viewers read on `app`. `test_studio_surfaces_r8.py` has the rest.
+AS_OWNER = Viewer(OWNER, surface="app")
 CASES = [c for c in json.loads((Path(__file__).resolve().parents[1] /
          "fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"] if c["at"]]
 HR = [{"role": "hr", "read": "all", "write": "all"}]
@@ -386,9 +388,11 @@ def test_r8_a_reveal_shows_no_hidden_key_yet(w) -> None:
 # The mutations of the store, each run on 2026-12-23 in a scratch copy, are in the PR of SHARE-2b.
 
 ME, REVEAL = f"me.{TAG}@share2a.test", ["mail", "amount", "iban", "price", "total"]
-HRV, CLERK, AUDIT, BOTH, MINE, NOBODY = (
-    Viewer(ME, frozenset(r)) for r in (
-        {"hr"}, {"clerk"}, {"audit"}, {"clerk", "audit"}, {"mine"}, ()))
+HRV, CLERK, AUDIT, BOTH, MINE = (
+    Viewer(ME, frozenset(r), surface="app") for r in (
+        {"hr"}, {"clerk"}, {"audit"}, {"clerk", "audit"}, {"mine"}))
+#: A member with no role, on no surface.
+NOBODY = Viewer(ME)
 #: Each secret value is unique in the app, so one of them in an answer is a leak.
 SECRETS = ("zq1@secret.test", "987654987654", "ZQIBAN77", "432143214321", "987654987655", "zqname", "555123555123",
            "770037700377", "770037700378")
@@ -535,9 +539,7 @@ def test_r8_a_reader_gives_a_sensitive_value_with_the_right_only(right, reader) 
     for org in (right.a, right.b):
         for viewer in (AS_OWNER, HRV):
             data = _data(_with(right, lambda d, p, i, v=viewer: READERS[reader](d, p, i, "pay", v), org))
-            # `price` comes from the open table `rate`, so before 2c only the owner gets it.
-            want = PAY_SECRET if viewer is AS_OWNER else PAY_SECRET - {"price"}
-            assert set(data) & PAY_SECRET == want, (reader, viewer.roles)
+            assert set(data) & PAY_SECRET == PAY_SECRET, (reader, viewer.roles)
         answer = _with(right, lambda d, p, i: READERS[reader](d, p, i, "pay", CLERK), org)
         assert not set(_data(answer)) & PAY_SECRET and "note" in _data(answer)
         _no_trace(answer)
@@ -548,9 +550,8 @@ def test_r8_a_reader_gives_a_sensitive_value_with_the_right_only(right, reader) 
 
 @pytest.mark.parametrize("reader", [*READERS, "tree"])
 @pytest.mark.parametrize("viewer", ["no install", "+editor", "installed reader"])
-def test_r8_an_open_object_gives_a_personal_value_to_its_owner_only(right, reader, viewer) -> None:
-    """Fence of ``withheld_keys``. ``scope.open`` is True here, so ``_View.hidden`` must not stop at it.
-    SHARE-2c opens it on the surface ``app``."""
+def test_r8_an_open_object_gives_a_personal_value_on_the_app_only(right, reader, viewer) -> None:
+    """Fence of ``withheld_keys``. ``scope.open`` is True here, so ``_View.hidden`` must not stop at it."""
     held = {o["name"]: parse_access(o.get("access")) for o in APP}
     who = {"no install": NOBODY, "+editor": Viewer(ME, frozenset({EDITOR}), installed=held),
            "installed reader": Viewer(ME, installed=held)}[viewer]
@@ -562,6 +563,8 @@ def test_r8_an_open_object_gives_a_personal_value_to_its_owner_only(right, reade
     for org in (right.a, right.b):
         full = _with(right, lambda d, p, i: read(d, p, i, "contact", AS_OWNER), org)
         assert "zqname" in repr(full) and "770037700377" in repr(full)
+        on_app = _with(right, lambda d, p, i: read(d, p, i, "contact", replace(who, surface="app")), org)
+        assert "zqname" in repr(on_app) and "770037700378" in repr(on_app)
         answer = _with(right, lambda d, p, i: read(d, p, i, "contact", who), org)
         _no_trace(answer)
         assert "'note'" in repr(answer) and "'name'" not in repr(answer) and "'total'" not in repr(answer)
@@ -573,12 +576,14 @@ def test_r8_a_roll_up_a_lookup_and_a_formula_need_the_right_to_each_input(right)
     # `run.cost` adds `pay.amount`. `clerk` has the right to neither.
     assert cost("run", AS_OWNER) == cost("run", HRV) == 987654987654 and cost("run", CLERK) is None
     # `lead` reveals the target and not its input, so the target stays hidden.
-    assert cost("run", Viewer(ME, frozenset({"lead"}))) is None
-    # `club.cost` adds `contact.fee` of an OPEN object, so no reveal of `cost` shows it before 2c.
-    assert cost("club", AS_OWNER) == 770037700377 and cost("club", HRV) is None
-    # `pay.price` reads the open table `rate`: the same.
-    seen = _with(right, lambda d, p, i: READERS["get"](d, p, i, "pay", HRV))
-    assert "price" not in seen.data and seen.data["total"] == 987654987655
+    assert cost("run", Viewer(ME, frozenset({"lead"}), surface="app")) is None
+    # `club.cost` adds `contact.fee` of an OPEN object. The app shows it to a role that reveals it.
+    assert cost("club", AS_OWNER) == cost("club", HRV) == 770037700377
+    # A chat gets no value of an open object, so no roll-up of one, and the owner gets none too.
+    for viewer in (AS_OWNER, HRV):
+        assert cost("club", replace(viewer, surface="chat")) is None
+        seen = _with(right, lambda d, p, i, v=viewer: READERS["get"](d, p, i, "pay", replace(v, surface="chat")))
+        assert "price" not in seen.data and seen.data["total"] == 987654987655
 
 
 def _query(w: Any, viewer: Viewer, name: str, org: Any = None, **q: Any) -> str:
@@ -610,7 +615,8 @@ def test_r8_a_query_on_a_key_with_no_right_is_refused_with_one_text(right) -> No
         for org in (right.a, right.b):
             said = [{_query(right, viewer, name, org, **a), _query(right, viewer, name, org, **b)}
                     for a, b in zip(_asks(key, hit), _asks(key, miss), strict=True)]
-            assert all(len(t) == 1 and f"`{key}` is hidden from you" in next(iter(t)) for t in said), said
+            why = "sensitive" if viewer is NOBODY else "hidden from you"
+            assert all(len(t) == 1 and f"`{key}` is {why}" in next(iter(t)) for t in said), said
     assert _query(right, HRV, "pay", **_asks("mail", SECRETS[0])[0]) == "ok"
     assert _query(right, HRV, "pay", sum="amount") == _query(right, AS_OWNER, "contact", sum="fee") == "ok"
 
@@ -747,7 +753,7 @@ def test_r8_a_delete_reads_the_right_and_not_the_surface(right) -> None:
     async def act(write: Any, read: Any) -> None:
         rows = [(await write(AS_OWNER, "create", "stock", data={"who": ME, "kind": "a", "plus": n})).id
                 for n in (100, -9)]
-        await write(HRV, "delete", "stock", rows[1])
+        await write(replace(HRV, surface=None), "delete", "stock", rows[1])
         assert (await read("stock", rows[0]))["plus"] == 100
     _extra(right, STOCK, act)
 
@@ -771,7 +777,8 @@ def test_r8_a_saved_view_a_pdf_and_the_runs_of_a_record_read_the_same_keys(right
             await store.query_hidden_keys(db, **at, viewer=AS_OWNER), await store.reader_hidden_keys(
                 db, package_id=pid, object_id=i["o_contact"]), gate.shown, open_gate.shown]
     clerk, member, owner, pdf, runs, open_runs = _with(right, act)
-    assert clerk == PAY_SECRET and member == pdf == CONTACT_SECRET and owner == frozenset()
+    # A saved view holds names, so the surface decides nothing: each member may name an open field.
+    assert clerk == PAY_SECRET and pdf == CONTACT_SECRET and member == owner == frozenset()
     assert not runs & PAY_SECRET and not open_runs & CONTACT_SECRET and "note" in runs & open_runs
 
 

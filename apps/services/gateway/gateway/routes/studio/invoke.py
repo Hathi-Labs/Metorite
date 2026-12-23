@@ -487,7 +487,14 @@ from acb_common.app_manifests.base import OP_PATTERN, DoorOp
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
-from acb_common.studio_access import AccessChanged, Viewer
+from acb_common.studio_access import (
+    SURFACE_APP,
+    SURFACE_CHAT,
+    SURFACE_EXPORT,
+    SURFACE_LOGIC,
+    AccessChanged,
+    Viewer,
+)
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
     NAME_PATTERN,
@@ -1013,6 +1020,10 @@ class _Outcome:
     refusal: str | None = None
     #: WS-STU I9a. The connection need behind a ``needs_connection`` refusal.
     unmet: _Unmet | None = None
+    #: SHARE-2c. Where the answer goes, for each viewer of the call. Only
+    #: :func:`invoke_action` sets it. None (a workflow, a run with no viewer)
+    #: shows no sensitive value.
+    surface: str | None = None
     record: objects_store.Record | None = None
     page: objects_store.RecordPage | None = None
     #: REL-R1. The titles of the records that the relation cells of a get or a list
@@ -1380,7 +1391,8 @@ def _list_input(raw: bytes) -> dict[str, Any]:
     return payload
 
 
-def _row_viewer(member: str, package: _App | None = None, org: str | None = None) -> Viewer:
+def _row_viewer(member: str, package: _App | None = None, org: str | None = None,
+                surface: str | None = None) -> Viewer:
     """The viewer of a call (C8a): the session's member, and never a body.
 
     The store reads the owner from the ``apps`` row, and the owner passes every
@@ -1392,10 +1404,13 @@ def _row_viewer(member: str, package: _App | None = None, org: str | None = None
 
     B6a: a run with no viewer (:func:`run_as_read`) calls it too, with the
     ``run_as`` member and the install that the row names. So the rules, and the
-    roles of that install, bind the run."""
+    roles of that install, bind the run.
+
+    SHARE-2c: *surface* is ``out.surface`` for a call at the door
+    (:func:`invoke_action`). A caller that passes none gets no sensitive value."""
     if isinstance(package, _viewer.InstalledApp):
-        return _viewer.row_viewer(member, package, org)
-    return Viewer(member)
+        return _viewer.row_viewer(member, package, org, surface=surface)
+    return Viewer(member, surface=surface)
 
 
 def _installed_object(package: _App, name: str) -> bool:
@@ -2653,7 +2668,7 @@ async def _do_object_write(db: Any, member: str, package: _App,
     write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data)
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
-    viewer = _row_viewer(member, package, org)
+    viewer = _row_viewer(member, package, org, out.surface)
     # C4a-1: a direct write names no via, so its call stays as it was. A
     # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
@@ -2774,7 +2789,8 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
     elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_LOGIC_INPUT)
     else:
-        viewer = _row_viewer(member)
+        # SHARE-2c: a module could write a value that it reads into any field.
+        viewer = _row_viewer(member, surface=SURFACE_LOGIC)
 
         async def audit(row: dict[str, Any]) -> None:
             await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
@@ -3155,7 +3171,7 @@ async def _record_before(db: Any, member: str, package: packages_store.Package, 
         return {}, None
     try:
         rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
-                                             viewer=_row_viewer(member))
+                                             viewer=_row_viewer(member, surface=SURFACE_CHAT))
     except objects_store.StoreBusy:
         return _busy()
     except objects_store.ObjectStoreError:
@@ -4220,7 +4236,8 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
     comes from a check of the store and not from a statement, so the session
     stays usable."""
     try:
-        await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member, package, org))
+        await _READS[str(ref.op)](db, package, ref, raw, out,
+                                   _row_viewer(member, package, org, out.surface))
     except AccessChanged:
         out.fail = _access_changed()
 
@@ -4593,7 +4610,7 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     if refused is not None:
         _set_write_error(out, refused)
         return None
-    viewer = _row_viewer(member)
+    viewer = _row_viewer(member, surface=SURFACE_EXPORT)
     rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id, viewer=viewer)
     if rec is None:
         out.missing = True
@@ -4689,8 +4706,8 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     a viewer the file only at that version."""
     try:
         rec = await objects_store.lock_record(
-            db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
-            updated_at=read.record.updated_at)
+            db, obj.id, read.record.id, package_id=package.id,
+            viewer=_row_viewer(member, surface=SURFACE_EXPORT), updated_at=read.record.updated_at)
     except objects_store.RecordChanged:
         out.fail = _record_changed()
         return
@@ -5233,6 +5250,10 @@ async def invoke_action(
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
+    # SHARE-2c: the ONE place of the door that gives a surface. With no proof the
+    # answer may go to a model, so the call is a chat: Mira, an outside agent, an
+    # internal bearer, and each call on a box with no STUDIO_DIRECT_KEY.
+    out.surface = SURFACE_APP if direct else SURFACE_CHAT
     # E3-2a: the form view that the v2 proof binds, while STUDIO_PRESS_ORGS holds the org.
     out.form_view = _bound_view(request, user) if direct else None
     # B2c-2a: a call that is not direct is delegated only when it asks for a
