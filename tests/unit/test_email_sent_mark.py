@@ -261,7 +261,7 @@ async def _draft_send(monkeypatch, redis: F.FakeRedis | None) -> list[dict[str, 
     monkeypatch.setattr(d, "_assert_account_owner", nothing)
     monkeypatch.setattr(d, "provider_session", provider_session)
     monkeypatch.setattr(d, "signature_forms", forms)
-    monkeypatch.setattr(d, "draft_form", lambda *_a: "")
+    monkeypatch.setattr(d, "draft_form", lambda *_a, **_k: "")
     await d.send_draft_endpoint(
         d.DraftSendRequest(account_id=F.BOX, draft_id="b0000000-0000-4000-8000-0000000000d1"),
         BackgroundTasks(), user=F.user())

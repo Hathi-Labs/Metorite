@@ -334,6 +334,7 @@ _READERS = {
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
+    "CRM_RULE_FIELDS_ORGS": ("gateway.routes.crm.flags", "rule_fields_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
@@ -348,11 +349,17 @@ _READERS = {
     "EMAIL_ATTACHMENT_TEXT_ORGS": (
         "acb_common.email_attachment_text_flag", "email_attachment_text_on",
     ),
+    "EMAIL_DRAFT_STALE_BODY_ORGS": (
+        "gateway.routes.email.draft_body", "draft_stale_body_on",
+    ),
     "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
         "gateway.routes.email.transport.attachments", "large_read_on",
     ),
     "EMAIL_SEARCH_MEANING_ORGS": (
         "acb_common.email_search_meaning_flag", "email_search_meaning_on",
+    ),
+    "EMAIL_THREAD_COUNTERPARTS_ORGS": (
+        "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
     ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
@@ -363,6 +370,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
+    "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -417,12 +425,16 @@ _READERS = {
 }
 
 
-#: A flag → the flag that its reader needs too.
+#: A flag → the flags that its reader needs too.
 _NEEDS = {
-    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
-    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
-    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
-    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+    "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
+    "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
+    "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    "CRM_RULE_FIELDS_ORGS": (
+        "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
+    ),
+    "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
+    "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
 }
 
 
@@ -437,7 +449,7 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
     monkeypatch.setenv(flag, "")
-    needs = {_NEEDS[flag]: "acme,globex"} if flag in _NEEDS else {}
+    needs = {need: "acme,globex" for need in _NEEDS.get(flag, ())}
     for key, value in needs.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()
@@ -460,6 +472,20 @@ def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) 
     env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
     assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
     assert sandbox_door_api_on()
+
+
+def test_team_chats_off_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """TC-L8. This list closes, so it is not in the table above."""
+    from gateway.team_channels.flags import team_chats_allowed
+
+    monkeypatch.setenv("TEAM_CHATS_ORGS", "*")
+    monkeypatch.setenv("TEAM_CHATS_OFF_ORGS", "")
+    get_settings.cache_clear()
+    assert team_chats_allowed("acme")
+    env(**{**_START, "TEAM_CHATS_ORGS": "*", "TEAM_CHATS_OFF_ORGS": "acme"})
+    assert "TEAM_CHATS_OFF_ORGS" in fr.reload_flags().applied
+    assert not team_chats_allowed("acme")
+    assert team_chats_allowed("globex")
 
 
 def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:

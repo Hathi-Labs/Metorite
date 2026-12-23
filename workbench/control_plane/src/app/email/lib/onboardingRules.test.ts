@@ -113,7 +113,9 @@ describe("a mailbox with sync off shows no frozen panel (EM-T6b review)", () => 
 
   it("the sync banner draws no row for sync off (EM-S9)", () => {
     const page = codeOnly(read("page.tsx"));
-    expect(page).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(page).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(syncBanners([{ ...running, id: "a", syncEnabled: false }], null)).toEqual([]);
     expect(syncBanners([{ ...running, id: "a" }], null).map((r) => r.account.id)).toEqual(["a"]);
   });
@@ -904,7 +906,7 @@ describe("the estimate line before the sort (EM-S10)", () => {
     expect(buttons(view({ phase: "ready", sort: ready() })).map((b) => b.text)).not.toContain(RULES_STEP_COPY.sortRetry);
     const src = codeOnly(read("components/OnboardingRulesStep.tsx"));
     expect(src).toContain("onRetrySort={() => setSortTry((n) => n + 1)}");
-    expect(src).toMatch(/\[phase, account\.id, pastFrom, sortTry\]/);
+    expect(src).toMatch(/\[phase, account\.id, pastFrom, sortTry, sortingNow\]/);
     expect(tries).toBe(0);
   });
 

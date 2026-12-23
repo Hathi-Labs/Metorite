@@ -2051,3 +2051,53 @@ def test_the_map_rule_is_only_for_an_org_on_the_maps_flag(card_mode: None, monke
         assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
     finally:
         release_tenant(token)
+
+
+def test_the_place_rule_is_a_second_text_with_its_own_cap() -> None:
+    """STU-MAPS MAPS-3b D9 (task 6452). ``STUDIO_MAP_RULES`` stays as it is, and it names no place part. Mutations:
+    write the place text in ``tool_packs.py``, drop ``placeMarker`` or the ``geo`` field -> red."""
+    from acb_common.studio_map_rules import STUDIO_MAP_RULES, STUDIO_PLACE_RULES
+
+    rule = tp._STUDIO_PLACE_RULES
+    assert rule is STUDIO_PLACE_RULES
+    assert len(rule.split()) <= 70, "MAPS-3b D9: the place rule holds at most 70 words"
+    for name in ("`@cc/ui/maps`", "<PlaceSearch onPick={setPlace}/>", "`onPick`", "`null`", "placeMarker(place)", "{...placeView(place)}",
+                 "`{lat, lng}` in a `geo` field", "`place.label`", "`place.kind` in `text` fields", "The member picks"):
+        assert name in rule, name
+    assert "Place" not in STUDIO_MAP_RULES and "PIN" not in STUDIO_MAP_RULES
+
+
+def test_the_place_rule_needs_the_three_flags_and_not_the_routes(card_mode: None, monkeypatch) -> None:
+    """STU-MAPS MAPS-3b D1 and D9, dark. Mutations: drop ``_screen_places_on`` from ``pack_rules``, or ask it outside
+    the map branch -> red."""
+    from acb_common import maps_flag
+    from acb_common.db import bind_tenant, release_tenant
+
+    found, settings = tp.PACKS["studio-code"], get_settings()
+    monkeypatch.setattr(settings, "crm_map_orgs", "*")
+    monkeypatch.setattr(settings, "maps_route_orgs", "")
+    monkeypatch.setitem(settings.__dict__, "studio_file_upload_orgs", "")
+
+    def rules(first: str, maps: str, place: str) -> str:
+        monkeypatch.setattr(settings, "studio_code_first_orgs", first)
+        monkeypatch.setattr(settings, "maps_orgs", maps)
+        monkeypatch.setattr(settings, "maps_place_orgs", place)
+        return tp.pack_rules(found)
+
+    token = bind_tenant(ORG)
+    try:
+        with_map = tp._STUDIO_CODE_FIRST_RULES.rstrip() + "\n" + tp._STUDIO_MAP_RULES
+        assert rules(ORG, ORG, ORG) == with_map.rstrip() + "\n" + tp._STUDIO_PLACE_RULES
+        assert rules(ORG, ORG, "") == with_map
+        assert rules(ORG, ORG, "another-org") == with_map
+        # The tiles of the CRM hold ``place_on``, but a screen with no map part has no place part.
+        assert rules(ORG, "", ORG) == tp._STUDIO_CODE_FIRST_RULES
+        assert rules("", ORG, ORG) == found.rules
+
+        def fault(_org: object) -> bool:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(maps_flag, "place_on", fault)
+        assert rules(ORG, ORG, ORG) == with_map
+    finally:
+        release_tenant(token)

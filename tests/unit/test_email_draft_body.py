@@ -214,6 +214,23 @@ class TestTheOpenOnARealDatabase:
         assert "the bills go out on Monday" in _bodies(world.admin, mid)[0]
         assert world.state["body"] == 2
 
+    @pytest.mark.parametrize("stale_body, want", [
+        ("*", "Hi.  Call me"), ("", "P {margin-top:0;} Hi.\xa0 Call me")])
+    async def test_the_stored_text_of_a_draft_holds_no_css(
+        self, world, monkeypatch, stale_body, want
+    ) -> None:
+        """Task 6457: Outlook puts CSS in the head, and NBSP in the text. With
+        ``EMAIL_DRAFT_STALE_BODY_ORGS`` off, the text is the one of main: only
+        a send with that flag finds a signature in the other spacing."""
+        monkeypatch.setattr(
+            get_settings(), "email_draft_stale_body_orgs", stale_body, raising=False)
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="old text")
+        world.state["html"] = ("<html><head><style> P {margin-top:0;} </style></head><body>"
+                               "<p>Hi.&nbsp; Call me</p>\r\n</body></html>")
+        msg = await _open(world, mid)
+        assert msg.body_text == _bodies(world.admin, mid)[0] == want
+
     async def test_the_live_read_keeps_the_files_flag(self, world) -> None:
         mid = _seed(world.admin, org=world.org, account=world.account,
                     folder="drafts", received_at=HOT, body_text="old text",

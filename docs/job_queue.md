@@ -401,6 +401,17 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   id of the group. Its effect is `own_rows`. `team_chats.md` §6.2 holds the
   rules. A group linked from Connect WhatsApp has no import, and the member
   who linked it pays (D-TCH-11a, §7.13.1).
+- **The tenth consumer (WS-MIQ MIQ-9a, built dark).**
+  `routes/email/automation/thread_counterparts.seed` seeds the session kind
+  `email.thread_counterparts` once each UTC night for each mailbox, from 22:00
+  UTC. That is after `graph.sweep` and the pass of KG-20. The dedupe key is
+  `thread_counterparts:<mailbox id>:<day>`, and `queue.seen_key` stops a second
+  job in the night. It runs only for an org that
+  `EMAIL_THREAD_COUNTERPARTS_ORGS` names. One statement resolves the whole
+  mailbox and writes only the rows that differ, so a second run changes
+  nothing. Its effect is `own_rows`. A failure becomes `ResolveFailed` with the
+  error class only, so `last_error` holds no address. `mail_intelligence.md`
+  §6.2 holds the rules.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

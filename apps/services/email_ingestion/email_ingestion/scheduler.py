@@ -65,7 +65,11 @@ from email_ingestion import (
     storage,
     window_policy,
 )
-from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
+from email_ingestion.auth_failure import (
+    AUTH_WAIT_LOG_ROWS,
+    SIGN_IN_FAILED_ERROR,
+    auth_wait_left,
+)
 from email_ingestion.persist import refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
@@ -2301,7 +2305,7 @@ async def _sync_cycle(
         provider.quota_mailbox = _lock_key(account_id)
 
         if not await provider.authenticate():
-            raise RuntimeError("Provider authentication failed")
+            raise RuntimeError(SIGN_IN_FAILED_ERROR)
 
         # Persist a rotated refresh token IMMEDIATELY after auth — Microsoft
         # rotates it on refresh, and if a later sync step fails before the

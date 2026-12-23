@@ -4,6 +4,7 @@ import AppIcon, { themedIcon } from "@/components/Icon";
 import { useEffect, useState, useCallback } from "react";
 import { getProcessPastStatus } from "../../lib/api";
 import type { ProcessPastStatus } from "../../lib/api";
+import { pastJobEnd, SORT_LOST_CONTACT } from "../../lib/sortRun";
 import { TestTab } from "./ai-settings/TestTab";
 import { HistoryTab } from "./ai-settings/HistoryTab";
 import { SettingsTab } from "./ai-settings/SettingsTab";
@@ -27,6 +28,14 @@ interface AISettingsViewProps {
   onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
   /** HIST-3: opens the Cleaner, which holds Clean older mail. */
   onCleanOlder?: () => void;
+  /** EM-S11: open on the History tab, for "See what changed". */
+  openHistory?: boolean;
+  /** Called once it opened there, so the page clears the request. */
+  onHistoryOpened?: () => void;
+  /** EM-S11: a run of Process past emails started here. */
+  onPastRunStarted?: () => void;
+  /** EM-S11: the step after a refused sign-in of this mailbox. */
+  signInStep?: string;
 }
 
 type Tab = "rules" | "test" | "history" | "settings";
@@ -73,7 +82,7 @@ function usePastJobStatus(accountId: string | null) {
         } else {
           setStatus((prev) =>
             prev
-              ? { ...prev, status: "error", error: "lost contact with the server" }
+              ? { ...prev, status: "error", error_code: SORT_LOST_CONTACT }
               : prev,
           );
         }
@@ -93,10 +102,12 @@ function usePastJobStatus(accountId: string | null) {
  *  job runs, then a one-line outcome the user can dismiss. */
 function PastJobBanner({
   job,
+  signInStep,
   onViewHistory,
   onDismiss,
 }: {
   job: ProcessPastStatus;
+  signInStep?: string;
   onViewHistory: () => void;
   onDismiss: () => void;
 }) {
@@ -106,21 +117,11 @@ function PastJobBanner({
   const downloading = running && job.phase === "downloading";
   const total = job.total ?? 0;
   const processed = job.processed ?? 0;
-  const matched = job.applied ?? 0;
-  // Excluded up front because the rules had already run over them — NOT part of
-  // `total`. Without this the correct outcome of a repeat run ("Processed 0
-  // emails") is indistinguishable from the feature failing to find anything.
-  const alreadyDone = job.already_processed ?? 0;
   const pct =
     total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 100;
-  const verb = job.dry_run ? "would match a rule" : "matched a rule";
-  const doneText =
-    total === 0 && alreadyDone > 0
-      ? `Nothing new to process — ${alreadyDone} email${
-          alreadyDone === 1 ? " was" : "s were"
-        } already done.`
-      : `Processed ${total} email${total === 1 ? "" : "s"} — ${matched} ${verb}.` +
-        (alreadyDone > 0 ? ` ${alreadyDone} already done, skipped.` : "");
+  // EM-S11: the words of an ended run come from the model of the sync banner,
+  // so the two surfaces never disagree.
+  const end = running ? null : pastJobEnd(job, { signInStep });
 
   return (
     <div className="border-b border-border bg-secondary/30 flex-shrink-0">
@@ -128,19 +129,17 @@ function PastJobBanner({
         <div className="flex items-center gap-2">
           {running ? (
             <AppIcon name="Loader2" className="animate-spin text-primary flex-shrink-0" size={14} />
-          ) : job.status === "error" ? (
+          ) : end && !end.ok ? (
             <AppIcon name="AlertTriangle" className="text-destructive flex-shrink-0" size={14} />
           ) : (
             <AppIcon name="Check" className="text-emerald-500 flex-shrink-0" size={14} />
           )}
-          <span className="text-xs text-foreground min-w-0 truncate">
-            {running
-              ? downloading
+          <span className={`text-xs text-foreground min-w-0 ${running ? "truncate" : ""}`}>
+            {end
+              ? end.line
+              : downloading
                 ? "Downloading emails from your mailbox…"
-                : `Processing past emails — ${processed} of ${total}…`
-              : job.status === "error"
-                ? `Processing failed: ${job.error || "unknown error"}`
-                : doneText}
+                : `Processing past emails — ${processed} of ${total}…`}
           </span>
           <button
             onClick={onViewHistory}
@@ -181,8 +180,16 @@ export function AISettingsView({
   onCleanOlder,
   mailHistory,
   onExtendHistory,
+  openHistory = false,
+  onHistoryOpened,
+  onPastRunStarted,
+  signInStep,
 }: AISettingsViewProps) {
-  const [tab, setTab] = useState<Tab>("rules");
+  // EM-S11: "See what changed" of the sync banner opens on History.
+  const [tab, setTab] = useState<Tab>(openHistory ? "history" : "rules");
+  useEffect(() => {
+    if (openHistory) onHistoryOpened?.();
+  }, [openHistory, onHistoryOpened]);
   // A date of Process past emails opens the Rules tab, which opens the
   // dialog (HIST-3: the request can come while another tab shows).
   const [pastSeen, setPastSeen] = useState<string | null>(null);
@@ -229,6 +236,7 @@ export function AISettingsView({
       {showBanner && pastJob && (
         <PastJobBanner
           job={pastJob}
+          signInStep={signInStep}
           onViewHistory={() => setTab("history")}
           onDismiss={() => setDismissedJobAt(pastJob.finished_at ?? "")}
         />
@@ -260,7 +268,12 @@ export function AISettingsView({
             <RulesTab
               accountId={accountId}
               onSeeHistory={seeHistory}
-              onPastJobStarted={pingPastJob}
+              onPastJobStarted={() => {
+                pingPastJob();
+                // EM-S11: the page reads the mailboxes at once, so the row of
+                // the run shows in the sync banner with no wait.
+                onPastRunStarted?.();
+              }}
               processPastFrom={processPastFrom}
               onProcessPastOpened={onProcessPastOpened}
             />

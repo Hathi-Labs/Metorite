@@ -9,6 +9,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timezone
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 from uuid import uuid4
 
@@ -26,6 +27,7 @@ from email_ingestion.providers.base import (
     ProviderAttachmentFailed,
     ProviderDidNotAnswer,
     ProviderMailTooLarge,
+    reads_check_stored_mail,
     trash_checked,
 )
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
@@ -75,6 +77,12 @@ from gateway.routes.email.core import (
     provider_session,
     router,
 )
+from gateway.routes.email.draft_body import (
+    DRAFT_BODY_UNREAD_DETAIL,
+    draft_stale_body_on,
+    live_draft_text,
+    read_live_draft,
+)
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.provider_errors import gmail_draft_error
@@ -82,7 +90,9 @@ from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import (
     SignatureForms,
     append_signature_text,
+    html_holds_a_form,
     sign_html,
+    sign_live_html,
     signature_forms,
     strip_signature_text,
 )
@@ -113,7 +123,9 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
         return _NO_FORMS
 
 
-def draft_form(forms: SignatureForms, body_text: str | None) -> str:
+def draft_form(
+    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+) -> str:
     """THE form of a stored draft: the one that its send adds, its backstop
     adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
 
@@ -123,16 +135,22 @@ def draft_form(forms: SignatureForms, body_text: str | None) -> str:
     ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
     stored text, so one draft gets one seal digest. Otherwise a chat-card
     send of a compact reply answers 409. With ``rendered`` False the form is
-    ``forms.of("new")``, the signature of main."""
-    return forms.for_body("new", body_text)
+    ``forms.of("new")``, the signature of main.
+
+    ``spaced`` (task 6469) is True under ``EMAIL_DRAFT_STALE_BODY_ORGS``:
+    *body_text* is a live read of the draft (``_live_draft_row``), or the
+    stored text of an IMAP draft. The send and the two seals pass it alike, so
+    the digest of a card stays equal to the digest of its send."""
+    return forms.for_body("new", body_text, spaced=spaced)
 
 
-def _signed_draft(forms: SignatureForms, body: str) -> str:
+def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> str:
     """The backstop of a draft write: ``body`` with :func:`draft_form` under
     the new text and above the quote. A body that holds the form comes back
-    unchanged. A rendered form counts only above the quote (SG-5a)."""
-    return append_signature_text(draft_form(forms, body), body,
-                                 above_quote=forms.rendered)
+    unchanged. A rendered form counts only above the quote (SG-5a).
+    ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
+    return append_signature_text(draft_form(forms, body, spaced=spaced), body,
+                                 above_quote=forms.rendered, spaced=spaced)
 
 
 def _resolve_draft_attachments(
@@ -350,26 +368,47 @@ async def _embed_for_fewshot(
         return None
 
 
+async def _nearest_sent_before(
+    db: Any, account_id: str, qvec: list[float], *,
+    exclude_thread_id: str | None = None, limit: int = 3,
+) -> list[Any]:
+    """The Sent read of before task 6178, with ``MAIL_SENT_VECTOR_ORGS`` off.
+    Its SQL is the SQL of before. It orders by the full vector, and the ivfflat
+    index of migration 73 can take 5 to 12 s cold on a large mailbox."""
+    qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+    return (await db.execute(text(
+        """SELECT em.body_text, em.snippet
+           FROM email_embeddings ee
+           JOIN email_messages em ON em.id = ee.message_id
+           WHERE ee.account_id = :aid
+             AND LOWER(COALESCE(em.folder, '')) = 'sent'
+             AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
+           ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
+           LIMIT :lim"""
+    ), {"aid": account_id, "qv": qlit,
+        "extid": exclude_thread_id or "", "lim": limit})).fetchall()
+
+
 async def _read_sent_fewshot(
     db: Any, account_id: str, qvec: list[float] | None, *,
     exclude_thread_id: str | None = None, limit: int = 3,
 ) -> str:
-    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector."""
+    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector.
+
+    With ``MAIL_SENT_VECTOR_ORGS`` on for the bound tenant, it is the vector
+    read of company search (``transport.search.nearest_sent``, task 6178)."""
     if qvec is None:
         return ""
+    from acb_common.db import current_tenant  # noqa: PLC0415
+    from gateway.routes.email.transport.search import (  # noqa: PLC0415
+        nearest_sent,
+        sent_vector_allowed,
+    )
+    read = (nearest_sent if sent_vector_allowed(current_tenant())
+            else _nearest_sent_before)
     try:
-        qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
-        rows = (await db.execute(text(
-            """SELECT em.body_text, em.snippet
-               FROM email_embeddings ee
-               JOIN email_messages em ON em.id = ee.message_id
-               WHERE ee.account_id = :aid
-                 AND LOWER(COALESCE(em.folder, '')) = 'sent'
-                 AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
-               ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
-               LIMIT :lim"""
-        ), {"aid": account_id, "qv": qlit,
-            "extid": exclude_thread_id or "", "lim": limit})).fetchall()
+        rows = await read(
+            db, account_id, qvec, exclude_thread_id=exclude_thread_id, limit=limit)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.sent_fewshot_failed", error=str(exc)[:160])
         return ""
@@ -857,7 +896,11 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # never leaks into learned prefs.
             # SG-5a: each side drops the form that it holds.
             forms = await _account_forms(db, account_id)
-            sent_text = strip_signature_text(draft_form(forms, sent_text), sent_text)
+            # Task 6457: a sent text can be a live read of a draft, with the
+            # signature in the spacing of such a read.
+            spaced = draft_stale_body_on()
+            sent_text = strip_signature_text(
+                draft_form(forms, sent_text, spaced=spaced), sent_text, spaced=spaced)
             row = (await db.execute(text(
                 "SELECT draft_text FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
@@ -865,7 +908,8 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             if not row:
                 return
             drafted = row.draft_text or ""
-            original = strip_signature_text(draft_form(forms, drafted), drafted)
+            original = strip_signature_text(
+                draft_form(forms, drafted, spaced=spaced), drafted, spaced=spaced)
             await db.execute(text(
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
@@ -4058,9 +4102,11 @@ HTML_UNAVAILABLE = "html_unavailable"
 
 async def _gmail_signed_html(
     db: Any, provider: Any, req: DraftSendRequest, provider_message_id: str,
-    signature: str, text_html: str | None,
-) -> str | None:
-    """The HTML of a signed send of a Gmail draft.
+    signature: str, signed: tuple[str, str | None], *, unsigned: str,
+    forms: SignatureForms, spaced: bool,
+) -> tuple[str, str | None]:
+    """The text and the HTML of a signed send of a Gmail draft. ``signed`` is
+    the pair that ``build_signed_bodies`` made, and ``text_html`` its HTML.
 
     WS-17 EM-G3a-f7 PR-C1b (D-G3a-f7-6, -6a, -7, -10, -11 and -11a). The HTML
     of the draft comes from ``_html_to_keep``: from the row, else from Gmail,
@@ -4070,15 +4116,45 @@ async def _gmail_signed_html(
     A failed read with ``allow_text_only`` False answers 409 before any
     write. With True, or with None (a client before PR-C2 and the assistant
     tool), the send keeps ``text_html``: the HTML that main derives from the
-    text. The HTML and the inline images of the draft go."""
+    text. The HTML and the inline images of the draft go.
+
+    ``spaced`` (task 6457, under ``EMAIL_DRAFT_STALE_BODY_ORGS``): HTML that
+    holds any form goes as it is, with ``unsigned``, the text of the draft.
+    Gmail writes the text part again with its own marks, so ``signature`` can
+    be a form that the draft does not hold."""
+    text_, text_html = signed
     kept, state = await _html_to_keep(
         db, provider, req.account_id, req.draft_id, provider_message_id)
     if kept:
-        return sign_html(signature, kept)
+        if spaced and html_holds_a_form(forms, kept):
+            return unsigned, kept
+        return text_, sign_html(signature, kept)
     if state == HTML_LOST and req.allow_text_only is False:
         raise HTTPException(status_code=409,
                             detail={"reason": HTML_UNAVAILABLE})
-    return text_html
+    return text_, text_html
+
+
+async def _signed_parts(
+    db: Any, provider: Any, req: DraftSendRequest, drow: Any, signature: str,
+    signed: tuple[str, str | None], *, live: Any, forms: SignatureForms, spaced: bool,
+) -> tuple[str, str | None]:
+    """The text and the HTML that a signed send writes over the draft.
+
+    A Gmail draft keeps its HTML and its inline images, and the signature goes
+    into that HTML (EM-G3a-f7 PR-C1b). An Outlook draft with a *live* read
+    keeps its HTML too (task 6457, ``signature.sign_live_html``). Each other
+    draft goes as ``signed``, the pair of ``build_signed_bodies``, as on main."""
+    unsigned = drow.body_text or ""
+    if _is_gmail(provider):
+        return await _gmail_signed_html(
+            db, provider, req, drow.provider_message_id, signature, signed,
+            unsigned=unsigned, forms=forms, spaced=spaced)
+    if live is None:
+        return signed
+    return sign_live_html(
+        signature, signed, str(getattr(live, "body_html", "") or ""),
+        unsigned=unsigned, above_quote=forms.rendered)
 
 
 def _chat_draft_text(req: DraftUpsertRequest) -> DraftUpsertRequest:
@@ -4138,7 +4214,18 @@ async def upsert_draft(
         # The signature lives IN the draft body so the upstream (provider)
         # draft shows it too. The composer normally seeds it already — this is
         # the idempotent backstop for bodies that arrived without it.
-        body = _signed_draft(await _account_forms(db, req.account_id), req.body)
+        # Task 6416 fix round 7: a save that keeps the body is the narrowed
+        # held send, whose text is a live read. Under the flag its dedupe
+        # reads the signature in the forms of such a read.
+        # The keyword goes only when it is True, so a flag-off call is
+        # main's two-argument call (test fakes of _signed_draft take two).
+        spaced = bool(
+            req.keep_body
+            and draft_stale_body_on(getattr(user, "organization_id", None)))
+        forms = await _account_forms(db, req.account_id)
+        body = (
+            _signed_draft(forms, req.body, spaced=True) if spaced
+            else _signed_draft(forms, req.body))
         if req.from_chat:
             # §21 fix round 3: the signature can carry NBSP or a line-end
             # space ("-- "). A chat draft keeps none, so its send is clean.
@@ -4447,6 +4534,7 @@ def check_draft_send(subject: Any, body: Any) -> None:
 
 async def draft_text_seal(
     provider: Any, provider_message_id: str, subject: Any, body_text: Any, signature: str,
+    *, live: Any = None,
 ) -> str:
     """The seal of a draft's text: its subject, its stored text, and its live
     text at the provider. THE one rule (§21 fix round 1, P1-b).
@@ -4458,24 +4546,31 @@ async def draft_text_seal(
 
     A part with hidden content raises :class:`HiddenDraftText` (§21 fix
     round 2): the fold keeps a zero-width character, so a seal of it would
-    cover the hidden data and not catch it."""
+    cover the hidden data and not catch it.
+
+    *live* is a read of the body that the caller made already (task 6416,
+    ``_live_draft_row``). Then the seal makes no second read."""
     import hashlib
 
     check_draft_send(subject, body_text)
-    live = await asyncio.wait_for(
-        provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
+    if live is None:
+        live = await asyncio.wait_for(
+            provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
     check_draft_text(_live_draft_text(live))
     parts = (_normalize_text(str(subject or "")), _fold_draft(signature, str(body_text or "")),
              _fold_draft(signature, _live_draft_text(live)))
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
-async def _check_text_seal(provider: Any, drow: Any, expect: DraftExpect, signature: str) -> None:
+async def _check_text_seal(
+    provider: Any, drow: Any, expect: DraftExpect, signature: str, live: Any = None,
+) -> None:
     """409 when the draft's text is not the text the card sealed, 502 when the
-    provider gives no text. Nothing is sent in either case."""
+    provider gives no text. Nothing is sent in either case. *live* is a read
+    of the body that the send made already (task 6416)."""
     try:
         seal = await draft_text_seal(provider, drow.provider_message_id, drow.subject,
-                                     drow.body_text, signature)
+                                     drow.body_text, signature, live=live)
     except DraftTextRefused as exc:
         raise HTTPException(status_code=422, detail=exc.detail) from exc
     except Exception as exc:  # any failed read sends nothing
@@ -4485,7 +4580,7 @@ async def _check_text_seal(provider: Any, drow: Any, expect: DraftExpect, signat
 
 
 async def _check_chat_send(
-    provider: Any, drow: Any, expect: DraftExpect, signature: str,
+    provider: Any, drow: Any, expect: DraftExpect, signature: str, *, live: Any = None,
 ) -> None:
     """The checks of a send from a chat card (``expect``), before any
     provider write. A schedule fires through here too.
@@ -4498,7 +4593,7 @@ async def _check_chat_send(
     except DraftTextRefused as exc:
         raise HTTPException(status_code=422, detail=exc.detail) from None
     if expect.text_digest:
-        await _check_text_seal(provider, drow, expect, signature)
+        await _check_text_seal(provider, drow, expect, signature, live)
 
 
 async def check_draft_files(db: Any, draft_id: str, expect: DraftExpect) -> None:
@@ -4561,6 +4656,39 @@ async def _check_provider_recipients(
         raise HTTPException(status_code=409, detail=DRAFT_PROVIDER_CHANGED_DETAIL)
 
 
+async def _live_draft_row(
+    provider: Any, drow: Any, org: object, *, detail: str, skip: bool = False,
+) -> tuple[Any, Any]:
+    """``(drow, live)``: *drow* with the text of the draft at the provider
+    NOW, and the read itself (task 6416, ``draft_body.py``).
+
+    Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the stored body of a draft can be
+    old: the sync of Outlook carries no body, so an edit in Outlook never
+    reaches the row. So the route reads the body live and uses it. The text
+    is ``draft_body.live_draft_text`` of the read: no CSS, and the spacing of
+    a chat save. It lives in memory only. 🔴 No write of ``email_messages``: a row lock
+    inside the send transaction blocks ``_commit_draft_move`` from its second
+    session for ever, and holds a lock across the provider calls. The open
+    (``EMAIL_DRAFT_LIVE_BODY_ORGS``) refreshes the stored body. A failed read
+    answers 502 with *detail*, before any provider write. With the flag off,
+    *skip*, or IMAP (whose read of a UID is checked, and whose sync holds the
+    body), it gives ``(drow, None)``, as before. The caller takes the form
+    from the row that this returns (``draft_form``)."""
+    if skip or not draft_stale_body_on(org) or reads_check_stored_mail(provider):
+        return drow, None
+    try:
+        live = await read_live_draft(provider, drow.provider_message_id)
+    except Exception as exc:  # a failed read shows and sends nothing
+        _log.warning("email.draft_live_body_failed", error=type(exc).__name__)
+        raise HTTPException(status_code=502, detail=detail) from exc
+    try:
+        fields = dict(drow._mapping)
+    except AttributeError:
+        fields = dict(vars(drow))
+    fields["body_text"] = live_draft_text(live)
+    return SimpleNamespace(**fields), live
+
+
 @router.get("/drafts/seal")
 async def draft_seal(
     account_id: str,
@@ -4571,7 +4699,8 @@ async def draft_seal(
 
     It answers the subject and the text that the seal covers, so the card
     shows exactly them, and ``text_digest``, which the send and the schedule
-    carry in ``expect``. A read: it writes nothing."""
+    carry in ``expect``. A read: it writes nothing. Under
+    ``EMAIL_DRAFT_STALE_BODY_ORGS`` the text is the live text (task 6416)."""
     from gateway.routes.email.account_ref import resolve_account_filter
 
     _refuse_bad_draft_id(draft_id)
@@ -4588,13 +4717,23 @@ async def draft_seal(
         if not drow:
             raise HTTPException(status_code=404, detail="Draft not found")
         # SG-5a decision 9: the form of the send, from the one helper.
-        signature = draft_form(await _account_forms(db, account_id), drow.body_text)
+        forms = await _account_forms(db, account_id)
         async with provider_session(
             db, user.email or "anonymous", account_id=account_id,
         ) as sess:
+            # Task 6416: the card shows the text at the provider now. The
+            # seal folds that same read, so it makes no second one.
+            drow, live = await _live_draft_row(
+                sess.provider, drow, getattr(user, "organization_id", None),
+                detail=DRAFT_TEXT_READ_FAILED_DETAIL)
+            # Task 6457: by the flag, as at the send. An IMAP draft makes no
+            # live read, and its chat save changed the spacing too.
+            signature = draft_form(forms, drow.body_text, spaced=draft_stale_body_on(
+                getattr(user, "organization_id", None)))
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
-                                             drow.subject, drow.body_text, signature)
+                                             drow.subject, drow.body_text, signature,
+                                             live=live)
             except DraftTextRefused as exc:
                 raise HTTPException(status_code=422, detail=exc.detail) from exc
             except Exception as exc:  # the card shows nothing it cannot seal
@@ -4700,9 +4839,19 @@ async def send_draft_endpoint(
             # the seal check, the two seal routes and the signing all use this
             # one form (``draft_form``, decision 9).
             forms = await signature_forms(db, req.account_id)
-            signature = draft_form(forms, drow.body_text)
+            # Task 6416: a signed send writes the text of the row over the
+            # provider draft, and a chat card checks it. So the text is read
+            # live first. An unsigned send with no card writes no body.
+            drow, live = await _live_draft_row(
+                provider, drow, getattr(user, "organization_id", None),
+                detail=DRAFT_BODY_UNREAD_DETAIL,
+                skip=req.expect is None and not draft_form(forms, drow.body_text).strip())
+            # Task 6457: by the flag and not by ``live``. An IMAP draft makes
+            # no live read, and its chat save changed the spacing too.
+            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
+            signature = draft_form(forms, drow.body_text, spaced=spaced)
             if req.expect is not None:
-                await _check_chat_send(provider, drow, req.expect, signature)
+                await _check_chat_send(provider, drow, req.expect, signature, live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
             # F1 and F2). Gmail rebuilds the whole draft on the signing
             # update, and Outlook PATCHes each list that it gets.
@@ -4714,7 +4863,8 @@ async def send_draft_endpoint(
                 # Fallback (e.g. IMAP): send a fresh message threaded via the
                 # reply reference, then bin the leftover draft.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=spaced)
                 await provider.send_message(
                     to=to, subject=drow.subject or "",
                     body_text=send_text, body_html=send_html,
@@ -4747,15 +4897,15 @@ async def send_draft_endpoint(
                 send_to, send_cc, send_bcc = to or None, cc or None, bcc or None
 
             if signature.strip():
+                # Task 6416 fix round 5: a live text has the spacing of
+                # ``visible_spacing``, so the dedupe looks for the signature
+                # in that form. Else a signed draft gets a second signature.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered)
-                # A Gmail draft keeps its HTML and its inline images, and
-                # the signature goes into that HTML (EM-G3a-f7 PR-C1b). Each
-                # other provider signs as on main.
-                if _is_gmail(provider):
-                    send_html = await _gmail_signed_html(
-                        db, provider, req, drow.provider_message_id,
-                        signature, send_html)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=spaced)
+                send_text, send_html = await _signed_parts(
+                    db, provider, req, drow, signature, (send_text, send_html),
+                    live=live, forms=forms, spaced=spaced)
                 try:
                     # A Gmail draft whose files make the signed mail too
                     # large answers 413 (EM-G3c-1 item 7).

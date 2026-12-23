@@ -16,6 +16,7 @@ import {
   readWhatsApp,
   readWhatsAppGroups,
   unlinkWhatsAppGroup,
+  type TeamChat,
   type WaStatus,
 } from "./api";
 import {
@@ -37,6 +38,8 @@ import {
   stateLine,
   stateTitle,
   stateTone,
+  allReaders,
+  stayingReaders,
 } from "./connect";
 import { ERROR_CODES, errorWords } from "./words";
 
@@ -137,8 +140,12 @@ describe("the words", () => {
   });
 
   it("say when messages may be missing, and the last message", () => {
+    expect(holeLine({ from: at(11, 5), to: at(11, 5) }, NOW)).toMatch(/^Messages may be missing at 11 Dec, .+\.$/);
     expect(holeLine({ from: at(11, 5), to: at(11, 6, 30) }, NOW)).toMatch(
       /^Messages may be missing from 11 Dec, .+ to 11 Dec, .+\.$/,
+    );
+    expect(holeLine({ from: at(11, 5), to: at(15, 6) }, NOW, 2)).toMatch(
+      /^Messages may be missing at 2 times between 11 Dec, .+ and 15 Dec, .+\.$/,
     );
     const holes = { count: 3, oldest_from: at(10, 1), shown: [{ from: at(11, 5), to: at(11, 6) }] };
     expect(holeLines(holes, NOW)).toHaveLength(2);
@@ -240,6 +247,19 @@ describe("the pick form", () => {
     expect(two).toContain("Neha Iyer");
     expect(two).toContain("Ask Asha Rao");
     expect(two).not.toMatch(/: \./);
+  });
+
+  it("names the readers who stay, each person once", () => {
+    const chats = [{ id: "c1", readers: [{ email: "Neha@x.test", name: "Neha Iyer", active: true }] }] as unknown as TeamChat[];
+    const group = { id: "g", title: "t", size: 2, linked: false, file_channel_id: null, kept_channel_id: "c1" };
+    const stay = stayingReaders(group, false, chats) ?? [];
+    const all = allReaders(stay, [{ ...rohan }, { email: "neha@x.test", name: "Neha Iyer" }]);
+    expect(pickNotice(all, admin)).toContain("These people can look it up: Neha Iyer and Rohan Mehta.");
+    // A group from a file adds its readers only while the join is on.
+    const file = { ...group, kept_channel_id: null, file_channel_id: "c1" };
+    expect(stayingReaders(file, true, chats)).toHaveLength(1);
+    expect(stayingReaders(file, false, chats)).toEqual([]);
+    expect(stayingReaders(group, false, [])).toBeNull();
   });
 
   it("keeps Link group off with no reader", () => {

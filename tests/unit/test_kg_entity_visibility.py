@@ -69,7 +69,10 @@ ALLOWED_READERS: dict[str, str] = {
         "confirm and its undo) answers ids and needs knowledge:manage, and "
         "routes/knowledge/graph_review.py opens every end through "
         "visibility.open_refs first. That route module holds no SQL, so it "
-        "is no reader here."
+        "is no reader here. THREAD_COUNTERPARTS_SQL (MIQ-9a) reads the edges "
+        "of the mails of ONE mailbox and answers ids and the key of that mail. "
+        "Its one caller writes them to email_thread_counterparts, which is as "
+        "private as the mailbox, and it makes no entity."
     ),
     "apps/services/gateway/gateway/routes/knowledge/backlinks.py": (
         "The one writer of a page row of kb_links. Its read joins kb_pages "

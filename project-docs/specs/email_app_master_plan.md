@@ -100,7 +100,7 @@
 > 📝 **§11 multi-inbox is SPECIFIED (2026-10-03).** Several mailboxes for one member: the AI context, the mailbox chip, All inboxes and the From row (D-EM-17 to D-EM-28, slices EM-T8a to EM-T8g). ✅ **EM-T8a MERGED (#587, 2026-10-03).** It fixes the wrong-sender defects. ✅ **EM-T8b MERGED (#588, 2026-10-03, migration 227).** Each mailbox has a name and a colour chip. ✅ **EM-T8c MERGED (#592, 2026-10-03).** The From row shows which mailbox sends, and warns when it does not fit. ✅ **EM-T8d MERGED (#596, 2026-10-03).** All inboxes lists the mail of each mailbox, and each row names its mailbox. ✅ **EM-T8e-2 MERGED (#597) and EM-T8e-3 MERGED (#599), 2026-10-03.** The chat tools bind each act to one mailbox, and the chat has a scope: one mailbox or All inboxes.
 > 📝 **§12 Gmail beside Outlook is SPECIFIED (2026-10-04).** The owner amended D-EM-5, so Gmail and Google Workspace mailboxes join Outlook in the connect flow. §12 holds D-EM-31 to D-EM-35, the slices EM-G1 to EM-G10 and the Google runbook. ✅ **EM-G1 is MERGED (#625, 2026-10-05).** The re-key reclaim runs only for Outlook (D-EM-34). ✅ **EM-G2 is MERGED (#626, 2026-10-05):** the Gmail parse and the folder model of D-EM-33 (§12.3.2). ✅ **EM-G4a is MERGED (#629, 2026-10-05):** the Gmail rate limits and the record of a failed fetch (§12.3.5.1). ✅ **EM-G4b is MERGED (#632, 2026-10-05):** the Gmail history cursor and its recovery (§12.3.5.2). ✅ **EM-G3a is MERGED (#634, 2026-10-05):** Gmail send and drafts (§12.3.3). ✅ **EM-G7 is MERGED (#637, 2026-10-05).** The connect backend asks the two scopes of D-EM-31 and answers the capability read of D-EM-35. `EMAIL_GMAIL_CONNECT` keeps Gmail dark (D-EM-36), and no Integrations write can set a mail-app key (O-GM-5). ✅ **EM-G8 is MERGED (#638, 2026-10-05):** the connect UI, dark, because Gmail stays "Coming soon" while the capability read says no (§12.3.10). ✅ **EM-G7b is MERGED (#639, 2026-10-05):** `EMAIL_GMAIL_CONNECT_MEMBERS` narrows the Gmail connect to the listed members, for the live test of the owner (§12.3.9b). ✅ **EM-G9 is MERGED (#640, 2026-10-05):** the parity tests of a Gmail and Outlook pair, with no SQL change (§12.3.11). The orchestrator amended D-EM-36: the flag flips for the owner's test after EM-G5a, EM-G9 and EM-G7b merge (§12.2). ✅ **EM-G5a is MERGED (#641, 2026-10-05):** the Gmail import reads one list of all mail, with an estimate and a resume (§12.3.6.1). ✅ **EM-G5b is MERGED (#647, 2026-10-05):** a Gmail Resync trashes a row only after Gmail answers 404 `notFound` to its provider id (§12.3.6.2). ✅ **EM-G3b is MERGED (#645, 2026-10-05):** a Gmail move to a user label, and the Gmail filter list (§12.3.4).
 > 📝 **§13 Insights is SPECIFIED, audited GO-NARROWED (2026-10-07). EM-T14a to EM-T14d are dispatchable dark.** A background job writes typed facts from mail and its files to one table, `email_insights`. The Dashboard shows them in a tab for each domain, and `query_insights` gives them to the email assistant. §13 holds D-EM-37 to D-EM-46 and the slices EM-T14a to EM-T14g. The owner answered Q-IN-1 to Q-IN-4 on 2026-10-07, and the job became two stages: a `decide` screen, then the extraction (D-EM-43). The flip is the owner's act.
-> 📝 **§14 Tiered email storage and the inbox onboarding flow is SPECIFIED (2026-10-07). EM-S1 is ✅ MERGED #719 (2026-10-07). EM-S2, the pane and the prefetch, is ✅ MERGED #724 (2026-10-08). EM-S9, the sync banner, is ✅ MERGED #717 (2026-10-07). EM-S10 is ✅ MERGED #721 (2026-10-07). EM-S3, no writer stores old HTML, is 🔨 BUILT, not merged (2026-10-08). The other slices are not built. Audited twice, GO-NARROWED for EM-S1 to EM-S3, EM-S9 and EM-S10 (2026-10-07).** Old HTML lives at the provider, and the text stays (D-EM-47 to D-EM-60, EM-S1 to EM-S10).
+> 📝 **§14 Tiered email storage and the inbox onboarding flow is SPECIFIED (2026-10-07). EM-S1 is ✅ MERGED #719 (2026-10-07). EM-S2, the pane and the prefetch, is ✅ MERGED #724 (2026-10-08). EM-S9, the sync banner, is ✅ MERGED #717 (2026-10-07). EM-S10 is ✅ MERGED #721 (2026-10-07). EM-S3, no writer stores old HTML, is 🔨 BUILT, not merged (2026-10-08). EM-S11, the rules run in the sync banner, is 🔨 BUILT, not merged (2026-12-23). The other slices are not built. Audited twice, GO-NARROWED for EM-S1 to EM-S3, EM-S9 and EM-S10 (2026-10-07).** Old HTML lives at the provider, and the text stays (D-EM-47 to D-EM-60, EM-S1 to EM-S10).
 > ✅ **§15 is MERGED (#766, 2026-10-09).** The assistant forwards an email with its original files (`POST /email/forward`, `forward_email`), and it cites each email as an in-app link. No migration, and no flag. 🔨 **§15.5, the follow-ups of #766, is BUILT on branch `email-chat-followups`, not merged.** The reading-pane Forward keeps the files.
 > 🔨 **AI-call attribution is BUILT on branch `ai-call-attribution` (2026-10-10).** Each email model call now names its feature on the usage report, as `email.rule_match`. A mailbox job names `email.automation`. Before, 97% of the email calls showed as "not attributed". It has no flag, because it changes metadata only. `customer_console.md` §4.3a owns the rule and lists the names.
 > 🔨 **§18.5.1 (H-374) is BUILT on branch `h374-send-draft`, not merged (2026-10-22).** The owner chose "Drafts, with a card" and "Schedule a send". A held chat now sends or schedules a saved draft behind a card. A forward, a new mail, a file, an unsubscribe and a settings change stay held.
@@ -592,7 +592,9 @@ A commit ends the `SET LOCAL` tenant of a block. So each short block is a new
    at the provider, with one provider for the sweep (N4). An import or a folder
    load gives the learner no delta, so only the sweep heals its label (D9). The
    sweep tries the provider once. When the provider refuses or fails, the sweep
-   still repairs the local labels of each thread (F1).
+   still repairs the local labels of each thread (F1). One exception: a follow-up
+   scan that got no database connection leaves the sweep to the next cycle
+   (§10.4.6).
 3. **The provider shows the committed rows.** A label job reads the committed
    local labels, sends each message that is not a draft its whole set, and reads
    them again. While the read differs from what it sent, it sends again
@@ -683,7 +685,7 @@ of another surface alone (D10).
 - Known limits: the task-close path (`tasks/email_link.py`) still holds the status
   row across provider I/O, as before this feature. Mark done on a long thread makes
   one provider call for each message.
-- With the flag on, the follow-up scan uses two database connections for each job.
+- The follow-up scan uses one database connection at a time since EM-T4a-3 PR 1 (§10.4.6). Before that, it used two with the flag on.
 - The learner guard compares with the rows of its one ask. A reopen or a Fix of the
   member between the read of the sync and that ask can still lose to the learner.
 
@@ -956,9 +958,9 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). 🔨 **EM-T4a-3 PR 1 BUILT, NOT MERGED (task 6488, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
-| **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ⚠️ `email.thread_status=on` waits for PR-B3 of EM-T4a-2 to merge (§10.4.6). 🔨 PR-B3 is BUILT on `email-pr-b3` (2026-10-09), and it is not merged. 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
+| **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
 | **EM-T7** | 🟢 AGENT-SAFE | ✅ **MERGED #574 (2026-10-02).** **Automatic reply drafting is OFF for a new mailbox (D-EM-6).** Migration 224 sets the column default to false. The model, the GET and the presets agree with it. See §10.4.9. | See §10.4.9. |
 | **EM-T9** | 🟢 AGENT-SAFE · full review (data) · 🔴 live check | ✅ **MERGED #643 (2026-10-05).** The live check of the owner is still open.** **A LIVE defect: a file of 3 MB or more on an Outlook draft is lost with no error.** An upload session for a large file, and a failed file stops the send. See §10.4.10. | See §10.4.10. |
@@ -1903,7 +1905,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). 🔨 EM-T4a-2 PR-B3 BUILT, NOT MERGED (`email-pr-b3`, 2026-10-09). EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). 🔨 EM-T4a-3 PR 1 (the follow-up scan) BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488, 2026-12-23). PR 2 to PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2121,7 +2123,7 @@ The R8 tests must show PASSED, not SKIPPED.
 
 ##### EM-T4a-2 — the decision core
 
-**Status (2026-10-09).** ✅ PR-A MERGED #621 (2026-10-04). ✅ PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ PR-B2 MERGED (#685, 2026-10-06), with review round 1. 🔨 PR-B3 BUILT, NOT MERGED (`email-pr-b3`, 2026-10-09), with the fences `email-decision-core-no-session-across-the-on-status-ask`, `email-decision-core-on-status-parity` and `email-decision-core-on-status-degrades`. The mutation run killed each of the 10 mutants that it ran, and no claim covers a mutant outside that run. The PR-B1 notes follow the PR-A notes, and the PR-B2 notes follow the PR-B1 notes.
+**Status (2026-10-09).** ✅ PR-A MERGED #621 (2026-10-04). ✅ PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ PR-B2 MERGED (#685, 2026-10-06), with review round 1. ✅ PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09), with the fences `email-decision-core-no-session-across-the-on-status-ask`, `email-decision-core-on-status-parity` and `email-decision-core-on-status-degrades`. The mutation run killed each of the 10 mutants that it ran, and no claim covers a mutant outside that run. The PR-B1 notes follow the PR-A notes, and the PR-B2 notes follow the PR-B1 notes.
 
 The audit of 2026-10-04 read each anchor below in the code at `04a64ba4d`. The audit of 2026-10-05 read them again at `c26b67549`, and it split PR-B in three. The part adds no setting, no flag and no migration. The PR-A notes follow the Verify block.
 
@@ -2488,10 +2490,50 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
+**Status (2026-12-23).** 🔨 PR 1 BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488). PR 2 to PR 5 are not built. PR 1 adds no setting, no flag and no migration.
+
+**Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
+
+| Rung | PR | Items | Demo |
+|---|---|---|---|
+| 1 | PR 1, the follow-up scan. 🔨 BUILT | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
+| 2 | PR 2, the digest, the bulk apply and the subscription | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
+| 3 | PR 3, the label reconcile of the status writers | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
+| 4 | PR 4, the rule actions | 1, 2 | A new mail matches a rule. Its label, its move and its draft land, and History names each act. |
+| 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
+
+**PR 1 as built (item 4).**
+
+- The scan reads in one block and closes it. Then each thread runs in short blocks of its own.
+- The look runs right before the first act of a thread, in the block that writes the local label. It gives no nudge to a thread that another scan stamped, that changed its status or its last message, or that got newer mail. It also stops when the member turned the reminder off.
+- The stamp is the claim on the draft. It lands after the label and the model call, and before `create_draft`. Its UPDATE asks the same questions as the look. So of two scans at the same time, one saves a draft.
+- Before PR 1, the stamp followed `create_draft`. A failed `create_draft` stamped the thread then, and it stamps it now.
+- Each block after an act gets one more try. When the stamp fails twice, the scan saves no draft. The next scan puts the same label and drafts once.
+- When the process stops between the stamp and `create_draft`, the member gets no nudge for that message. One missed nudge does less harm than a second one.
+- A thread that fails does not stop the others, and it does not lose their stamps.
+- A block that gets no database connection ends the scan. The cause is a full background gate (30 s) or a full pool (10 s), and it is about the box and not about the thread. A timeout of the provider or the model does not end the scan. A block before the first act of a thread gets one try. The scan logs `email.follow_up_no_connection` with the count of the threads that are left, and the next scan takes them.
+- A block waits 40 s at most: 30 s at the gate, then 10 s for the pool. From the time that they stay full, the blocks of one scan wait 160 s at most. That is two tries of a block after an act, and two tries of the write of a rotated token.
+- That limit covers the blocks of the scan only. The drafter can consult two specialist agents at most, and each consult has its own limit of 90 s.
+- A gate or a pool that is only slow has no such limit, because each block can get its connection just before the limit.
+- A rotated token is written after the sign-in, and again after a thread that rotated it.
+- No lock covers two scans, before or after PR 1. The sync loop and the "Find follow-ups" button can overlap. The webhook does not run this scan.
+
+**Fences of PR 1 (R7).** `email-follow-up-scan-no-session-across-io`, `email-follow-up-scan-one-nudge` and `email-follow-up-scan-stops-with-no-connection`, all in `tests/unit/test_email_automation_tenancy.py`. The R8 class is `TestTheFollowUpScanOnPostgres`.
+
+**OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
+
+**OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
+
+1. **The draft lock.** `draft_skip_in_pair` (`automation/identity.py`) takes `pg_try_advisory_xact_lock`. The lock ends with its transaction. A split that commits before the draft frees it too early, and two paired mailboxes then get two drafts. The protection must outlive the split.
+2. **The new Outlook id.** `ARCHIVE`, `TRASH` and `MARK_SPAM` drop the id that the provider returns after the move. `MOVE_FOLDER` keeps it.
+3. **The audit row.** "Done when" below asks for the new id in the audit row. The test `test_the_log_records_the_id_actually_called` (`test_email_rule_action_failures.py:110`) asks for the id that the call used. The two contradict each other.
+
+**The ten items.** The anchors of item 4 are of 2026-12-23. The anchors of the other nine items are of October 2026, so read them again before you build.
+
 1. `_apply_rule_actions` (`actions.py:446`) plans, then pushes, then records. The provider calls, the template call and the draft run with no session.
 2. One block then writes the mirrors, the new ids and the audit row.
 3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first.
-4. `_maybe_send_follow_up_reminders` reads in one block. It labels, fetches and drafts with no session. It stamps each thread in its own block.
+4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). 🔨 BUILT in PR 1.
 5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
@@ -2505,7 +2547,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 **Done when.**
 
-- The watched fakes get each call with zero open sessions in the six functions.
+- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4.
 - An Outlook move that gives a new id writes that id to `email_messages` and to the audit row.
 - A failed provider action writes `FAILED` and no mirror, as `test_email_rule_action_failures.py` states today.
 - A digest send that raises leaves `last_digest_at` unchanged.
@@ -4041,7 +4083,7 @@ The fences are `tests/unit/test_email_decide_on.py` (R8 for the runner, Process 
 
 The fences are the R8 classes `TestTheThreadStatusOnJev`, `TestTheColdCheckOnJev` and `TestTheSenderPinOnJev`, and the hermetic cases, in `tests/unit/test_email_decide_on.py`.
 
-**To turn the three features on, after the owner's "go".** ⚠️ First, PR-B3 of EM-T4a-2 must merge (§10.4.6). Until then the status ask of `on` runs inside a block. The orchestrator sets these two values on the box and restarts the gateway:
+**To turn the three features on, after the owner's "go".** ✅ PR-B3 of EM-T4a-2 had to merge first, and it is merged (#783, 2026-10-09, §10.4.6). The status ask of `on` runs with no block open. The orchestrator sets these two values on the box and restarts the gateway:
 
 ```text
 DECIDE_FEATURE_MODES=email.rule_match=on,email.thread_status=on,email.cold_check=on,email.sender_pin=on
@@ -18907,7 +18949,8 @@ The owner answered Q-IN-1 to Q-IN-4 on 2026-10-07. Q-IN-5 is open.
 
 > **Status.** 📝 SPECIFIED (2026-10-07). ✅ EM-S1 is MERGED #719 (2026-10-07). ✅ EM-S9 is MERGED
 > #717 (2026-10-07). ✅ EM-S10 is MERGED #721 (2026-10-07). ✅ EM-S2 is MERGED #724
-> (2026-10-08). EM-S3 is 🔨 BUILT, not merged (2026-10-08). The other slices are not built.
+> (2026-10-08). EM-S3 is 🔨 BUILT, not merged (2026-10-08). EM-S11 is 🔨 BUILT, not merged
+> (2026-12-23). The other slices are not built.
 > Audited twice, GO-NARROWED for EM-S1 to EM-S3,
 > EM-S9 and EM-S10 (2026-10-07). The other slices wait for their own audit at dispatch. Each
 > slice ships dark where §14.6 says so.
@@ -19693,6 +19736,8 @@ No setting, no flag and no migration. `DB_POOL_SIZE` and `DB_BACKGROUND_MAX` do 
 
 #### 14.4.6b Background work on a mailbox, in the same banner (D-EM-73, EM-S11)
 
+**Status: EM-S11 is 🔨 BUILT, not merged (2026-12-23, task 3165).** EM-S11b is not built. The decisions that this section left open are at its end.
+
 The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail moves mail and adds labels in the inbox. "Process past emails" in AI settings starts one, and so does "Sort my imported mail" in the rules step. Today only AI settings shows its progress (`PastJobBanner` in `components/automation/AISettingsView.tsx`). So a member who reads the inbox sees mail move, and nothing says why.
 
 - **The place.** The sync banner of §14.4.6 gets a second kind of row, "Sorting with your rules". It has the same shape and the same place: `MailboxChip`, `ProgressBar` and a count. The change adds no second banner, no mark in the mailbox list and no modal.
@@ -19701,11 +19746,34 @@ The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail mo
 - **The start.** A run that the member starts in AI settings or in the rules step makes the page read the mailboxes at once, so the row shows with no wait. A run that the chat starts shows at the next read of the mailboxes.
 - **The phases.** In `downloading` the row reads "Getting older mail to sort", with no bar. In `processing` it draws a bar of `processed` over `total`, and "340 of 900 emails".
 - **A test run shows no row.** A test run (`dry_run`) changes no mail. AI settings keeps its own banner for it.
-- **The end.** The row becomes one line that the member closes: "Sorted 900 emails. Your rules moved 312.", with the link "See what changed" to the History of AI settings. A run that fails names the cause and the next step: "Sorting stopped: <cause>. Run it again in AI settings."
+- **The end.** The row becomes one line that the member closes: "Sorted 900 emails. Your rules matched 312.", with the link "See what changed" to the History of AI settings. The tracker counts matched mail (`applied`), and it counts no moved mail. A run that fails names the cause and the next step: "Sorting stopped: <cause>. Run it again in AI settings."
 - **A run that stops with no end.** The tracker lives in the memory of the gateway. A restart ends the run and empties the tracker, and each release slot restarts the gateway. So the page reads a change from running to nothing as a stop: "Sorting stopped at 340 of 900. Run it again in AI settings. It skips the mail that is already sorted." A new run skips that mail, because `skip_processed` is on by default. The row never says "done" for a run that did not end.
 - **The rules step.** While `OnboardingPanel` shows the rules step for the mailbox in view, the header leaves that mailbox out. The step draws the same count from the same row model. This is the rule "One surface, not two" of §14.4.6.
 - **Chat.** `run_rules` already reads `GET /email/rules/process-past/status` (`acb_skills/chat_parity.py`). So "How far along is the sorting?" works in chat, and EM-S11 adds no tool.
 - **The cleaner sweep (EM-S11b).** The cleaner sweep moves mail out of the inbox in bulk too (`GET /email/cleanup/status`). It uses the same tracker class (`routes/email/automation/jobs.py`). EM-S11b shows it in the same row, as "Cleaning up old mail". The order in one row is the import first, then the rules run, then the sweep.
+
+**What EM-S11 decided (2026-12-23).**
+
+| Case | Decision |
+|---|---|
+| The end state | When `rules_job` goes from present to absent, the page reads the status route once (`lib/sortRun.ts`). A failed read gets two more tries. After that, the page shows no line |
+| The mail that the AI did not decide | `processed` is less than `total`. The done line adds "N emails could not be sorted. Run it again in AI settings." With `processed` 0, it reads "Sorting stopped: the AI was not available." |
+| A range with nothing to sort | "No email needed sorting." |
+| The cause of a failed run | The status answer adds `error_cause`, a fixed sentence, and `error_code` (`sign_in`, `download`, `busy` or `unknown`). No surface shows `error` |
+| A refused sign-in in the download | `is_auth_failure` reads the failed download, so the cause is the sign-in. `SIGN_IN_FAILED_ERROR` is the one text of a refused `authenticate` |
+| The step after a refused sign-in | "Reconnect to sign in again, then run it again in AI settings." A mailbox with no reconnect button gets the line of the reconnect banner, then "After that, run it again in AI settings." |
+| A failed sign-in after the download | The job ends as `error` before the first model call. It writes no History row, no thread status and no stamp |
+| AI settings and the inbox | Both read `sortEndOf` and `sortEndLine`, so they say the same words. A test run keeps its own words. After five lost reads, AI settings says that the end is not known |
+| A stop with no known total | "Sorting stopped. Run it again in AI settings. It skips the mail that is already sorted." |
+| A test run that took over the tracker | No line. The answer proves nothing about the run before it |
+| A second run | A new `rules_job` removes the old line, and a late answer about the old run drops. The limit of three re-reads starts again |
+| An answer about one mailbox | A PATCH answer has no `rules_job`. The store keeps the run that it holds, so a rename is no end |
+| The page leaves | The retry timers stop |
+| Focus after a close | Focus goes to the page body, as it does on the other closable rows of the banner. EM-S11 changes none of them |
+| A page load | The page watches only the lists that it reads itself. The list that the store kept from an earlier visit starts no end line |
+| A member stop | No stop route exists for this run, so the row has no Stop |
+| The rules step | The step draws the running row. The end line stays in the header, because the step has no end line |
+| The workers | The gateway unit sets no `--workers`, so one worker runs. A release with no downtime starts a second gateway for about one minute (`deploy/gcp/release.sh`). A read in that window can show the stop line |
 
 #### 14.4.7 The rules step, and a second mailbox
 
@@ -19793,7 +19861,7 @@ column and add no second one. No other EM-S slice needs a migration. *Agent deci
 | **EM-S9** | 🟢 AGENT-SAFE · visual review | No | The sync banner in the header, for the first import | §14.6.9 · ✅ MERGED #717 (2026-10-07) |
 | **EM-S9b** | 🟢 AGENT-SAFE · R8 | No | A Resync writes progress, so the banner shows during a Resync | §14.6.9b |
 | **EM-S10** | 🟢 AGENT-SAFE · R8 · visual review · ✅ MERGED #721 (2026-10-07) | No | The estimate in the rules step, and `will_create` in the copy | §14.6.10 |
-| **EM-S11** | 🟢 AGENT-SAFE · visual review | No | The rules run in the sync banner: the count, the end line, the stop line, and no row for a test run (task 3165) | §14.4.6b |
+| **EM-S11** | 🟢 AGENT-SAFE · visual review · 🔨 BUILT, not merged (2026-12-23) | No | The rules run in the sync banner: the count, the end line, the stop line, and no row for a test run (task 3165) | §14.4.6b |
 | **EM-S11b** | 🟢 AGENT-SAFE · visual review | No | The cleaner sweep in the same row (task 3166), after EM-S11 | §14.4.6b |
 | **Flip A** | 🟡 GRANT `enforcement-flip` | — | `EMAIL_HTML_FROM_PROVIDER=true`, then `EMAIL_HTML_HOT_ONLY=true` | The live check of §14.6.3 |
 | **Flip B** | 🔴 OWNER ONLY | — | `EMAIL_HTML_CLEAR=on` | The live check of §14.6.4 |

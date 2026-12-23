@@ -640,12 +640,17 @@ class TestAProjectUnderAHiddenParent:
         row = _rows(body)[w.p["hidden_p"]]
         assert row == {
             "id": w.p["hidden_p"], "name": "Granted", "space_id": None,
-            "parent_id": w.p["c_space"], "status": "active", "lead": GRANTEE,
+            # Task 3885: the space above is hidden from GRANTEE, so its id
+            # is not sent either (§14.9 rule 4).
+            "parent_id": None, "status": "active", "lead": GRANTEE,
             "tasks": 3, "overdue": 1, "due_next_7d": 1,
             "by_category": {"todo": 3},
             "latest_update": row["latest_update"],
         }
         assert row["latest_update"]["health"] == "at_risk"
+        import json
+
+        assert w.p["c_space"] not in json.dumps(body), "the summary names the hidden space"
         node = (await _get(w, GRANTEE,
                            f"/projects/nodes/{w.p['hidden_p']}/summary")).json()
         for field in ("tasks", "overdue", "by_category"):

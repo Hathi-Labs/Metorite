@@ -11,9 +11,10 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CREDIT_REASON } from "@/app/build/apps/lib/ccBridge";
+import { PLACE_WORDS } from "@/lib/maps/place";
 import { MAP_REQUEST_REASON } from "@/lib/maps/requests";
 import { ROUTE_WORDS, straightRoute } from "@/lib/maps/route";
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
@@ -145,6 +146,9 @@ describe("the mock door", () => {
     };
     expect(keys({ codeFirst: true, maps: true, mapsRoute: true })).toEqual(["tile", "openCredit", "route"]);
     expect(keys({ codeFirst: true, maps: true })).toEqual(["tile", "openCredit"]);
+    // MAPS-3b (task 6452): `place` needs the maps, and not the routes.
+    expect(keys({ codeFirst: true, maps: true, mapsPlace: true })).toEqual(["tile", "openCredit", "place"]);
+    expect(keys({ codeFirst: true, mapsPlace: true })).toBeNull();
     for (const off of [{ codeFirst: true }, { maps: true, mapsRoute: true }, { codeFirst: true, mapsRoute: true }, { codeFirst: true, maps: "yes" }]) {
       expect(keys(off), JSON.stringify(off)).toBeNull();
     }
@@ -167,6 +171,18 @@ describe("the mock door", () => {
     expect(got).toEqual({ ...straightRoute({ points, profile: "car" }), at: got.at });
     expect(got.provider).toBe("sample");
     await expect(maps.route!({ points: points.slice(1) })).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_WORDS.bad });
+  });
+
+  it("answers one marked sample place with no network, and refuses a bad text as the real lane does (MAPS-3b)", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const target: { cc?: { maps: MapLane } } = {};
+    installMockDoor({}, target, { codeFirst: true, maps: true, mapsPlace: true });
+    const got = await target.cc!.maps.place!({ q: "Pune" });
+    expect(got.matches.map((m) => m.provider)).toEqual(["sample"]);
+    await expect(target.cc!.maps.place!({ q: " " })).rejects.toMatchObject({ code: "door_refused", reason: PLACE_WORDS.bad });
+    expect(fetched).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("imports only ./writeBody and ./mapMock, which the kit ships beside it", async () => {

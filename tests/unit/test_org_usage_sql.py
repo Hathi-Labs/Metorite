@@ -618,6 +618,11 @@ class TestTheCsv:
       ``test_accented_names_sort_as_the_tab_sorts_them``.
     * Fix round 2: ``_name_key`` loses ``_LETTER_FOLD``: red the first seven
       cases of ``test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them``.
+    * Task 6474: ``_name_key`` loses the Ð and ð entries and the U+00B7 drop:
+      red the last four cases of the same test.
+    * Task 6482, run on 2026-12-23: the rupee value of ``report_csv_rows``
+      goes back to a half-even ``quantize`` of the exact Decimal: red the
+      0.9685 and 1.4255 cases of ``test_the_csv_rupees_round_as_the_tab_rounds``.
     """
 
     @pytest.fixture(autouse=True)
@@ -679,6 +684,22 @@ class TestTheCsv:
         assert "₹" in lines[-1][0]
         assert not any("₹" in cell for line in lines[:-1] for cell in line)
 
+    @pytest.mark.parametrize("credits,rupees", [
+        # Task 6482. Half-even on the exact Decimal gave 9.68 and 14.26.
+        ("0.9685", "9.69"),
+        ("1.4255", "14.25"),
+        # An ordinary value, with no grouping comma.
+        ("12345.6780", "123456.78"),
+    ])
+    def test_the_csv_rupees_round_as_the_tab_rounds(self, credits, rupees) -> None:
+        from gateway.routes.admin.usage import report_csv, usage_rupees_text
+
+        report = _report([])
+        report["company"]["credits"] = credits
+        words = _parse(report_csv(report))[-1][0]
+        assert words.endswith(f"{credits} credits for the whole company (₹{rupees})")
+        assert usage_rupees_text(credits).replace(",", "") == f"₹{rupees}"
+
     def test_accented_names_sort_as_the_tab_sorts_them(self) -> None:
         """Fix round 1. The tab sorts by ``localeCompare`` with ``sensitivity:
         "base"``. Its order for these names, read in node 22, is pinned here.
@@ -703,11 +724,19 @@ class TestTheCsv:
         ["Stra", "Strass", "Strauß", "Strav"],
         # ICU sorts Þ after z, so the fold map has no Þ.
         ["Zed", "Zz", "Þóra"],
+        # Task 6474. ICU sorts Ð (eth) as d, and it ignores the middle dot of
+        # Ŀ and ŀ. Read in node 20 (ICU 78.2), for each list below:
+        #   node -p 'LIST.sort((a,b)=>a.localeCompare(b,"en",{sensitivity:"base"}))'
+        ["Guðrún", "Gudz", "Guex"],
+        ["Da", "Ðe", "Dz", "Eve"],
+        ["Ŀa", "Lb", "Ln", "Lz", "Mia"],
+        ["Coŀa", "Colb", "Colz", "Com"],
     ])
     def test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them(self, tab) -> None:
         """Fix round 2. NFKD does not split these letters. Each order is what
         node 22 (ICU 78.3) gives with ``localeCompare`` and ``sensitivity:
-        "base"``. Without ``_LETTER_FOLD``, the first seven sort after z."""
+        "base"``. Without ``_LETTER_FOLD``, the first seven sort after z. Without
+        its eth entries and the U+00B7 drop, the last four are wrong."""
         from gateway.routes.admin.usage import report_csv
 
         rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(reversed(tab))]

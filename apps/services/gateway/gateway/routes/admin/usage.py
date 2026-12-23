@@ -111,10 +111,13 @@ org.
 
 from __future__ import annotations
 
+import asyncio
+import math
+import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -191,6 +194,70 @@ CSV_HEADINGS: tuple[str, ...] = (
 #: ``test_org_usage_sql.py`` holds the two equal. Only the company line of
 #: the CSV shows a rupee value (D273 point 5).
 RUPEES_PER_CREDIT = Decimal(10)
+
+
+def _cut(x: float, places: int) -> Decimal:
+    """*x* cut to *places* digits after the point as ICU cuts it. ICU rounds
+    the SHORTEST decimal text of the double (``repr``, which is the text of
+    JavaScript's ``String(x)``), with a tie away from zero. The exact binary
+    value gives another paisa on about one value in ten. *x* is finite.
+    """
+    return Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
+def _intl(x: float, places: int, keep_zeros: bool) -> str:
+    """*x* as ``Intl.NumberFormat("en-IN")`` writes it with at most *places*
+    digits after the point (``_cut``). The whole part takes the one Indian
+    grouping, ``number_system.group``. With *keep_zeros*, the fraction keeps
+    all *places* digits, as a currency does. A negative value keeps its sign
+    when the cut gives zero ("-0"), as Intl does. A value that is not finite
+    gives the text of Intl too, and never raises (task 6482).
+    """
+    from acb_common import number_system
+
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "-\u221e" if x < 0 else "\u221e"
+    cut = _cut(x, places)
+    whole, _, part = format(abs(cut), "f").partition(".")
+    if not keep_zeros:
+        part = part.rstrip("0")
+    body = number_system.group(Decimal(whole), "indian") + (f".{part}" if part else "")
+    # ``is_signed``, not ``cut < 0``: a negative zero is not less than zero.
+    return f"-{body}" if cut.is_signed() else body
+
+
+def _double(credits: Any) -> float:
+    """``Number(credits)``. A signaling NaN reads as NaN, because ``float``
+    refuses it."""
+    value = Decimal(str(credits))
+    return math.nan if value.is_nan() else float(value)
+
+
+def usage_credits_text(credits: Any) -> str:
+    """The credits as the tab writes them: ``formatCredits(Number(credits))``
+    of ``billing.ts``. One digit below 100 for a number with a fraction, and
+    none from 100 (ORG-USAGE-4a)."""
+    x = _double(credits)
+    places = 1 if abs(x) < 100 and not x.is_integer() else 0
+    return _intl(x, places, keep_zeros=False)
+
+
+def _rupees(credits: Any) -> float:
+    """``creditsToRupees(Number(credits))``: a double, as in the browser. So
+    the card, the CSV and the tab agree to the paisa."""
+    return _double(credits) * float(RUPEES_PER_CREDIT)
+
+
+def usage_rupees_text(credits: Any) -> str:
+    """The rupee value of *credits* as the tab writes it:
+    ``formatRupees(creditsToRupees(Number(credits)))``. The sign comes before
+    the rupee sign, as Intl writes it."""
+    body = _intl(_rupees(credits), 2, keep_zeros=True)
+    sign, digits = ("-", body[1:]) if body.startswith("-") else ("", body)
+    return f"{sign}\u20b9{digits}"
+
 
 #: The words of the rest line, as the tab writes them (``restLine``).
 CSV_REST_WORDS = "Credits with no member, or of people who are not on the roster"
@@ -433,22 +500,39 @@ def _money(value: Decimal) -> str:
     return str(value.quantize(_FOUR_PLACES))
 
 
+def _row_credits(row: Any) -> Decimal:
+    """The credits of one Console row. It raises ``ValueError`` for NaN or an
+    infinity, so the whole answer reads as no answer (task 6482). A total
+    that leaves the row out would be a wrong number."""
+    value = Decimal(str(row.get("credits") or "0"))
+    if not value.is_finite():
+        raise ValueError("the credits of a Console row are not finite")
+    return value
+
+
 async def _console_credits(
-    actor_email: str, start: date, end: date
+    actor_email: str, start: date, end: date, *, limit_s: float | None = None
 ) -> dict[str, Decimal] | None:
     """The credits of each member over the window, keyed by lower-cased email.
 
     ``None`` when the Console gives no answer that the report can use: an
     unwired box, an outage, a refusal, or an answer of another window. The
     key ``unattributed`` holds the credits of no member.
+
+    ``limit_s`` cuts the hop shorter than the door's own 5.0 s timeout. The
+    weekly card of My Day gives it (ORG-USAGE-4a), because the feed gives a
+    provider 2.0 s. A hop past the limit reads as no answer: ``None``. With
+    no limit, the tab and the CSV wait as before.
     """
     if not is_wired():
         _log.warning("usage_report.console_unwired")
         return None
     try:
-        status_code, payload = await billing_read_on_console(
+        hop = billing_read_on_console(
             "usage_members", actor_email=actor_email, window=(start, end),
         )
+        status_code, payload = await (hop if limit_s is None
+                                      else asyncio.wait_for(hop, limit_s))
     except ConsoleBillingUnavailable as exc:
         _log.warning("usage_report.console_unavailable", error=str(exc)[:200])
         return None
@@ -468,7 +552,7 @@ async def _console_credits(
     try:
         for row in rows:
             key = str(row.get("member") or _UNATTRIBUTED).strip().lower()
-            out[key] = out.get(key, Decimal(0)) + Decimal(str(row.get("credits") or "0"))
+            out[key] = out.get(key, Decimal(0)) + _row_credits(row)
     except (ArithmeticError, AttributeError, ValueError):
         _log.warning("usage_report.console_shape")
         return None
@@ -516,7 +600,7 @@ async def _own_credits(actor_email: str, start: date, end: date) -> Decimal | No
     total = Decimal(0)
     try:
         for row in rows:
-            total += Decimal(str(row.get("credits") or "0"))
+            total += _row_credits(row)
     except (ArithmeticError, AttributeError, ValueError):
         _log.warning("usage_self.console_shape")
         return None
@@ -619,14 +703,16 @@ def _member_cell(row: dict[str, Any]) -> str:
 
 #: The Latin letters that NFKD does not split, and the key that gives their
 #: ICU place (fix round 2, each order read in node 22, ICU 78.3). ICU sorts
-#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe".
+#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe". It sorts
+#: Ð (eth) as d (task 6474, node 20, ICU 78.2). It sorts ŧ and ŋ as letters of
+#: their own, so the map has neither.
 #: ``casefold`` already makes ß and ẞ "ss". ICU sorts the dotless i
 #: (U+0131) as a letter of its own, after each i and before j. So its key is
 #: "i" and then the highest code point. Þ is not here, because ICU sorts it
 #: after z, and so does its code point.
 _LETTER_FOLD = str.maketrans({
     "Ł": "l", "ł": "l", "Ø": "o", "ø": "o", "Đ": "d", "đ": "d",
-    "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
+    "Ð": "d", "ð": "d", "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
     "\u0131": "i\U0010ffff",
 })
 
@@ -636,14 +722,19 @@ def _name_key(name: str) -> str:
 
     The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU),
     in the locale of the browser. In an English locale, this key gives the
-    tab's order for Latin letters with accents and for the letters of
-    ``_LETTER_FOLD``. The test pins that scope. It is not an ICU collation.
+    tab's order for Latin letters with accents, for Ŀ and ŀ, and for the
+    letters of ``_LETTER_FOLD``. The test pins that scope. It is not an ICU
+    collation.
     A non-Latin script, digits, punctuation, or a browser in another locale
     (for example Danish or Swedish, which sort Ø and Æ after z) can sort in
     another order.
     """
     decomposed = unicodedata.normalize("NFKD", name)
     bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    # NFKD splits Ŀ and ŀ into L and U+00B7 (middle dot). ICU ignores that dot
+    # only after an l, so the key drops it only there. A dot in another place
+    # keeps its old order.
+    bare = re.sub("(?<=[lL])\u00b7", "", bare)
     return bare.translate(_LETTER_FOLD).casefold()
 
 
@@ -685,7 +776,8 @@ def report_csv_rows(report: dict[str, Any]) -> list[list[Any]]:
     company = report["company"]
     words = f"Company: {company['used']} of {company['members']} members used the app"
     if company["credits"] is not None:
-        rupees = (Decimal(company["credits"]) * RUPEES_PER_CREDIT).quantize(Decimal("0.01"))
+        # The cut of ``usage_rupees_text``, with no grouping: the cell is plain.
+        rupees = format(_cut(_rupees(company["credits"]), 2), "f")
         words += f". {company['credits']} credits for the whole company (₹{rupees})"
     out.append([words, None, company["questions"], company["credits"], None, None])
     return out
@@ -731,7 +823,10 @@ async def usage_status(
     return {"on": True}
 
 
-async def _report(admin: UserContext, start: date | None, end: date | None) -> dict[str, Any]:
+async def _report(
+    admin: UserContext, start: date | None, end: date | None, *,
+    console_limit_s: float | None = None,
+) -> dict[str, Any]:
     """The report of both forms: the rows, the company line and the rest line.
 
     ``usage_members`` answers it as JSON, and ``usage_members_csv`` renders
@@ -745,7 +840,8 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
         counts = await _read_counts(db, org_id, lo, hi)
 
     # The Console hop runs after the session closed.
-    credits = await _console_credits(admin.email or "", start, end)
+    credits = await _console_credits(admin.email or "", start, end,
+                                     limit_s=console_limit_s)
 
     rows: list[dict[str, Any]] = []
     shown_credits = Decimal(0)
@@ -775,6 +871,20 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
         },
         "ai": {"available": credits is not None},
     }
+
+
+async def company_report(
+    admin: UserContext, start: date, end: date, *, console_limit_s: float | None = None
+) -> dict[str, Any]:
+    """The report of a range, for the weekly card of My Day (ORG-USAGE-4a).
+
+    It calls ``_report`` and does nothing more. So the card reads the same
+    rows, with the same SQL and the same Console hop, as the tab. The caller
+    gates the flag and ``admin:audit:read`` before it calls this, and it
+    reads only ``company``, never a row of a member. ``console_limit_s`` cuts
+    the Console hop short (``_console_credits``).
+    """
+    return await _report(admin, start, end, console_limit_s=console_limit_s)
 
 
 @router.get(

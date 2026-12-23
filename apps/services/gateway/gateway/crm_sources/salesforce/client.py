@@ -853,11 +853,12 @@ class SalesforceSource:
     # ── 12. Records by ids ──────────────────────────────────────────────────
 
     async def list_by_ids(
-        self, entity: str, ext_ids: Sequence[str],
+        self, entity: str, ext_ids: Sequence[str], *, any_state: bool = False,
     ) -> tuple[SourceRecord, ...]:
         """The rows of at most :data:`IDS_PER_CALL` ids. An id that does not
         come back is absent. An id off its shape raises ``ValueError``, and
-        nothing is sent."""
+        nothing is sent. ``any_state`` changes nothing here: a SOQL read hides
+        no record for its approval state."""
         if len(ext_ids) > IDS_PER_CALL:
             raise ValueError(f"list_by_ids takes at most {IDS_PER_CALL} ids")
         ids = list(dict.fromkeys(soql.record_id(i) for i in ext_ids))

@@ -1023,6 +1023,18 @@ ALTER TABLE email_sync_log ADD CONSTRAINT email_sync_log_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS email_sync_log_org_idx ON email_sync_log (organization_id);
 
+-- email_thread_counterparts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_thread_counterparts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_thread_counterparts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_thread_counterparts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_thread_counterparts ADD CONSTRAINT email_thread_counterparts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_thread_counterparts_org_idx ON email_thread_counterparts (organization_id);
+
 -- email_thread_status
 DO $$
 BEGIN

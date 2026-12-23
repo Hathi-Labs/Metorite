@@ -80,6 +80,8 @@ class TestTheTable:
             "followup_offer": 25,
             # WS-53 CRM-Q28 item 14.
             "digest_ready": 24,
+            # ORG-USAGE-4a: the weekly usage totals for an admin, below the digest.
+            "usage_week": 23,
             # WS-53 CRM-Q32-4: the open questions, below the digest.
             "crm_open_questions": 22,
             # CRM-M7 item 3: the one row "N deals wait too long".
