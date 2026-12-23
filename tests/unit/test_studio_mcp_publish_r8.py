@@ -313,10 +313,11 @@ def test_r8_an_overwrite_keeps_the_id_the_logo_the_graphics_and_the_logic(
         back = await _call(ana, packages.revert_draft_revision, package_id=pid,
                            seq=str(before[-1][0]),
                            based_on=manifest_hash(_manifest_of(world, pid)))
-        return pid, old, was, before, checked, saved, now, revisions, stale, changed, back
+        undone = await _get_tree(ana, pid)
+        return pid, old, was, before, checked, saved, now, revisions, stale, changed, back, undone
 
-    (pid, _old, was, before, checked, saved, now, revisions, stale, changed,
-     back) = _run(world, go)
+    (pid, old, was, before, checked, saved, now, revisions, stale, changed,
+     back, undone) = _run(world, go)
     assert not isinstance(checked, HTTPException) and checked["ok"] is True, checked
     folder, logic = _folder(now), {f"logic/count/{k}" for k in MODULE}
     assert set(folder) == {"app.json", "pages/New.tsx", *logic}
@@ -328,8 +329,11 @@ def test_r8_an_overwrite_keeps_the_id_the_logo_the_graphics_and_the_logic(
     assert json.loads(folder["app.json"])["assets"] == GRAPHICS
     assert _is_http(stale, 409) and stale.detail["code"] == "draft_changed"
     assert _is_http(changed, 409) and changed.detail["code"] == "module_read_only"
-    # Undo in Studio brings the old draft back.
+    # Undo in Studio brings the old draft back, with each screen and each file.
     assert not isinstance(back, HTTPException), back.detail
+    before_files, after_files = _folder(old), _folder(undone)
+    assert before_files.pop("app.json") and after_files.pop("app.json")
+    assert after_files == before_files and before_files["pages/App.tsx"] == SCREEN
     after = _manifest_of(world, pid)
     assert (after["name"], after["id"], after["logo"]) == (was["name"], was["id"], LOGO)
 
