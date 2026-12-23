@@ -290,7 +290,8 @@ class _FakeDB:
             return _Rows([], rowcount=1)
 
         # WS-64 PJM-6. The rows are proven in `test_project_roles_end_r8.py` (R8).
-        if "DELETE FROM pm_project_grants WHERE" in s:
+        if ("DELETE FROM pm_project_grants WHERE" in s
+                or s.startswith("SELECT id FROM pm_projects WHERE organization_id")):
             return _Rows([], rowcount=0)
 
         if "DELETE FROM org_group WHERE" in s:
