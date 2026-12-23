@@ -71,6 +71,8 @@ leaves:
   ``set_labels``, ``get_message_body``, model call and ``create_draft`` sees
   zero open blocks, with mark-done on and off, and no two blocks are open at
   once. A companion plants a call inside a block.
+* ``email-follow-up-scan-stops-at-a-full-gate``. A ``BackgroundSlotTimeout``
+  ends the scan, and the next scan takes the other threads.
 * ``email-follow-up-scan-one-nudge``. The stamp is the claim on the draft. A
   stamp that fails twice saves no draft, and the next scan saves one. R8: two
   scans at once save one draft, and a thread that changed gets none.
@@ -3669,7 +3671,7 @@ async def test_the_follow_up_fence_can_fail(monkeypatch, decide_env):
 
 
 def _fail_stamps_of(monkeypatch, db: _FuDb, tid: str, times: int) -> list[int]:
-    """The first ``times`` claims of ``tid`` raise, as a busy gate does."""
+    """The first ``times`` claims of ``tid`` raise, as a lost connection does."""
     tries: list[int] = []
     real = followups_mod._stamp
 
@@ -3677,7 +3679,7 @@ def _fail_stamps_of(monkeypatch, db: _FuDb, tid: str, times: int) -> list[int]:
         if r.thread_id == tid:
             tries.append(1)
             if len(tries) <= times:
-                raise common_db.BackgroundSlotTimeout(1, 30)
+                raise RuntimeError("connection lost")
         return await real(scan, r)
 
     monkeypatch.setattr(followups_mod, "_stamp", _stamp)
@@ -3733,13 +3735,113 @@ async def test_a_thread_that_fails_leaves_the_others(
 
     async def _look(scan, r):
         if r.thread_id == where:
-            raise common_db.BackgroundSlotTimeout(1, 30)
+            raise RuntimeError("statement timeout")
         return await real(scan, r)
 
     monkeypatch.setattr(followups_mod, "_look_and_mirror", _look)
     result = await _fu_scan()
     assert env.db.stamped == {"t1", "t2"} - {where}
     assert result["drafted"] == 1
+
+
+@pytest.mark.parametrize("held_on", [False, True])
+@pytest.mark.parametrize(("where", "waits"), [
+    ("look", 1), ("body", 1), ("stamp", 2), ("creds", 4)])
+async def test_a_gate_that_stays_full_ends_the_scan(
+        where, waits, held_on, monkeypatch, decide_env):
+    """The gate stays full from thread 3 of 10. The scan ends there and does
+    not wait once for each thread. Threads 1 and 2 keep their stamps, and the
+    next healthy scan gives each other thread one stamp and one draft."""
+    tids = [f"t{i:02d}" for i in range(1, 11)]
+    full, refused, armed = [False], [], [True]
+
+    def _fill(here: str, tid: str) -> bool:
+        if armed[0] and where == here and tid == "t03":
+            armed[0], full[0] = False, True
+            return True
+        return False
+
+    def _fail(_n: int) -> bool:
+        if full[0]:
+            refused.append(1)
+        return full[0]
+
+    env = _fu_env(monkeypatch, held_on=held_on, db=_FuDb(tids), fail=_fail)
+    heal = AsyncMock()
+    monkeypatch.setattr(followups_mod.mark_done, "heal_held", heal)
+    real_look = followups_mod._look_and_mirror
+    real_draft = followups_mod._agent_draft_reply
+
+    async def _look(scan, r):
+        _fill("look", r.thread_id)
+        return await real_look(scan, r)
+
+    real_body = followups_mod._full_body
+
+    async def _body(scan, r):
+        _fill("body", r.thread_id)
+        return await real_body(scan, r)
+
+    async def _draft(email, *a, **kw):
+        _fill("stamp", email["thread_id"])
+        if _fill("creds", email["thread_id"]):  # a 401 also rotated the token
+            env.provider.token = "rotated-again"
+        return await real_draft(email, *a, **kw)
+
+    monkeypatch.setattr(followups_mod, "_look_and_mirror", _look)
+    monkeypatch.setattr(followups_mod, "_full_body", _body)
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+    with structlog.testing.capture_logs() as caps:
+        first = await _fu_scan()
+    assert len(refused) == waits, "the scan waited at the full gate again"
+    labeled = 2 if where == "look" else 3
+    assert first == {"configured": True, "scanned": 3, "labeled": labeled,
+                     "drafted": 2}
+    assert env.db.stamped == {"t01", "t02"}
+    lines = [c for c in caps if c["event"] == "email.follow_up_gate_full"]
+    assert [(c["left"], c["total"]) for c in lines] == [(8, 10)]
+    heal.assert_not_awaited()
+
+    full[0] = False
+    second = await _fu_scan()
+    assert (second["scanned"], second["drafted"]) == (8, 8)
+    for name in ("stamp", "create_draft"):
+        assert sorted(t for n, t in env.db.log if n == name) == tids
+    heal.assert_awaited_once()
+
+
+async def test_a_full_gate_still_keeps_a_rotated_token(monkeypatch, decide_env):
+    """The stamp of t1 finds the gate full twice, and then a slot comes free.
+    The scan ends, and the token that the thread rotated is written."""
+    full, refused = [False], []
+
+    def _fail(_n: int) -> bool:
+        if full[0] and len(refused) < 2:
+            refused.append(1)
+            return True
+        return False
+
+    env = _fu_env(monkeypatch, held_on=False, fail=_fail)
+    real = followups_mod._agent_draft_reply
+
+    async def _draft(*a, **kw):
+        full[0], env.provider.token = True, "rotated-again"
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
+    result = await _fu_scan()
+    assert (result["scanned"], result["drafted"]) == (1, 0)
+    assert env.db.stamped == set()
+    assert env.db.creds[-1] == 'enc:{"access_token": "rotated-again"}'
+
+
+async def test_a_gate_that_is_full_at_the_start_waits_once(
+        monkeypatch, decide_env):
+    env = _fu_env(monkeypatch, fail=lambda _n: True)
+    result = await _fu_scan()
+    assert env.state["opens"] == 1
+    assert result == {"configured": False, "scanned": 0, "labeled": 0,
+                      "drafted": 0}
 
 
 async def test_a_busy_gate_at_each_block_never_drafts_twice(
