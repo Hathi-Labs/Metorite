@@ -181,6 +181,8 @@ export interface FieldDef {
   system?: string | null;
   // D22b-1. The store fills the field on a create: a person with the author, a datetime with the clock.
   fill?: "author" | "created" | null;
+  // SHARE-2a. How sensitive the value is. No level says nothing, and the stored level stays.
+  sensitivity?: "normal" | "personal" | "restricted" | null;
 }
 
 export interface RecordDef {
@@ -194,7 +196,7 @@ export interface ObjectDef {
   // The constraints and state machines of the object (C6).
   rules?: Record<string, unknown>[];
   // C8a. The grant of each role: read "all" or { where: "<person field> = $me" },
-  // write "all", and hide. No access means an open object.
+  // write "all", hide, and reveal (SHARE-2a). No access means an open object.
   access?: Record<string, unknown>[] | null;
   // The tabs of the record page of this object (STU-AF5b). No `record` means the defaults of §5.5 rule 3.
   record?: RecordDef | null;
