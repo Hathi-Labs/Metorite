@@ -187,7 +187,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         const read = res.message !== LOOK_FAILED && await load();
         const id = read && mark?.data ? await findLost(door, mark, REQUEST_KEYS).catch(() => null) : null;
         if (!id) {
-          setLostRequest(mark?.data ?? null);
+          // The member can have closed this form and opened a new one by now. The new form knows no lost request.
+          if (at === `request-${requestRun.current}`) setLostRequest(mark?.data ?? null);
           return await unsure("The request", res.message);
         }
         lost.current.delete(at);
@@ -197,7 +198,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         setNotice(notSaved(res.message, "The request"));
         return;
       }
-      setRequesting(false);
+      if (at === `request-${requestRun.current}`) setRequesting(false);
       setNotice(res.edited ? { tone: "error", title: "Check the request", text: FIRST_SAVE_TEXT } : { tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
       await load();
     } finally {
