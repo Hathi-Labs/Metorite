@@ -6612,7 +6612,7 @@ def _graphics(package: dict[str, Any]) -> list[dict[str, str]]:
         return []
     return [{"name": name, "kind": _tag(ref.get("kind"), 20), "stamp": _tag(str(ref.get("stamp") or "")[:12], 12)}
             for name, ref in sorted(found.items())
-            if _ART_NAME.fullmatch(str(name)) and isinstance(ref, dict)]
+            if re.fullmatch(_ART_NAME, str(name)) and isinstance(ref, dict)]
 
 
 def _app_index() -> bool:
@@ -14297,7 +14297,8 @@ STUDIO_LOGO_NAMES = frozenset({"studio_logo"})
 
 # ── A graphic of an app (STU-ART, task 6546) ─────────────────────────────────
 
-_ART_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+#: A pattern as text, used with re.fullmatch: no studio module calls ``compile``.
+_ART_NAME = r"[a-z][a-z0-9_]{0,39}"
 _ART_KINDS = ("icon", "illustration", "banner", "cover")
 _ART_BAD_NAME = ("The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
                  "characters.")
@@ -14327,7 +14328,7 @@ async def studio_image(package_id: str, name: str, kind: str = "",
     pid = _skill_path(package_id)
     if pid is None:
         return _refusal(_LOGO_NO_ID)
-    if not isinstance(name, str) or not _ART_NAME.fullmatch(name):
+    if not isinstance(name, str) or not re.fullmatch(_ART_NAME, name):
         return _refusal(_ART_BAD_NAME)
     if kind and kind not in _ART_KINDS:
         return _refusal(_ART_BAD_KIND)

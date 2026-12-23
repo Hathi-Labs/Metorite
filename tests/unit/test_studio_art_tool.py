@@ -128,9 +128,6 @@ def test_the_read_of_an_app_lists_its_graphics_with_their_stamps() -> None:
     assert st._graphics({"manifest": {}}) == [] and st._graphics({}) == []
 
 
-ART_ORG = "33333333-3333-3333-3333-333333333333"
-
-
 async def test_the_run_wires_both_drops_of_a_closed_org(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each picture costs credits, so the drops must be CALLED. Mutation: remove
     ``allow = _without_closed_art(allow)``, or the ``_drop_studio_art_unless_on``
