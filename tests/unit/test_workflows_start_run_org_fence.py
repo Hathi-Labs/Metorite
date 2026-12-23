@@ -26,6 +26,8 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "workflows"
 
+_CONSUMER = _WORKFLOWS.parent / "whatsapp" / "org_handover.py"
+
 #: The functions that start or resume a run.
 _TARGETS = frozenset({"start_run", "resume_run"})
 
@@ -129,6 +131,10 @@ def _scan_package() -> set[tuple[str, str, str]]:
         rel = path.relative_to(_WORKFLOWS).as_posix()
         for fn, target in _callers(path.read_text(encoding="utf-8")):
             out.add((rel, fn, target))
+    # WB-46b: the WhatsApp hand-over consumer sits outside this package, and it
+    # may resume a conversation. So the fence reads it too.
+    for fn, target in _callers(_CONSUMER.read_text(encoding="utf-8")):
+        out.add(("../whatsapp/org_handover.py", fn, target))
     return out
 
 
