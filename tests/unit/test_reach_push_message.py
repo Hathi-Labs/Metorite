@@ -183,3 +183,27 @@ def test_a_read_at_its_cap_says_a_floor_and_never_a_false_split() -> None:
 
 def test_the_summary_is_no_reminder_kind() -> None:
     assert push_message.DUE_SUMMARY not in push_message.KINDS
+
+
+# ── The morning push of the groups (TC-9d, team_chats.md §7.13.5) ───────────
+
+
+@pytest.mark.parametrize("messages,groups,points,body", [
+    (84, 5, 3, "84 messages in 5 groups, 3 open points"),
+    (1, 1, 1, "1 message in 1 group, 1 open point"),
+    (1204, 2, 0, "1,204 messages in 2 groups"),
+])
+def test_the_groups_push_gives_counts_and_the_org(messages, groups, points, body) -> None:
+    msg = push_message.build_groups(messages=messages, groups=groups, open_points=points,
+                                    org_name=ORG, org_id="org-1")
+    assert msg.title == "Your groups yesterday"
+    assert msg.body == f"{body} · {ORG}"
+    assert msg.ttl == push_message.ttl_of(push_message.GROUPS_SUMMARY) == 4 * 3600
+    assert json.loads(msg.payload())["url"] == "/team-chats?brief=yesterday&org=org-1"
+
+
+def test_the_groups_push_of_one_org_never_replaces_the_one_of_another() -> None:
+    tags = {push_message.build_groups(messages=1, groups=1, open_points=0, org_name=ORG,
+                                      org_id=org).tag for org in ("a", "b")}
+    assert len(tags) == 2 and push_message.DUE_TAG not in tags
+    assert push_message.GROUPS_SUMMARY not in push_message.KINDS

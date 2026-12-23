@@ -522,6 +522,7 @@ async def test_history_run_marks_no_invite_and_learns_no_label(monkeypatch) -> N
 #: The only code that may name ``history_before`` or ``history_set_at``:
 #: (file, top-level definition). Comments and docstrings do not count.
 _HISTORY_COLUMN_OWNERS = {
+    ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_cut_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "sweep_floor"),
     ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_ACCOUNT_ROW"),

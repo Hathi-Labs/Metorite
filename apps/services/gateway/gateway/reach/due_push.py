@@ -78,6 +78,11 @@ sorts after every reminder row (``outbox._PLANNED_PUSHES_SQL``).
 **The outbox holds no title.** ``body`` is the fixed text :data:`BODY`, and the
 send step builds the words from a fresh read.
 
+**A second morning push shares the plan step** (TC-9d, ``reach/groups_push.py``).
+:class:`Morning` holds what differs: the kind, the gate, the feature and the
+read. :func:`plan_morning` is the one plan step of both, so the day start, the
+working day, the batch and the quiet mark have one body.
+
 Fences: ``tests/unit/test_due_push_r8.py`` (a real Postgres, FORCE RLS, two
 orgs, a frozen clock) and ``tests/unit/test_reach_push_message.py``.
 """
@@ -86,7 +91,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -118,8 +123,8 @@ CHECK_TTL_S = 36 * 3600
 #: Seconds that one Redis call may take. Past it, the plan reads the tasks.
 REDIS_TIMEOUT_S = 0.25
 
-#: Where the next batch of each org starts (:func:`_take`).
-_next_start: dict[str, int] = {}
+#: Where the next batch of each kind and org starts (:func:`_take`).
+_next_start: dict[tuple[str, str], int] = {}
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -144,9 +149,9 @@ _PLANNED_SQL = (
 )
 
 
-def dedupe_key(member: str, local_date: date) -> str:
+def dedupe_key(member: str, local_date: date, kind: str = KIND) -> str:
     """``due_summary:<member>:<local date>``: one row for each member and day."""
-    return f"{KIND}:{member}:{local_date.isoformat()}"
+    return f"{kind}:{member}:{local_date.isoformat()}"
 
 
 @dataclass(frozen=True)
@@ -155,10 +160,28 @@ class Slot:
 
     member: str
     local_date: date
+    kind: str = KIND
 
     @property
     def key(self) -> str:
-        return dedupe_key(self.member, self.local_date)
+        return dedupe_key(self.member, self.local_date, self.kind)
+
+
+@dataclass(frozen=True)
+class Morning:
+    """What differs between the morning pushes."""
+
+    kind: str
+    #: The first word of each outcome of the plan step.
+    word: str
+    #: The feature of the page that the push opens.
+    feature: str
+    allowed: Callable[[str], bool]
+    #: The read of one member. False: nothing to say today.
+    found: Callable[[Any, Slot, datetime], Awaitable[bool]]
+    #: The members who can have something to say, in one read of the org. None
+    #: means each member.
+    members: Callable[[Any], Awaitable[set[str]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -193,8 +216,12 @@ async def summary(db: Any, member: str, now: datetime) -> Summary | None:
 # ── The plan step ───────────────────────────────────────────────────────────
 
 
+#: The Redis name of the mark of an empty read, for each kind.
+_MARKS = {KIND: "due_checked", push_message.GROUPS_SUMMARY: "groups_checked"}
+
+
 def _guard(slot: Slot) -> Any:
-    return key("reach", "due_checked", slot.member, slot.local_date.isoformat())
+    return key("reach", _MARKS[slot.kind], slot.member, slot.local_date.isoformat())
 
 
 async def _unchecked(org: str, slots: list[Slot]) -> tuple[list[Slot], bool]:
@@ -221,8 +248,9 @@ def _take(org: str, slots: list[Slot], size: int) -> list[Slot]:
     while Redis is down, and a later member would lose the summary."""
     if len(slots) <= size:
         return slots
-    start = _next_start.get(org, 0) % len(slots)
-    _next_start[org] = start + size
+    turn = (slots[0].kind, org)
+    start = _next_start.get(turn, 0) % len(slots)
+    _next_start[turn] = start + size
     return (slots[start:] + slots[:start])[:size]
 
 
@@ -237,7 +265,7 @@ async def _mark_checked(org: str, slot: Slot) -> None:
         _log.warning("reach.due.guard_write_failed", error=type(exc).__name__)
 
 
-async def _open_slots(db: Any, now: datetime) -> list[Slot]:
+async def _open_slots(db: Any, now: datetime, kind: str = KIND) -> list[Slot]:
     """The active members of the bound org whose day started in the window,
     with no row yet. One read of the members, one set read of the seed of the
     members with no settings row, and one read of the keys. No read for each
@@ -253,8 +281,8 @@ async def _open_slots(db: Any, now: datetime) -> list[Slot]:
         member = str(row.member)
         day = settings_day(row if row.has_row
                            else UserSettingsModel(**seeds.get(member, {})))
-        if not push_channel.too_late(KIND, day.day_start(now), now):
-            slots.append(Slot(member, day.feed_day(now)))
+        if not push_channel.too_late(kind, day.day_start(now), now):
+            slots.append(Slot(member, day.feed_day(now), kind))
     if not slots:
         return slots
     taken = {str(r[0]) for r in (await db.execute(
@@ -279,9 +307,10 @@ async def _day_off(db: Any, slots: list[Slot]) -> set[Slot]:
             or not works_on(policy, schedules.get(s.member), s.local_date)}
 
 
-async def _may_read(org: str, member: str) -> bool | None:
-    """True when the member may read task cards, False when the member may
-    not, and None when the read failed, so a later tick tries again.
+async def _may_read(org: str, member: str,
+                    feature: str = "feature:projects") -> bool | None:
+    """True when the member holds *feature*, False when the member does not,
+    and None when the read failed, so a later tick tries again.
 
     ``member_context`` binds a tenant and never releases it, so the check runs
     in a task of its own."""
@@ -291,7 +320,7 @@ async def _may_read(org: str, member: str) -> bool | None:
         user = await resolve(org, member)
         if user == "identity_failed":
             return None
-        return False if isinstance(user, str) else bool(user.has_permission("feature:projects"))
+        return False if isinstance(user, str) else bool(user.has_permission(feature))
 
     try:
         return await asyncio.create_task(check())
@@ -300,42 +329,61 @@ async def _may_read(org: str, member: str) -> bool | None:
         return None
 
 
-async def _plan_one(org: str, slot: Slot, now: datetime, *, marks: bool = True) -> str:
+async def _due(db: Any, slot: Slot, now: datetime) -> bool:
+    return await summary(db, slot.member, now) is not None
+
+
+#: The morning summary of due tasks.
+DUE = Morning(kind=KIND, word="due", feature="feature:projects", found=_due,
+              allowed=lambda org: flags.due_push_allowed(org))
+
+
+async def _plan_one(org: str, slot: Slot, now: datetime, *, marks: bool = True,
+                    push: Morning = DUE) -> str:
     """One member: read, check, plan. Answers the outcome. With *marks* off,
     while Redis is down, it writes no mark."""
     async with tenant_session(org) as db:
-        found = await summary(db, slot.member, now)
-    if found is None:
+        found = await push.found(db, slot, now)
+    if not found:
         if marks:
             await _mark_checked(org, slot)
-        return "due_nothing"
-    allowed = await _may_read(org, slot.member)
+        return f"{push.word}_nothing"
+    allowed = await _may_read(org, slot.member, push.feature)
     if allowed is None:
-        return "due_retry"
+        return f"{push.word}_retry"
     if not allowed:
         if marks:
             await _mark_checked(org, slot)
-        return "due_no_feature"
+        return f"{push.word}_no_feature"
     async with tenant_session(org) as db:
         planned = await outbox.plan_push(
-            db, slot.member, kind=KIND, signal_ids=[], key=slot.key, body=BODY,
+            db, slot.member, kind=slot.kind, signal_ids=[], key=slot.key, body=slot.kind,
             local_date=slot.local_date)
-    return "due_planned" if planned else "due_duplicate"
+    return f"{push.word}_planned" if planned else f"{push.word}_duplicate"
 
 
 async def plan_org(org: str, now: datetime,
                    stopping: Callable[[], bool] | None = None) -> Counter[str]:
-    """Plan the morning summary of each member of *org* whose day just started.
-    No network call. Answers the count of each outcome, and never raises: a
-    failed plan never stops the steps of the reminders.
+    """Plan the morning summary of due tasks of *org* (:func:`plan_morning`)."""
+    return await plan_morning(DUE, org, now, stopping)
+
+
+async def plan_morning(push: Morning, org: str, now: datetime,
+                       stopping: Callable[[], bool] | None = None) -> Counter[str]:
+    """Plan *push* for each member of *org* whose day just started. No network
+    call. Answers the count of each outcome, and never raises: a failed plan
+    never stops the steps of the reminders.
 
     The gate comes first, so an org off the list costs no statement."""
     counts: Counter[str] = Counter()
-    if not push_channel.push_on() or not flags.due_push_allowed(org):
+    if not push_channel.push_on() or not push.allowed(org):
         return counts
     try:
         async with tenant_session(org) as db:
-            slots = await _open_slots(db, now)
+            slots = await _open_slots(db, now, push.kind)
+            if slots and push.members is not None:
+                some = await push.members(db)
+                slots = [s for s in slots if s.member in some]
         unchecked, fault = await _unchecked(org, slots)
         batch = _take(org, unchecked, FAULT_BATCH if fault else PLAN_BATCH)
         off: set[Slot] = set()
@@ -347,17 +395,19 @@ async def plan_org(org: str, now: datetime,
                 break
             try:
                 if slot not in off:
-                    counts[await _plan_one(org, slot, now, marks=not fault)] += 1
+                    counts[await _plan_one(
+                        org, slot, now, marks=not fault, push=push)] += 1
                     continue
                 if not fault:
                     await _mark_checked(org, slot)
-                counts["due_day_off"] += 1
+                counts[f"{push.word}_day_off"] += 1
             except Exception as exc:  # the next tick tries this member again
-                _log.warning("reach.due.member_plan_failed", error=type(exc).__name__)
-                counts["due_failed"] += 1
+                _log.warning("reach.due.member_plan_failed", kind=push.kind,
+                             error=type(exc).__name__)
+                counts[f"{push.word}_failed"] += 1
     except Exception as exc:
-        _log.warning("reach.due.plan_failed", error=type(exc).__name__)
-        counts["due_failed"] += 1
+        _log.warning("reach.due.plan_failed", kind=push.kind, error=type(exc).__name__)
+        counts[f"{push.word}_failed"] += 1
     return counts
 
 

@@ -13,8 +13,8 @@ import {
   type Priority, type ReplyKind, type TicketStatus,
 } from "./desk";
 
-/** The types of a file that the store takes on a ticket: a photo, a PDF, or a text or sheet export. */
-export const FILE_TYPES = "image/*,.pdf,.txt,.csv";
+/** The types of a file that the store takes on a ticket: a photo or a PDF. The store refuses each other type. */
+export const FILE_TYPES = "image/*,.pdf";
 
 /** The words of a page that cannot take a file: the door has no picker. */
 export const NO_FILES_HERE = "This page cannot attach a file, because file uploads are off for this workspace.";
