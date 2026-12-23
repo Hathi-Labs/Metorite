@@ -970,12 +970,37 @@ class TestSentAgainOrOrderedAgain:
             b.mark(mid, "done")
         assert row["state"] == "done"
 
+    @pytest.mark.parametrize("due_in", ["number", "plain"])
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
+    async def test_the_row_that_stays_is_the_whole_numbered_fact(
+        self, b, number_first, due_in,
+    ):
+        """No field of the fact with no number moves over, in either order. Its
+        due date is not in the quote of the row (D-EM-41). Each count says so."""
+        mid = b.mail(0)
+        due = date(2026, 3, 1)
+        number = self.order("PO-77", confidence=0.3, direction="receivable", title="PDF",
+                            due_on=due if due_in == "number" else None)
+        plain = self.order(confidence=0.9, direction="payable", title="Body",
+                           due_on=due if due_in == "plain" else None)
+        steps = [(number, b.pdf(mid)), (plain, None)]
+        res = [await b.write(mid, fact, att=att)
+               for fact, att in (steps if number_first else steps[::-1])]
+        assert [(r.written, r.kept, r.deleted) for r in res] == [
+            (1, 0, 0), (0, 1, 0) if number_first else (1, 0, 1)]
+        (row,) = b.rows()
+        got = {k: row[k] for k in ("ref", "title", "quote", "direction", "due_on")}
+        assert got == {"ref": "PO-77", "title": "PDF", "quote": number.quote,
+                       "direction": "receivable", "due_on": number.due_on}
+        assert row["confidence"] == pytest.approx(0.3)
+
     async def test_the_number_of_one_mail_takes_no_fact_of_another_mail(self, b):
         """In two mails they stay two, in both orders and in one thread."""
         numbered, plain = b.mail(0, thread="t-1"), b.mail(1, thread="t-1")
         await b.write(numbered, self.order("PO-77"), att=b.pdf(numbered))
         await b.write(plain)
-        await b.write(b.mail(2, thread="t-1"), self.order("PO-78"))
+        later = b.mail(2, thread="t-1")
+        await b.write(later, self.order("PO-78"), att=b.pdf(later))
         assert sorted(r["ref"] or "" for r in b.rows()) == ["", "PO-77", "PO-78"]
 
     async def test_the_number_takes_only_an_equal_open_fact(self, b):
@@ -1005,8 +1030,11 @@ class TestSentAgainOrOrderedAgain:
     async def test_one_source_with_and_without_a_number_stays_two(self, b, numbered_first):
         mid = b.mail(0)
         facts = [self.order("PO-77"), self.order()]
-        await b.write(mid, *(facts if numbered_first else facts[::-1]))
-        await b.write(mid, *(facts if numbered_first else facts[::-1]))
+        ids = []
+        for _read in (1, 2):
+            await b.write(mid, *(facts if numbered_first else facts[::-1]))
+            ids.append({r["id"] for r in b.rows()})
+        assert ids[0] == ids[1]
         rows = {r["ref"]: r["dedupe_key"] for r in b.rows()}
         assert set(rows) == {"PO-77", None}
         # The key of a fact with a number is the one of before.

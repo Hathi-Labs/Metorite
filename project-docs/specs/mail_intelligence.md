@@ -387,7 +387,9 @@ A mail with no date is in no period. The answer gives the count of those facts a
 
 With no match, the fact is a new order, and it opens a new group. The key of that group ends with a hash of the Message-ID. With no Message-ID it ends with the UTC date of the mail, and with no date with the id of the mail. A row of before keeps its key, and it still takes its reminders.
 
-**A body and its file (F1).** In ONE mail, a fact with a number takes the equal fact of another source that has none. The sources are the body and each file. Equal is then the type, the amount and the currency. The order of the two writes does not matter. A row that the member marked as done or dismissed stays.
+**A body and its file (F1).** In ONE mail, a fact with a number takes the equal fact of another source that has none. The sources are the body and each file. Equal is then the type, the amount and the currency. The order of the two writes does not matter. A row with no number that the member marked as done or dismissed stays.
+
+The row that stays is the whole fact with the number: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number. A number from a scan keeps "check this", also when the body was clear. The counts `kept` and `deleted` of the write log show the join.
 
 **The window does not slide.** A fact that joins a group leaves no trace. So the code can compare a mail only with the mail of the stored row. Take three equal facts on day 0, 15 and 30, each in its own thread:
 
