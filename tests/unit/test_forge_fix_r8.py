@@ -721,6 +721,8 @@ class TestTheOtherDoors:
             _age(f, run)
             if not flag:
                 monkeypatch.setattr(get_settings(), "forge_fix_orgs", "")
+            if route == "reach":
+                monkeypatch.setattr(get_settings(), "forge_steer_orgs", "*")
             if door == "claim":
                 got = await _claim(call, _caller(f, f.work), task)
             else:
@@ -752,6 +754,7 @@ _ROUTES: dict[str, tuple[str, str, Any, Any]] = {
     # The seat's run is still created, and a finish of a created run is 409.
     "finish": ("POST", "finish", {"summary": "Done."}, {"pinned": 200, "flag_off": 409}),
     "release": ("POST", "release", {}, 200),
+    "reach": ("POST", "reach", {"session": "9b6d3d50"}, 200),
     "children": ("POST", "children", {"agent_id": "f12-a1", "agent_label": "Explore"}, 201),
     "jobs": (
         "POST",

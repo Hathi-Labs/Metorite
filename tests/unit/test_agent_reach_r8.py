@@ -110,6 +110,7 @@ class TestTheEdge:
         monkeypatch.setattr(get_settings(), "forge_steer_orgs", "")
         assert tools.offered(tool, org) is False
         monkeypatch.setattr(get_settings(), "forge_steer_orgs", org)
+        assert tools.offered(tool, org) is True
         assert tool.session_reach is True
         assert tool.method == "POST" and tool.route == agent_reach_route()
 
@@ -155,13 +156,23 @@ class TestReach:
             assert shown["reach"]["account"] == "v***@dewin.in"
             assert shown["reach"]["reported_at"]
 
-    async def test_a_later_report_keeps_the_other_keys(self, s) -> None:
+    async def test_a_report_of_the_same_session_keeps_the_other_keys(self, s) -> None:
+        async with _session(s.p) as call:
+            run = await _open(s, call)
+            assert (await _report(call, s.agent, run)).status_code == 200
+            got = await _report(call, s.agent, run, session=REACH["session"], name="later")
+            assert got.status_code == 200, got.text
+            _, one = await _reads(call, s.member, s.task, run)
+        assert one["reach"]["name"] == "later" and one["reach"]["url"] == URL
+
+    async def test_another_session_keeps_no_value_of_the_old_one(self, s) -> None:
         async with _session(s.p) as call:
             run = await _open(s, call)
             assert (await _report(call, s.agent, run)).status_code == 200
             assert (await _report(call, s.agent, run, session="0b599d39")).status_code == 200
             _, one = await _reads(call, s.member, s.task, run)
-        assert one["reach"]["session"] == "0b599d39" and one["reach"]["url"] == URL
+        assert one["reach"]["session"] == "0b599d39"
+        assert not {"url", "account", "name"} & set(one["reach"])
 
     async def test_only_the_runs_member_reads_reach_and_steers(self, s) -> None:
         async with _session(s.p) as call:

@@ -5,7 +5,7 @@
 and :func:`decorate`, which adds two keys to the run reads of the run's own
 member. Spec: ``project-docs/specs/metorite_forge.md`` §11.9.
 
-This module is the ONE writer of ``pm_agent_runs.reach`` (migration
+This module is the ONE writer of a value into ``pm_agent_runs.reach`` (migration
 ``805_agent_run_reach.sql``).
 
 The rules:
@@ -45,6 +45,7 @@ from gateway.routes.projects.agent_runs import (
     _member,
     _parse_uuid,
     _require_write_scope,
+    check_fix_run,
     clean_agent_label,
 )
 from gateway.routes.projects.core import _tenant_session, from_jsonb, router
@@ -117,11 +118,20 @@ async def report_session_reach(
         if str(run.member_email) != me or (
                 run.connection_id is not None and str(run.connection_id) != connection):
             raise HTTPException(status_code=403, detail=NOT_YOUR_RUN)
+        # FORGE-12 rule B4: a run with an open fix order takes a write from
+        # the pinned connection only. No agent write route skips it.
+        await check_fix_run(db, run, user)
         if run.status not in OPEN_STATUSES:
             raise HTTPException(status_code=409, detail=RUN_ENDED)
         place = await _box_place(db, user, AgentPlace())
-        machine = place.host or run.agent_host
-        reach = {**(from_jsonb(run.reach) or {}), **given,
+        # `host_shown`: a claim can put a box token in `agent_host`, and no
+        # read may show it. The other reads of the column pass it too.
+        machine = place.host or agent_oauth.host_shown(run.agent_host)
+        stored = from_jsonb(run.reach) or {}
+        if any(k in given and stored.get(k) not in (None, given[k]) for k in ("session", "url")):
+            # Another session. Its link, account and machine are not this one's.
+            stored = {}
+        reach = {**stored, **given,
                  "reported_at": (await _clock(db)).isoformat()}
         if machine:
             reach["machine"] = machine

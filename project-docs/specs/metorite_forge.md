@@ -795,7 +795,8 @@ The link is in `~/.claude/sessions/<pid>.json` and in `~/.claude/jobs/<id>/state
 
 - The column `pm_agent_runs.reach` (migration 805) holds `session`, `url`, `account`, `name`, `machine` and `reported_at`.
 - `POST /projects/agent-runs/{run_id}/reach` and the MCP tool `report_session_reach` write it. Only an agent connection writes, and only for its own open run.
-- The run reads carry `reach` and `steers` to the run's own member only. `steers` is the newest steer of that member, with `read` true after the agent got it.
+- A report that names another session or another link replaces the whole value. A Resume and a reopen clear it.
+- The two run reads (the runs of a task, and one run) carry `reach` and `steers` to the run's own member only. `steers` is the newest steer of that member, with `read` true after the agent got it.
 - The flag is `FORGE_STEER_ORGS`, per org, default empty.
 
 **Next.** PR 2: `foreman watch` starts `claude --bg` with Remote Control behind its own setting, and reports the reach. PR 3: the "Open session" button and popover on the run row, and the one box that messages the running agent.
