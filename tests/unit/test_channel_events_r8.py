@@ -502,6 +502,8 @@ def test_a_thread_that_a_person_ended_in_the_window_gets_a_late_comment(
     after = _chat_row(p, chat)
     assert (after.conversation_state, after.task) == (state, task)
     assert meta["payloads"] == []
+    assert _one(p, "SELECT count(*) AS n FROM pm_task_comments "
+                "WHERE task_id = CAST(:t AS uuid)", t=task).n == 1
 
 
 def test_a_lost_thread_opens_a_new_task_in_the_fallback(world, flows, meta):  # noqa: F811
@@ -522,15 +524,21 @@ def test_a_lost_thread_opens_a_new_task_in_the_fallback(world, flows, meta):  # 
     assert task.id != gone and _chat_row(p, chat).task == task.id
 
 
-@pytest.mark.parametrize("faults,state", [(1, ("done", "flow_fallback")),
-                                          (2, ("running", "flow_due"))])
+@pytest.mark.parametrize("sqlstate,faults,left_after,state", [
+    ("40P01", 1, 0, ("done", "flow_fallback")),
+    ("40P01", 2, 0, ("running", "flow_due")),
+    # An error that is not transient gets no second try.
+    ("23505", 2, 1, ("running", "flow_due")),
+])
 def test_a_deadlock_of_the_fallback_gets_one_second_try(
-    world, flows, meta, monkeypatch, faults, state,  # noqa: F811
+    world, flows, meta, monkeypatch, sqlstate, faults, left_after, state,  # noqa: F811
 ):
-    from gateway.routes.whatsapp import org_events, org_handover
+    from gateway.routes.whatsapp import org_handover
 
-    class _Deadlock(Exception):
-        sqlstate = "40P01"
+    class _Fault(Exception):
+        pass
+
+    _Fault.sqlstate = sqlstate
 
     p = world.p
     _only(p, flows, "Agent flow in A")
@@ -543,15 +551,14 @@ def test_a_deadlock_of_the_fallback_gets_one_second_try(
         out = await real(*a, **kw)
         if left[0]:
             left[0] -= 1
-            raise _Deadlock
+            raise _Fault
         return out
 
     monkeypatch.setattr(org_handover, "_open_handover", _open)
     _run(p, world.org)
 
-    assert left == [0] and _ledger(p, row) == state
+    assert left == [left_after] and _ledger(p, row) == state
     assert len(_tasks(p, chat)) == (1 if state[0] == "done" else 0)
-    assert org_events.FLOW_DUE == "flow_due"
 
 
 def test_the_fallback_locks_the_chat_before_the_ledger_row(

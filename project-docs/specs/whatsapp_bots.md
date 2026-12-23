@@ -1146,7 +1146,9 @@ Fences (R7):
    - The chat then holds `pending` and the new `handover_task_id`, as after the claim of rule 10. So a person holds the thread.
 6. After 10 minutes, a row that stays `running` with `flow_due` ends `failed`, `flow_stale`. The stale end of `org_events.py` writes it, as for `reply_due`.
 
-**The cap.** At most 200 messages of a number start workflows in 24 hours. The cap counts messages, not runs (task 5515). One message starts one run of each published workflow that matches, so N workflows can give N times 200 runs. The engine also limits the runs that go at the same time: 2 for each workflow, and 8 in one process for all companies. The count reads the `wa_event` rows of the number that ended `to_flow`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
+**The cap.** At most 200 messages of a number start workflows in 24 hours. The cap counts messages, not runs (task 5515). One message starts one run of each published workflow that matches, so N workflows can give N times 200 runs. The engine also limits the runs that go at the same time: 2 for each workflow, and 8 in one process for all companies.
+
+The count reads the `wa_event` rows of the number that ended `to_flow`, and the rows that are still `flow_due`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
 
 **WB-46a. The start (task 5116, HIGH, no migration).** The files:
 
