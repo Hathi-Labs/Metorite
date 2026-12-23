@@ -65,6 +65,9 @@ summary row comes after every reminder row, and *summaries_over* of
 :func:`send_planned` stops the summaries, so a morning of them leaves a reminder
 its 90 s. A later tick sends the rest.
 
+**The morning push of the groups** (TC-9d). A row of the kind
+``groups_summary`` is a summary row too. Its read is ``groups_push.read_facts``.
+
 **An interrupt** (PUSH-ASK, task 4960). ``reach/interrupt_push.py`` plans a
 row of the kind ``interrupt`` for one bell row of an interrupt kind, such as an
 agent question. It takes this send step too, with no ledger row. Its cap is the
@@ -291,17 +294,20 @@ async def reader_of(db: Any, member: str) -> tuple[str, bool]:
 async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
     """The claim read: on the claim's own session, in its transaction. The
     TTL comes first, so an old row ends even when a later read fails."""
-    summary = row.kind == push_message.DUE_SUMMARY
+    summary = row.kind in push_message.SUMMARIES
     interrupt = row.kind == push_message.INTERRUPT
     if row.kind not in push_message.KINDS and not summary and not interrupt:
         return Facts("unknown_kind")
     if row.age_s > push_message.ttl_of(row.kind):
         return Facts("expired")
     if summary:
-        from gateway.reach import due_push
+        from gateway.reach import due_push, groups_push
 
         why = await _held_back(db, row, now)
-        return Facts(why) if why is not None else await due_push.read_facts(db, row, now)
+        if why is not None:
+            return Facts(why)
+        source = due_push if row.kind == push_message.DUE_SUMMARY else groups_push
+        return await source.read_facts(db, row, now)
     if interrupt:
         from gateway.reach import interrupt_push
 
@@ -399,7 +405,7 @@ async def send_planned(org: str, clock: Callable[[], datetime],
     for outbox_id, kind in await outbox.planned_pushes(org, limit=SEND_BATCH):
         if stopping is not None and stopping():
             break
-        if (kind == push_message.DUE_SUMMARY and summaries_over is not None
+        if (kind in push_message.SUMMARIES and summaries_over is not None
                 and summaries_over()):
             break
         try:

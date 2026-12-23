@@ -18,6 +18,10 @@ export const BRIEF_DAYS: readonly { id: BriefDay; label: string }[] = [
   { id: "yesterday", label: "Yesterday" },
 ];
 
+/** The day of a link such as `/team-chats?brief=yesterday`, which the morning
+ *  push opens (§7.13.5). Any other value opens Today. */
+export const briefDay = (value: string | null): BriefDay => (value === "yesterday" ? "yesterday" : "today");
+
 /** The words that Mira gets: "Summarize my WhatsApp groups for today". */
 export const summarizeText = (day: BriefDay): string => `Summarize my WhatsApp groups for ${day}`;
 

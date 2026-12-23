@@ -595,6 +595,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
     # group for an org. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_ORGS",
+    # TC-9d (task 6328): TEAM_CHATS_DAY_PUSH_ORGS sends a push to the phone of a
+    # member each morning. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_DAY_PUSH_ORGS",
     # TC-L8 (task 6174): TEAM_CHATS_OFF_ORGS closes Team chats for one company. A
     # tenant must not take itself off it, so only the owner writes it.
     "TEAM_CHATS_OFF_ORGS",
@@ -603,6 +606,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the key of the wire, and WA_GROUP_TRIAL_CONTROL is the address of the
     # service. A tenant must not set one, so only the owner writes them.
     "TEAM_CHATS_CONNECT_ORGS",
+    # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
+    # to a speech service, and the org pays. Only the owner writes it.
+    "TEAM_CHATS_VOICE_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the

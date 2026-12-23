@@ -40,6 +40,7 @@ type fakeDevice struct {
 	afterConnect func()
 	logoutErr    error
 	logoutGate   chan struct{} // a logout waits for it when it is set
+	download     func(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error)
 }
 
 func (f *fakeDevice) note(call string) {
@@ -86,6 +87,14 @@ func (f *fakeDevice) GetJoinedGroups(context.Context) ([]*types.GroupInfo, error
 	return f.groups, f.groupsErr
 }
 
+func (f *fakeDevice) Download(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error) {
+	f.note("download")
+	if f.download == nil {
+		return nil, errors.New("no file")
+	}
+	return f.download(ctx, file)
+}
+
 func (f *fakeDevice) DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error) {
 	if f.secret == nil {
 		return nil, errors.New("no key")
@@ -106,6 +115,12 @@ type door struct {
 	events      []deviceEvent
 	eventOrgs   []string
 	refused     map[string]int // an ingest of this org gets this status
+	ask         []string       // the ids of `voice` in each answer to an ingest
+	gone        []string       // the ids of `stored` in each answer to an ingest
+	voices      []voiceBody
+	voiceOrgs   []string
+	voiceAnswer int           // the status of the voice path. Zero is 200
+	voiceGate   chan struct{} // the voice path waits for it when it is set
 }
 
 // refuse makes the door answer each ingest of one org with one status.
@@ -134,6 +149,8 @@ func newDoor(t *testing.T, answer int) *door {
 			return
 		}
 		status := int(d.answer.Load())
+		said := stored{Stored: []string{}}
+		var gate chan struct{}
 		d.mu.Lock()
 		switch req.URL.Path {
 		case ingestPath:
@@ -145,6 +162,14 @@ func newDoor(t *testing.T, answer int) *door {
 			if refused, ok := d.refused[org]; ok {
 				status = refused
 			}
+			said.Stored, said.Voice = append(said.Stored, d.gone...), d.ask
+		case voicePath:
+			var v voiceBody
+			if err := json.Unmarshal(plain, &v); err != nil {
+				t.Error(err)
+			}
+			d.voices, d.voiceOrgs = append(d.voices, v), append(d.voiceOrgs, org)
+			status, gate = max(d.voiceAnswer, 200), d.voiceGate
 		case eventPath:
 			var e deviceEvent
 			if err := json.Unmarshal(plain, &e); err != nil {
@@ -156,8 +181,12 @@ func newDoor(t *testing.T, answer int) *door {
 			t.Errorf("the door got %s", req.URL.Path)
 		}
 		d.mu.Unlock()
+		if gate != nil {
+			<-gate
+		}
 		text := answerText(status, signature)
-		env, err := k.sealBody([]byte(`{"stored":[]}`), text)
+		answer, _ := json.Marshal(said)
+		env, err := k.sealBody(answer, text)
 		if err != nil {
 			t.Error(err)
 		}

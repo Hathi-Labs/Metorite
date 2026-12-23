@@ -119,6 +119,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | Setting | Default | What it does |
 |---|---|---|
 | `TEAM_CHATS_CONNECT_ORGS` | empty | The flag. A comma list of org ids, or `*`. An org needs `TEAM_CHATS_ORGS` too. A reload applies a change. Only the owner flips it (`work_plan.md` §6 D4). |
+| `TEAM_CHATS_VOICE_ORGS` | empty | The flag of the voice notes (`team_chats.md` §7.11). A comma list of org ids, or `*`. An org needs the two flags above too. On, the audio goes to a speech service, and the org pays. A reload applies a change. Only the owner flips it. |
 | `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
 | `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
 
@@ -197,7 +198,7 @@ It needs five things:
 - The group has an active payer: the member of the newest import whose member is active, else the admin who linked it from Connect WhatsApp (D-TCH-11a).
 - The company has credits.
 
-Check `team_chats.insights_end` for the `reason`. When each member who added a file has left, and no admin linked the group, the job does not read it. An admin adds a file or links the group, and it goes on.
+Check `team_chats.insights_end` for the `reason`. When each member who added a file has left, and the admin who linked the group has left too or there is no such admin, the job does not read it. An admin adds a file or links the group, and it goes on.
 
 **A live group and the cap of the day.** A group that is linked from Connect WhatsApp never ends. So the job calls the model each day for each busy group. Only the cap of the org bounds that cost: 100 calls in a UTC day (`gateway/jobs/daily_cap.py`). At the cap, the job ends with the reason `daily_cap` before the call. The cursor of the group does not move, so the next day reads the same messages.
 
