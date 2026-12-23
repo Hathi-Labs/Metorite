@@ -662,21 +662,30 @@ def shared_words_sql(vis: Any, count: int) -> str:
     """The tasks whose title holds most of *count* words, best first.
 
     The title only: a long description holds nearly any word, and a scan of
-    each description is slow. The clause of the PROJECT is in the WHERE, so a
-    task of a closed project takes no place of the ``LIMIT``."""
-    arms = [f"t.title ILIKE :g_w{i}" for i in range(count)]
-    held = " + ".join(f"(CASE WHEN {arm} THEN 1 ELSE 0 END)" for arm in arms)
+    each description took ten times as long. Row level security keeps the
+    trigram index out of the plan, so the read scans each title that the member
+    can reach. ``titles`` therefore folds a title once, and not once for each
+    word.
+
+    The clause of the PROJECT is in the WHERE, so a task of a closed project
+    takes no place of the ``LIMIT``."""
+    holds = ", ".join(f"title LIKE lower(CAST(:g_w{i} AS text))" for i in range(count))
+    held = "cardinality(array_positions(holds, true))"
     return (
-        f"SELECT t.project_id::text AS project_id, ARRAY[{', '.join(arms)}] AS holds "
+        "WITH titles AS MATERIALIZED ("
+        "SELECT t.id, t.project_id, t.updated_at, lower(t.title) AS title "
         "FROM pm_tasks t "
         f"WHERE {task_visibility_clause(vis, 't')} "
         f"AND {company_home_clause(vis, 't.project_id')} "
         f"{_agent_triage(vis, 't')}"
         "AND t.archived_at IS NULL "
-        "AND NOT (t.id = ANY(CAST(:excluded AS uuid[]))) "
-        f"AND ({' OR '.join(arms)}) "
-        f"AND {held} >= :min_held "
-        f"ORDER BY {held} DESC, t.updated_at DESC, t.id "
+        "AND NOT (t.id = ANY(CAST(:excluded AS uuid[])))"
+        "), hits AS MATERIALIZED ("
+        f"SELECT id, project_id, updated_at, ARRAY[{holds}] AS holds FROM titles"
+        ") "
+        "SELECT project_id::text AS project_id, holds FROM hits "
+        f"WHERE {held} >= :min_held "
+        f"ORDER BY {held} DESC, updated_at DESC, id "
         "LIMIT :n"
     )
 
