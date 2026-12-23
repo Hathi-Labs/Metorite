@@ -1372,8 +1372,8 @@ class TestTheMailThatWaits:
 
     async def test_a_mail_with_no_text_yet_waits(self, u, monkeypatch):
         """MIQ-9h: an Outlook mail comes with no text. It stays in the number
-        until its text comes and the job reads it. A mail whose text never came
-        is one that Insights could not read."""
+        until its text comes and the job reads it. After 14 days it is one that
+        Insights could not read, until its text comes."""
         from tests.unit.test_email_insights_job import _INVOICE
 
         mid = u.mail(body_text="")
@@ -1381,10 +1381,9 @@ class TestTheMailThatWaits:
         await self._run_job(u, monkeypatch)
         assert (await u.read())["unread"] == {**NONE, "waiting": 1, "gave_up": 1}
         with u.admin.begin() as c:
-            c.execute(text("UPDATE email_messages SET body_text = :b WHERE id = "
-                           "CAST(:m AS uuid)"), {"b": _INVOICE, "m": mid})
-            c.execute(text("DELETE FROM email_messages WHERE id = CAST(:m AS uuid)"),
-                      {"m": lost})
+            for m, words in ((mid, _INVOICE), (lost, "Hello")):
+                c.execute(text("UPDATE email_messages SET body_text = :b WHERE id = "
+                               "CAST(:m AS uuid)"), {"b": words, "m": m})
         await self._run_job(u, monkeypatch)
         assert (await u.read())["unread"] == NONE
         assert "• INR payable: 5000.00 (1 facts)" in await u.tool(monkeypatch)
@@ -1645,7 +1644,8 @@ class TestTheMailThatWaits:
         second = _mailbox(u.admin, org=u.org, owner=u.owner, label="two")
         u.mail()
         u.mail(second)
-        self._slow(monkeypatch, 1)
+        # The statement holds the rule two times, so each mailbox takes 1 s.
+        self._slow(monkeypatch, 0.5)
         monkeypatch.setattr(route, "UNREAD_BUDGET_MS", 1900)
         for box in (u.box, second):
             assert (await u.read(account_id=_aid(box)))["unread"] == {**NONE, "waiting": 1}
@@ -1677,7 +1677,7 @@ class TestTheMailThatWaits:
 
 def test_one_rule_says_which_mail_the_job_has_not_read():
     """The batch adds the grace time and the wait for the text to it. The count
-    of a period adds none, so that mail stays in its number (MIQ-9h)."""
+    of a period adds neither, so that mail stays in a number (MIQ-9h)."""
     assert f"{job._NOT_READ}{job._PAST_GRACE}AND {job._TEXT_DONE} " == job._PENDING
     assert job._NOT_READ == (
         "em.account_id = CAST(:aid AS uuid) "

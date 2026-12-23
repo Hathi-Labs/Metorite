@@ -14,7 +14,7 @@
 
 > **Built, not merged, MIQ-9d** (task 6517, 2026-12-23): the answer of a period gives the number of mails that Insights has not read yet (§6.2). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
 
-> **Built, not merged, MIQ-9h** (task 6692, 2026-12-23): the facts job waits for the text of a mail, at most 14 days, and marks no mail that it skips (§5.1a). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The reset of mail that is marked already is an owner step. Files that come late are MIQ-9i (task 6695).
+> **Built, not merged, MIQ-9h** (task 6692, 2026-12-23): the facts job waits for the text of a mail, and it marks no mail that it did not read (§5.1a). After 14 days a file alone is enough. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The reset of mail that is marked already is an owner step. Files that come late are MIQ-9i (task 6695).
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -214,23 +214,32 @@ FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
 
 ### 5.1a When the facts job reads a mail (MIQ-9h)
 
-**As built (task 6692, 2026-12-23).** An Outlook mail arrives with no text, and an HTML mail of Gmail or IMAP does too. The sync fetches the text later. Before this slice, the job marked such a mail as read, and its facts were lost. It did the same to a mail that a free filter skipped, so a mail out of Junk gave no fact.
+**As built (task 6692, 2026-12-23).** An Outlook mail arrives with no text, and the sync fetches it later. An HTML mail of Gmail or IMAP arrives with its HTML and no text. Before this slice, the job marked such a mail as read, and its facts were lost. It did the same to a mail that a free filter skipped, so a mail out of Junk gave no fact.
 
-**The rule of the text.** The batch takes a mail only when its text is fetched, or when `synced_at` is more than 14 days old.
+**The rule of the text.** The clock is `synced_at`. The sync writes it one time, when it makes the row, so a new sync never starts the wait again.
 
-- `''` and NULL say "not fetched". One space says "fetched, and really empty". The text fill writes that space, for each provider.
-- `synced_at` is written one time, when the row is made. So a new sync never starts the wait again.
-- A mail that waits stays out of the batch. It takes no place, makes no call and uses no try. It stays in the number of §6.2.
-- A mail with a file waits too. The job then reads the text and the file together.
+| Text | HTML | A file that the job reads | Age | What happens | Count of §6.2 |
+|---|---|---|---|---|---|
+| Words | Any | Any | Any | The job reads the text and the files now | None after the read |
+| None, or no words | Words | Any | Any | The job reads the words of the HTML and the files now | None after the read |
+| One space, or no words | No words | None | Any | The job marks the mail as empty | None |
+| One space, or no words | No words | Yes | Any | The job reads the file now. When the file has no words, the screen sees the subject alone, and the job marks the mail | None |
+| `''` or NULL | None | Any | 14 days or less | The mail waits, with no mark, no call and no try | `waiting` |
+| `''` or NULL | None | With words | More than 14 days | The job reads the file alone and marks the mail | None after the read |
+| `''` or NULL | None | With no words, or gone | More than 14 days | Each batch adds a try, with no model call. The third try marks the mail | `waiting`, then `gave_up` |
+| `''` or NULL | None | None | More than 14 days | Nothing. The mail stays out of the batch, with no mark | `gave_up` |
+
+- Nothing in the last row is final. When a text or a file comes, the next batch reads the mail. No writer had to change.
+- `''` and NULL say "not fetched". The text fill writes one space when it finds no words. ⚠️ For Gmail, one space does not prove an empty mail. When Google refuses a large body part, the mail gets one space too, and the job marks it as empty.
+- Gmail and IMAP store the HTML and the rows of the files in one transaction. So a read with no wait loses no file that the sync knows.
+- A mail that waits takes no place in the batch.
 - 14 days is an engineering default. The fill reads 25 mails each 5 minutes, so 56,000 mails take about 8 days.
 
-**After the 14 days**, with no text:
+**A text with no files.** The reply drafter and the draft of a rule fetch the body alone (`hydrate_message_body`, `BodyFetch`). They store the text or the HTML of an Outlook mail, and no row for its files. The mail then leaves the text fill, and the job reads it without its PDF. The text fill keeps the files only when one of them is inline.
 
-| The mail has | The job |
-|---|---|
-| HTML in our database | Reads the words of the HTML |
-| A file that the job reads | Reads the file alone. The text of the body is lost when it comes later |
-| Neither | Sets the tries to 3 and marks the mail. `gave_up` counts it, and the log counts it as `skip_no_text` |
+An open of the mail stores the body and all the files in one transaction. MIQ-9i (task 6695) owns the repair.
+
+**A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.
 
 **A text of line breaks only.** Some mails have a text part with no words, and the real mail is in the HTML. The fill never takes such a mail, because its text is not empty. So the job reads the words of the stored HTML. A mail whose HTML has no words is empty.
 
@@ -239,35 +248,42 @@ FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
 - A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
 - A mail that the job marked BEFORE this slice stays marked. The reset below is the only way back.
 - The model cost does not change. A skip made no call before, and it makes none now. A mail that loses its skip costs one screen, and its extraction when it passes.
-- The log line holds no `skip_folder`, `skip_label`, `skip_self`, `skip_cold`, `skip_newsletter` or `skip_unsubscribe` any more. It keeps `skip_empty`, and it adds `skip_no_text`. The count of the skipped mail comes from `--estimate`.
+- The log line holds no `skip_folder`, `skip_label`, `skip_self`, `skip_cold`, `skip_newsletter` or `skip_unsubscribe` any more. It keeps `skip_empty`. The count of the skipped mail comes from `--estimate`.
 - The skipped mail stays in the partial index `idx_email_messages_insights_pending`, so each batch reads it again. The measurement is below.
 
 **A mail that the provider lost.** The text fill takes the 25 newest mails with no text. A 404 or a 410 now takes the mail out of the list, by its provider id. Before, 25 deleted mails stopped the fill of the mailbox. A mail that moved in Outlook gets a new id, and the fill asks for it again. The list is in the memory of the process, so a restart asks one more time.
 
-**The script `backfill_email_insights.py`** does not fetch text. `--estimate` and the run print `waiting_text`, the mail that waits for its text. The cost of the estimate leaves that mail out. When some mail waits, the last line says to run the script again.
+**The script `backfill_email_insights.py`** does not fetch text. `--estimate` and the run print `waiting_text`, the mail that waits for its text. They print `no_text`, the mail with nothing to read after 14 days. The cost of the estimate leaves both out. When some mail waits, the last line says to run the script again. A run counts only the mailboxes with Insights on.
 
 **The acceptance of MIQ-9h:**
 
-1. A mail with `''` or NULL text stays unmarked, with no call and no try. When the text arrives through the real fill, its order gives a fact.
+1. A mail with `''` or NULL text and no stored HTML stays unmarked, with no call and no try. When the text arrives through the real fill, its order gives a fact. A mail with stored HTML is read at once, and its files have their rows by then.
 2. The same mail with a file waits too. Then the body and the file both give facts.
 3. One space and no file: the job marks the mail as empty.
-4. After 14 days, a file is read, stored HTML is read, and a mail with neither counts in `gave_up`.
+4. After 14 days, a file is read. A mail with nothing to read gets no mark, and it counts in `gave_up` and not in `waiting`. When its text or its file comes, the job reads it. A mail whose file gives no words makes no model call, and it counts in `gave_up` after 3 tries.
 5. Ten waiting mails do not block the eleventh. Eleven skipped mails do not block one either.
 6. A Junk mail that moves to the inbox gives a fact. So does a mail that loses its label, when no row of its sender remains.
-7. `--estimate` reports the waiting mail, and the script ends.
+7. `--estimate` and the run report the waiting mail. The mail with no text after 14 days has its own number. The script ends. A mailbox with Insights off adds nothing to the numbers of a run.
 8. 25 mails with a 404 or a 410 do not stop the text fill.
-9. **Advisory: measured on 2026-12-23, with no fence.** The test data was one mailbox of 56,000 mails, where a filter skips 99.9 % of them, with 2,000 newsletter senders and 2,000 cold senders. The whole read step of a batch took 60 to 105 ms, and 36 to 74 ms when it reads the last 24 hours only. With JIT on, the read took 574 ms, so the batch sets `jit` off for its transaction.
+9. **Advisory: measured on 2026-12-23, with no fence.** Each test was one mailbox of 56,000 mails on the scratch database. The times are the whole read step of a batch.
 
-   Right after the import, with no statistics, an earlier form of the sender filter took 12 seconds. It now reads each sender list one time, and the step took 49 to 188 ms. ⚠️ One slow case stays: 28,000 mails with an unsubscribe link and a picture each, and no statistics yet. The first batch took 8 seconds, and the next ones took 164 ms or less.
+   | The mailbox | Batch | Batch with no statistics |
+   |---|---|---|
+   | A filter skips 99.9 % of the mail | 60 to 105 ms | 49 to 188 ms |
+   | Half of the mail has nothing to read after 14 days, and a filter skips the rest | 46 to 92 ms | 42 to 144 ms |
 
-   Each batch reads the rows of all the skipped mail again, about 90 MB in memory for this mailbox, one time in each cycle of 5 minutes. If that shows in the disk reads of production, an index needs a migration.
+   In the second mailbox, the count of §6.2 took 121 ms, and 171 ms with no statistics. The estimate took 285 ms. With JIT on, the same read took 2.2 seconds, so the batch sets `jit` off for its transaction.
 
-**Runbook: the reset of mail that is marked already (OWNER-GATE).** Nobody ran this. It is a write on the mail of a live organization, and the new read costs credits. Do it after the release of MIQ-9h, for one account at a time.
+   ⚠️ One slow case stays: 28,000 mails with an unsubscribe link and a picture each, and no statistics yet. The first batch took 8 seconds, and the next ones took 164 ms or less.
 
-1. Wait until the text fill of the account is done. SQL 1 then shows `unfetched` 0, or only mail that the provider lost.
+   Each batch reads the rows of all the mail that it leaves out again, one time in each cycle of 5 minutes. That is about 90 MB in memory for the first mailbox. If that shows in the disk reads of production, an index needs a migration.
+
+**Runbook: the reset of mail that is marked already (OWNER-GATE).** Nobody ran this. It is a write on the mail of a live organization, and the new read costs credits. Do it after the release of MIQ-9h, for one account at a time. For `psql`, pass the account with `-v aid=<uuid>`.
+
+1. Wait until the text fill of the account is done. SQL 1 then shows `unfetched` 0, or only mail that the provider lost. The wait of an old mail is over already. So the job reads a reset mail with no text from its file at once, and loses the body again.
 2. Run SQL 1. It only reads. Use a role that passes row level security, or bind each tenant.
 3. Post the counts on the task, and get the yes of the owner. `reset_upper_bound` × about USD 0.00025 is the cost.
-4. Run SQL 2 for one account, and compare the count of rows with `reset_upper_bound`.
+4. Run SQL 2 for one account, and compare the count of rows with `reset_upper_bound`. Run SQL 3 for the mail that was given up.
 5. Run `backfill_email_insights.py` with `--max-calls`, or let the sync loop read the mail.
 
 ```sql
@@ -296,8 +312,17 @@ GROUP BY 1,2 ORDER BY 1,2;
 
 -- SQL 2, the reset of ONE account.
 UPDATE email_messages em SET insights_at=NULL, insights_busy_since=NULL
-WHERE em.account_id=:aid AND em.insights_at IS NOT NULL
+WHERE em.account_id=:'aid' AND em.insights_at IS NOT NULL
  AND em.insights_tries=0 AND em.updated_at>em.insights_at
+ AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')
+ AND NOT EXISTS (SELECT 1 FROM email_insights i WHERE i.message_id=em.id);
+
+-- SQL 3, the mail of ONE account that was given up and has something to read now.
+-- First run it as SELECT count(*) with the same FROM and WHERE.
+UPDATE email_messages em SET insights_at=NULL, insights_tries=0, insights_busy_since=NULL
+WHERE em.account_id=:'aid' AND em.insights_tries>=3
+ AND em.updated_at>COALESCE(em.insights_at, '-infinity')
+ AND (COALESCE(btrim(em.body_text),'')<>'' OR COALESCE(em.body_html,'')<>'')
  AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')
  AND NOT EXISTS (SELECT 1 FROM email_insights i WHERE i.message_id=em.id);
 ```
@@ -308,7 +333,7 @@ The limits of the reset:
 - A mail whose fact joined the row of another mail has no row. A new answer of the model can then count that order twice. The risk is small.
 - It misses a mail that has a fact of its file and a lost body. Count those, and do not reset them. A new read can give the fact of the file another key.
 - It misses a mail that nobody changed after the mark, such as one whose sender left `email_newsletters`.
-- It misses a mail of `gave_up` whose text came after the 14 days, because its tries are used.
+- SQL 2 misses a mail that used its 3 tries. SQL 3 takes it. No column says why a mail failed, so SQL 3 also takes mail that failed with its text there. Such a mail can use 3 tries again, and each try can cost a call.
 - `late_files` counts pictures too, so it is an upper bound.
 
 ### 5.2 Files of history mail (MIQ-3)
@@ -628,10 +653,10 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 | Key | What it counts |
 |---|---|
 | `waiting` | The mail that the job has not finished and that no free filter skips. It stops at 1,000, and `more` is then true |
-| `gave_up` | The mail that failed 3 times, or whose text did not come in 14 days (§5.1a). The job does not read it again. Its facts can be missing. It holds failed mail that is in the trash or from a newsletter now, too |
+| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
 | `off` | The mailboxes with Insights off. Their mail is in no other number |
 
-- The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them. A mail of the last hour, and a mail with no text yet, can hold a fact too.
+- The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them to `waiting`, but a mail with nothing to read after 14 days moves to `gave_up`. A mail of the last hour, and a mail with no text yet, can hold a fact too.
 - ⚠️ The count reads only the mailboxes that the total reads. A mailbox of another member gives no number, and no sign that it exists.
 - No filter changes the number. A mail that nobody read has no customer, no type and no amount yet. So the text says that the mail can be from any sender or customer.
 - The count runs before the totals, so a mail that the job finishes between the two still counts.
@@ -645,8 +670,10 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 - Mail that was never imported, and mail with no date.
 - A mail that the job marked before MIQ-9h (§5.1a). Its text came later, or it left Junk, or the member removed its Newsletter or Cold Email label. The reset of §5.1a finds most of it.
 - A mail that a free filter skips now. A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
-- A mail with a file, whose text did not come in 14 days. The job read the file alone, and the text can come later.
-- A mail whose files had no row when the job read it. Outlook gives no row for a normal PDF until a member opens the mail, so the job reads the text alone. MIQ-9i (task 6695) owns the repair.
+- A mail with a file, whose text did not come in 14 days. The job read the file alone, and a text that comes later is lost.
+- A mail that fails 3 times stays in `gave_up`, also when its text comes later. SQL 3 of §5.1a brings it back.
+- A Gmail mail whose large body part Google refused. It has one space for a text, and the job marks it as empty.
+- A mail whose files had no row when the job read it. Outlook gives no row for a normal PDF until a member opens the mail, so the job reads the text alone. The same is true after the reply drafter fetched the body alone (§5.1a). MIQ-9i (task 6695) owns the repair.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
 - The fourth file of a mail and each file after it. The job reads at most 3 files of a mail.
 - A mail that the job marked as read while one of its files gave no words.
@@ -667,7 +694,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
    The plan had no sequential scan of `email_messages`. It can use another index than `idx_email_messages_insights_pending`. When one mailbox is the whole table, Postgres can read the table in sequence.
 10. With no dates, the statements, the binds and the keys are the ones of before.
 11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it, also when the statement that puts it back runs out of time. Each other fault of the count raises.
-12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The two sender filters of the count have a new form with the same answer.
+12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The count got the rule of the 14 days. The two sender filters have a new form with the same answer.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
 
@@ -782,7 +809,8 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9d | 2 | The mail of a period that the facts job has not read: `GET /email/insights` and `query_insights` give the number (§6.2) | HIGH (a money total over private mail) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py` | The number counts only mail that can hold a fact, in the scope and the days of the total. At 0 the text says that no mail waits, and claims no complete read. A slow count keeps the facts. A mail that failed for good, and a mailbox with Insights off, are named. With no dates, the route answer is the one of today | MIQ-9c | 6517 |
 | MIQ-9e | 2 | Two equal facts with no number: ordered again, or sent again (§6.2, D-EM-77). One group for one mail, one thread, or 21 days | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_route.py` | Equal orders 30 days apart are two facts, and a reminder counts once. A second read makes no second row. Two mailboxes with the same two mails count two. A body and a file of one mail count once. A chase with no number joins the number of its thread | MIQ-9c | 6500 |
 | MIQ-9f | 2 | The facts job reads the stored text of a file first (§5.1). A text from OCR or a cut text says "check this" | HIGH (a money total over private file text) | **Built dark 2026-12-23.** The flip is the one of MIQ-2, OWNER-GATE. It waits for Q-MIQ-1, the MIQ-1 gain, task 6595 and the RELEASE of task 6500 | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_job.py` | A file with a `done` row costs no fetch. With the flag off, the job sends no new SQL and gives the facts of today. A fact from OCR shows "check this" | MIQ-2 | 6481 |
-| MIQ-9h | 2 | The facts job waits for the text of a mail, at most 14 days, and marks no skipped mail (§5.1a) | HIGH (a money total over private mail) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own. The reset of marked mail is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_backfill_r8.py`, `test_email_insights_route.py` | A late text gives its fact. A mail out of Junk is read. No mail waits for ever. The mail that waits stays in the number of MIQ-9d. Deleted mail does not stop the text fill | MIQ-9d, MIQ-9e | 6692 |
+| MIQ-9h | 2 | The facts job waits for the text of a mail, and it marks no mail that it did not read (§5.1a). After 14 days a file alone is enough | HIGH (a money total over private mail) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own. The reset of marked mail is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_backfill_r8.py`, `test_email_insights_route.py` | A late text gives its fact. A mail out of Junk is read. A mail with no text after 14 days is named as one that Insights could not read, and a later text is still read. The mail that waits stays in the number of MIQ-9d. Deleted mail does not stop the text fill | MIQ-9d, MIQ-9e | 6692 |
+| MIQ-9i | 2 | The text fill stores each file row, and the job reads a late file alone (§5.1a) | HIGH (a money total over private mail) | AGENT-SAFE, after MIQ-9h and task 6631. The pass over the Outlook files of history is OWNER-GATE. ⚠️ `_BUSY_SQL` needs `insights_at IS NULL`, so a late file that waits has no clock and waits for ever. ⚠️ The join of the late files reads each file row in each cycle, so measure it on 56,000 mails. ⚠️ `hydrate_message_body` and `BodyFetch` store a body with no file rows. Run no facts backfill on an Outlook mailbox before this slice is live | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_route.py` | A PDF on an Outlook mail that nobody opened gives one fact, and the body is not read again. A second cycle makes no call. A late file that fails stops after 3 tries. The number of MIQ-9d holds the late files | MIQ-9h, MIQ-9d, 6631 | 6695 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 

@@ -240,7 +240,8 @@ async def fetch_bodies(
             raw_text = _html_to_text(raw_html)
         body_text = _truncate(raw_text, _MAX_BODY_TEXT_BYTES)
         body_html = _truncate(raw_html, _MAX_BODY_HTML_BYTES) if raw_html else None
-        # Nothing to store (a genuinely empty message) — stamp a single space so
+        # Nothing to store (an empty message, or a Gmail body part that could
+        # not be fetched, which looks the same here) — stamp a single space so
         # the row stops matching the empty-body candidate query and we don't
         # re-fetch it forever.
         if not body_text and not body_html:
@@ -279,7 +280,7 @@ async def write_bodies(
     that held none. The row decides by its own ``received_at``, so a
     candidate needs no date."""
     # persist imports this module, so the import stays here (task 5395).
-    from email_ingestion.persist import (  # noqa: PLC0415
+    from email_ingestion.persist import (
         ATTACHMENT_UPSERT_BY_ID,
         attachment_params,
         strip_nul,

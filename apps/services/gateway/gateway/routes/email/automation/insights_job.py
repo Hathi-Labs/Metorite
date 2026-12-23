@@ -26,12 +26,14 @@ while the screen is off.
    :data:`RECENT_HOURS` hours goes first, newest first. The backlog follows,
    OLDEST first (§13.9.2 item 6, key squatting).
    ⚠️ **Two kinds of mail stay out of the batch, and unmarked** (WS-MIQ
-   MIQ-9h, task 6692). A mail whose text is not fetched waits for it, at most
-   :data:`TEXT_WAIT_DAYS` days (:data:`_TEXT_DONE`). A mail that a free filter
+   MIQ-9h, task 6692). A mail with no text and no HTML waits for it. After
+   :data:`TEXT_WAIT_DAYS` days its file alone is enough (:data:`_TEXT_DONE`),
+   and a mail with no file still waits. A mail that a free filter
    of §13.5 item 3 skips makes no model call and gets no mark. So when it
    leaves Junk, or loses its label, a later batch reads it.
 2. A mail with no words and no file is marked read with no model call. A mail
-   whose text never came, with no file, counts as failed for good.
+   whose text never came, and whose files give no words, gets a try and no
+   model call.
 3. For each other message: fetch and parse up to
    ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
    parse with no session), then the screen (stage 1), then one extraction
@@ -117,8 +119,8 @@ MAX_TRIES = 3
 RECENT_HOURS = 24
 #: A message with no rules stamp waits this long for the rules (D-EM-76).
 RULES_GRACE_MINUTES = 60
-#: A mail with no text yet waits this long for it, from the day it was stored
-#: (MIQ-9h). The text fill reads 25 mails each 5 minutes, so 56,000 mails take
+#: A mail with no text yet waits this long for it, from the day it was stored.
+#: Then the job reads its files alone, or ``gave_up`` counts it (MIQ-9h). The text fill reads 25 mails each 5 minutes, so 56,000 mails take
 #: about 8 days. An engineering default (``mail_intelligence.md`` §5.1a).
 TEXT_WAIT_DAYS = 14
 #: The share of the daily calls under which the job reads the backlog.
@@ -417,22 +419,40 @@ _PAST_GRACE = (
     "AND (em.rules_processed_at IS NOT NULL "
     "     OR em.received_at < now() - make_interval(mins => :grace)) ")
 
-# The text of the mail is fetched, or its wait is over (MIQ-9h). '' and NULL
-# say "not fetched". The text fill stores one space for a mail that is really
-# empty, for each provider (``body_backfill.fetch_bodies``). ``synced_at`` is
-# written on INSERT only, so a re-sync never starts the wait again.
-# ⚠️ Keep it out of _NOT_READ. Else the mail that waits leaves the count of a
-# period, and a total is too low with no word.
-_TEXT_DONE = (
-    "(em.body_text <> '' OR COALESCE(em.synced_at, '-infinity') "
+# The mail has something to read: a text, or its HTML (MIQ-9h). '' and NULL say
+# "not fetched". The text fill stores one space for a mail in which it found no
+# words (``body_backfill.fetch_bodies``). ⚠️ One space is no proof that the mail
+# is empty: a Gmail mail whose large body part could not be fetched gets it too.
+# Gmail and IMAP store the HTML with the mail, and the rows of the files in the
+# same transaction, so nothing else comes later.
+_HAS_TEXT = "(COALESCE(em.body_text, '') <> '' OR COALESCE(em.body_html, '') <> '')"
+
+# The wait for the text is over. ``synced_at`` is written on INSERT only, so a
+# re-sync never starts the wait again.
+_WAIT_OVER = (
+    "(COALESCE(em.synced_at, '-infinity') "
     f"< now() - interval '{TEXT_WAIT_DAYS} days')")
+
+_HAS_FILE = (
+    "EXISTS (SELECT 1 FROM email_attachments ea "
+    f"WHERE ea.message_id = em.id AND {_READ_FILE})")
+
+# The batch may read the mail. After the wait, a file stands in for the text.
+_TEXT_DONE = f"({_HAS_TEXT} OR ({_WAIT_OVER} AND {_HAS_FILE}))"
+
+# After the wait there is still nothing to read. The batch leaves such a mail
+# out and never marks it, so a text that comes later is read with no change in
+# any writer. The count of a period gives it as ``gave_up``.
+# ⚠️ Keep the wait out of _NOT_READ. Else the mail that waits leaves the count,
+# and a total is too low with no word.
+_NO_TEXT = f"({_WAIT_OVER} AND NOT {_HAS_TEXT} AND NOT {_HAS_FILE})"
 
 # The rows that a batch may read now, before the free filters.
 _PENDING = f"{_NOT_READ}{_PAST_GRACE}AND {_TEXT_DONE} "
 
 _BATCH_SQL = text(
     "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
-    "em.received_at, em.body_text, em.insights_tries, "
+    f"em.received_at, em.body_text, em.insights_tries, {_HAS_TEXT} AS has_text, "
     f"{_RECENT} AS recent "
     f"FROM email_messages em WHERE {_PENDING}"
     # A skipped mail gets no mark, so it must never take a place in the batch.
@@ -459,7 +479,7 @@ _HTML_SQL = text(
 
 # The estimate of the backfill script: counts only, never a value of a row.
 _COUNT_SQL = text(
-    f"SELECT {_SKIP_CASE} AS skip, ({_TEXT_DONE}) IS NOT TRUE AS no_text, "
+    f"SELECT {_SKIP_CASE} AS skip, {_HAS_TEXT} AS has_text, {_WAIT_OVER} AS wait_over, "
     "(COALESCE(btrim(em.body_text), '') <> '' OR COALESCE(em.body_html, '') <> '') "
     "AS has_body, "
     f"(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}"
@@ -479,14 +499,6 @@ _MARK_READ_SQL = text(
     "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
     "AND insights_at IS NULL")
 
-# The text never came, and no file stands in for it. All its tries are used, so
-# ``gave_up`` counts it (MIQ-9h). A text that came since the read keeps the mail.
-_NO_TEXT_SQL = text(
-    "UPDATE email_messages SET insights_at = now(), insights_busy_since = NULL, "
-    "insights_tries = GREATEST(insights_tries, :max_tries) "
-    "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
-    "AND insights_at IS NULL AND COALESCE(body_text, '') = ''")
-
 _ADD_TRY_SQL = text(
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
     "insights_busy_since = NULL, "
@@ -499,6 +511,9 @@ _ADD_TRY_SQL = text(
 # One counted wait. The first wait starts the clock. A wait past
 # BUSY_LIMIT_HOURS answers over = true, and the caller adds a try, which
 # clears the clock. Only the job's own progress columns (D-EM-42).
+# ⚠️ A mail that a filter skips keeps its clock, because no batch looks at it.
+# So a mail that waited, went to Junk and came back after a day can lose one of
+# its tries at the next wait. It keeps the other tries.
 _BUSY_SQL = text(
     "UPDATE email_messages SET "
     "insights_busy_since = COALESCE(insights_busy_since, now()) "
@@ -543,14 +558,6 @@ async def _mark_read(account_id: str, ids: list[str]) -> None:
         return
     async with _tenant_session() as db:
         await db.execute(_MARK_READ_SQL, {"aid": account_id, "ids": ids})
-
-
-async def _give_up_no_text(account_id: str, ids: list[str]) -> None:
-    if not ids:
-        return
-    async with _tenant_session() as db:
-        await db.execute(_NO_TEXT_SQL, {
-            "aid": account_id, "ids": ids, "max_tries": MAX_TRIES})
 
 
 async def _note_busy(account_id: str, message_id: str) -> bool:
@@ -730,14 +737,21 @@ async def _write_scans(account_id: str, message_id: str,
         raise failed
 
 
+class _NoWords(Exception):
+    """The text never came, and no file of the mail gave a word. It counts a
+    try, so ``gave_up`` holds the mail after :data:`MAX_TRIES` tries."""
+
+
 class _Mail(NamedTuple):
-    """One mail of the batch, with the words that the job reads."""
+    """One mail of the batch, with the words that the job reads. ``has_text``
+    is False when only its files are there (:data:`_HAS_TEXT`)."""
 
     id: Any
     subject: Any
     sender: Any
     received_at: Any
     body_text: str
+    has_text: bool
 
 
 async def _words_of(row: Any, html: str | None) -> str:
@@ -760,6 +774,10 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
         got = await _read_file(account_id, att, stats)
         if got is not None:
             read.append(got)
+    if not row.has_text and not read:
+        # A scan, or a file that is gone. The screen would see no word, answer
+        # "no", and mark the mail as read (MIQ-9h).
+        raise _NoWords
     state = insights_screen.screen_state(
         subject=row.subject, sender=row.sender,
         date=row.received_at.isoformat() if row.received_at else "",
@@ -825,11 +843,14 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
 @dataclass
 class Pending:
     """The counts of the backlog of one mailbox, for ``--estimate``.
-    ``rows`` is ``skipped`` plus ``waiting_text`` plus ``candidates``."""
+    ``rows`` is ``skipped`` plus ``waiting_text`` plus ``no_text`` plus
+    ``candidates``."""
 
     rows: int = 0
     #: The mail that no filter skips and whose text is not there yet (MIQ-9h).
     waiting_text: int = 0
+    #: The same mail after its wait, with no file that the job reads.
+    no_text: int = 0
     skipped: int = 0
     candidates: int = 0
     files: int = 0
@@ -837,9 +858,9 @@ class Pending:
 
 async def count_pending(db: Any, account_id: str) -> Pending:
     """Count the rows that the job has not read in ``account_id``, the rows
-    that a free filter skips, the rows that wait for their text, the
-    candidates for the screen, and their readable files (at most
-    ``FILE_LIMIT`` each). Counts only."""
+    that a free filter skips, the rows that wait for their text, the rows
+    whose text did not come, the candidates for the screen, and their
+    readable files (at most ``FILE_LIMIT`` each). Counts only."""
     rows = (await db.execute(_COUNT_SQL, {
         "aid": account_id, "max_tries": MAX_TRIES, "grace": RULES_GRACE_MINUTES,
         "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES),
@@ -847,8 +868,10 @@ async def count_pending(db: Any, account_id: str) -> Pending:
     out = Pending(rows=len(rows))
     for r in rows:
         files = min(int(r.files or 0), insights_screen.FILE_LIMIT)
-        if r.skip is None and r.no_text:
+        if r.skip is None and not r.has_text and not r.wait_over:
             out.waiting_text += 1
+        elif r.skip is None and not r.has_text and not files:
+            out.no_text += 1
         elif r.skip is not None or (not r.has_body and not files):
             out.skipped += 1
         else:
@@ -879,8 +902,9 @@ async def count_unread(
     ``waiting``: the job has not finished it, and no free filter skips it. It
     holds the mail in the grace time of the rules and the mail that waits for
     its text, because that mail can hold a fact too. ``gave_up``: the job
-    stopped after :data:`MAX_TRIES` tries, or the text never came. No
-    skip filter runs there, so it holds failed mail that is in the trash now.
+    stopped after :data:`MAX_TRIES` tries, or the wait is over and there is
+    nothing to read (:data:`_NO_TEXT`). No skip filter runs on the failed mail,
+    so it holds mail that is in the trash now. A mail is in one number at most.
 
     ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
     the member may read. A fault raises, and never reads as 0."""
@@ -897,10 +921,14 @@ async def count_unread(
         binds["end"] = end
     row = (await db.execute(text(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM email_messages em "
-        f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL LIMIT :cap) w) AS waiting, "
+        f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL AND NOT {_NO_TEXT} "
+        "LIMIT :cap) w) AS waiting, "
         "(SELECT count(*) FROM email_messages em "
         "WHERE em.account_id = CAST(:aid AS uuid) "
-        f"{days}AND em.insights_tries >= :max_tries) AS gave_up"), binds)).one()
+        f"{days}AND em.insights_tries >= :max_tries) "
+        "+ (SELECT count(*) FROM email_messages em "
+        f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL AND {_NO_TEXT}) AS gave_up"),
+        binds)).one()
     return Unread(int(row.waiting), int(row.gave_up))
 
 
@@ -939,22 +967,18 @@ async def _plan(
             files.setdefault(str(f.message_id), []).append(f)
 
     empty: list[str] = []
-    no_text: list[str] = []
     todo: list[tuple[_Mail, list[Any]]] = []
     for r in rows:
         stats.read += 1
         mine = files.get(str(r.id), [])[: insights_screen.FILE_LIMIT]
         words = await _words_of(r, html.get(str(r.id)))
         if words.strip() or mine:
-            todo.append((_Mail(r.id, r.subject, r.sender, r.received_at, words), mine))
-        elif r.body_text:
+            todo.append((_Mail(r.id, r.subject, r.sender, r.received_at, words,
+                               r.has_text), mine))
+        elif r.has_text:
             stats.skipped["empty"] += 1
             empty.append(str(r.id))
-        else:
-            stats.skipped["no_text"] += 1
-            no_text.append(str(r.id))
     await _mark_read(account_id, empty)
-    await _give_up_no_text(account_id, no_text)
     return owner, todo
 
 

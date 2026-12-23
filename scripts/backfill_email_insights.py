@@ -28,10 +28,11 @@ mode ``enforce``, ``llm_slot`` still stops each mailbox at
 budget of the day (rules, triage, drafts). Run it in ``log``, the
 production mode (§13.6), or at a quiet hour.
 
-**The mail with no text yet (task 6692).** The job reads a mail only when its
-text is there, or 14 days after the mail was stored. The sync loop fetches the
-text, and this script does not. So ``waiting_text`` counts that mail, the
-estimate of the cost leaves it out, and the run ends. When such mail is left,
+**The mail with no text yet (task 6692).** The job reads a mail when its text
+or its HTML is there. After 14 days it reads the files alone. The sync loop
+fetches the text, and this script does not. So ``waiting_text`` counts the mail
+that waits, and ``no_text`` counts the mail with nothing to read after 14 days.
+The estimate of the cost leaves both out, and the run ends. When mail waits,
 the last line says to run the script again.
 
     uv run python scripts/backfill_email_insights.py --estimate --org <uuid>
@@ -88,7 +89,8 @@ async def _estimate(orgs: list[str]) -> dict[str, Any]:
     from gateway.db import tenant_session
     from gateway.routes.email.automation.insights_job import count_pending
 
-    total = {"rows": 0, "skipped": 0, "waiting_text": 0, "candidates": 0, "files": 0}
+    total = {"rows": 0, "skipped": 0, "waiting_text": 0, "no_text": 0,
+             "candidates": 0, "files": 0}
     for org in orgs:
         got = dict.fromkeys(total, 0)
         for acct in await _account_ids(org):
@@ -104,17 +106,28 @@ async def _estimate(orgs: list[str]) -> dict[str, Any]:
     return total
 
 
-async def _waiting_text(org: str, acct: str) -> int:
-    """The mail of one mailbox that a run left, because its text is not there."""
+async def _count_left(org: str, acct: str, got: dict[str, int]) -> None:
+    """Add the mail of one mailbox that a run left, because its text is not
+    there. A mailbox with Insights off adds nothing, because no later run reads
+    it. The run can end before it opens a mailbox, so this asks the database."""
     from gateway.db import tenant_session
-    from gateway.routes.email.automation.insights_job import count_pending
+    from gateway.routes.email.automation.insights_job import _OPT_IN_SQL, count_pending
 
     async with tenant_session(org) as db:
-        return (await count_pending(db, acct)).waiting_text
+        opted = (await db.execute(_OPT_IN_SQL, {"aid": acct})).fetchone()
+        if opted is None or not opted.on_:
+            return
+        pending = await count_pending(db, acct)
+    got["waiting_text"] += pending.waiting_text
+    got["no_text"] += pending.no_text
 
 
-def _run_again(waiting: int) -> None:
-    """The last line of an estimate and of a run, when mail waits."""
+def _last_lines(total: dict[str, Any]) -> None:
+    """The end of an estimate and of a run, when mail has no text."""
+    lost, waiting = total["no_text"], total["waiting_text"]
+    if lost:
+        print(f"{lost} mail(s) have no text and no file to read after 14 days, "
+              "so Insights could not read them.")
     if waiting:
         print(f"{waiting} mail(s) wait for their text, and nothing read them. "
               "Run this script again when the sync has fetched the text.")
@@ -132,9 +145,9 @@ def _ready(org: str) -> bool:
 
 
 async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
-                       got: dict[str, int]) -> tuple[int, bool]:
+                       got: dict[str, int]) -> int:
     """Run batches of one mailbox until it is done, idle, or the cap is near.
-    Returns the calls it made, and False when the member has Insights off."""
+    Returns the calls it made."""
     from gateway.routes.email.automation.insights_job import run_batch
     from gateway.routes.email.scheduler_hooks import as_mailbox_owner
 
@@ -158,18 +171,18 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
         if stats.read == 0 or stats.stopped in ("opted_out", "budget", "max_calls"):
             if stats.stopped == "max_calls":
                 got["capped"] += 1
-            return used, stats.stopped != "opted_out"
+            return used
         idle = idle + 1 if stats.read == stats.busy else 0
         if pause_s > 0:
             await asyncio.sleep(pause_s)
-    return used, True
+    return used
 
 
 async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> dict[str, int]:
     from acb_common.db import bind_tenant, release_tenant
 
     keys = ("batches", "read", "calls", "facts", "skipped", "failed", "busy", "capped",
-            "waiting_text")
+            "waiting_text", "no_text")
     total = dict.fromkeys(keys, 0)
     for org in orgs:
         got = dict.fromkeys(keys, 0)
@@ -177,12 +190,10 @@ async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> d
         try:
             for acct in await _account_ids(org):
                 left = max_calls - total["calls"] - got["calls"]
-                on = True
                 if left > 0:
-                    _used, on = await _run_mailbox(
-                        acct, batch=batch, pause_s=pause_s, budget=left, got=got)
-                if on:
-                    got["waiting_text"] += await _waiting_text(org, acct)
+                    await _run_mailbox(acct, batch=batch, pause_s=pause_s,
+                                       budget=left, got=got)
+                await _count_left(org, acct, got)
         finally:
             release_tenant(token)
         print(f"{org}: " + " ".join(f"{k}={v}" for k, v in got.items()), flush=True)
@@ -211,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.estimate:
         total = asyncio.run(_estimate(args.org))
         print("total: " + " ".join(f"{k}={v}" for k, v in total.items()))
-        _run_again(total["waiting_text"])
+        _last_lines(total)
         return 0
     if args.max_calls is None or args.max_calls < 1:
         print("A run needs --max-calls N (1 or more). Run --estimate first.")
@@ -223,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     total = asyncio.run(_run(args.org, args.batch, args.pause, args.max_calls))
     print("total: " + " ".join(f"{k}={v}" for k, v in total.items()))
-    _run_again(total["waiting_text"])
+    _last_lines(total)
     return 0
 
 

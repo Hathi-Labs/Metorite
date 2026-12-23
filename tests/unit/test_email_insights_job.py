@@ -1776,36 +1776,91 @@ class TestTheMailWaitsForItsText:
         assert dict(stats.skipped) == {"empty": 1} and stats.calls == 0
         assert self._state(w, mid) == (True, 0)
 
+    async def _count(self, w) -> tuple[int, int]:
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            return tuple(await job.count_unread(db, w.box.aid, None, None))
+
+    def _expired(self, w, **kw: Any) -> str:
+        mid = self._mail(w, **kw)
+        self._set(w, mid, synced_at=datetime.now(UTC) - timedelta(
+            days=job.TEXT_WAIT_DAYS, hours=1))
+        return mid
+
     async def test_the_wait_has_a_limit(self, w):
         """Past the limit, a mail with a file gives the facts of the file. A
-        mail with no file counts as failed. A mail of a full mailbox keeps its
-        HTML, so its words are there."""
-        old = datetime.now(UTC) - timedelta(days=job.TEXT_WAIT_DAYS, hours=1)
-        near = datetime.now(UTC) - timedelta(days=job.TEXT_WAIT_DAYS, hours=-1)
-        lost, filed, stored, young, undated = (self._mail(w) for _ in range(5))
+        mail with nothing to read keeps no mark, and its number moves."""
+        lost, filed, picture, young, undated = (self._expired(w) for _ in range(5))
         fid = TestTheFiles()._file(w.a, org=w.org, mid=filed)
-        w.file = _INVOICE
-        for mid in (lost, filed, stored):
-            self._set(w, mid, synced_at=old)
-        self._set(w, stored, body_html=_HTML.replace("INV-204", "INV-7"))
-        self._set(w, young, synced_at=near)
+        # A file that the job does not read is no file here.
+        TestTheFiles()._file(w.a, org=w.org, mid=picture, name="scan.png")
+        self._set(w, young, synced_at=datetime.now(UTC) - timedelta(
+            days=job.TEXT_WAIT_DAYS, hours=-1))
         self._set(w, undated, synced_at=None)
+        assert await self._count(w) == (2, 3)
         stats = await self._run(w)
-        assert dict(stats.skipped) == {"no_text": 2}
-        assert self._files_of(w) == [fid]
-        states = {m: self._state(w, m) for m in (lost, filed, stored, young, undated)}
-        assert states == {lost: (True, job.MAX_TRIES), filed: (True, 0), stored: (True, 0),
-                          young: (False, 0), undated: (True, job.MAX_TRIES)}
-        assert any("INV-7" in str(s["state"]) for s in w.model.screens)
+        assert (stats.read, dict(stats.skipped), self._files_of(w)) == (1, {}, [fid])
+        for _ in range(job.MAX_TRIES):
+            assert (await self._run(w)).read == 0
+        assert self._state(w, filed) == (True, 0)
+        assert {self._state(w, m) for m in (lost, picture, young, undated)} == {(False, 0)}
+        assert await self._count(w) == (1, 3)
         async with _as_app(w.p, w.org), job._tenant_session() as db:
-            assert await job.count_unread(db, w.box.aid, None, None) == (1, 2)
+            pending = await job.count_pending(db, w.box.aid)
+        assert (pending.rows, pending.waiting_text, pending.no_text, pending.skipped,
+                pending.candidates) == (4, 1, 3, 0, 0)
 
-    async def test_a_text_that_comes_during_the_read_is_not_lost(self, w):
-        """The mark of a mail with no text looks at the text again."""
-        mid = self._mail(w, body=_INVOICE)
-        async with _as_app(w.p, w.org):
-            await job._give_up_no_text(w.box.aid, [mid])
-        assert self._state(w, mid) == (False, 0)
+    async def test_a_skipped_mail_with_no_text_did_not_fail(self, w):
+        self._expired(w, folder="junk")
+        assert await self._count(w) == (0, 0)
+
+    @pytest.mark.parametrize("late", ["text", "file"])
+    async def test_what_comes_after_the_limit_is_read(self, w, late):
+        """No writer clears a mark, because the mail never got one."""
+        mid = self._expired(w)
+        assert (await self._run(w)).read == 0 and await self._count(w) == (0, 1)
+        if late == "text":
+            await self._fill(w, body_text=_INVOICE)
+        else:
+            TestTheFiles()._file(w.a, org=w.org, mid=mid)
+        assert await self._count(w) == (1, 0)
+        await self._run(w)
+        assert [str(f["message_id"]) for f in _facts(w.a, w.box.aid)] == [mid]
+        assert self._state(w, mid) == (True, 0) and await self._count(w) == (0, 0)
+
+    @pytest.mark.parametrize("fault", ["scan", "gone"])
+    async def test_a_file_with_no_words_is_no_read(self, w, monkeypatch, fault):
+        """No text came, and the file gives no word. The job makes no paid call,
+        and the mail counts as one that it could not read."""
+        mid = self._expired(w)
+        TestTheFiles()._file(w.a, org=w.org, mid=mid)
+        w.file = " "
+        if fault == "gone":
+            async def _gone(*_a, **_k):
+                raise FileNotFoundError("gone")
+            monkeypatch.setattr(att_mod, "_bytes_of_row", _gone)
+        for tried in range(1, job.MAX_TRIES + 1):
+            stats = await self._run(w)
+            assert (stats.read, stats.calls, stats.failed) == (1, 0, 1)
+            assert self._state(w, mid) == (tried == job.MAX_TRIES, tried)
+        assert (await self._run(w)).read == 0
+        assert w.model.screens == [] and w.model.calls == []
+        assert await self._count(w) == (0, 1)
+
+    async def test_a_file_with_no_words_takes_no_text_away(self, w):
+        """The text is there, so the mail is read, also with a scan beside it."""
+        mid = self._expired(w, body=_INVOICE)
+        TestTheFiles()._file(w.a, org=w.org, mid=mid)
+        w.file = " "
+        await self._run(w)
+        assert self._state(w, mid) == (True, 0) and len(_facts(w.a, w.box.aid)) == 1
+
+    async def test_stored_html_is_text(self, w):
+        """A full mailbox gets no text fill, and its HTML is stored."""
+        mid = self._mail(w)
+        self._set(w, mid, body_html=_HTML)
+        await self._run(w)
+        assert [f["ref"] for f in _facts(w.a, w.box.aid)] == ["INV-204"]
+        assert self._state(w, mid) == (True, 0)
 
     async def test_waiting_mail_blocks_nothing(self, w):
         for _ in range(job.BATCH):
@@ -1921,32 +1976,76 @@ class TestTheMailWaitsForItsText:
 
     @pytest.mark.parametrize("html", [_HTML, "<img src='x'>", ""], ids=["words", "image", "none"])
     @pytest.mark.parametrize("kind", ["outlook", "gmail", "imap"])
-    async def test_each_provider_stores_no_text_as_empty_and_then_one_space(self, w, kind, html):
-        """The meaning of the two values, from the parser to the job. The sync
-        writes '' for an HTML mail, and the fill writes the text or one space."""
+    async def test_each_provider_from_the_parser_to_the_facts(self, w, kind, html):
+        """The sync writes '' for an HTML mail. Gmail and IMAP store the HTML
+        with it, so the job reads it at once. Outlook gives no body, so the mail
+        waits for the fill, which writes the text or one space."""
         msg = self._parsed(kind, html, listed=True)
         msg.folder, msg.received_at = "inbox", datetime.now(UTC) - timedelta(hours=2)
         async with _as_app(w.p, w.org), job._tenant_session() as db:
             await upsert_message(db, w.box.aid, msg)
-        with w.a.connect() as c:
-            row = c.execute(text(
-                "SELECT id, body_text FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
-                {"a": w.box.aid}).one()
-        assert not row.body_text and (await self._run(w)).read == 0
 
-        async def _get(*_a, **_k):
-            return self._parsed(kind, html, listed=False)
-        provider = SimpleNamespace(get_message=_get, get_checked_message=_get,
-                                   READS_CHECK_STORED_MAIL=kind == "imap")
-        assert await self._fill(w, provider) == 1
-        with w.a.connect() as c:
-            words = c.execute(text("SELECT body_text FROM email_messages WHERE id = :m"),
-                              {"m": row.id}).scalar()
-        assert (_INVOICE in words) if html == _HTML else words == " "
+        def _bodies() -> Any:
+            with w.a.connect() as c:
+                return c.execute(text(
+                    "SELECT id, body_text, body_html FROM email_messages "
+                    "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid}).one()
+        row = _bodies()
+        assert not row.body_text
+        assert bool((row.body_html or "").strip()) == (kind != "outlook" and html != "")
+        if not row.body_html:
+            assert (await self._run(w)).read == 0
+
+            async def _get(*_a, **_k):
+                return self._parsed(kind, html, listed=False)
+            provider = SimpleNamespace(get_message=_get, get_checked_message=_get,
+                                       READS_CHECK_STORED_MAIL=kind == "imap")
+            assert await self._fill(w, provider) == 1
+            words = _bodies().body_text
+            assert (_INVOICE in words) if html == _HTML else words == " "
         stats = await self._run(w)
         assert len(_facts(w.a, w.box.aid)) == (1 if html == _HTML else 0)
         assert self._state(w, str(row.id)) == (True, 0)
         assert dict(stats.skipped) == ({} if html == _HTML else {"empty": 1})
+
+    @pytest.mark.parametrize("kind", ["gmail", "imap"])
+    async def test_the_files_come_with_the_html(self, w, kind):
+        """One transaction writes the HTML and the row of the file, so a read
+        with no wait loses no file."""
+        if kind == "gmail":
+            from email_ingestion.providers.gmail import GmailProvider
+
+            html = {"mimeType": "text/html", "partId": "0", "body": {
+                "data": base64.urlsafe_b64encode(_HTML.encode()).decode()}}
+            file = {"mimeType": "text/plain", "partId": "1", "filename": "inv.txt",
+                    "headers": [{"name": "Content-Disposition",
+                                 "value": 'attachment; filename="inv.txt"'}],
+                    "body": {"attachmentId": "A1", "size": 9}}
+            msg = GmailProvider({"access_token": "x", "refresh_token": "y"}
+                                )._parse_gmail_message({
+                "id": "m1", "threadId": "c", "labelIds": ["INBOX"], "snippet": "Hello",
+                "internalDate": "1700000000000",
+                "payload": {"mimeType": "multipart/mixed", "parts": [html, file], "headers": [
+                    {"name": "From", "value": "billing@acme.test"},
+                    {"name": "Message-ID", "value": "<m1@acme.test>"}]}})
+        else:
+            from email.message import EmailMessage
+
+            from email_ingestion.providers.imap import _parse_imap_raw_message
+
+            raw = EmailMessage()
+            raw["From"], raw["Message-ID"] = "billing@acme.test", "<m1@acme.test>"
+            raw.set_content(_HTML, subtype="html")
+            raw.add_attachment(b"INV-9", maintype="text", subtype="plain", filename="inv.txt")
+            msg = _parse_imap_raw_message(raw.as_string(), "m1", [], "")
+        msg.folder, msg.received_at = "inbox", datetime.now(UTC) - timedelta(hours=2)
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            await upsert_message(db, w.box.aid, msg)
+            row = (await db.execute(text(
+                "SELECT em.body_text, em.body_html, ea.filename FROM email_messages em "
+                "JOIN email_attachments ea ON ea.message_id = em.id "
+                "WHERE em.account_id = CAST(:a AS uuid)"), {"a": w.box.aid})).one()
+        assert not row.body_text and _INVOICE in row.body_html and row.filename == "inv.txt"
 
     @pytest.mark.parametrize("status", [404, 410])
     async def test_deleted_mail_does_not_stop_the_fill(self, w, status):

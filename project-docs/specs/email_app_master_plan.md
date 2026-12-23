@@ -18008,8 +18008,8 @@ eval set before the build.
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
-   - Its text is fetched, or it was stored more than 14 days ago (WS-MIQ MIQ-9h,
-     `mail_intelligence.md` §5.1a).
+   - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
+     (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
      second session (the rule of EM-T4a).
 3. **The free filters.** A message that matches one filter makes no model call. *Amended by MIQ-9h
@@ -18844,8 +18844,8 @@ are the departures from the text above, and the reason for each.
 9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
    message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
    script.
-    `backfill_email_insights.py` fetches no text. It reports the mail that waits for its text, and
-    its last line says to run it again (MIQ-9h, `mail_intelligence.md` §5.1a).
+    `backfill_email_insights.py` fetches no text. It reports the mail that waits for its text and
+    the mail with no text after 14 days. When mail waits, its last line says to run it again (MIQ-9h, `mail_intelligence.md` §5.1a).
 10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
     - An answer that does not parse adds a try (§13.5 item 8).
     - A cool-down, or another path with no Router call, adds no try and counts no call.
