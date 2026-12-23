@@ -12,7 +12,9 @@
  * ⚠️ It never says which company or which address would work, because that
  * tells a stranger about a member. The one address on it is the one that the
  * person signed in with. The accounts that this browser already holds show
- * only after a press, because each of them signed in here.
+ * only after a press, because each of them signed in here. The hint for a
+ * member who used a second address of their own (task 4546) shows to every
+ * person here, so it says nothing about who is a member.
  *
  * The design refresh (AROH-8, `NEXT_PUBLIC_DESIGN_REFRESH=1`) puts the same
  * screen in its onboarding frame. An Aroh build does it with no flag
@@ -73,6 +75,17 @@ function othersOf(email: string, { enabled, others }: Accounts): Accounts["other
  * So a check that finds no access says what does work.
  */
 export const STILL_NO_ACCESS = "Still no access. If an admin invited you, sign out and sign in again.";
+
+/**
+ * Task 4546: a member tried 25 times to sign in with a second address of their
+ * own, because they wanted that inbox. Both screens show this to everyone.
+ */
+export function otherAddressHint(): string {
+  return (
+    `Already use ${productName()} with another address? Sign in with that one. ` +
+    "Then open Email and add this inbox."
+  );
+}
 
 type Busy = "switch" | "signout" | "check" | null;
 
@@ -171,6 +184,7 @@ export function NoMembershipActs({
         >
           Sign in with another address
         </OnboardingAct>
+        <p className="text-center text-xs text-muted-foreground">{otherAddressHint()}</p>
         {/* The accounts this browser holds, each with its own sign-out. */}
         {showHeld && <OrglessAccounts />}
         <OnboardingAct
@@ -492,6 +506,9 @@ export function NoMembershipChooserActs({
             Not you?
           </Button>
         </span>
+      </p>
+      <p className="mx-auto mt-2 max-w-md text-center text-xs leading-relaxed text-muted-foreground">
+        {otherAddressHint()}
       </p>
       {/* "Not you?" signs in with another address. The accounts this browser
           holds show here after the press, each with its own sign-out. */}
