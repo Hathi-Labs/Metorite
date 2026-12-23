@@ -48,6 +48,9 @@ export { moneyMinor, sumMoney } from "@/lib/studio/kit/money";
 // STU-CF-R4: the signed-in member of the screen, `{ email, name }`. It reads `cc.me` of the frame.
 export { useMe } from "@/lib/studio/screenMe";
 export type { ScreenMe } from "@/lib/studio/screenMe";
+// Task 6459: how many changes the page can still send, and whether an approval card waits. The page counts, never the screen.
+export { useChangesLeft } from "@/lib/studio/kit/changesLeft";
+export type { PageChanges } from "@/lib/studio/dataDoor";
 export {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
   Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,
