@@ -2,7 +2,7 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-1g
+Gate: AGENT-SAFE. SHARE-3a-2 goes after SHARE-1g
 
 ## What
 

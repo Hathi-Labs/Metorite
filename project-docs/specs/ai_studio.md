@@ -1971,7 +1971,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
 | **SHARE-3b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-2.md) |
-| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-3c** | open, the row has 10 open points | HIGH | not ready | [row](ai_studio_rows/SHARE-3c.md) |
 | **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
 | **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
 
