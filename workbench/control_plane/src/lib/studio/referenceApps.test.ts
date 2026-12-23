@@ -29,7 +29,10 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { checkFolderScreens, folderScreenPath } from "./outsideKit/screenCheck";
+import { askRefusalSentence } from "@/components/studio/screenAskModel";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
+import { mapAnswer } from "./realDoor";
+import { memberMessage } from "./screenMemberWords";
 import type { compileWithEsbuild } from "./screenCompile";
 
 const APP_ROOT = path.resolve(__dirname, "../../..");
@@ -46,6 +49,11 @@ interface LostFile {
   LOOK_FAILED: string;
 }
 const lostFiles = import.meta.glob<LostFile>("../../../../../packages/acb_common/acb_common/studio_templates/*/screens/*/lost.ts", { eager: true });
+
+/** `movedOn` of the spares app: it knows the refusal of a change that lost the race. */
+const sparesData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
+  "../../../../../packages/acb_common/acb_common/studio_templates/spare_parts/screens/parts/data.ts", { eager: true },
+);
 
 type TestKit = { test: typeof it; expect: typeof expect };
 const suites = import.meta.glob<{ default: (kit: TestKit) => void }>(
@@ -255,5 +263,22 @@ describe("one save makes one record (task 6499)", () => {
     const no = { ...w.door, run: async () => ({ ok: false, message: "The member declined this change." }) };
     expect(await sendOnce(no, new Map(), "new-1", create(CLAIM), KEYS, [])).toEqual({ ok: false, message: "The member declined this change." });
     expect(w.reads).toEqual([]);
+  });
+});
+
+// Task 6678. The store refuses the second of two changes of one stock. The app then reads the part again, so it must know
+// the refusal by the words that reach a screen. Mutations: reword the rule in the manifest; drop `ruleSentence`.
+describe("a stock change that lost the race (task 6678)", () => {
+  const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, "spare_parts.json"), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };
+  const rule = manifest.objects.find((o) => o.name === "part_move")!.rules!.find((r) => r.name === "one_change_at_a_time")!;
+  const movedOn = Object.values(sparesData)[0].movedOn;
+
+  it("the app knows the words of the rule as the store sends them", () => {
+    const body = { detail: { code: "rule_refused", rule: rule.name, message: `Line 1 of \`moves\`: Rule \`${rule.name}\` of object \`part_move\`: ${rule.message}`, fieldErrors: [] } };
+    const words = memberMessage("door_refused", askRefusalSentence({ ...mapAnswer(422, body), status: 422 }));
+    expect(words).toBe(rule.message);
+    expect(movedOn(words)).toBe(true);
+    expect(movedOn("This record changed after the card was made, so ask for the change again.")).toBe(true);
+    expect([movedOn("The stock cannot go below 0."), movedOn(undefined)]).toEqual([false, false]);
   });
 });
