@@ -12,7 +12,9 @@ this SQL on a real Postgres.
 
 **A view holds a query, never data.** The spec is ``{filter, sort, layout,
 columns}``. :func:`spec_text` checks that Postgres takes the JSON text, and
-the route checks the shape before it opens a session.
+the route checks the shape before it opens a session. ⚠️ SHARE-2c: a filter
+holds a value that a member typed, so each row also gives the level of each
+field (:attr:`SavedView.levels`), and the route drops a sensitive condition.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement. No function takes an org.
@@ -40,13 +42,15 @@ import json
 import math
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from acb_common.studio_fields import storable_text
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+
+from gateway.studio.objects_store import field_levels, field_levels_sql
 
 #: The most private views of one member on one object of one package.
 MAX_PRIVATE = 50
@@ -67,7 +71,9 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 _COLUMNS = (
     "id::text, package_id::text, object_name, owner_email, name, shared, spec, "
-    "position, created_at, updated_at"
+    "position, created_at, updated_at, "
+    # SHARE-2c. In the same statement, so a view with no sensitive field costs no read more.
+    + field_levels_sql("studio_saved_views.package_id", "studio_saved_views.object_name")
 )
 
 #: The lock of one package, until the transaction ends. The
@@ -183,6 +189,9 @@ class SavedView:
     position: int
     created_at: datetime | None
     updated_at: datetime | None
+    #: SHARE-2c. The level of each field that the object holds now, by key. A key
+    #: that is not here is no field of the object.
+    levels: Mapping[str, str] = field(default_factory=dict)
 
 
 def _member(member: str) -> str:
@@ -240,7 +249,8 @@ def _row(row: Any) -> SavedView:
     return SavedView(
         id=str(row[0]), package_id=str(row[1]), object_name=str(row[2]),
         owner_email=str(row[3]), name=str(row[4]), shared=bool(row[5]), spec=_json(row[6]),
-        position=int(row[7]), created_at=row[8], updated_at=row[9])
+        position=int(row[7]), created_at=row[8], updated_at=row[9],
+        levels=field_levels(row[10]))
 
 
 def _sqlstate(exc: DBAPIError) -> str | None:

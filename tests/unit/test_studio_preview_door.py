@@ -101,7 +101,7 @@ def _preview_post(c: Any, pid: str, action: str, body: Any, *,
                   headers: dict[str, str] | None = None) -> Any:
     return c.post(f"/studio/apps/{pid}/actions/{action}", json=body,
                   params=params if params is not None else {"preview": "1"},
-                  headers=headers or {})
+                  headers=_proof(pid, action) if headers is None else headers)
 
 
 @pytest.fixture
@@ -139,17 +139,17 @@ class TestThePreviewWrite:
         assert pw.audits == []  # the best-effort writer never ran
         assert senders == []
 
-    def test_a_preview_write_needs_no_proof(self, pw):
-        """An unsigned write without preview is 403. With preview it runs and
-        rolls back."""
+    @pytest.mark.parametrize("action", ["add", "change", "remove"])
+    def test_a_preview_write_needs_the_proof_as_a_write_does(self, pw, action):
+        """SHARE-2c. A rule over a sensitive value answers each try. So a preview with
+        no proof would tell the value with no card."""
         pid, _, _ = _setup(pw)
         c = _client(pw)
-        live = c.post(f"/studio/apps/{pid}/actions/add", json=BODIES["add"])
-        assert (live.status_code, _code(live)) == (403, "approval_required")
-        pw.log.clear()
-        r = _preview_post(c, pid, "add", BODIES["add"])
-        assert r.status_code == 200, r.text
-        assert pw.log == PREVIEW_LOG
+        for params in ({}, {"preview": "1"}, {"preview": "1", "ask": "1"}):
+            r = _preview_post(c, pid, action, BODIES[action], params=params, headers={})
+            assert (r.status_code, _code(r)) == (403, "approval_required"), params
+        assert pw.writes == [] and "write" not in pw.log
+        assert _preview_post(c, pid, action, BODIES[action]).status_code == 200
 
     def test_a_signed_preview_still_rolls_back(self, pw):
         pid, _, _ = _setup(pw)
