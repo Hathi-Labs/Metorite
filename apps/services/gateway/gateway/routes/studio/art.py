@@ -159,12 +159,17 @@ def _kind_of(raw: Any, held: dict[str, str] | None) -> str:
     return str(kind)
 
 
-async def _check_room(user: UserContext, pid: str, package: store.Package, name: str) -> None:
-    """Both caps of the app, before a billed call or an upload."""
-    names = _map(package.manifest)
-    if name not in names and len(names) >= MAX_NAMES:
-        raise _unprocessable(NAMES_FULL)
+async def _check_room(user: UserContext, pid: str, name: str) -> None:
+    """Both caps of the app, before a billed call or an upload. The row lock keeps a
+    revert from bringing back a name while the prune deletes its picture."""
     async with _tenant_session() as db:
+        with _store_errors():
+            current = await store.get_package(db, user.email, pid, for_update=True)
+        if current is None:
+            raise _not_found()
+        names = _map(current.manifest)
+        if name not in names and len(names) >= MAX_NAMES:
+            raise _unprocessable(NAMES_FULL)
         await _check_images(db, pid)
 
 
@@ -229,7 +234,8 @@ async def generate_asset(
         raise _unprocessable("The subject is text.")
     package = await _owned(user, pid)
     kind = _kind_of(body.get("kind"), _map(package.manifest).get(name))
-    slot = logo_route._cooldown(org, pid, name, BUSY_TEXT)
+    # A prefix, so a graphic with the name `logo` has its own cooldown.
+    slot = logo_route._cooldown(org, pid, f"asset:{name}", BUSY_TEXT)
 
     # The gateway adds no importer of the Console client (test_console_dependency_boundary.py).
     from acb_llm.routed import RoutedRefusal, image_on_router, is_router_outage
@@ -237,7 +243,7 @@ async def generate_asset(
     billed = True
     try:
         try:
-            await _check_room(user, pid, package, name)
+            await _check_room(user, pid, name)
         except HTTPException:
             billed = False
             raise
@@ -287,7 +293,7 @@ async def upload_asset(
                           "The image is too large. Use one under 4 MB.")
     package = await _owned(user, pid)
     kind = _kind_of(kind, _map(package.manifest).get(name))
-    await _check_room(user, pid, package, name)
+    await _check_room(user, pid, name)
     return await _keep(user, pid, name, kind, raw, "uploaded")
 
 

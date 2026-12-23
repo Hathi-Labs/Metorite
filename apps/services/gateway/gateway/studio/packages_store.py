@@ -368,7 +368,8 @@ from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
-from gateway.studio import assets_store, code_right, objects_store, tool_gaps
+from gateway.studio import assets_store as assets_store
+from gateway.studio import code_right, objects_store, tool_gaps
 
 _log = get_logger("gateway.studio.packages_store")
 

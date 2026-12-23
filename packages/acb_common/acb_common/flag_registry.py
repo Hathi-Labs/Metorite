@@ -3118,6 +3118,7 @@ class FlagRegistry(BaseSettings):
     # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
     studio_app_skills_orgs: str = ""
 
+    studio_art_orgs: str = ""
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty
@@ -3291,7 +3292,6 @@ class FlagRegistry(BaseSettings):
     # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio.md section 14,
     # Group ART.
-    studio_art_orgs: str = ""
 
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`

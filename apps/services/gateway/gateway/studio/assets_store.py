@@ -7,8 +7,8 @@ Migration: the file that adds ``studio_app_assets`` (805, R1).
 
 A row is one picture, by the SHA-256 of its bytes, and it is never updated.
 The names live in the manifest key ``assets``, so each version keeps its own
-map. :func:`prune` deletes only the pictures that no draft, version or
-revision names.
+map. :func:`prune` deletes only the pictures that neither the draft, nor a
+version, nor one of the newest :data:`KEPT_REVISIONS` draft revisions names.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement. No function takes an org.
@@ -59,11 +59,11 @@ _COUNT_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid)"
 )
 
-#: The pictures that no manifest of the package names: the draft, each version
-#: and each draft revision. A manifest with no ``assets`` object names none.
 #: The newest draft revisions whose pictures the prune keeps.
 KEPT_REVISIONS = 10
 
+#: Delete the pictures that no kept manifest names: the draft, each version and the
+#: newest revisions. A manifest with no ``assets`` object names none.
 _PRUNE_SQL = (
     "WITH named AS ("
     " SELECT a.value->>'stamp' AS stamp FROM ("
@@ -134,7 +134,7 @@ async def count_assets(db: Any, *, package_id: str) -> int:
 
 
 async def prune(db: Any, *, package_id: str) -> int:
-    """Delete the pictures that the draft, no version and none of the newest
-    :data:`KEPT_REVISIONS` revisions names."""
+    """Delete the pictures that neither the draft, nor a version, nor one of the
+    newest :data:`KEPT_REVISIONS` revisions names."""
     done = await db.execute(text(_PRUNE_SQL), {"pid": _id(package_id)})
     return int(getattr(done, "rowcount", 0) or 0)

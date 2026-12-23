@@ -1859,7 +1859,7 @@ The owner (2026-12-23): "We should also have the ability to create app icons, gr
 
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
-| **ART-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
+| **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
 | **ART-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
 | **ART-3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
 | **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
