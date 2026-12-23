@@ -117,6 +117,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/crm_tools.py::find_line::nearest[:3]":
         "Names, not rows: a zero offers its 3 nearest stored names as a hint. "
         "No row is behind a zero (CRM-Q34-7).",
+    "packages/acb_skills/acb_skills/crm_tools.py::field_rule_lines::shown[:FIELD_RULES_MAX]":
+        "The rules of one field in a CRM answer (CRM-Q34-8, task 3702). The next line counts "
+        "the rules that are not shown and says where the member reads each one.",
     'apps/agents/agent-email-assistant/agents.py::_reply_form::notices[:4]':
         "No notice is lost: the card shows four (clean_reply_form refuses more), "
         "and _reply_form puts notices[4:] into the card's note. Removing the cut "
@@ -406,7 +409,9 @@ ALLOWED: dict[str, str] = {
 #: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
 #: TC-9b (task 6321) added one: the groups of one day that fit, with a line that
 #: counts the rest (111).
-ALLOWED_CEILING = 111
+#: CRM-Q34-8 (task 3702) added one: the rules of a field in a CRM answer, with a
+#: line that counts the rest (112).
+ALLOWED_CEILING = 112
 
 
 def _stringy(node: ast.AST) -> bool:

@@ -1291,7 +1291,7 @@ async def _rule_label(org: str, member: str, qid: str, option: str,
     held = await pending_rule(org, member.strip().lower(), token)
     if held is None:
         return None
-    question, why = confirm_question(held["body"], held["scope"])
+    question, why = confirm_question(held["body"], held["scope"], held.get("about"))
     if clip_words(f"{question}\n\n{why}", QUESTION_TEXT_MAX) != shown:
         return None
     return OPTION_LABELS[option]
