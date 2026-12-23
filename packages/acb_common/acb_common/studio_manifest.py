@@ -54,6 +54,7 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    SENSITIVITIES,
     FieldError,
     FieldSpec,
     check_value,
@@ -70,6 +71,7 @@ from acb_common.studio_rules import (
     check_rules_fit,
     parse_rules,
 )
+from acb_common.studio_sensitivity import LevelObject, level_problems
 
 STUDIO_VERSION = 1
 
@@ -153,7 +155,7 @@ MAX_HOST_FIELDS = 20
 HOST_FIELD_KEYS: frozenset[str] = frozenset({"record", "key", "type", "label", "many", "options"})
 #: The parts of a field spec that an extension field cannot set. The same set as
 #: `REFUSED_SPEC_KEYS` of `field_values.py`, and the same test holds the two equal.
-HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to"})
+HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to", "sensitivity"})
 #: The types that an extension field cannot have. The same set as `REFUSED_TYPES`
 #: of `field_values.py`.
 HOST_FIELD_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file", "autonumber"})
@@ -414,6 +416,9 @@ class FieldDef(_Strict):
     #: D22b-1. The store fills the field on a create: a `person` with the author,
     #: a `datetime` with the database clock. `studio_fields._check_fill` holds the rule.
     fill: Literal["author", "created"] | None = None
+    #: SHARE-2a. How sensitive the value is. None says nothing, so the stored level
+    #: stays. `studio_sensitivity.level_problems` holds the rules.
+    sensitivity: Literal[SENSITIVITIES] | None = None  # type: ignore[valid-type]
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -1948,6 +1953,7 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
+    _check_levels(m, parsed, out)
     _check_notes(m, parsed, out)
     _check_samples(m, out, parsed)
 
@@ -2126,6 +2132,26 @@ def _check_access(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
         except AccessError as exc:
             out.append(_err(f"{path}{exc.path}", exc.message))
     _check_open_lines(m, out)
+
+
+def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """SHARE-2a. The levels of the fields of the package, through the one check
+    that the store runs too. Rules or an access that do not parse count as none
+    here, because their own refusal is in the list."""
+    objects: list[LevelObject] = []
+    for o, specs in zip(m.objects, parsed, strict=True):
+        try:
+            rules = parse_rules(o.rules) if o.rules else ()
+        except ConstraintError:
+            rules = ()
+        try:
+            grants = parse_access(o.access)
+        except AccessError:
+            grants = ()
+        objects.append(LevelObject(o.name, tuple(specs or ()), rules, grants))
+    at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
+          for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
+    out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
 
 
 def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:

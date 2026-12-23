@@ -2562,7 +2562,8 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                           files: Mapping[str, str] | None = None,
                           files_expected_hash: str | None = None,
                           studio_held: bool | None = None,
-                          name_revision: bool = True) -> PackageVersion | None:
+                          name_revision: bool = True,
+                          via: str = "") -> PackageVersion | None:
     """Publish the draft of the package *package_id* of *member* as version N+1.
 
     Answers None when no package of the member has the id. The call locks the
@@ -2625,6 +2626,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     lock covers the read and both writes, so no save lands between them.
     Only :func:`persist_tool` passes False, because a stored tool keeps no
     draft (D187).
+
+    *via* is the stamp of an outside agent (STU-MCP S1), such as
+    ``mcp:claude.ai``. The audit detail names it. Empty for a person.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -2672,6 +2676,8 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         "version": version.version, "sha256": version.bundle_sha256, "notes": note}
     if revision is not None:
         detail["draft_revision"] = revision
+    if via:
+        detail["via"] = via
     await _audit(db, m, pid, version.version, "publish", detail)
     return version
 
@@ -4991,6 +4997,51 @@ async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | N
         return None
     sha = None if row[2] is None else str(row[2])
     return _draft_tree(_json_doc(row[0]), _draft_snap(row[1], sha).doc, sha)
+
+
+@dataclass(frozen=True)
+class NamedTree:
+    """The locked draft that a ``tree_sha`` names (STU-MCP S1). The two hashes
+    are what :func:`publish_version` compares. ``live`` is the live version when
+    it holds this same draft, so a publish of it would change nothing."""
+
+    manifest_hash: str
+    files_sha256: str | None
+    live: PackageVersion | None
+
+
+async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
+                          ) -> NamedTree | None:
+    """Lock the draft of *member* and name it by its ``tree_sha`` (STU-MCP S1,
+    ``ai_studio.md`` §6.9), or None when the member owns no such package.
+
+    The lock is the row lock of :func:`save_draft_tree`, and it stays until the
+    end of the transaction. So no save lands between this compare and the
+    :func:`publish_version` that follows in the same session. A stored draft
+    whose ``tree_sha`` is not *expected* raises :class:`DraftChanged`, and
+    nothing is written.
+
+    ``manifest_hash`` leaves the graphics and the logo out, so ``live`` compares
+    them too. Without that, a draft with a new graphic reads as live, and an
+    agent can never publish it."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    current = _package(row)
+    sha = None if row[14] is None else str(row[14])
+    found = manifest_hash(current.manifest)
+    if tree_sha(found, sha) != expected:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
+    live = (None if current.live_version is None
+            else await get_version(db, m, pid, current.live_version))
+    if (live is None or live.manifest is None or manifest_hash(live.manifest) != found
+            or not _same_pictures(live.manifest, current.manifest)
+            or live.manifest.get("logo") != current.manifest.get("logo")
+            or await version_files_sha256(db, m, pid, live.version) != sha):
+        live = None
+    return NamedTree(found, sha, live)
 
 
 async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
