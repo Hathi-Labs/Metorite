@@ -12,12 +12,12 @@ with no ``org`` grant, so a person with no grant is not in the project.
 * A2. ``A`` ``assign_scope``: no ``open_projects`` test.
   ``test_an_open_project_keeps_the_rule_of_before``.
 * A3. ``A`` ``admit_assignees``: the caller is not left out.
-  ``test_assign_to_me_always_works``.
+  ``test_a_reader_of_every_project_assigns_only_themselves``.
 * A4. ``A`` ``admit_assignees``: no agent test. ``test_a_signed_agent_adds_nobody``.
 * A5. ``T`` ``move_task_in``: no call. ``test_each_door_adds_and_assigns``.
 * A6. ``B`` ``_apply_to_one``: the write in the first call.
   ``test_a_bulk_row_that_fails_adds_nobody``.
-* A7. ``A`` ``PROJECT_PEOPLE_SQL``: no ``owned_by`` or no organization line.
+* A7. ``A`` ``PROJECT_PEOPLE_SQL``: no lead arm, or (A9) no group arm.
   ``test_a_member_assigns_a_member``.
 * A8. ``assignees.py``: the order is ``name`` only.
   ``test_a_member_is_not_lost_behind_the_cap``.
@@ -32,12 +32,14 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from tests.unit import test_project_members_r8 as m
+from tests.unit import test_project_scope_r8 as sc
 
 world = m.world
 redis_fake = m.redis_fake
 live_app = m.live_app
 on = m.on
 off = m.off
+reader = sc.reader
 
 #: Nobody grants these people anything in ``_closed``.
 OUT, OUT2 = m.VIEWER, m.OWNER_P
@@ -162,6 +164,14 @@ class TestTheAssign:
         assert (await _put(on, OUT, task, m.MEMBER, OUT)).status_code == 200
         assert (await _put(on, OUT, task, m.MEMBER)).status_code == 200
         assert OUT not in m._rows(on, t.sub)
+
+    async def test_a_reader_of_every_project_assigns_only_themselves(self, on, reader):
+        t = _closed(on)
+        task = m._task(on, t, t.sub)
+        r = await _put(on, reader, task, reader)
+        assert r.status_code == 200 and "members_added" not in r.json(), r.text
+        assert _held(on, task) == {reader} and reader not in m._rows(on, t.sub)
+        assert (await _put(on, reader, task, reader, OUT)).status_code == 403
 
     async def test_a_bulk_row_that_fails_adds_nobody(self, on):
         t = _closed(on)
