@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { junkLine, junkWords, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
+import { junkLine, junkWords, rootJunk, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
 import type { WalkDriver, WalkTab } from "./viewWalk";
 
 /** A fake frame: one tablist per group. Opening a tab selects it in its group and may add tabs. */
@@ -50,7 +50,7 @@ function fake(spec: {
     inspect: () => ({
       blank: spec.views[current]?.blank === true,
       findings: spec.views[current]?.findings ?? [],
-      junk: spec.views[current]?.junk,
+      junk: spec.views[current]?.junk ?? [],
     }),
     report: (l) => lines.push(l),
   };
@@ -138,19 +138,31 @@ describe("a view that shows a missing value", () => {
     expect(junkWords("Undefined behaviour is not a word here: undefinedness, NaNa")).toEqual([]);
     expect(junkWords("No claims yet.")).toEqual([]);
   });
-  it("fails the first view, with no tab opened", async () => {
+  it("reads the visible text of the root, and an empty innerText wins over textContent (review of PR 4865)", () => {
+    // Mutation: drop the junk of domDriver.inspect -> tsc fails (junk is required); fall back on "" -> a hidden panel counts.
+    expect(rootJunk({ innerText: "No undefined yet." })).toEqual(["undefined"]);
+    expect(rootJunk({ innerText: "", textContent: "a hidden panel says undefined" })).toEqual([]);
+    expect(rootJunk({ textContent: "no innerText here: NaN" })).toEqual(["NaN"]);
+    expect(rootJunk(null)).toEqual([]);
+  });
+  it("fails the first view, with no tab opened, and names it by its selected tab", async () => {
     const f = fake({ groups: [["Only"]], views: { Only: { junk: ["undefined"] } } });
     await walkViews(f.driver, f.now);
-    expect(f.lines).toEqual([junkLine("the first view", "undefined")]);
+    expect(f.lines).toEqual([junkLine(["Only"], "undefined")]);
   });
   it("fails a later view, and names it", async () => {
     const f = fake({ groups: [["Queue", "Board"]], views: { Board: { junk: ["NaN"] } } });
     await walkViews(f.driver, f.now);
-    expect(f.lines).toEqual([junkLine("Board", "NaN")]);
+    expect(f.lines).toEqual([junkLine(["Board"], "NaN")]);
   });
-  it("reports a word that every view shows once, not once per view", async () => {
-    const f = fake({ groups: [["A", "B", "C"]], views: { A: { junk: ["undefined"] }, B: { junk: ["undefined"] }, C: { junk: ["undefined"] } } });
+  it("writes one line for a word, with every view that shows it (mutation: keep the first view only -> a round per view)", async () => {
+    const f = fake({ groups: [["A", "B", "C"]], views: { A: { junk: ["undefined"] }, C: { junk: ["undefined"] } } });
     await walkViews(f.driver, f.now);
-    expect(f.lines).toEqual([junkLine("the first view", "undefined")]);
+    expect(f.lines).toEqual([junkLine(["A", "C"], "undefined")]);
+  });
+  it("names both causes, a wrong prop or key and the text of a sample row", () => {
+    expect(junkLine(["Queue"], "undefined")).toContain('View "Queue" shows "undefined".');
+    expect(junkLine(["Queue", "Board"], "NaN")).toContain('Views "Queue", "Board" show "NaN".');
+    expect(junkLine(["Queue"], "undefined")).toContain("change the sample row");
   });
 });

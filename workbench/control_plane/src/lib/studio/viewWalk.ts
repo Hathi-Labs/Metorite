@@ -12,7 +12,9 @@
  *
  * **Junk words (task 6605).** A view that shows "undefined", "NaN" or "[object Object]" fails too. Round 5 of the
  * Studio build eval: every view of two apps that Mira built read "No undefined yet.", the check passed them, and Mira
- * told the member "built and live". The first view counts, so a screen with no tabs is checked as well.
+ * told the member "built and live". The first view counts, so a screen with no tabs is checked as well. The walk
+ * writes one line for each word at its end, with every view that showed it, and the line names both causes: a wrong
+ * prop or key, or the text of a sample row.
  *
  * Fence: `viewWalk.test.ts`.
  */
@@ -55,7 +57,7 @@ export interface WalkDriver {
   /** The console errors since the last call. */
   takeErrors(): string[];
   /** What the open view shows: is it blank, the findings of the layout lint, and the junk words in its text. */
-  inspect(): { blank: boolean; findings: string[]; junk?: string[] };
+  inspect(): { blank: boolean; findings: string[]; junk: string[] };
   /** Write one error line. */
   report(line: string): void;
   /** Write a line that is no fault of the screen. It does not fail the check. */
@@ -75,26 +77,26 @@ export function junkWords(text: string): string[] {
   return Array.from(new Set(text.match(JUNK) ?? []));
 }
 
-/** The line for one junk word of a view. */
-export function junkLine(name: string, word: string): string {
-  return `View "${name}" shows "${word}". A value is missing: check the prop names of each kit part and the keys of each field.`;
+/** The junk words of the visible text of a root. `innerText` skips a hidden panel, so it wins even when it is "". */
+export function rootJunk(root: { innerText?: string; textContent?: string | null } | null): string[] {
+  if (!root) return [];
+  const text = typeof root.innerText === "string" ? root.innerText : (root.textContent ?? "");
+  return junkWords(text);
+}
+
+/** The line for one junk word and the views that show it. It names both causes that the round 5 review found. */
+export function junkLine(views: readonly string[], word: string): string {
+  const named = views.map((v) => `"${v}"`).join(", ");
+  const head = views.length === 1 ? `View ${named} shows` : `Views ${named} show`;
+  return `${head} "${word}". A value is missing: check the prop names of each kit part and the keys of each field. `
+    + "If the word is the text of a sample row, change the sample row.";
 }
 
 /** The error lines for one view. Pure. `known` holds the findings that an earlier view reported already. */
-export function viewLines(
-  name: string,
-  got: { errors: readonly string[]; blank: boolean; findings: readonly string[]; junk?: readonly string[] },
-  known: Set<string>,
-): string[] {
+export function viewLines(name: string, got: { errors: readonly string[]; blank: boolean; findings: readonly string[] }, known: Set<string>): string[] {
   const out: string[] = [];
   for (const e of got.errors) out.push(`View "${name}": ${e}`);
   if (got.blank) out.push(`View "${name}" drew nothing. Show a list, a table or an empty state in it.`);
-  // A word in the chrome (a nav label) shows in each view, so each word counts once for the walk.
-  for (const w of got.junk ?? []) {
-    if (known.has(`junk:${w}`)) continue;
-    known.add(`junk:${w}`);
-    out.push(junkLine(name, w));
-  }
   for (const f of got.findings) {
     if (known.has(f)) continue;
     known.add(f);
@@ -119,8 +121,19 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
   const opened: string[] = [];
   const first = driver.inspect();
   const known = new Set<string>(first.findings);
-  // The first view: the walk opens no tab for it, so its junk words are reported here.
-  for (const line of viewLines("the first view", { errors: [], blank: false, findings: [], junk: first.junk }, known)) driver.report(line);
+  // Each junk word and the views that show it, in the order of the walk. One line for each word at the end, which
+  // names every view, so a repair of one view does not hide the next (review of PR 4865).
+  const junk = new Map<string, string[]>();
+  const note = (view: string, words: readonly string[]) => {
+    for (const w of words) {
+      const views = junk.get(w) ?? [];
+      if (!views.includes(view)) views.push(view);
+      junk.set(w, views);
+    }
+  };
+  // The first view has no tab to open. Its name is the selected page or tab, as the member sees it.
+  const shown = driver.tabs().filter((t) => t.selected).map((t) => t.name);
+  note(shown.length ? shown[shown.length - 1] : "the first view", first.junk);
   driver.takeErrors();
   let beats = 0;
   for (;;) {
@@ -141,8 +154,10 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
     await driver.settle();
     const got = driver.inspect();
     driver.beat?.((beats += 1));
-    for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings, junk: got.junk }, known)) driver.report(line);
+    for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings }, known)) driver.report(line);
+    note(tab.name, got.junk);
   }
+  for (const [word, views] of junk) driver.report(junkLine(views, word));
   return opened;
 }
 
@@ -223,8 +238,7 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
     },
     inspect() {
       const root = doc.getElementById("root");
-      const text = root ? (root.innerText || root.textContent || "") : "";
-      return { blank: viewBlank(root), findings: collectLayoutFindings(doc), junk: junkWords(text) };
+      return { blank: viewBlank(root), findings: collectLayoutFindings(doc), junk: rootJunk(root) };
     },
     note(line) {
       win.console.warn(line);
