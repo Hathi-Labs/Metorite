@@ -11,6 +11,9 @@ import re
 from pathlib import Path
 
 import acb_auth.landing as landing_mod
+import pytest
+from acb_auth import console_resolve
+from acb_auth.console_resolve import _has_no_seat
 from acb_auth.landing import LandingCase
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +40,20 @@ def test_no_env_template_turns_the_flag_on() -> None:
         if path.is_file():
             body = path.read_text(encoding="utf-8", errors="ignore")
             assert "SIGNIN_LANDING_ENABLED=true" not in body, path
+
+
+@pytest.mark.parametrize(("seat", "write_seats", "refused"), [
+    ("allocated", True, False), ("already_held", True, False), ("not_allocated", True, True),
+    ("not_allocated", False, False), ("not_allocated", None, True), (None, True, True)])
+def test_which_answer_has_no_seat(seat, write_seats, refused) -> None:
+    org = {"seat": seat, "capabilities": {} if write_seats is None else {"write_seats": write_seats}}
+    assert _has_no_seat(org) is refused
+
+
+def test_the_seat_words_are_the_words_of_the_console() -> None:
+    from customer_console import main
+
+    assert {main._SEAT_ALLOCATED, main._SEAT_ALREADY_HELD} == console_resolve._SEATED
 
 
 # ── The report and the alias ─────────────────────────────────────────────────

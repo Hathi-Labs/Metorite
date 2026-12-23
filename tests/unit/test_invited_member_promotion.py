@@ -277,7 +277,11 @@ class TestTheSeamIsStructural:
 
         src = inspect.getsource(landing.resolve_landing)
         refuse = src.index("if not decision.admit:")
-        call = src.index("await promote_invited_member(")
-        again = src.index("await read_person_row(", call)
-        assert refuse < src.index("return _refused(decision.code", refuse) < call < again
-        assert src.count("promote_invited_member(") == 1
+        call = src.index("await _made_active(")
+        assert refuse < src.index("return _refused(decision.code", refuse) < call
+        assert "promote_invited_member(" not in src
+
+        step = inspect.getsource(landing._made_active)
+        promote = step.index("await promote_invited_member(")
+        again = step.index("await read_person_row(")
+        assert promote < again < step.index("await gate_opens(", again)

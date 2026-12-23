@@ -27,6 +27,12 @@ run yet: the build of SGN-1 got no scratch database. Change this line when they 
 | M10 | the alias is not read by the cache write | ``test_an_alias_reaches_the_tenant_org`` |
 | M11 | the sweep ignores the alias | ``test_the_sweep_treats_an_alias_as_local`` |
 | M12 | the gateway ignores its flag | ``test_a_gateway_with_the_flag_off_asks_nothing`` |
+| M13 | use a cached answer of another org | ``test_a_cached_answer_for_another_org_is_not_used`` |
+| M14 | admit an answer with no seat | ``test_a_console_answer_with_no_seat_refuses`` |
+| M15 | the first resolve asks for no seat | ``test_a_lost_shadow_row_does_not_cache_an_answer_with_no_seat`` |
+| M16 | "no seat" keeps the older admission | ``test_no_seat_forgets_an_older_admission`` |
+| M17 | open with no read of the request gate | ``test_an_active_member_with_an_invited_shadow_is_repaired`` |
+| M18 | open when the repair failed | ``test_a_shut_gate_is_never_open`` |
 """
 from __future__ import annotations
 
@@ -276,6 +282,72 @@ async def test_an_outage_admits_a_member_that_the_console_admitted_before(world)
     assert (await world.land(email))["source"] == "cache-fresh"
 
 
+def _seatless(*, write_seats: bool = True) -> dict:
+    return {**_answer(SLUG_A, write_seats=write_seats), "seat": "not_allocated"}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", ["active", "invited"])
+async def test_a_console_answer_with_no_seat_refuses(world, status) -> None:
+    """The Console answers 200 for a person whose Console membership is removed
+    or suspended, and it gives no seat. That is case 3."""
+    email = world.person(status)
+    world.console.answers(_seatless())
+    before = world.tenant_facts(email)
+    out = await world.land(email)
+    assert out == {"admit": False, "code": "AccessDenied", "source": "console-no-seat",
+                   "signup_eligible": False, "landing": "refused"}
+    assert world.tenant_facts(email) == before
+    # Nothing was cached, so an outage does not admit the person either.
+    world.console.goes_dark()
+    assert (await world.land(email))["admit"] is False
+
+
+@_DB_GATE
+async def test_no_seat_forgets_an_older_admission(world) -> None:
+    """An admission older than the TTL, then a "no seat", then an outage."""
+    email = world.person("active")
+    world.console.answers(_answer(SLUG_A))
+    assert (await world.land(email))["admit"]
+    with world.ns.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership SET resolved_at = now() - interval '2 hours' WHERE user_id = "
+            "(SELECT id FROM user_identity WHERE lower(email) = :e)"), {"e": email})
+    console_resolve.invalidate()
+    world.console.answers(_seatless())
+    assert (await world.land(email))["source"] == "console-no-seat"
+    world.console.goes_dark()
+    assert (await world.land(email))["code"] == "ConsoleUnavailable"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", ["active", "invited"])
+async def test_a_lost_shadow_row_does_not_cache_an_answer_with_no_seat(world, status) -> None:
+    """The first resolve of this path knows no tenant org. It must not cache an
+    admission that the second one then reads as fresh."""
+    email = world.person(status, shadow=None)
+    world.console.answers(_seatless())
+    out = await world.land(email)
+    assert (out["admit"], out["source"]) == (False, "console-no-seat")
+    assert world.status(email) == status
+
+
+@_DB_GATE
+async def test_a_company_that_locks_seats_still_admits_its_member(world) -> None:
+    email = world.person("active")
+    world.console.answers(_seatless(write_seats=False))
+    out = await world.land(email)
+    assert (out["admit"], out["landing"]) == (True, "open")
+
+
+@_DB_GATE
+async def test_the_old_path_still_admits_an_answer_with_no_seat(world) -> None:
+    """The rule belongs to the landing. A call with no marker does not change."""
+    email = world.person("active")
+    world.console.answers(_seatless())
+    assert (await world.call(email, {"display_name": "P"}))["admit"] is True
+
+
 # ── Cases 4 and 5 ───────────────────────────────────────────────────────────
 
 
@@ -402,6 +474,34 @@ async def test_a_failed_promotion_does_not_open_the_company(world, monkeypatch) 
     out = await world.land(email)
     assert (out["admit"], out["source"]) == (False, "promotion-failed")
     assert world.status(email) == "invited"
+
+
+@_DB_GATE
+async def test_an_active_member_with_an_invited_shadow_is_repaired(world, cutover) -> None:
+    """One failed mirror at an older promotion. With the cutover on, the gate of
+    each request reads the shadow, so an "open" with no repair is a lock-out."""
+    email = world.person("active", shadow="invited")
+    world.console.answers(_answer(SLUG_A))
+    out = await world.land(email)
+    assert (out["admit"], out["landing"]) == (True, "open")
+    if access_mod.identity_cutover_enabled():
+        assert [(o, s) for o, s, _ in world.shadow(email)] == [(world.org_a, "active")]
+        async with tenant_engine_scope(world.dsn):
+            assert (await access_mod.resolve_identity(email))[1] == world.org_a
+
+
+@_DB_GATE
+async def test_a_shut_gate_is_never_open(world, monkeypatch) -> None:
+    """The repair fails, so the next request would find no company."""
+    async def _silent(**_k):
+        return None
+
+    monkeypatch.setenv("IDENTITY_CUTOVER", "1")
+    monkeypatch.setattr(landing_mod, "promote_invited_member", _silent)
+    email = world.person("active", shadow="invited")
+    world.console.answers(_answer(SLUG_A))
+    out = await world.land(email)
+    assert (out["admit"], out["source"]) == (False, "promotion-failed")
 
 
 # ── The proof (case 0) ──────────────────────────────────────────────────────
@@ -682,6 +782,8 @@ def test_the_report_lists_each_kind_and_writes_nothing(world, box) -> None:
                for line in lines)
     assert f"MEMBER-REFUSED org={SLUG_B} member={b_member} state=deleted" in lines
     assert f"INVITED org={SLUG_A} count=1" in lines
+    assert any(x.startswith(f"ORG org={SLUG_A} ") and "state=active" in x for x in lines)
+    assert any(x.startswith(f"ORG org={SLUG_B} ") and "state=deleted" in x for x in lines)
     assert lines[-1].startswith("FINDINGS ")
 
 
@@ -703,6 +805,28 @@ def test_the_report_names_a_member_of_another_or_of_two_console_orgs(world, box)
     assert f"OTHER-ORG org={SLUG_A} member={other} console_org={away}" in lines
     many = [x for x in lines if x.startswith("MANY-ORGS") and both in x]
     assert len(many) == 1 and home in many[0] and away in many[0]
+
+
+@_DB_GATE
+@_CC_GATE
+@pytest.mark.parametrize("state", ["removed", "suspended"])
+def test_the_report_lists_a_member_that_the_console_holds_inactive(world, box, state) -> None:
+    """The real Console answers this person 200 with no seat, and the landing
+    refuses that answer. A member who still holds a seat is not listed."""
+    from customer_console import auth
+    from customer_console.main import ResolveRequest, _resolve_for_deployment
+
+    a, b = world.person("active"), world.person("active")
+    box.org(world.org_a, seats=5, seated=(b,), members={a: state, b: state})
+    lines = box.run()
+    assert f"CONSOLE-INACTIVE org={SLUG_A} member={a} console_membership={state}" in lines
+    assert not any(b in x for x in lines)
+
+    caller = auth.DeploymentCaller(
+        deployment_id=box.dep, key_prefix="t", capabilities=frozenset({"resolve"}))
+    for email, refused in ((a, True), (b, False)):
+        org = _resolve_for_deployment(ResolveRequest(email=email), caller)["organizations"][0]
+        assert console_resolve._has_no_seat(org) is refused
 
 
 @_DB_GATE

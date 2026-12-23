@@ -19,7 +19,8 @@ Case   The person                  The landing
 0      no proof of the address     refuse
 1      active row, seat            the company opens
 2      invited row, seat           the row becomes active, the company opens
-3      active or invited, no seat  refuse, the row does not change
+3      active or invited, no seat  refuse, the row does not change. "No seat"
+                                   is a 409, or an answer that gave none
 4      suspended row               a session with no company, no seat step
 5      removed row                 a session with no company, no seat step
 7      no row, sign-up open        a session with no company
@@ -43,6 +44,8 @@ from acb_common import get_logger, get_settings
 
 from acb_auth.access import (
     PersonReadFailed,
+    PersonRow,
+    gate_opens,
     promote_invited_member,
     read_person_row,
 )
@@ -145,6 +148,24 @@ def _refused(code: str | None, source: str) -> Landing:
     )
 
 
+async def _made_active(email: str, person: PersonRow) -> bool:
+    """Is the admitted person active on both tables that a request reads?
+
+    It promotes an invited row. It also promotes for an active row whose shadow
+    stayed behind, because the promotion moves the shadow too, and one failed
+    mirror would lock that member out for ever. It leaves a member alone whom
+    the gate already lets in. The promotion never raises and returns nothing,
+    so both tables are read again after it.
+    """
+    if person.status == "active" and await gate_opens(email, person.org_id):
+        return True
+    await promote_invited_member(email=email)
+    now = await read_person_row(email)
+    if now is None or now.org_id != person.org_id or now.status != "active":
+        return False
+    return await gate_opens(email, person.org_id)
+
+
 async def resolve_landing(
     email: str, display_name: str = "", *, claims: SignInClaims
 ) -> Landing:
@@ -180,7 +201,7 @@ async def resolve_landing(
             # The lifecycle refusals hold for this person too (reading A3). The
             # resolve also repairs a lost shadow row, so read again after it:
             # "no shadow row" is not proof of "no person".
-            first = await resolve_for_signin(email, display_name)
+            first = await resolve_for_signin(email, display_name, require_seat=True)
             if not first.admit and not first.signup_eligible:
                 return _refused(first.code, first.source)
             no_org_listed = first.signup_eligible
@@ -205,7 +226,7 @@ async def resolve_landing(
         source = "tenant-row"
         if wired:
             decision = await resolve_for_signin(
-                email, display_name, tenant_org_id=person.org_id
+                email, display_name, tenant_org_id=person.org_id, require_seat=True,
             )
             if not decision.admit:
                 # 🔴 ``signup_eligible`` stays False here. The Console may list
@@ -215,13 +236,9 @@ async def resolve_landing(
                 return _refused(decision.code, decision.source)
             source = decision.source
 
-        if person.status == "invited":
-            await promote_invited_member(email=email)
-            # The promotion never raises and returns nothing, so read again.
-            now = await read_person_row(email)
-            if now is None or now.org_id != person.org_id or now.status != "active":
-                _log.error("signin.landing_promotion_failed", org=person.org_id)
-                return _refused(CONSOLE_UNAVAILABLE, "promotion-failed")
+        if not await _made_active(email, person):
+            _log.error("signin.landing_promotion_failed", org=person.org_id)
+            return _refused(CONSOLE_UNAVAILABLE, "promotion-failed")
         return Landing(LandingCase.OPEN, admit=True, source=source)
     except PersonReadFailed as exc:
         _log.error("signin.landing_read_failed", error=str(exc)[:200])

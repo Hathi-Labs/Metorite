@@ -1311,6 +1311,28 @@ async def read_person_row(email: str) -> PersonRow | None:
     return found[0] if found else None
 
 
+async def gate_opens(email: str, org_id: str) -> bool:
+    """Would the gate of each request put *email* in *org_id*?
+
+    With ``IDENTITY_CUTOVER`` on, that gate reads the ``org_membership`` shadow
+    and not ``app_user``. One failed mirror then leaves an active member with an
+    ``invited`` shadow, and the landing would open a company that each request
+    refuses. So the landing asks here before it says "open".
+
+    Raises:
+        PersonReadFailed: the read failed. A caller must refuse.
+    """
+    try:
+        if identity_cutover_enabled():
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            return gate_org == org_id
+        return await is_active_member(email, org_id, strict=True)
+    except IdentityUnavailable as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+
+
 async def _person_rows_in(email: str, orgs: list[str]) -> list[PersonRow]:
     """The ``app_user`` row of *email* in each of *orgs*, one bind for each org."""
     from sqlalchemy import text

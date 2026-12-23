@@ -2543,8 +2543,48 @@ async def _other_org_refusal(
     return ResolveDecision(admit=False, code=CONSOLE_UNAVAILABLE, source="org-mismatch")
 
 
+#: The seat words of the Console that mean "this person holds a seat".
+_SEATED = frozenset({"allocated", "already_held"})
+
+
+def _has_no_seat(org: dict[str, Any]) -> bool:
+    """Did the Console list this person and give no seat, in an org that may?
+
+    The Console admits a person whose own Console membership is removed or
+    suspended, and it answers ``not_allocated``. When the state of the ORG locks
+    seat writes, the same word blames nobody, so that person stays admitted. A
+    missing word is a doubt, and a doubt has no seat.
+    """
+    if (org.get("capabilities") or {}).get("write_seats") is False:
+        return False
+    return org.get("seat") not in _SEATED
+
+
+async def _landing_refusal(
+    key: str, org: dict[str, Any], *, tenant_org_id: str | None, require_seat: bool
+) -> ResolveDecision | None:
+    """The refusal of a listed org that only the landing asks for, or None.
+
+    It runs BEFORE :func:`_record_answer`, so no refused answer is ever cached.
+    An older admission would still admit this person at the next outage, so a
+    refusal for the seat forgets it.
+    """
+    if tenant_org_id is not None:
+        other = await _other_org_refusal(org, tenant_org_id)
+        if other is not None:
+            return other
+    if require_seat and _has_no_seat(org):
+        await _forget_all(key)
+        _log.warning("console_resolve.no_seat", slug=str(org.get("slug") or ""))
+        return ResolveDecision(
+            admit=False, code=ACCESS_DENIED, source="console-no-seat"
+        )
+    return None
+
+
 async def resolve_for_signin(
-    email: str, display_name: str = "", *, tenant_org_id: str | None = None
+    email: str, display_name: str = "", *, tenant_org_id: str | None = None,
+    require_seat: bool = False,
 ) -> ResolveDecision:
     """Decide whether a sign-in that is COMPLETING may proceed.
 
@@ -2561,6 +2601,8 @@ async def resolve_for_signin(
             is then not used. A Console answer that names another org refuses,
             and it writes nothing in the tenant plane (reading A4 of
             ``signin_and_joining.md`` §4.1). None keeps the older behaviour.
+        require_seat: refuse an answer that gave no seat (:func:`_has_no_seat`).
+            The landing sets it. False keeps the older behaviour.
     """
     if not is_wired():
         # Ships dark. No call, no query, no write — byte-identical to the
@@ -2708,10 +2750,11 @@ async def resolve_for_signin(
 
     # ── Outcome i — exactly one ────────────────────────────────────────────
     org = organizations[0]
-    if tenant_org_id is not None:
-        other = await _other_org_refusal(org, tenant_org_id)
-        if other is not None:
-            return other
+    refusal = await _landing_refusal(
+        key, org, tenant_org_id=tenant_org_id, require_seat=require_seat
+    )
+    if refusal is not None:
+        return refusal
     await _record_answer(key, display_name, org)
     invalidate(key)
     capabilities = {
