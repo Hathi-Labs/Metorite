@@ -108,7 +108,8 @@ describe("the verdict", () => {
 
 // The gateway trusts the claims, because it trusts the internal bearer. So a
 // browser must never reach `/signin/` on the gateway (§4.3).
-describe("no route passes a browser body to /signin/ on the gateway", () => {
+// It reads the whole tree, so a loaded runner needs more than five seconds.
+describe("no route passes a browser body to /signin/ on the gateway", { timeout: 60_000 }, () => {
   const files = sources(SRC);
 
   it("only auth.ts names the route", () => {
