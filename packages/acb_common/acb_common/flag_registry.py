@@ -3133,6 +3133,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-1a.md.
     studio_app_roles_orgs: str = ""
 
+    # SHARE-2a (task 6585): STUDIO_FIELD_SENSITIVITY_ORGS lists the org ids
+    # where a publish may give a field a new `sensitivity`, or a grant a new
+    # `reveal`. `*` opens every org. Empty opens none, and such a publish is
+    # refused. A stored level binds with the flag on or off. DO NOT open it
+    # before SHARE-2c is on each box: until then no reader hides a value.
+    # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
+    studio_field_sensitivity_orgs: str = ""
+
     # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
     # skill of an installed Studio app loads in the chat of a member who does
     # not own the app. The member must see an approved org install of the

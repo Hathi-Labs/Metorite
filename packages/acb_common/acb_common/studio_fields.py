@@ -204,6 +204,12 @@ SPEC_PARTS: dict[str, tuple[str, ...]] = {
 #: the database clock. A caller never writes it.
 FILL_KINDS: dict[str, str] = {"person": "author", "datetime": "created"}
 
+#: SHARE-2a. The levels of a field, from the lowest to the highest. A field
+#: with no level is ``normal``. ``studio_sensitivity.py`` holds the rules that
+#: read more than one field.
+NORMAL, PERSONAL, RESTRICTED = "normal", "personal", "restricted"
+SENSITIVITIES: tuple[str, ...] = (NORMAL, PERSONAL, RESTRICTED)
+
 #: C14. One sentence for each new type: what a caller sends. ``studio_describe fields``
 #: serves them, so a model sends basis points for a percent and not a fraction.
 VALUE_SHAPES: dict[str, str] = {
@@ -224,7 +230,7 @@ VALUE_SHAPES: dict[str, str] = {
 _SPEC_KEYS = frozenset({
     "key", "type", "label", "required", "many", "options", "to", "hot",
     "min", "max", "units", "format", "lines", "normal", "critical", "conversions",
-    "prefix", "pad", "reset", "system", "fill",
+    "prefix", "pad", "reset", "system", "fill", "sensitivity",
 })
 
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
@@ -334,6 +340,14 @@ class FieldSpec:
     system: str | None = None
     #: D22b-1. What the store fills the field with on a create (:data:`FILL_KINDS`).
     fill: str | None = None
+    #: SHARE-2a. The level that a manifest declares, or the level that the store
+    #: holds. None means that a manifest says nothing, or that the store holds ``normal``.
+    sensitivity: str | None = None
+
+    @property
+    def level(self) -> str:
+        """SHARE-2a. The level of this field, one of :data:`SENSITIVITIES`."""
+        return self.sensitivity or NORMAL
 
     def stored_spec(self) -> dict[str, Any]:
         """The ``spec`` column: every part but the key, the type and ``hot``,
@@ -354,6 +368,8 @@ class FieldSpec:
         if self.conversions is not None:
             out["conversions"] = [
                 {"from": a, "to": b, "factor": c} for a, b, c in self.conversions]
+        if self.level != NORMAL:  # a normal field keeps the stored spec of before SHARE-2a
+            out["sensitivity"] = self.level
         return out
 
 
@@ -675,6 +691,20 @@ def _check_fill(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> N
                 flag, f"A filled field takes no `{flag}`. The store fills it."))
 
 
+def _check_sensitivity(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
+    """SHARE-2a. The level of a field, and the two fields that take none. The GET
+    of a file has no proof of its surface, and a lines field holds no value."""
+    level = spec.get("sensitivity")
+    if level is None:
+        return
+    if level not in SENSITIVITIES:
+        out.append(SpecProblem("sensitivity", f"`sensitivity` is {', '.join(SENSITIVITIES)}."))
+    elif level != NORMAL and kind == "file":
+        out.append(SpecProblem("sensitivity", "A file field takes no `sensitivity`. Remove it."))
+    elif level != NORMAL and spec.get("lines") is not None:
+        out.append(SpecProblem("sensitivity", "A lines field takes no `sensitivity`. Remove it."))
+
+
 def _check_flags(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
     for flag in ("required", "many", "hot"):
         value = spec.get(flag, False)
@@ -809,6 +839,8 @@ def check_can_be_hot(field: FieldSpec) -> None:
     problem = _hot_problem(field.type, field.many)
     if problem is not None:
         raise FieldError(field.key, f"Field `{field.key}` (`hot`): {problem.message}")
+    if field.level == RESTRICTED:  # SHARE-2a: a restricted value has no copy in the index
+        raise FieldError(field.key, f"Field `{field.key}` (`hot`): A restricted field cannot be hot.")
 
 
 def validate_field_spec(spec: Mapping[str, Any], *,
@@ -850,6 +882,7 @@ def validate_field_spec(spec: Mapping[str, Any], *,
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
     _check_fill(kind, spec, out)
+    _check_sensitivity(kind, spec, out)
     return out
 
 
@@ -881,7 +914,15 @@ def parse_field_spec(spec: Mapping[str, Any], *,
         conversions=conversions_of(spec.get("conversions")),
         format=spec.get("format"), lines=spec.get("lines"),
         prefix=spec.get("prefix"), pad=spec.get("pad"), reset=spec.get("reset"),
-        system=spec.get("system"), fill=spec.get("fill"))
+        system=spec.get("system"), fill=spec.get("fill"), sensitivity=spec.get("sensitivity"))
+
+
+def stored_level(raw: Any) -> str | None:
+    """SHARE-2a. The level of a stored spec. ⚠️ It fails closed: a value that this
+    code does not know reads as ``restricted``."""
+    if raw is None or raw == NORMAL:
+        return None
+    return raw if raw in SENSITIVITIES else RESTRICTED
 
 
 def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> FieldSpec:
@@ -911,7 +952,8 @@ def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> Fie
         pad=spec["pad"] if _int(spec.get("pad")) else None,
         reset=spec["reset"] if isinstance(spec.get("reset"), str) else None,
         system=spec["system"] if isinstance(spec.get("system"), str) else None,
-        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None)
+        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None,
+        sensitivity=stored_level(spec.get("sensitivity")))
 
 
 # --- the values -------------------------------------------------------------

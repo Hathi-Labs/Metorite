@@ -2323,6 +2323,23 @@ the flip stays OWNER-GATE (`enforcement-flip`).
 takes a leaver and an unshared person out of each map. It also keeps the address
 of a writer from the workflow of another member.
 
+`STUDIO_FIELD_SENSITIVITY_ORGS` lets a publish of a Studio app declare how
+sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
+org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
+org, and the default is empty. Empty means that a publish with a new
+`sensitivity` or `reveal` is refused. Its one reader is
+`acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
+publish, so a reload applies to the next one.
+
+A stored level binds with the flag on or off, and no publish without the flag
+changes it. When you close the flag, each stored level stays. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
+level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
+value may go. Until then a `restricted` field reads as a normal field. Code from
+before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.

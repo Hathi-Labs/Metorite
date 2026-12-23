@@ -399,6 +399,7 @@ from acb_common.studio_fields import (
     MAX_RECORD_BYTES_PER_ORG,
     MAX_RECORDS_PER_ORG,
     NAME_PATTERN,
+    NORMAL,
     FieldError,
     FieldSpec,
     RecordError,
@@ -424,7 +425,7 @@ from acb_common.studio_fields import (
     title_key_of,
     validate_record,
 )
-from acb_common.studio_flags import num_f8_org
+from acb_common.studio_flags import bound_field_sensitivity, num_f8_org
 from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
@@ -489,6 +490,7 @@ from acb_common.studio_rules import (
     with_rollup_zero,
     without_targets,
 )
+from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels, rank
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -770,6 +772,15 @@ _TOUCH_OBJECT_SQL = (
 
 _HAS_RECORDS_SQL = (
     "SELECT EXISTS (SELECT 1 FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid))"
+)
+
+#: SHARE-2a. Whether an object holds a record or a row of change history. A
+#: deleted record leaves its values in the history, so it counts too.
+_HOLDS_VALUES_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid)) "
+    "OR EXISTS (SELECT 1 FROM studio_record_changes "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid))"
 )
 
@@ -1654,6 +1665,33 @@ async def set_field_options(db: Any, object_id: str, key: str,
     return True
 
 
+_LOWERED = ("Field `{key}` of `{name}` is {old}, and `{name}` holds records or change history. "
+            "Its level cannot go down.")
+
+
+async def set_field_level(db: Any, object_id: str, key: str, level: str) -> bool:
+    """SHARE-2a. Store the *level* of the field *key* of the object *object_id*.
+    Only the sync of a publish calls it, after :func:`_plan_levels` checked the
+    package. A raise always passes. A lower level raises :class:`ObjectStoreError`
+    while the object holds a record or change history. The locks are those of
+    :func:`set_field_hot`. Answers False when the bound org holds no such field."""
+    oid = _uuid(object_id, "object_id")
+    await _lock_org(db)
+    row = (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first()
+    current = next((f for f in await _fields(db, oid) if f.key == key), None)
+    if row is None or current is None:
+        return False
+    if rank(level) < rank(current.level) and (
+            await db.execute(text(_HOLDS_VALUES_SQL), {"oid": oid})).scalar_one():
+        raise ObjectStoreError(_LOWERED.format(key=key, name=row[2], old=current.level))
+    if level != current.level:
+        spec = replace(current, sensitivity=level).stored_spec()
+        await db.execute(text(_SET_SPEC_SQL), {
+            "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
+        await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+    return True
+
+
 async def drop_object(db: Any, object_id: str) -> bool:
     """Delete the object *object_id*, with its fields, records and hot rows (by
     cascade). Answers False when the bound org holds no object of the id.
@@ -1747,7 +1785,15 @@ async def set_constraints(db: Any, object_id: str, constraints: Any, *,
         return None
     fields = await _fields(db, oid)
     name = str(locked[2])
-    check_rules_fit(rules, fields, object_name=name, sources=await _rollup_sources(db, pid, rules))
+    sources = await _rollup_sources(db, pid, rules)
+    check_rules_fit(rules, fields, object_name=name, sources=sources)
+    # SHARE-2a: each target holds the level of its inputs already. The access is
+    # out of this check, because the sync writes it last.
+    own = LevelObject(name, [replace(f, sensitivity=f.level) for f in fields], rules, ())
+    around = [LevelObject(s.name, s.fields, s.rules, ()) for s in sources.values()]
+    for problem in level_problems([own, *around]):
+        if problem.object == name:
+            raise ConstraintError(problem.rule, problem.message)
     readers = [(owner, rule) for _, owner, rule in await _package_rollups(db, pid)
                if rule.source == name]
     # C19: the lookups of other objects that read this one, as the roll-ups.
@@ -1798,6 +1844,10 @@ async def set_access(db: Any, object_id: str, access: Any, *,
     lines = (await db.execute(text(_LINES_SQL), {"pid": pid})).all()
     vias = {str(r[3]) for r in lines if r[4] is not None and str(r[4]) == oid}
     check_access_fit(grants, fields, vias)
+    name = str(locked[2])
+    for problem in level_problems([LevelObject(name, fields, (), grants)],
+                                  {(name, via) for via in vias}):
+        raise AccessError("", problem.message)  # SHARE-2a
     return _object(await _write_access(db, oid, pid, grants), fields)
 
 
@@ -1817,6 +1867,8 @@ ACCESS_REFUSED = "access_refused"
 OPTION_CHANGED = "option_changed"
 #: D22b-1. A new field with ``fill`` on an object that the rows hold already.
 FILL_ADDED = "fill_added"
+#: SHARE-2a. The level of a field, or a new ``reveal`` with the flag off.
+SENSITIVITY_REFUSED = "sensitivity_refused"
 
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
@@ -1874,11 +1926,13 @@ class SyncResult:
     access_set: tuple[str, ...] = ()
     #: OPM-1a. The objects whose options (``append_only``, ``writer``) changed.
     options_set: tuple[str, ...] = ()
+    #: SHARE-2a. The fields whose stored level changed: the object, the key and the level.
+    levels_set: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
         return bool(self.objects_created or self.fields_added or self.hot_changed or self.rules_set
-                    or self.access_set or self.options_set)
+                    or self.access_set or self.options_set or self.levels_set)
 
 
 @dataclass
@@ -1902,6 +1956,8 @@ class _Item:
     append_only: bool = False
     writer: str | None = None
     set_options: bool = False
+    #: SHARE-2a. The fields whose stored level the sync writes, with the level.
+    levels: list[tuple[str, str]] = dc_field(default_factory=list)
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -2079,6 +2135,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             _plan_options(item, item.row, problems)
         _plan_rollup_parent(item, problems)
         items.append(item)
+    await _plan_levels(db, items, problems)
     kept = {i.name for i in items}
     for row in rows:
         if (row.name not in kept and row.name not in keep
@@ -2088,6 +2145,48 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
                 message=f"Object `{row.name}` is not in the manifest. A published object "
                 "cannot go yet."))
     return items, problems
+
+
+async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem]) -> None:
+    """SHARE-2a. The plan of the levels of the package.
+
+    A field that declares no level keeps the stored one, also when an older
+    manifest never held it. So the stored level wins, and the publish passes. A
+    declared level that is not the stored one is new, and a new ``reveal`` is a
+    pair of a role and a key that the stored grants do not hold. Each needs the
+    flag of the bound org. A lower level needs an object with no record and no
+    change history. ``studio_sensitivity`` then gives the level of each computed
+    field and the other refusals. An object with no level costs no statement."""
+    def refuse(name: str, key: str, message: str) -> None:
+        problems.append(SyncProblem(SENSITIVITY_REFUSED, name, field=key, message=message))
+
+    objects: list[LevelObject] = []
+    for it in items:
+        stored = {f.key: f.level for f in it.row.fields} if it.row is not None else {}
+        objects.append(LevelObject(it.name, it.fields, it.rules, it.access, stored))
+        fresh = [f for f in it.fields
+                 if f.sensitivity is not None and f.sensitivity != stored.get(f.key, NORMAL)]
+        held = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
+                for k in g.reveal}
+        shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in held]
+        if (fresh or shown) and not bound_field_sensitivity():
+            for part, keys in (("sensitivity", [f.key for f in fresh]), ("reveal", shown)):
+                for key in keys:
+                    refuse(it.name, key, f"Your organization cannot use `{part}` yet. "
+                           f"Remove `{part}` of field `{key}` of `{it.name}`.")
+        lower = [f for f in fresh if rank(f.level) < rank(stored.get(f.key, NORMAL))]
+        if lower and it.row is not None and (await db.execute(
+                text(_HOLDS_VALUES_SQL), {"oid": it.row.id})).scalar_one():
+            for f in lower:
+                refuse(it.name, f.key, _LOWERED.format(
+                    key=f.key, name=it.name, old=stored[f.key]))
+    for problem in level_problems(objects):
+        refuse(problem.object, problem.field, problem.message)
+    levels = package_levels(objects)
+    for it, obj in zip(items, objects, strict=True):
+        # A new field takes its declared level from `define_object` or `add_field`.
+        it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
+                     if levels[it.name][f.key] != obj.stored.get(f.key, f.level)]
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -2159,6 +2258,7 @@ class _Done:
     ruled: list[str] = dc_field(default_factory=list)
     accessed: list[str] = dc_field(default_factory=list)
     optioned: list[str] = dc_field(default_factory=list)
+    levelled: list[tuple[str, str, str]] = dc_field(default_factory=list)
 
 
 async def _sync_new_objects(db: Any, who: str, pid: str, items: Sequence[_Item],
@@ -2197,6 +2297,17 @@ async def _sync_new_fields(db: Any, items: Sequence[_Item], done: _Done) -> None
             if await add_field(db, done.ids[it.name], raw) is None:
                 raise ObjectStoreError("The object is gone.")
             done.added.append((it.name, str(raw["key"])))
+
+
+async def _sync_levels(db: Any, items: Sequence[_Item], done: _Done) -> None:
+    """SHARE-2a. The levels of :func:`_plan_levels`. It runs after each new field
+    is in place, and before a field turns hot, a rule lands or a grant lands."""
+    for it in items:
+        for key, level in it.levels:
+            done.where, done.field = it.name, key
+            if not await set_field_level(db, done.ids[it.name], key, level):
+                raise ObjectStoreError("The object is gone.")
+            done.levelled.append((it.name, key, level))
 
 
 async def _flip(db: Any, it: _Item, done: _Done, key: str, hot: bool) -> None:
@@ -2314,6 +2425,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             await _sync_new_objects(db, who, pid, items, done)
             await _sync_options(db, pid, items, done)
             await _sync_new_fields(db, items, done)
+            await _sync_levels(db, items, done)
             await _sync_heat(db, items, done, hot=True)
             await _sync_rules_full(db, pid, items, done, first)
             await _sync_access_full(db, pid, items, done)
@@ -2335,7 +2447,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             budget=isinstance(exc, BudgetExceeded))]) from None
     return SyncResult(
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
-        tuple(done.accessed), tuple(done.optioned))
+        tuple(done.accessed), tuple(done.optioned), tuple(done.levelled))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
@@ -2358,7 +2470,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     ``options``, ``to``, ``required`` or label), a new required field on an
     object with records, a refusal of a store call, rules included, and an
     append-only object that the manifest turns back (``option_changed``,
-    OPM-1a). An object is never dropped, so an append-only object keeps its
+    OPM-1a), or a level that the package refuses (:func:`_plan_levels`, SHARE-2a). An object is never dropped, so an append-only object keeps its
     records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 

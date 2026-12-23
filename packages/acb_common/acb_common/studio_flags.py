@@ -41,6 +41,11 @@ list: :func:`app_index_on`. The orchestrator, the route and
 the role map of an install names: :func:`app_roles_on`. The package host
 (``gateway/package_host/viewer.py``) reads it, and it imports no routes layer.
 Default OFF, and off means that a member who does not own an app only reads it.
+
+``STUDIO_FIELD_SENSITIVITY_ORGS`` (SHARE-2a, task 6585) lets a publish give a
+field a new ``sensitivity``, or a grant a new ``reveal``:
+:func:`field_sensitivity_on`. The object store reads it. A stored level binds
+with the flag on or off. Default OFF, and no org gets it before SHARE-2c.
 """
 
 from __future__ import annotations
@@ -94,6 +99,22 @@ def num_f8_org() -> str | None:
     else None. The store asks this, because it may import no ``db`` module."""
     org = current_tenant()
     return str(org).strip().lower() if num_f8_allowed(org) and org else None
+
+
+def field_sensitivity_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_FIELD_SENSITIVITY_ORGS`` holds the org, or holds ``*``
+    (SHARE-2a, task 6585). Default OFF. The one reader of the setting. The org
+    is the bound tenant, never request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_field_sensitivity_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def bound_field_sensitivity() -> bool:
+    """:func:`field_sensitivity_on` of the tenant bound to this context. The
+    object store asks this, because it may import no ``db`` module."""
+    return field_sensitivity_on(current_tenant())
 
 
 def code_first_on(organization_id: str | None) -> bool:

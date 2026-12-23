@@ -67,6 +67,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_manifest import (
     CONNECTION_AS,
     OBJECT_OP_CLASSES,
@@ -220,6 +221,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "system": "none",
         # D22b-1: the store writes the author of a note, and each viewer reads it.
         "fill": "fields",
+        "sensitivity": "sensitive_fields",
     },
     "RecordDef": {"tabs": "records"},
     "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
@@ -506,7 +508,9 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
             to = fld.get("to")
             if to is not None and to not in own:
                 links.add(to if isinstance(to, str) else _canon(to))
-            if fld.get("sensitive") is True and isinstance(fld.get("key"), str):
+            level = fld.get("sensitivity")  # SHARE-2a
+            if ((fld.get("sensitive") is True or level not in (None, NORMAL))
+                    and isinstance(fld.get("key"), str)):
                 sensitive.append({"object": name, "field": fld["key"]})
     return {
         "links": _sorted(links),
