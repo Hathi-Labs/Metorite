@@ -22,8 +22,9 @@
 #
 # The backup (task 5669). On 2026-12-22 the home box did not start the 13:30
 # slot, and production waited 16 h. So a second, always-on box asks GitHub 10
-# min after each slot. When no slot run started, it starts one. Two starts in
-# one slot are safe: deploy.yml ships a slot once.
+# and 25 min after each slot. When no slot run started, it starts one. Two
+# starts in one slot are safe: deploy.yml never moves production back, and a
+# run that finds the slot shipped publishes nothing.
 #
 # `run` refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00
 # UTC. The tests take about 20 min in 8 shards (CIV-4d, task 4065), and the windows of deploy.yml close at
@@ -88,12 +89,14 @@ slot_start() {
   printf '%s' "$slot"
 }
 
-# Print the URL of a slot run that started at or after $1: a nightly dispatch
-# or a run of GitHub's cron. Print nothing when there is none. Fail when
-# GitHub gives no list.
+# Print the URL of a slot run that started at or after $1, and its result when
+# it ended without success. A slot run is a nightly dispatch or a run of
+# GitHub's cron. Print nothing when there is none. Fail when GitHub gives no
+# list. A failed or cancelled run counts: a person may have stopped the slot,
+# and a red test stays red.
 slot_run() {
   gh run list -R "$REPO" --workflow deploy.yml --created ">=$1" --limit 100 \
-    --json url,createdAt,displayTitle,event \
+    --json url,createdAt,displayTitle,event,conclusion \
   | python3 -c '
 import json, sys
 runs = json.load(sys.stdin)
@@ -102,7 +105,8 @@ if not isinstance(runs, list):
 for r in runs:
     nightly = r["event"] == "workflow_dispatch" and "nightly" in str(r.get("displayTitle", ""))
     if str(r["createdAt"]) >= sys.argv[1] and (nightly or r["event"] == "schedule"):
-        print(r["url"])
+        end = r.get("conclusion") or ""
+        print(r["url"] + (f" WARNING: it ended with {end}" if end not in ("", "success") else ""))
         break
 ' "$1"
 }

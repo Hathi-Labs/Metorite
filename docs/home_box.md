@@ -1094,11 +1094,12 @@ push, run the tests that the diff can affect:
   `nightly_release.sh` at 05:30, 13:30 and 21:30 UTC, and the script
   dispatches `deploy.yml` on `main` (D178, D194).
 - `metorite-release-backup.timer` is the backup, for a second machine that is
-  always on (task 5669). It fires 10 minutes after each slot. It starts a run
-  only when the slot has no run. Install it there with
+  always on (task 5669). It fires 10 and 25 minutes after each slot. It starts a
+  run when the slot has no run, or when GitHub gives no list of runs. Install it
+  there with
   `bash scripts/home_server/nightly_release.sh install-backup`. The user needs a
   signed-in `gh`. Logs: `journalctl --user -u metorite-release-backup.service`.
-- ⚠️ The timer runs the installed copy
+- ⚠️ Each timer runs the installed copy of its own machine,
   `~/.local/lib/metorite/nightly_release.sh`. Copy it again after a merge
   that changes it, as for the keeper (§3.7).
 - Verify each release by evidence: the backup line, the migration ledger, the

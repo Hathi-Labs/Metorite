@@ -250,10 +250,11 @@ def _dispatches(calls: list[str]) -> list[str]:
     return [c for c in calls if c.startswith("workflow run")]
 
 
-def test_the_backup_units_fire_10_minutes_after_each_slot() -> None:
+def test_the_backup_units_fire_twice_after_each_slot() -> None:
+    """The second try covers a short network fault at the first."""
     lines = _BACKUP_TIMER.read_text(encoding="utf-8").splitlines()
     fires = [ln.split("=", 1)[1] for ln in lines if ln.startswith("OnCalendar=")]
-    assert fires == [f"*-*-* {s[:3]}40:00 UTC" for s in _SLOTS]
+    assert fires == [f"*-*-* {s[:3]}{m}:00 UTC" for s in _SLOTS for m in ("40", "55")]
     assert _unit(_BACKUP_TIMER)["Timer"]["Persistent"] == "true"
     assert _unit(_BACKUP_TIMER)["Install"]["WantedBy"] == "timers.target"
     service = _unit(_BACKUP_SERVICE)["Service"]
@@ -296,6 +297,17 @@ def test_the_backup_starts_a_slot_with_no_run(tmp_path: pathlib.Path, now: str, 
                            "-f reason=slot backup (")
     assert f"no run started for the slot of {since}" in done.stdout
     assert any(f"--created >={since}" in c for c in calls)
+
+
+@needs_bash
+@pytest.mark.parametrize(("end", "warns"), [("cancelled", True), ("failure", True), ("success", False), ("", False)])
+def test_a_slot_run_that_died_counts_and_the_log_names_it(tmp_path: pathlib.Path, end: str, warns: bool) -> None:
+    """A person may have stopped the slot, so the backup never starts it again."""
+    row = {**_row("2026-12-22T13:30:04Z"), "conclusion": end}
+    done, calls = _run(tmp_path, now="2026-12-22T13:40:00Z", runs=[row], verb="backup")
+    assert done.returncode == 0, done.stderr
+    assert _dispatches(calls) == []
+    assert (f"WARNING: it ended with {end}" in done.stdout) is warns
 
 
 @needs_bash

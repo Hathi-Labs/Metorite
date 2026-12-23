@@ -1,14 +1,19 @@
-# 10 min after each release slot (05:30, 13:30 and 21:30 UTC, D194).
+# 10 and 25 min after each release slot (05:30, 13:30 and 21:30 UTC, D194).
+# The second try covers a short fault of the network or of GitHub at the first.
+# The script asks for a run of the slot each time, so a slot starts once.
 # metorite-nightly-release.timer on the home box starts the slot itself.
 # Persistent=true: after a stop, the timer fires at the next start, and the
 # script refuses outside the window of each slot.
 [Unit]
-Description=Metorite release slots, backup at 05:40, 13:40 and 21:40 UTC (task 5669)
+Description=Metorite release slots, backup 10 and 25 min after each slot (task 5669)
 
 [Timer]
 OnCalendar=*-*-* 05:40:00 UTC
+OnCalendar=*-*-* 05:55:00 UTC
 OnCalendar=*-*-* 13:40:00 UTC
+OnCalendar=*-*-* 13:55:00 UTC
 OnCalendar=*-*-* 21:40:00 UTC
+OnCalendar=*-*-* 21:55:00 UTC
 Persistent=true
 
 [Install]
