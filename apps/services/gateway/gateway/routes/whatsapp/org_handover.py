@@ -306,7 +306,8 @@ async def put_org_handover(
 # * WB-46b-2, a conversation: when a run of the chat waits for a message, rule
 #   5a claims the row in the same way, and :func:`_rule_5a_resume` resumes the
 #   run in place of a start. While a run of the chat is busy, the row waits as
-#   ``received`` with ``flow_busy``, for 10 minutes at most.
+#   ``received`` with ``flow_busy``, for 10 minutes at most. A row
+#   also waits behind each older row of its chat, with no such limit.
 # * A row whose transaction raises gets a try (``note_consumer_error``), in a
 #   new short transaction. On the third try it ends ``failed`` with
 #   ``consumer_error``, so a poison row never blocks the newer rows.
@@ -343,7 +344,7 @@ TEXT_CAP = 2000
 TOO_OLD = timedelta(hours=24)
 
 #: A row this old waits no longer for a run of its chat, and a person gets it
-#: (WB-46b-2, a held row).
+#: (WB-46b-2, line b). It still waits behind an older row (line a).
 HOLD_MAX = timedelta(minutes=10)
 
 #: The actor of each write of the consumer (D-PM-4), and its ``via`` word.
