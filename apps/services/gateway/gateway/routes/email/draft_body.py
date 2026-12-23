@@ -37,6 +37,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from acb_common.linear_text import unescape
+
 #: The folder keys of an unsent draft. ``canonical_folder`` gives ``drafts``,
 #: and an old row can hold ``draft``.
 DRAFT_FOLDERS = frozenset({"drafts", "draft"})
@@ -143,17 +145,17 @@ _UNSEEN_END = {
 }
 
 
-def _drop_unseen_html(html: str) -> str:
-    """*html* without the parts that :data:`_UNSEEN_START` names, in linear
-    time: each search starts past the last cut, and each end is searched once
+def _seen_spans(html: str) -> list[tuple[int, int]]:
+    """The ``(start, end)`` of each part of *html* outside the parts that
+    :data:`_UNSEEN_START` names, in linear time: each search starts past the last cut, and each end is searched once
     at most for each kind of part. An unclosed comment, style, script or xml
     or title runs to the end of the HTML, as a browser reads it. An unclosed head
     ends at ``<body``, or keeps the text after it when no body tag follows."""
-    out: list[str] = []
+    out: list[tuple[int, int]] = []
     at = 0
     unended: set[str] = set()
     while (m := _UNSEEN_START.search(html, at)) is not None:
-        out.append(html[at:m.start()])
+        out.append((at, m.start()))
         tag = (m.group(1) or "").lower()
         if not tag:
             end = html.find("-->", m.end())
@@ -172,8 +174,93 @@ def _drop_unseen_html(html: str) -> str:
             continue
         close = html.find(">", found.end())
         at = len(html) if close < 0 else close + 1
-    out.append(html[at:])
-    return "".join(out)
+    out.append((at, len(html)))
+    return out
+
+
+def _drop_unseen_html(html: str) -> str:
+    """*html* without the parts that a reader never sees."""
+    return "".join(html[a:b] for a, b in _seen_spans(html))
+
+
+def seen_html(html: str) -> str:
+    """*html* with a space for each character that a reader never sees, so an
+    offset of the result is an offset of *html* (task 6457)."""
+    out: list[str] = []
+    at = 0
+    for start, end in _seen_spans(html):
+        out += [" " * (start - at), html[start:end]]
+        at = end
+    return "".join([*out, " " * (len(html) - at)])
+
+
+#: One tag of :func:`seen_html`. Neither class holds ``<``, so the time is
+#: linear.
+_TAG = re.compile(r"<(/?)([a-zA-Z][^\s<>/]*)([^<>]*)>")
+_NO_END_TAG = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"})
+
+
+def _ink(text: str) -> str:
+    """*text* without its white space, to compare a text with an HTML."""
+    return "".join(text.split())
+
+
+def _outermost_gap(seen: str, tags: list[re.Match[str]], first: int) -> int:
+    """The place in the gap before the next visible character where the fewest
+    elements are open, from tag *first* on. The first such place wins, so it
+    is after the end tags of the new text and before the start tags of the
+    quote. A picture in the gap is part of the new text. The end of the body
+    ends the gap."""
+    if first == len(tags):
+        return len(seen)
+    at = tags[first].start()
+    best: int | None = None
+    depth = low = 0
+    for tag in tags[first:]:
+        if _ink(unescape(seen[at:tag.start()])):
+            break
+        if best is None or depth < low:
+            best, low = tag.start(), depth
+        closes, name = bool(tag.group(1)), tag.group(2).lower()
+        if closes and name in ("body", "html"):
+            break
+        if name == "img":
+            best = None
+        elif closes:
+            depth -= 1
+        elif name not in _NO_END_TAG and not tag.group(3).endswith("/"):
+            depth += 1
+        at = tag.end()
+    else:
+        if best is None or depth < low:
+            best = len(seen) if not _ink(unescape(seen[at:])) else at
+    return at if best is None else best
+
+
+def live_html_cut(html: str, new_text: str) -> int | None:
+    """The offset in *html* right after *new_text*, the start of its live text
+    (task 6457). A signed send puts the signature there, so the HTML is cut
+    exactly where the text is cut. No mark of a mail client decides it: desktop
+    Outlook marks no quote, and an indented paragraph is no quote.
+
+    ``None`` when the HTML does not agree with the text. The caller then sends
+    the HTML of the text, as main does."""
+    want = _ink(new_text)
+    seen = seen_html(html)
+    tags = list(_TAG.finditer(seen))
+    if not want and not any(tag.group(2).lower() == "img" for tag in tags):
+        return None  # a blank draft: there is no HTML to keep
+    count = at = 0
+    first = len(tags)
+    for i, tag in enumerate(tags):
+        count += len(_ink(unescape(seen[at:tag.start()])))
+        if count >= len(want):
+            first = i
+            break
+        at = tag.end()
+    cut = _outermost_gap(seen, tags, first)
+    return cut if _ink(live_html_text(html[:cut])) == want else None
 
 
 #: A ``<pre>`` part, where a source line end is a line the reader sees.
