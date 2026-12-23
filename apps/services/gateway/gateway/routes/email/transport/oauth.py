@@ -305,6 +305,10 @@ async def oauth_authorize(
     # again, because two tabs can race.
     if await _mailbox_limit_reached(
             str(user.organization_id), user.email.strip().lower(), client_hint):
+        # The usual end of a sixth mailbox: it never reaches the callback.
+        _log.warning(
+            "email.oauth_bounced", provider=provider, reason="mailbox_limit",
+        )
         raise HTTPException(status_code=409, detail=MAILBOX_LIMIT_DETAIL)
     another = False
     if client_hint is None:
@@ -477,8 +481,18 @@ async def oauth_callback(
         # Each failure names its provider (EM-G7 item 6), so the page never
         # takes Microsoft for a Gmail try. Only a known provider rides on it.
         query = {"error": reason}
-        if provider in CONNECT_PROVIDERS:
+        known = provider in CONNECT_PROVIDERS
+        if known:
             query["provider"] = provider
+        # Task 4546: each bounce leaves one line that says why. It adds no
+        # token, no state and no address of the mailbox. The log context of a
+        # request names the signed-in member on every line, so on this one too.
+        # The path segment of an unknown provider stays out of it.
+        _log.warning(
+            "email.oauth_bounced",
+            provider=provider if known else "unknown",
+            reason=reason if known else "unknown_provider",
+        )
         return RedirectResponse(
             f"{callback_page}?{urlencode(query)}", status_code=302,
         )

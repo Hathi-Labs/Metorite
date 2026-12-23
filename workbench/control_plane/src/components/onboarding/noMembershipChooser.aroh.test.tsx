@@ -43,7 +43,7 @@ vi.mock("@/lib/shell/ChatBar", () => ({ AssistantWorkArea: ({ children }: { chil
 vi.mock("@/lib/shell/chatFlag", async (real) => ({ ...(await real<Record<string, unknown>>()), shellChatOn: () => true }));
 
 import AppShell from "@/components/AppShell";
-import { adminMessage, firstName, welcomeHeading } from "./NoMembership";
+import { adminMessage, firstName, otherAddressHint, welcomeHeading } from "./NoMembership";
 
 /** The mark of the chooser (task 6341). The heading greets, so it is no detector. */
 const CHOOSER = "data-no-membership-acts";
@@ -68,6 +68,11 @@ beforeEach(() => {
 });
 
 describe("a person who is a member of no company", () => {
+  // Task 4546: a member who signs in with a second address of their own.
+  it("says how to add this inbox to the account they have", () => {
+    expect(text(shell())).toContain(otherAddressHint());
+  });
+
   // Mutation: drop the `isOrgless` branch of `AppShell`, and each case fails.
   it.each([
     ["a desktop", false, "/"],
