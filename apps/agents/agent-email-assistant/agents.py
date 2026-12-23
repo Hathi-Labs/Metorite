@@ -3481,12 +3481,14 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: (``insights_job._BATCH_SQL``) reads the mail of the last 24 hours, and then
 #: the backlog with the OLDEST first. So the mail that waits is often of this
 #: year, and the text never says "older mail". It gives no count, because the
-#: route does not know how much mail waits.
+#: route does not know how much mail waits. The second line is the rule of
+#: MIQ-9e, and its number is ``insights_store.SENT_AGAIN_DAYS``.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
-    "Equal facts with no number (one type, amount, currency and sender) count once, so "
-    "two equal orders can show as one.",
+    "Equal facts with no number (one type, amount, currency and sender) count once when they "
+    "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
+    "as one, and a late reminder can show as a second order.",
 )
 
 

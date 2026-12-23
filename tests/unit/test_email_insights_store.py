@@ -12,6 +12,9 @@ R7 fences named here:
 * ``email-insights-dedupe`` (R8): two writes with one dedupe key keep one row.
   The row keeps ``message_id``, ``quote``, ``counterpart_email`` and ``state``
   of the first write.
+* ``email-insights-sent-again`` (R8, MIQ-9e): two equal facts with no number
+  are one fact in one mail, in one thread, or at most 21 days apart. Else they
+  are two. A body and a file of one mail count once.
 * ``email-insights-mailbox-check`` (R8): a write that names a message of
   another mailbox, or a file of another message, writes nothing. A mailbox
   that is not opted in writes nothing.
@@ -38,6 +41,7 @@ Run (real Postgres)::
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -706,8 +710,9 @@ class TestTheDedupe:
                 assert res.written == 1
             keys = sorted(r["dedupe_key"]
                           for r in _facts(p.admin_engine, account_id=box.aid))
-            assert keys == ["invoice||5000.00|inr|priya@gmail.com",
-                            "invoice||5000.00|inr|ravi@gmail.com"]
+            assert [k.rpartition("|")[0] for k in keys] == [
+                "invoice||5000.00|inr|priya@gmail.com",
+                "invoice||5000.00|inr|ravi@gmail.com"]
         finally:
             _purge(p.admin_engine, f"%-{tag}@t14a.test")
 
@@ -765,6 +770,291 @@ class TestTheDedupe:
                 == ("Invoice", "Acme", "INV-1", "Invoice INV-1")
         finally:
             _purge(p.admin_engine, f"%-{tag}@t14a.test")
+
+
+@_DB_GATE
+class TestSentAgainOrOrderedAgain:
+    """``email-insights-sent-again`` (WS-MIQ MIQ-9e, D-EM-77)."""
+
+    DAY0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    BASE = "purchase_order||5000.00|inr|buyer@acme.test"
+
+    @pytest.fixture
+    def b(self, promoted, app_engine):  # noqa: F811
+        """One mailbox of org B, with short calls on it."""
+        _assert_non_priv(app_engine)
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        home = _mailbox(p, p.org_b, tag)
+
+        def mail(day: float | None, *, thread: str | None = None, imid: str | None = "new",
+                 box: Any = home, org: str = p.org_b, after: timedelta = timedelta()) -> str:
+            mid = _message(p.admin_engine, org=org, account_id=box.aid,
+                           sender="Buyer@Acme.test")
+            at = None if day is None else self.DAY0 + timedelta(days=day) + after
+            with p.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE email_messages SET received_at = :at, thread_id = :t, "
+                    "internet_message_id = :i WHERE id = CAST(:m AS uuid)"),
+                    {"at": at, "t": thread, "m": mid,
+                     "i": f"<{uuid.uuid4().hex}@acme.test>" if imid == "new" else imid})
+            return mid
+
+        async def write(mid: str, *facts: Fact, att: str | None = None,
+                        version: str = "fin-1", box: Any = home,
+                        org: str = p.org_b) -> store.WriteResult:
+            return await _write(p, org, box.aid, mid, att, version,
+                                list(facts) or [self.order()])
+
+        def pdf(mid: str) -> str:
+            return _attachment(p.admin_engine, org=p.org_b, message_id=mid)
+
+        def rows(box: Any = home) -> list:
+            return _facts(p.admin_engine, account_id=box.aid)
+
+        def mark(mid: str, state: str) -> None:
+            with p.admin_engine.begin() as c:
+                assert c.execute(text(
+                    "UPDATE email_insights SET state = :s "
+                    "WHERE message_id = CAST(:m AS uuid)"), {"s": state, "m": mid}).rowcount
+
+        yield SimpleNamespace(p=p, tag=tag, home=home, mail=mail, write=write, pdf=pdf,
+                              rows=rows, mark=mark)
+        _purge(p.admin_engine, f"%-{tag}@t14a.test")
+
+    @staticmethod
+    def order(ref: str | None = None, **over: Any) -> Fact:
+        return _invoice(**{
+            "fact_type": "purchase_order", "ref": ref, "amount": Decimal("5000"),
+            "title": "Order", "quote": f"PO {ref or ''} for INR 5,000", **over})
+
+    @pytest.mark.parametrize("days", [(0, 30), (30, 0)], ids=["by-date", "newest-first"])
+    async def test_an_equal_order_after_the_window_is_a_second_fact(self, b, days):
+        for day in days:
+            res = await b.write(b.mail(day))
+            assert (res.written, res.kept) == (1, 0)
+        keys = [r["dedupe_key"] for r in b.rows()]
+        assert len(set(keys)) == 2
+        assert all(re.fullmatch(re.escape(self.BASE) + r"\|[0-9a-f]{16}", k) for k in keys)
+
+    async def test_a_reminder_or_a_reply_counts_once(self, b):
+        first = b.mail(0, thread="t-1")
+        await b.write(first)
+        (before,) = b.rows()
+        for again in (b.mail(10), b.mail(60, thread="t-1")):
+            res = await b.write(again, self.order(quote="Reminder: INR 5,000"))
+            assert (res.written, res.kept) == (0, 1)
+        (row,) = b.rows()
+        assert dict(row) == dict(before) and str(row["message_id"]) == first
+
+    async def test_a_mail_with_no_thread_is_its_own_thread(self, b):
+        """An empty thread id is no thread, so it joins no other mail."""
+        for thread in ("", None):
+            for day in (0, 100):
+                await b.write(b.mail(day, thread=thread), self.order(
+                    amount=Decimal(7 if thread is None else 8)))
+        assert len(b.rows()) == 4
+
+    @pytest.mark.parametrize("sign", [1, -1], ids=["later", "earlier"])
+    async def test_the_edge_of_the_window(self, b, sign):
+        await b.write(b.mail(0))
+        res = await b.write(b.mail(sign * store.SENT_AGAIN_DAYS))
+        assert (store.SENT_AGAIN_DAYS, res.kept, len(b.rows())) == (21, 1, 1)
+        res = await b.write(b.mail(sign * 21, after=timedelta(seconds=sign)))
+        assert (res.written, len(b.rows())) == (1, 2)
+
+    @pytest.mark.parametrize(("days", "want"), [
+        ((0, 15, 30), 2), ((0, 30, 15), 2), ((30, 0, 15), 2), ((30, 15, 0), 2),
+        ((15, 0, 30), 1), ((15, 30, 0), 1),
+        # Two months, one order each 15 days. By date, and as one full run of
+        # the job reads it: the newest day first, then the oldest first.
+        ((0, 15, 30, 45, 60), 3), ((60, 0, 15, 30, 45), 3),
+        # A weekly order is one fact in four weeks, in both orders.
+        (tuple(range(0, 57, 7)), 3), ((56, *range(0, 50, 7)), 3),
+    ], ids=lambda v: "-".join(map(str, v)) if isinstance(v, tuple) else str(v))
+    async def test_the_window_does_not_slide(self, b, days, want):
+        """The table of ``mail_intelligence.md`` §6.2. The gap is the one to
+        the mail of the STORED row, because a fact that joined left no trace."""
+        for day in days:
+            await b.write(b.mail(day))
+        assert len(b.rows()) == want
+
+    async def test_the_same_mail_goes_first_then_the_thread(self, b):
+        """Two groups match. The state shows which one took the fact."""
+        a, c = b.mail(0, thread="t-1"), b.mail(30)
+        for mid in (a, c):
+            await b.write(mid)
+        # Day 29 is one day from ``c``, and it replies in the thread of ``a``.
+        reply = b.mail(29, thread="t-1")
+        async with _as_member(b.p, b.p.org_b), tenant_session() as db:
+            got = (await db.execute(store._GROUP_SQL, {
+                "aid": b.home.aid, "mid": reply, "att": None, "family": "fin", "num": 1,
+                "fact_type": "purchase_order", "amount": Decimal("5000.00"),
+                "currency": "INR", "sender": "buyer@acme.test",
+                "window": 21 * 86400})).scalar_one()
+        assert got == next(r["dedupe_key"] for r in b.rows() if str(r["message_id"]) == a)
+
+    @pytest.mark.parametrize("version", ["fin-1", "fin-2"])
+    async def test_a_second_read_makes_no_second_copy(self, b, version):
+        mails = [b.mail(0), b.mail(30)]
+        for mid, state in zip(mails, ("done", "dismissed"), strict=True):
+            await b.write(mid)
+            b.mark(mid, state)
+        before = b.rows()
+        for mid in mails:
+            res = await b.write(mid, self.order(title="Again"), version=version)
+            assert (res.written, res.kept, res.deleted) == (1, 0, 0)
+        after = b.rows()
+        for field in ("id", "dedupe_key", "state", "message_id"):
+            assert [r[field] for r in after] == [r[field] for r in before]
+        assert {r["extractor_version"] for r in after} == {version}
+
+    async def test_a_second_read_of_a_mail_with_no_date_finds_its_row(self, b):
+        """A re-thread (task 5648) put two groups in one thread. So only "the
+        same mail" finds the right one."""
+        undated, dated = b.mail(None, imid=None, thread="t-1"), b.mail(0, thread="t-1")
+        await b.write(undated)
+        with b.p.admin_engine.begin() as c:
+            # A group that opened first, in another thread.
+            c.execute(text(
+                "INSERT INTO email_insights (organization_id, account_id, message_id, "
+                "domain, fact_type, title, counterpart_email, amount, currency, quote, "
+                "confidence, extractor_version, dedupe_key, created_at) VALUES "
+                "(CAST(:o AS uuid), CAST(:a AS uuid), CAST(:m AS uuid), 'finance', "
+                "'purchase_order', 't', 'buyer@acme.test', 5000, 'INR', 'q', 0.9, "
+                "'fin-1', 'older', now() - interval '1 day')"),
+                {"o": b.p.org_b, "a": b.home.aid, "m": dated})
+        b.mark(undated, "done")
+        res = await b.write(undated, version="fin-2")
+        assert (res.written, res.kept, res.deleted) == (1, 0, 0)
+        states = {str(r["message_id"]): r["state"] for r in b.rows()}
+        assert states == {undated: "done", dated: "open"}
+
+    @pytest.mark.parametrize("imid", [True, False], ids=["message-id", "no-message-id"])
+    async def test_two_mailboxes_make_the_same_keys(self, b, imid):
+        """The fold of All inboxes reads the key. The write order differs."""
+        other = _mailbox(b.p, b.p.org_b, b.tag)
+        ids = ["<one@acme.test>", "<two@acme.test>"] if imid else [None, None]
+        for box, order in ((b.home, (0, 1)), (other, (1, 0))):
+            for n in order:
+                await b.write(b.mail(n * 30, imid=ids[n], box=box), box=box)
+        home, away = ({r["dedupe_key"] for r in b.rows(x)} for x in (b.home, other))
+        assert home == away and len(home) == 2
+        if not imid:
+            assert home == {f"{self.BASE}|2026-01-05", f"{self.BASE}|2026-02-04"}
+
+    async def test_an_old_key_takes_its_reminder(self, b):
+        first = b.mail(0)
+        await b.write(first)
+        with b.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_insights SET dedupe_key = :k "
+                           "WHERE message_id = CAST(:m AS uuid)"),
+                      {"k": self.BASE, "m": first})
+        assert (await b.write(b.mail(10))).kept == 1
+        assert [r["dedupe_key"] for r in b.rows()] == [self.BASE]
+        assert (await b.write(first, version="fin-2")).written == 1
+        assert (await b.write(b.mail(30))).written == 1
+        assert [r["dedupe_key"] == self.BASE for r in b.rows()] == [True, False]
+
+    @pytest.mark.parametrize("file_first", [True, False], ids=["file-first", "body-first"])
+    async def test_a_body_with_no_number_joins_the_file_of_its_mail(self, b, file_first):
+        """F1. The money counted twice: once for the body, once for the PDF."""
+        mid = b.mail(0)
+        att = b.pdf(mid)
+        steps = [(self.order("PO-77"), att), (self.order(), None)]
+        for version in ("fin-1", "fin-2"):  # A second read changes nothing.
+            for fact, source in (steps if file_first else steps[::-1]):
+                assert (await b.write(mid, fact, att=source, version=version)).refused is None
+            (row,) = b.rows()
+            assert (row["ref"], str(row["attachment_id"])) == ("PO-77", att)
+            assert row["dedupe_key"] == "purchase_order|po-77|5000.00|inr|acme.test"
+            b.mark(mid, "done")
+        assert row["state"] == "done"
+
+    async def test_the_number_of_one_mail_takes_no_fact_of_another_mail(self, b):
+        """In two mails they stay two, in both orders and in one thread."""
+        numbered, plain = b.mail(0, thread="t-1"), b.mail(1, thread="t-1")
+        await b.write(numbered, self.order("PO-77"), att=b.pdf(numbered))
+        await b.write(plain)
+        await b.write(b.mail(2, thread="t-1"), self.order("PO-78"))
+        assert sorted(r["ref"] or "" for r in b.rows()) == ["", "PO-77", "PO-78"]
+
+    async def test_the_number_takes_only_an_equal_open_fact(self, b):
+        """Another amount, currency or type stays. A mark of the member too."""
+        mid = b.mail(0)
+        att = b.pdf(mid)
+        await b.write(mid, self.order(amount=Decimal(1)), self.order(currency="USD"),
+                      self.order(fact_type="invoice"), att=att)
+        assert (await b.write(mid, self.order("PO-77"))).deleted == 0
+        assert len(b.rows()) == 4
+        await b.write(mid, self.order(amount=Decimal(9)), att=att)
+        b.mark(mid, "done")
+        await b.write(mid, self.order("PO-9", amount=Decimal(9)))
+        assert len(b.rows()) == 6
+
+    async def test_a_new_read_that_loses_the_number_keeps_the_order(self, b):
+        """The file joins the number of the body only while that row is of this
+        version. Else ``fin-2`` drops the row of the body, and the money goes."""
+        mid = b.mail(0)
+        att = b.pdf(mid)
+        await b.write(mid, self.order("PO-77"))
+        await b.write(mid, att=att, version="fin-2")
+        await b.write(mid, self.order(amount=Decimal(1)), version="fin-2")
+        assert sorted(int(r["amount"]) for r in b.rows()) == [1, 5000]
+
+    @pytest.mark.parametrize("numbered_first", [True, False])
+    async def test_one_source_with_and_without_a_number_stays_two(self, b, numbered_first):
+        mid = b.mail(0)
+        facts = [self.order("PO-77"), self.order()]
+        await b.write(mid, *(facts if numbered_first else facts[::-1]))
+        await b.write(mid, *(facts if numbered_first else facts[::-1]))
+        rows = {r["ref"]: r["dedupe_key"] for r in b.rows()}
+        assert set(rows) == {"PO-77", None}
+        # The key of a fact with a number is the one of before.
+        assert rows["PO-77"] == "purchase_order|po-77|5000.00|inr|acme.test"
+
+    @pytest.mark.parametrize("days", [(0, None), (None, 0), (None, None)])
+    async def test_a_mail_with_no_date_counts_once(self, b, days):
+        for day in days:
+            await b.write(b.mail(day))
+        assert len(b.rows()) == 1
+
+    async def test_only_an_equal_fact_joins(self, b):
+        await b.write(b.mail(0))
+        for over in ({"amount": Decimal("5000.01")}, {"currency": "USD"},
+                     {"currency": None}, {"fact_type": "invoice"}):
+            assert (await b.write(b.mail(1), self.order(**over))).written == 1
+        assert (await b.write(b.mail(2), self.order(currency=None))).kept == 1
+
+    async def test_another_mailbox_or_organization_never_matches(self, b):
+        """Their order of day 15 is in the window of both of mine."""
+        colleague = _mailbox(b.p, b.p.org_b, b.tag)
+        stranger = _mailbox(b.p, b.p.org_a, b.tag)
+        await b.write(b.mail(15, box=colleague), box=colleague)
+        await b.write(b.mail(15, box=stranger, org=b.p.org_a), box=stranger, org=b.p.org_a)
+        for day in (0, 30):
+            assert (await b.write(b.mail(day))).written == 1
+        theirs = {r["dedupe_key"] for x in (colleague, stranger) for r in b.rows(x)}
+        mine = {r["dedupe_key"] for r in b.rows()}
+        assert (len(mine), len(theirs), mine & theirs) == (2, 2, set())
+
+    async def test_two_writers_of_one_mailbox_make_one_group(self, b):
+        """The second writer waits for the commit of the first, and it then
+        sees the group. With no lock it makes a second row at once."""
+        first, second = b.mail(0), b.mail(10)
+        async with _as_member(b.p, b.p.org_b):
+            async def late() -> store.WriteResult:
+                async with tenant_session() as db:
+                    return await store.write_facts(
+                        db, b.home.aid, second, None, "fin-1", [self.order()])
+
+            async with tenant_session() as db:
+                await store.write_facts(
+                    db, b.home.aid, first, None, "fin-1", [self.order()])
+                task = asyncio.create_task(late())
+                done, _ = await asyncio.wait({task}, timeout=2)
+                waited = not done
+            res = await asyncio.wait_for(task, 20)
+        assert (waited, res.kept, len(b.rows())) == (True, 1, 1)
 
 
 @_DB_GATE
