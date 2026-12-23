@@ -356,6 +356,9 @@ describe("task 6681: a history read in a draft answers as the live door does", (
       expect(rows).toHaveLength(1);
       expect(Array.isArray(rows[0].history)).toBe(true);
       expect(rows[0]).toHaveProperty("next", null);
+      // The change holds {field: {new}}, as a create does live (review of PR 4918).
+      const change = (rows[0].history as { changes: Record<string, { new: unknown }> }[])[0];
+      expect(Object.values(change.changes)[0]).toHaveProperty("new");
       expect(await door.read({ action: "object:nothing.history", args: { id: "s1" } })).toEqual([]);
     });
   }

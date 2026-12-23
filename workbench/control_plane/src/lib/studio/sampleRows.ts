@@ -308,15 +308,20 @@ export function historyObject(action: string): string | null {
 
 /**
  * The answer of a history read in a draft door, in the shape of the live door (task 6681): ONE row,
- * `{history: [...changes], next}`, each change `{id, op, actor, via_kind, via_id, changes, at}`. Round 5: the draft
+ * `{history: [...changes], next}`, each change `{id, op, actor, via_kind, via_id, changes, at}`, and
+ * `changes` is `{field: {old, new}}` (a create holds only `new`). Round 5: the draft
  * doors gave no row, so a screen that put the rows straight into a panel drew fine in the draft and crashed live.
  */
-export function sampleHistory(id: unknown): Row[] {
+export function sampleHistory(record: Row | undefined): Row[] {
   const at = "2026-12-01T09:30:00Z";
-  const changes = typeof id === "string" && id
-    ? [{ id: 1, op: "create", actor: SAMPLE_ME.email, via_kind: null, via_id: null, changes: {}, at }]
+  // A create holds `{field: {new}}` for each field it set (RecordChange, objects_store.py). The sample holds the
+  // first field of the record, so a screen that draws `changes` meets an object, as live (review of PR 4918).
+  const key = record ? Object.keys(record).find((k) => k !== "id") : undefined;
+  const changes = key !== undefined && record ? { [key]: { new: record[key] } } : {};
+  const history = record
+    ? [{ id: 1, op: "create", actor: SAMPLE_ME.email, via_kind: null, via_id: null, changes, at }]
     : [];
-  return [{ history: changes, next: null }];
+  return [{ history, next: null }];
 }
 
 /** The object name in `object:<name>.create`, `.update` or `.delete`, with its verb, or null. */
@@ -344,8 +349,8 @@ export function gotObject(action: string): string | null {
 
 /**
  * The door of the app pane of the Studio IDE (ONE-2). It reads the same fixed sample rows as
- * `makeDraftDoor`: a `list` gives the rows of the object, and a `get` gives the row with that id.
- * Each other read gives no row. It refuses EVERY write with `SAMPLE_REFUSAL` and keeps nothing,
+ * `makeDraftDoor`: a `list` gives the rows of the object, a `get` gives the row with that id, and a
+ * `history` gives ONE row in the live shape (task 6681). Each other read gives no row. It refuses EVERY write with `SAMPLE_REFUSAL` and keeps nothing,
  * not even in memory. It has no `fileAddress`, no `ask` and no `spend`, so no part of the frame
  * reaches a file, a request or any live data of the package. `sample` tells a relation picker to
  * offer sample names, so no picker reads the live CRM, Projects or People either. A file field
@@ -391,7 +396,7 @@ export function makeRefusingDoor(
       }
       // Task 6681: a history read answers ONE row in the live shape.
       const traced = historyObject(source.action);
-      if (traced && objects[traced]) return sampleHistory(source.args?.id);
+      if (traced && objects[traced]) return sampleHistory(rowsOf(traced).find((r) => r.id === source.args?.id));
       return [];
     },
     async run(): Promise<ActionResult> {
@@ -466,7 +471,7 @@ export function makeDraftDoor(
     async read(source) {
       // Task 6681: a history read answers ONE row in the live shape.
       const traced = historyObject(source.action);
-      if (traced && objects[traced]) return sampleHistory(source.args?.id);
+      if (traced && objects[traced]) return sampleHistory(storeOf(traced).rows.find((r) => r.id === source.args?.id));
       const name = listedObject(source.action);
       if (!name || !objects[name]) return [];
       return storeOf(name).rows.map((r) => ({ ...r }));
@@ -568,7 +573,7 @@ export function makeTestDoor(
       }
       // Task 6681: a history read answers ONE row in the live shape.
       const traced = historyObject(source.action);
-      if (traced && objects[traced]) return sampleHistory(source.args?.id);
+      if (traced && objects[traced]) return sampleHistory(storeOf(traced).rows.find((r) => r.id === source.args?.id));
       return [];
     },
     async run(action, given): Promise<ActionResult> {

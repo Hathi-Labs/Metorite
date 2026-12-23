@@ -2136,6 +2136,6 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     assert "sit in its footer, never on a tab" in rules
     # Task 6681: a history read gives ONE row, and a screen gave the rows to RecordPanel `activity` (round 5 P0).
     assert 'door.read({action: "object:<o>.history", args: {id}}), gives ONE row' in rules
-    assert "rows[0].history lists the changes" in rules and "never give rows to a part" in rules
+    assert "changes is {field: {old, new}}" in rules and "never give these rows to a slot such as activity" in rules
     # CHECK: no promise that ok means data showed.
     assert "drew with data" not in rules and 'no "undefined" or "NaN"' in rules

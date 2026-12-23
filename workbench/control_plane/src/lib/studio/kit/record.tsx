@@ -95,7 +95,8 @@ export function isDrawable(v: unknown): boolean {
  * A slot of the panel, or nothing when the screen put data in it (task 6681). Round 5: a screen gave `activity` the
  * rows of a history read, `[{history, next}]`. React threw "Objects are not valid as a React child", and the whole
  * screen showed "The screen did not load", so Approve and Pay were out of reach. Now the panel draws the rest and
- * logs one line that names the slot, so the check of the draft fails the screen and Mira draws the data first.
+ * logs one line that names the slot. The end-of-build check sees that line only when its walk opens the panel; it
+ * opens no record today (task 6667 takes that).
  */
 export function slotOf(prop: string, v: unknown): ReactNode {
   if (isDrawable(v)) return v as ReactNode;

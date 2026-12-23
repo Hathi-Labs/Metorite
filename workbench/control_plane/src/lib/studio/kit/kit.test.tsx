@@ -989,13 +989,11 @@ describe("task 6681: a slot of the RecordPanel never takes the screen down", () 
     expect(slotOf("activity", <b />)).not.toBeNull();
     err.mockRestore();
   });
-  it("a panel with data in a slot draws, and does not throw", () => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const panel = (
-      <blocks.RecordPanel open title="PR-0001" activity={history as never}
-        footer={<blocks.Button>Approve</blocks.Button>} />
-    );
-    expect(() => renderToStaticMarkup(panel)).not.toThrow();
-    err.mockRestore();
+  it("the panel sends each slot through slotOf (review of PR 4918: a server render draws no sheet body)", () => {
+    // Mutation: put `{activity}` back in the Activity tab -> red.
+    const src = readFileSync(path.join(__dirname, "record.tsx"), "utf8");
+    expect(src).toContain('{slotOf("children", children)}');
+    expect(src).toContain('<TabsContent value="activity">{slotOf("activity", activity)}</TabsContent>');
+    expect(src).toContain('{slotOf("footer", footer)}');
   });
 });
