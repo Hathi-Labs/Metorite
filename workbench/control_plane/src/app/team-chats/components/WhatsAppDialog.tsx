@@ -58,7 +58,7 @@ import {
   stayingReaders,
   type Screen,
 } from "../lib/connect";
-import { joinNames, keepDays, nameOf, type Keep, type Person } from "../lib/words";
+import { keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
 import PeoplePicker from "./PeoplePicker";
 
@@ -474,12 +474,17 @@ export function PickForm({
 }) {
   const [people, setPeople] = useState<Person[]>([]);
   const [keep, setKeep] = useState<Keep>("365");
-  const [posted, setPosted] = useState(false);
+  /**
+   * The words that the admin says they posted. A change of the readers gives
+   * other words, also when another admin makes it, so the tick is off again.
+   */
+  const [postedWords, setPostedWords] = useState<string | null>(null);
   const [join, setJoin] = useState(group.file_channel_id !== null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const stay = stayingReaders(group, join, chats);
   const notice = people.length > 0 && stay !== null ? pickNotice(allReaders(stay, people), me) : null;
+  const posted = notice !== null && postedWords === notice;
   const goesOn = Boolean(group.kept_channel_id) || (join && group.file_channel_id !== null);
 
   async function send() {
@@ -526,31 +531,17 @@ export function PickForm({
         <PeoplePicker
           people={people}
           me={me.email}
-          onChange={(next) => {
-            // A new list makes a new notice, so the admin posts it and ticks again.
-            setPeople(next);
-            setPosted(false);
-          }}
+          onChange={setPeople}
+          already={stay ?? []}
           disabled={sending}
         />
-        {stay && stay.length > 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {joinNames(stay.map(nameOf))} can read it too, because they read this group before.
-          </p>
-        ) : null}
         {group.kept_channel_id ? (
           <p className="text-xs text-muted-foreground">
             This group was linked before. New messages go to the same group, and it keeps its time.
           </p>
         ) : group.file_channel_id ? (
           <label className="flex items-start gap-2 text-sm text-foreground">
-            <Checkbox checked={join} 
-              onChange={(e) => {
-                // The join adds the readers of that group, so the notice is a new one.
-                setJoin(e.target.checked);
-                setPosted(false);
-              }}
-              className="mt-0.5" />
+            <Checkbox checked={join} onChange={(e) => setJoin(e.target.checked)} className="mt-0.5" />
             <span className="flex flex-col gap-0.5">
               Join the history from the file
               <span className="text-xs text-muted-foreground">
@@ -570,7 +561,7 @@ export function PickForm({
         )}
         {stay === null ? (
           <p role="alert" className="text-xs text-destructive">
-            The people who read this group did not load. Close this window and open it again.
+            The people who read this group did not load yet. Wait a minute, or open the page again.
           </p>
         ) : notice === null ? (
           <p className="rounded-lg bg-muted px-3 py-3 text-sm text-muted-foreground">{NO_READER_LINE}</p>
@@ -578,7 +569,7 @@ export function PickForm({
           <>
             <Notice text={notice} />
             <label className="flex items-center gap-2 text-sm text-foreground">
-              <Checkbox checked={posted} onChange={(e) => setPosted(e.target.checked)} />I posted this notice
+              <Checkbox checked={posted} onChange={(e) => setPostedWords(e.target.checked ? notice : null)} />I posted this notice
               in the group
             </label>
           </>
