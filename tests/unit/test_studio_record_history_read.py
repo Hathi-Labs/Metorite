@@ -449,7 +449,7 @@ def test_a_history_is_class_a_and_it_runs(hw: Any) -> None:
                    "changes": {"site": {"old": "a", "new": "b"}}}
     [call] = hw.history_calls
     assert call == {"object_id": oid, "record_id": rid, "package_id": pid,
-                    "viewer": Viewer(ANA), "limit": 2, "after": 3, "only": None}
+                    "viewer": Viewer(ANA, surface="chat"), "limit": 2, "after": 3, "only": None}
     assert hw.audits[0]["detail"] == {**_H_OUTCOME, "outcome": "ran"}
 
 
