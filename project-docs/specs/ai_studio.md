@@ -1770,6 +1770,22 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 - **The page.** The Workflows pill, the Workflows section and the Module Studio tab of `/studio` keep reading `workflows` (`lib/studio/library.ts`). The page gate of `/studio` needs `feature:studio`, so each viewer of the pill holds it already. The editor `/studio/workflows/:id` has the same page gate. So J1-3 changes no page, and a write needs only the `workflows` that the pill checks.
 - **Finding, kept as it is: the hook token on a read.** `GET /workflows/{id}` (`crud.get_workflow`) returns `hook_token`, `hook_url` and `hook_path` to each holder of `feature:workflows`. The token starts the published workflow from outside, with no session. By rule 1 that is use, not authoring. But a reader who cannot write still holds a credential. A later slice can show the token only to a writer or a publisher. J1-3 records the finding and changes nothing.
 
+### Group SHARE — Team use of a shared app (epic task 6530)
+
+Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c build C8b. SHARE-2 is the reach half of C9. SHARE-3 is the Studio half of epic 5694. This is Rung 2 (demo task 2893). The demo: two members add and edit records in one shared app, and each sees only what their role allows.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **SHARE-1a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
+| **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
+| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
+| **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
+
 ### Groups K, L and M — Templates, code, pinned answers
 
 | Id | Status | Tier | Gate | Row |
