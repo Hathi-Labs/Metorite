@@ -272,9 +272,12 @@ async def generate_asset(
         if exc.status_code == 429:  # the daily cap: no call ran
             billed = False
         raise
+    else:
+        # The slot stays held, so no upload takes the last name between the paid
+        # call and the store of the picture.
+        return await _keep(user, pid, name, kind, picture, "generated")
     finally:
         logo_route._release(slot, billed=billed)
-    return await _keep(user, pid, name, kind, picture, "generated")
 
 
 @router.put("/packages/{package_id}/assets/{name}", dependencies=[Depends(capture_actor_via)])

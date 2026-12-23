@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import os
 import uuid
 from pathlib import Path
@@ -671,6 +672,13 @@ def door(monkeypatch, world):
     tripwire.assert_clean()
 
 
+@functools.cache
+def _sign_in(make: Any) -> Any:
+    """The one sign-in guard of the test apps. A new guard for each app is a new
+    way to include the routers, and then each app builds every route again."""
+    return make(public=frozenset())
+
+
 def _gateway(armed) -> Any:
     from acb_auth import deps, require_authenticated
     from fastapi import FastAPI
@@ -679,7 +687,7 @@ def _gateway(armed) -> Any:
     from gateway.routes.projects import router as projects_router
     from gateway.sandbox_door import SandboxDoorLimits
 
-    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+    app = FastAPI(dependencies=[_sign_in(require_authenticated)])
     app.include_router(crm_package.router)
     app.include_router(projects_router)
     app.add_middleware(SandboxDoorLimits)
