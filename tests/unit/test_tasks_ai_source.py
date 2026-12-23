@@ -548,7 +548,7 @@ async def test_pm_mark_done_by_thread_uses_the_one_completion_path(
     monkeypatch,
 ) -> None:
     _patch_pm_helpers(monkeypatch)
-    done = AsyncMock(return_value={"row": None})
+    done = AsyncMock(return_value=({"row": None}, None))
     monkeypatch.setattr(item_lens, "complete_for_member", done)
     db = _FakeDB(lambda sql, p: [
         _full_row(id="open", p_disposition="NEXT"),

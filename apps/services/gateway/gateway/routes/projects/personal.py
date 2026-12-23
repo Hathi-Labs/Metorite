@@ -40,13 +40,13 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.db import current_tenant
-from fastapi import Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
@@ -126,6 +126,9 @@ from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
 from sqlalchemy import text
+
+if TYPE_CHECKING:
+    from gateway.routes.tasks.email_link import ThreadMarkedDone
 
 _log = get_logger("gateway.projects.personal")
 
@@ -2938,9 +2941,8 @@ async def _record_thread_done(db: Any, task: Any, email: str) -> None:
     sees the task, and only the mailbox owner may read the ids (D-EM-4). No
     subject and no text of the mail goes in either.
 
-    The hop already told the provider Done, so a failed line must not roll the
-    tick back. The write runs in a savepoint, and an error is logged and
-    dropped. The one timeline writer is ``record_activity``."""
+    A failed line must not roll the tick back. The write runs in a savepoint,
+    and an error is logged and dropped. The one timeline writer is ``record_activity``."""
     via = ACTOR_VIA.get("")
     body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
     try:
@@ -2966,8 +2968,17 @@ async def _savepoint(db: Any) -> AsyncIterator[None]:
         yield
 
 
-async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
+async def complete_for_member(
+    db: Any, task: Any, email: str,
+) -> tuple[dict[str, Any], ThreadMarkedDone | None]:
     """Move a task into its done lane, and mark it DONE on MY overlay.
+
+    Returns the move and the email thread that it marked Done, or None for no
+    thread. ⚠️ The caller hands the second value to
+    ``email_link.queue_label_step`` AFTER its transaction commits (task 6520).
+    That step puts the label "Done" on the thread, here and at the provider.
+    Fence: ``test_task_linked_email.py``
+    ``test_each_caller_hands_on_the_marked_thread``.
 
     The one completion path. `POST /projects/tasks/{id}/complete` calls it,
     and so does the AI seam when an email thread closes
@@ -2983,11 +2994,12 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     function is the only caller of that hop. Three paths reach it: the tick
     (`POST /projects/tasks/{id}/complete`), organize do-now
     (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
-    when a thread is already Done. The hop is best-effort: the close stands
-    if the mailbox is unreachable. When the hop marks the thread Done, the
-    task timeline gets one `system` line (`_record_thread_done`, MCP task
-    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
-    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    when a thread is already Done. The hop writes the status row only, and it
+    runs in a savepoint. So the close stands when that write fails. When the
+    hop marks the thread Done, the task timeline gets one `system` line
+    (`_record_thread_done`, MCP task 1095). ⚠️ `PATCH /projects/tasks/{id}`
+    does not call the hop, so a status move leaves the thread alone (owner
+    choice A, 2026-11-11). Fence:
     `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
@@ -3011,27 +3023,35 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     # And the member's own view of it follows, so a completed task does not
     # sit in their Next list contradicting the board.
     await _upsert_personal(db, str(task.id), email, {"disposition": "DONE"})
+    marked: ThreadMarkedDone | None = None
     if getattr(task, "origin", None):
         # projects -> tasks is the allowed import direction. Function-local so
         # the leaf this package imports at load gains no edge.
         from gateway.routes.tasks import email_link
 
-        marked = None
-        with contextlib.suppress(Exception):
-            marked = await email_link.propagate_task_done_to_thread(
-                db, task, closer_email=email)
+        # The savepoint: an SQL error that is only suppressed leaves the
+        # transaction aborted, and the tick is then lost.
+        try:
+            async with _savepoint(db):
+                marked = await email_link.propagate_task_done_to_thread(
+                    db, task, closer_email=email)
+        except Exception as exc:  # best effort: the tick stands
+            marked = None
+            _log.warning("projects.email_thread_done_failed",
+                         task_id=str(task.id), error_type=type(exc).__name__)
         if marked is not None:
             await _record_thread_done(db, task, email)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,
     })
-    return moved
+    return moved, marked
 
 
 @router.post("/tasks/{task_id}/complete")
 async def complete_task(
-    task_id: str, user: UserContext = Depends(get_current_user),
+    task_id: str, background: BackgroundTasks,
+    user: UserContext = Depends(get_current_user),
     include_subtasks: bool = False,
 ) -> dict:
     """Tick a task off from my inbox.
@@ -3051,7 +3071,15 @@ async def complete_task(
     member's "yes", which it asks for first (WS-46 P6). The reply then carries
     ``subtasks_completed`` and ``subtask_changes`` (each child's status before
     and after), which is what the client's Undo puts back.
+
+    Task 6520: a task from an email marks its thread Done in this transaction.
+    The labels of the thread follow after the commit and after the answer
+    (``email_link.queue_label_step``), so the tick makes no provider call. With
+    ``EMAIL_MARK_DONE_ORGS`` off, a rules job can still hold the status row
+    during its own calls, and the tick then waits for that job (§10.4.6).
     """
+    from gateway.routes.tasks.email_link import queue_label_step
+
     email = actor(user).lower()
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -3065,13 +3093,14 @@ async def complete_task(
             await complete_subtree(db, vis, task_id, by=email)
             if include_subtasks else None
         )
-        moved = await complete_for_member(db, task, email)
+        moved, marked = await complete_for_member(db, task, email)
         result = row_to_dict(moved["row"], TaskModel)
         # WS-55 EA-12c — the agent pill survives a completion (EA12-10).
         await attach_agent_state(db, [result])
         if cascade is not None:
             result["subtasks_completed"] = len(cascade.ids)
             result["subtask_changes"] = cascade.changes
+    queue_label_step(background, marked)
     if cascade is not None:
         await emit_all(cascade.events)
     return result
@@ -3207,13 +3236,16 @@ async def _organize(
     moved_subtasks: list[str] | None = None,
     created_steps: list[tuple[str, list[Saved]]] | None = None,
     *, user: Any,
-) -> str:
+) -> tuple[str, ThreadMarkedDone | None]:
     """Apply one decision to ``task`` inside the caller's transaction.
 
-    Returns the EFFECTIVE disposition written. The order below is the order
-    the guards must see things in: the move first, so the assign guard judges
-    the DESTINATION; then the shared deadline; then my overlay; then the
-    children, which inherit the project the move chose.
+    Returns the EFFECTIVE disposition written, and the email thread that a
+    do-now marked Done, or None. The caller hands that one on after its commit
+    (:func:`complete_for_member`).
+
+    The order below is the order the guards must see things in: the move first,
+    so the assign guard judges the DESTINATION; then the shared deadline; then
+    my overlay; then the children, which inherit the project the move chose.
     """
     task_id = str(task.id)
     disposition = _validate_decision(payload)
@@ -3299,6 +3331,7 @@ async def _organize(
         task = after
 
     # ── 3. My overlay ───────────────────────────────────────────────────────
+    marked: ThreadMarkedDone | None = None
     if payload.kind == "do-now":
         # Completed for the PROJECT, then the two-minute marker on my view.
         # Writing DONE onto the overlay alone would leave the board open
@@ -3306,7 +3339,7 @@ async def _organize(
         # archived project refuses it. `complete_for_member` is the one completion
         # path: it emits the status event and closes an email thread too.
         await assert_task_project_open(db, task)
-        await complete_for_member(db, task, email)
+        _moved, marked = await complete_for_member(db, task, email)
     values: dict[str, Any] = {
         "disposition": disposition,
         "next_action": (payload.next_action or "").strip() or None,
@@ -3342,12 +3375,12 @@ async def _organize(
                                    source=acting_task_source(user, "manual"))
         if created_steps is not None:
             created_steps.extend(step_texts(made, payload.subtasks))
-    return disposition
+    return disposition, marked
 
 
 @router.post("/my/tasks/{task_id}/organize")
 async def organize_my_task(
-    task_id: str, payload: OrganizeIn,
+    task_id: str, payload: OrganizeIn, background: BackgroundTasks,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Apply one clarify decision — ONE transaction (WS-39 S6a).
@@ -3360,8 +3393,11 @@ async def organize_my_task(
 
     ``kind == "project"`` mints a child of the personal root
     (:func:`ensure_personal_child`) named for the outcome. Answers in
-    ``/my/inbox``'s shape.
+    ``/my/inbox``'s shape. A do-now closes the task as the tick does, so the
+    labels of its email thread follow after the commit (task 6520).
     """
+    from gateway.routes.tasks.email_link import queue_label_step
+
     email = actor(user).lower()
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -3370,11 +3406,12 @@ async def organize_my_task(
         before = str(getattr(task, "project_id", "") or "")
         moved_subtasks: list[str] = []
         created_steps: list[tuple[str, list[Saved]]] = []
-        disposition = await _organize(
+        disposition, marked = await _organize(
             db, vis, email, task, payload, moved_subtasks=moved_subtasks,
             created_steps=created_steps, user=user,
         )
         result = await _read_my_task(db, email, task_id)
+    queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
     # way `POST /tasks/{id}/move` does. Automations bound to "Task moved"
     # (`workflows/catalog.py`) never heard a promote from Clarify before.

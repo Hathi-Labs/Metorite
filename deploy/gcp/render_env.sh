@@ -434,6 +434,16 @@ fi
 chat_summary_orgs="$(org_ids aroh-chat-summary-orgs)" || exit 1
 chat_summary_orgs="$(with_org "$chat_summary_orgs" "$demo_ai_orgs")"
 [ -z "$chat_summary_orgs" ] || note "the chat summaries are on for: $chat_summary_orgs"
+# Team chats off for one org (task 6472): the org ids of the metadata key
+# aroh-team-chats-off-orgs. The parity overlay writes TEAM_CHATS_ORGS=*, and
+# this list wins over it (team_channels/flags.py). A flip on the box is lost
+# at each render, so the metadata holds the list. A bad entry or an unclear
+# answer stops the render, so it never opens a closed org by accident.
+team_chats_off_orgs="$(org_ids aroh-team-chats-off-orgs)" || exit 1
+# The Business Central kind of the local connector (task 6632): ON only for
+# the org ids of the metadata key aroh-bc-connector-orgs. `none` or no key is
+# OFF. org_ids refuses "*", so this path never opens the kind for every org.
+bc_connector_orgs="$(org_ids aroh-bc-connector-orgs)" || exit 1
 # Sign-up is or was on (task 6336). Three sources say so: the key, the marker
 # and the tenant database (signup_db above). The database outlives a rebuilt
 # VM, and a `yes` there writes the marker again. The marker stays when sign-up
@@ -495,6 +505,8 @@ declare -A var=(
   [DEMO_AI_ON]="$demo_ai_on"
   [DEMO_AI_ORGS]="$demo_ai_orgs"
   [CHAT_SUMMARY_ORGS]="$chat_summary_orgs"
+  [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
+  [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"

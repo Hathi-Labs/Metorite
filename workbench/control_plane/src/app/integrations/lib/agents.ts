@@ -172,6 +172,11 @@ export interface AgentPlace {
   starts_text: string;
   offer: boolean;
   order: number;
+  /** CLD-1: sent only while the org has the grouped picker (§19.1). */
+  group?: "computers" | "machines" | "cloud" | string;
+  kind?: string;
+  state?: string;
+  price?: string | null;
 }
 
 /**

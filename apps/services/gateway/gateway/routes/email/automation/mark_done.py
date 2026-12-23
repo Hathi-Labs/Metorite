@@ -1,7 +1,11 @@
 """Mark done: a Done by hand that stays Done (task 3995).
 
 Spec: ``email_app_master_plan.md`` §6.6. Dark behind ``EMAIL_MARK_DONE_ORGS``.
-With the flag off, nothing here runs a statement or changes one.
+With the flag off, the hold runs no statement and changes none. Five functions act
+with the flag on and off, since EM-T4a-3 PR 3. :func:`automated_reason` cleans
+the reason of a machine write. :func:`member_wrote_since_sql` guards the reply
+job. ``label_settle`` uses :func:`_take_thread_rows`, :func:`settle_labels` and
+:func:`strip_labels`.
 
 The member marks a thread done through ``POST /email/reply-zero/resolve``,
 the one route of Reply Zero. This module holds what that route does with the
@@ -278,13 +282,12 @@ def keep_held_expression(automated: bool, column: str, new: str) -> str:
 
 
 def automated_reason(reason: str) -> str:
-    """The reason that an automated write may store. The marks of the member
-    are the member's alone. A model writes the reason of a rule match, so mail
-    text must not be able to hold a thread or claim a move back. With the flag
-    off the reason stands."""
-    if reason in _MEMBER_REASONS and mark_done_on():
-        return "Auto-classified"
-    return reason
+    """The reason that a machine write may store. The marks of the member are
+    the member's alone. A model writes the reason of a rule match, so mail text
+    must not be able to hold a thread, claim a move back, or void the reply job
+    of the member (EM-T4a-3 PR 3). It holds with the flag on and off, because
+    the reply job reads these marks with the flag off too."""
+    return "Auto-classified" if reason in STATUS_REASONS_WITH_LABELS else reason
 
 
 def hold_matches(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -312,6 +315,26 @@ async def _thread_labels(db: Any, account_id: str, thread_id: str) -> dict[str, 
     return {str(r.id): list(r.categories or []) for r in rows}
 
 
+async def strip_labels(
+    db: Any, account_id: str, thread_id: str, keep: str | None,
+    *, follow_up: bool = False,
+) -> None:
+    """Take each conversation label off the LOCAL rows of the thread, except
+    *keep*. "Follow-up" stays while the thread waits for a reply, or with
+    *follow_up*. It adds no label, and the statement filters the row as it is
+    when the write gets the lock."""
+    stale = [lab for lab in _CONVERSATION_LABELS if lab != keep]
+    if keep == "Awaiting Reply" or follow_up:
+        stale.remove("Follow-up")
+    await db.execute(text(
+        "UPDATE email_messages SET categories = ARRAY("
+        "  SELECT c FROM unnest(categories) AS c WHERE NOT (c = ANY(:rm))"
+        "), updated_at = now() "
+        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+        "AND categories && CAST(:rm AS text[])"
+    ), {"aid": account_id, "tid": thread_id, "rm": stale})
+
+
 async def settle_labels(
     db: Any, account_id: str, thread_id: str, keep_label: str,
     *, follow_up: bool = False,
@@ -334,16 +357,7 @@ async def settle_labels(
     # A new statement: it reads each label that a block committed meanwhile.
     seen = await _thread_labels(db, account_id, thread_id)
     keep = await held_label(db, account_id, thread_id, keep_label) or keep_label
-    stale = [lab for lab in _CONVERSATION_LABELS if lab != keep]
-    if keep == "Awaiting Reply" or follow_up:
-        stale.remove("Follow-up")
-    await db.execute(text(
-        "UPDATE email_messages SET categories = ARRAY("
-        "  SELECT c FROM unnest(categories) AS c WHERE NOT (c = ANY(:rm))"
-        "), updated_at = now() "
-        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
-        "AND categories && CAST(:rm AS text[])"
-    ), {"aid": account_id, "tid": thread_id, "rm": stale})
+    await strip_labels(db, account_id, thread_id, keep, follow_up=follow_up)
     if follow_up:
         await db.execute(text(
             "UPDATE email_messages SET categories = CASE "
@@ -670,9 +684,20 @@ async def owned_and_seen(
 #: reopen, a dismiss (``replyzero.resolve_thread``) and the Fix. The label
 #: learner stores "Fix correction" too, so a learner write after the read of
 #: another learner also counts. That is safe: the later learner then leaves
-#: the row alone.
+#: the row alone. "Marked done" is the first write of a Done by hand with the
+#: flag off, on a thread with no status row.
 _MEMBER_WRITE_REASONS = (*_MEMBER_REASONS, "Dismissed by the user",
-                         "Fix correction")
+                         "Fix correction", "Marked done")
+
+#: The reason that the close of a task stores (``tasks/email_link.py``).
+TASK_DONE_REASON = "Task completed"
+
+#: The reasons of a write that starts a label job of its own: each write of a
+#: member, and the close of a task. ``label_settle`` leaves the labels of a member
+#: to that job. After the close of a task it sets "Done" itself too, because the
+#: label step of a tick is best effort (task 6520).
+STATUS_REASONS_WITH_LABELS = frozenset(
+    (*_MEMBER_WRITE_REASONS, TASK_DONE_REASON))
 
 
 def member_wrote_since_sql(row: str) -> str:
@@ -684,9 +709,13 @@ def member_wrote_since_sql(row: str) -> str:
 
     An automated write of the status in between, such as the classification
     of new inbound mail, stores another reason. So the learner still works on
-    such a row."""
+    such a row. A row with no reason has no member as its author.
+
+    EM-T4a-3 PR 3: the reply job uses this too (``member_wins``), with the
+    flag on and off. ⚠️ With the flag off, a Done or a reopen of a thread that
+    has a row keeps the old reason, so this test cannot see it."""
     reasons = ", ".join(f"'{r}'" for r in _MEMBER_WRITE_REASONS)
-    return (f"({row}.reason IN ({reasons}) "
+    return (f"(COALESCE({row}.reason, '') IN ({reasons}) "
             f"AND {row}.classified_at IS DISTINCT FROM "
             "CAST(:member_seen AS timestamptz))")
 

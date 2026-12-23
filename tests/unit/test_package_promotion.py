@@ -231,8 +231,8 @@ def test_the_promotion_reads_under_the_locks_then_writes_once() -> None:
     order = [
         "SELECT CAST(CAST(NULLIF", "SELECT pg_advisory_xact_lock(", store._INSTALL_FOR_UPDATE_SQL,
         store._MEMBER_IN_GROUP_SQL, store._GRANTEE_OUTSIDE_SQL, store._SCOPE_TAKEN_SQL,
-        store._CLAIMS_OF_SQL, "SELECT c.point, c.key,", store._PROMOTE_SQL,
-        store._UNSHARE_SQL,
+        store._CLAIMS_OF_SQL, "SELECT c.point, c.key,", store._ROLE_MAP_SQL,
+        store._PROMOTE_SQL, store._UNSHARE_SQL,
     ]
     assert len(db.calls) == len(order)
     for (sql, _), head in zip(db.calls, order, strict=True):
@@ -447,12 +447,15 @@ def test_the_unshare_reads_under_the_same_locks_then_deletes_once() -> None:
     db = _FakeDb()
     assert _unshare(db, email=" Ben@X.test ", sharer="ANA@x.test") is False
     order = ["SELECT CAST(CAST(NULLIF", "SELECT pg_advisory_xact_lock(",
-             store._INSTALL_FOR_UPDATE_SQL, promotion._UNSHARE_PERSON_SQL]
+             store._INSTALL_FOR_UPDATE_SQL, promotion._UNSHARE_PERSON_SQL,
+             # SHARE-1d: the same lock again, then the role map of this install.
+             "SELECT CAST(CAST(NULLIF", "SELECT pg_advisory_xact_lock(", store._HOLDS_SUBJECT_SQL]
     assert len(db.calls) == len(order)
     for (sql, _), head in zip(db.calls, order, strict=True):
         assert sql.startswith(head), (head, sql)
     assert db.calls[1][1] == {"key": f"package_install:{ORG}"}
     assert db.calls[3][1] == {"install": INSTALL, "person": BEN, "sharer": ANA}
+    assert db.calls[6][1] == {"install": INSTALL, "subject": BEN, "leaver": False}
     assert _writes(db) == [promotion._UNSHARE_PERSON_SQL]
 
 
@@ -560,10 +563,10 @@ def test_the_grantee_read_is_the_one_share_rule() -> None:
     assert store._groups_of(":by") in store._MEMBER_IN_GROUP_SQL
 
 
-def test_the_promotion_changes_the_scope_only() -> None:
+def test_the_promotion_changes_the_scope_and_clears_the_role_map_only() -> None:
     sql = store._PROMOTE_SQL
     assert sql.startswith("UPDATE package_install SET scope_kind = 'group', "
-                          "scope_subject = :subject, updated_at = now() WHERE")
+                          "scope_subject = :subject, role_map = NULL, updated_at = now() WHERE")
     for kept in ("version =", "installed_by =", "created_at =", " id =", "app_id ="):
         assert kept not in sql.split("WHERE")[0], kept
     assert "scope_kind = 'private' AND state = 'active'" in sql

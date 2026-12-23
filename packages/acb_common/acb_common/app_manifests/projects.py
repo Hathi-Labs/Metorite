@@ -381,6 +381,12 @@ _RUN_SEEN = (
     "person sends it, dark behind AGENT_READY_ORGS. The route refuses an agent "
     "caller, and the chat has no card to mark."
 )
+#: FORGE-STEER (task 6526). How to reach a live session.
+_SESSION_REACH = (
+    "The typed tool report_session_reach of §9 serves this route. Only a signed "
+    "agent reports how to reach the session of its own open run, dark behind "
+    "FORGE_STEER_ORGS. The chat starts no session on a machine."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_RECORD = (
     "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
@@ -974,6 +980,7 @@ PROJECTS_DOOR = App(
         # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", reason=_DISPATCH_RECORD),
+        Route("POST", "/projects/agent-runs/{run_id}/reach", "", "X", reason=_SESSION_REACH),
         # WS-MCP SW-64 (task 5462): a steer or a pause to a running agent, by a person.
         Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", reason=_NOTICE),
         # WS-MCP EOS-3 (task 5463): one steer or pause to each run of a target.

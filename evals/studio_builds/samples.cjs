@@ -7,7 +7,7 @@
 // It writes <app dir>/<prefix>-samples.txt and prints the same lines.
 const fs = require("fs");
 const path = require("path");
-const { playwright, appUrl, LAUNCH, newPage, paintedFrame } = require("./lib.cjs");
+const { playwright, appUrl, LAUNCH, newPage, settle, paintedFrame } = require("./lib.cjs");
 
 (async () => {
   const [dir, prefix = "r5"] = process.argv.slice(2);
@@ -25,6 +25,7 @@ const { playwright, appUrl, LAUNCH, newPage, paintedFrame } = require("./lib.cjs
   const p = await newPage(browser, 1600, 1000);
   await p.goto(`${APP}/studio/build?pkg=${pkg}`, { waitUntil: "domcontentloaded", timeout: 90000 }).catch(() => {});
   const { frame: fr } = await paintedFrame(p, 100000);
+  await settle(p);
   if (!fr) {
     say(`${path.basename(dir)}: no frame`);
   } else {

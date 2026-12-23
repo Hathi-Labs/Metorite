@@ -44,7 +44,7 @@ export default function SkillsGallery() {
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
           <h2 className="text-sm font-bold text-foreground">Your skills</h2>
           <Link href="/integrations?view=skills" className="text-xs text-primary hover:underline">
-            Built-in skills
+            What the assistant can do
           </Link>
         </div>
         {on && rows.length > 0 && (

@@ -695,10 +695,17 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.
     "FORGE_FIX_ORGS",
+    # FORGE-STEER: FORGE_STEER_ORGS shows how to reach a live session on the
+    # card of an org, and lets a program report it. A tenant must not open it
+    # for another org, so only the owner writes it.
+    "FORGE_STEER_ORGS",
     # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
     # opens the write of a seen mark. A tenant must not open it for another
     # org, so only the owner writes it.
     "AGENT_READY_ORGS",
+    # CLD-1: FORGE_PLACES_ORGS changes the place picker of an org. A tenant
+    # must not open it for another org, so only the owner writes it.
+    "FORGE_PLACES_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -926,8 +933,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
     # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
-    # tool may point it elsewhere.
+    # tool may point it elsewhere. Task 6522: DEV_MODEL_SPEND_LOG names the spend
+    # log of the router, and DEV_MODEL_MAX_BUDGET_USD caps its spend.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    "DEV_MODEL_SPEND_LOG", "DEV_MODEL_MAX_BUDGET_USD",
+    # Task 6404: the Go image that builds the WhatsApp link service. Root runs
+    # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
+    "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

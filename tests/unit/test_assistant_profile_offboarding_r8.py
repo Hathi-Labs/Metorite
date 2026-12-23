@@ -181,7 +181,7 @@ async def _remove(org: str, email: str) -> None:
 
     async with tenant_session(org) as session:
         member = await get_member(session, org, email)
-        await remove_member_rows(session, org, member)
+        await remove_member_rows(session, org, member, actor_email="admin@example.test")
 
 
 # ── The purge ──────────────────────────────────────────────────────────────
