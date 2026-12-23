@@ -321,7 +321,7 @@ describe("first sync shows progress (done-when 5)", () => {
   it("the page polls while pending, ticks on visibility, and stops on unmount", () => {
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
     // HIST-3 (task 5264): a run of older mail polls the same way.
-    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending\) return;/);
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending && !sortingPending\) return;/);
     expect(PAGE).toMatch(/firstSyncTick\(\{[\s\S]*?hidden: \(\) => cancelled \|\| document\.hidden/);
     expect(PAGE).toContain("setInterval(tick, FIRST_SYNC_POLL_MS)");
     expect(PAGE).toContain('document.addEventListener("visibilitychange", onVisible)');
@@ -331,7 +331,9 @@ describe("first sync shows progress (done-when 5)", () => {
     // The banner follows the same rule as the poll, so an errored account shows
     // no row. Since EM-S9 the sync banner draws one row for each import
     // (`syncBanners`), and FirstSyncBanner is gone.
-    expect(PAGE).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(PAGE).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(PAGE).not.toMatch(/FirstSyncBanner/);
     expect(
       syncBanners([{ id: "a", initialSyncDone: false, syncStatus: "error", importPhase: "importing" }], null),

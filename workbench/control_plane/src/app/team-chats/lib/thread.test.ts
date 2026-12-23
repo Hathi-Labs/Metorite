@@ -42,6 +42,20 @@ describe("what a message shows", () => {
     expect([view.quiet, view.text]).toEqual([quiet, text]);
   });
 
+  it.each([
+    [undefined, "", "Voice note, not brought in"],
+    [null, "", "Voice note, not brought in"],
+    ["working", "", "Voice note, not brought in"],
+    ["constructor", "", "Voice note, not brought in"],
+    ["done", "ten boxes tomorrow", "Voice note"],
+    ["empty", "", "Voice note, no words in it"],
+    ["no_credits", "", "Voice note. Your organization is out of AI credits."],
+    ["too_long", "", "Voice note, too long to read"],
+    ["failed", "", "Voice note, could not be read"],
+  ])("a voice note says what became of it: %s", (voice, body, quiet) => {
+    expect(messageView(msg({ kind: "voice", body, voice }))).toEqual({ quiet, icon: "Mic", text: body });
+  });
+
   it("a deleted message shows one word, and never its line", () => {
     expect(messageView(msg({ kind: "deleted", body: "This message was deleted" }))).toEqual({
       quiet: "Deleted", icon: null, text: "",

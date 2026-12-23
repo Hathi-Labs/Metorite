@@ -494,13 +494,13 @@ class TestALongList:
         async def session(org):
             yield None
 
-        async def open_slots(db, now):
+        async def open_slots(db, now, kind):
             return list(box.open)
 
         async def unchecked(org, slots):
             return list(slots), box.fault
 
-        async def plan_one(org, slot, now, *, marks=True):
+        async def plan_one(org, slot, now, *, marks=True, push=None):
             box.read.append(slot.member)
             box.marks.append(marks)
             return "due_nothing"

@@ -6,11 +6,12 @@ every org. Empty opens none. The default is OFF. :func:`email_attachment_text_on
 is THE one reader. It reads the settings on each call, so a reload of the
 settings (SIGHUP) takes effect with no restart.
 
-Three callers ask it, and each one asks before it runs any SQL on
+Four callers ask it, and each one asks before it runs any SQL on
 ``email_attachment_texts``: the post-sync hook and the job of
 ``routes/email/transport/attachment_texts.py``, with the bound tenant, and the
 text route of ``routes/email/transport/attachments.py``, with the org of the
-session. None takes the org from request input (R5). A fault reads as off. A
+session. The operator script ``scripts/backfill_email_attachment_texts.py``
+(MIQ-3, task 5657) asks it at its start, for each org that it names. None takes the org from request input (R5). A fault reads as off. A
 value other than empty on a box is gate ``enforcement-flip``
 (``work_plan.md`` §6), and it waits for Q-MIQ-1 and for the MIQ-1 gain.
 

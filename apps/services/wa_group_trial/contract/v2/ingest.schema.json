@@ -220,7 +220,7 @@
           "maxLength": 65536
         },
         "media_name": {
-          "description": "The name of a file. The file itself is never downloaded.",
+          "description": "The name of a file. The file itself is never downloaded. Only a voice note is, when the answer asks for it (voice.schema.json).",
           "type": "string",
           "maxLength": 200
         },

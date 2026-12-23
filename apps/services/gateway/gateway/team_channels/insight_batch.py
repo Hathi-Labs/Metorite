@@ -12,8 +12,9 @@ when it has a reader who is an active member, and when it has a payer. The
 payer is the member of the newest import whose member is active (D-TCH-11). So
 the group goes on when the person who added the newest file leaves (TC-L6).
 Else it is the active member who made the open link of Connect WhatsApp
-(D-TCH-11a). With neither, the job does not read the group. The zone of a
-batch is the zone of the newest import, else the zone of the org.
+(D-TCH-11a). With neither, the job does not read the group. ``payer.py`` holds
+the rule. The zone of a batch is the zone of the newest import, else the zone
+of the org.
 
 **The cursor.** ``seq`` counts over every group, and an import that runs holds
 numbers that nobody sees yet. But the imports of ONE group take turns on the
@@ -39,6 +40,7 @@ from gateway.team_channels import chat_messages
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import NEWEST_FIRST
 from gateway.team_channels.insights import RECENT
+from gateway.team_channels.payer import GROUP, PAYER
 from gateway.team_channels.store import _BOUND_ORG
 
 #: The messages of one call, and the ones before them that it also shows.
@@ -84,58 +86,9 @@ class Batch:
 #: The kinds that the model sees. The cursor passes the others too.
 _SEEN = "m.kind IN ('text', 'media', 'voice')"
 
-#: An active group ``c`` with a reader and a payer (D-TCH-11, D-TCH-11a).
-#: The payer is the member of the newest import whose member is active (``iu``).
-#: Else it is the active member who made the open link (``lu``). With neither,
-#: the WHERE drops the group. The zone is the one of the newest import of all
-#: (``last``), whoever added it. Each join names the org of ``c``.
-_GROUP = f"""team_channels c
-  LEFT JOIN LATERAL (
-       SELECT i.tz
-         FROM team_channel_imports i
-        WHERE i.organization_id = c.organization_id
-          AND i.channel_id = c.id
-        ORDER BY i.created_at DESC, i.id
-        LIMIT 1) last ON true
-  LEFT JOIN LATERAL (
-       SELECT u.email
-         FROM team_channel_imports p
-         JOIN app_user u
-           ON u.organization_id = p.organization_id
-          AND lower(u.email) = p.imported_by
-          AND u.status = 'active'
-        WHERE p.organization_id = c.organization_id
-          AND p.channel_id = c.id
-        ORDER BY p.created_at DESC, p.id
-        LIMIT 1) iu ON true
-  LEFT JOIN LATERAL (
-       SELECT l.linked_by
-         FROM team_chat_wa_links l
-        WHERE l.organization_id = c.organization_id
-          AND l.channel_id = c.id
-          AND l.unlinked_at IS NULL
-        ORDER BY l.linked_at DESC NULLS LAST, l.id
-        LIMIT 1) link ON true
-  LEFT JOIN app_user lu
-    ON lu.organization_id = c.organization_id
-   AND lu.id = link.linked_by
-   AND lu.status = 'active'
- WHERE c.organization_id = {_BOUND_ORG}
-   AND c.state = 'active'
-   AND COALESCE(iu.email, lu.email) IS NOT NULL
-   AND EXISTS (
-       SELECT 1
-         FROM team_channel_readers r
-         JOIN app_user a
-           ON a.id = r.user_id
-          AND a.organization_id = r.organization_id
-        WHERE r.organization_id = c.organization_id
-          AND r.channel_id = c.id
-          AND a.status = 'active')"""
-
 _WAITING_SQL = f"""
 SELECT c.id::text
-  FROM {_GROUP}
+  FROM {GROUP}
    AND EXISTS (
        SELECT 1
          FROM team_channel_messages m
@@ -149,8 +102,8 @@ SELECT c.id::text
 #: SKIP LOCKED: an import that runs holds the row for minutes, and the write
 #: after the call would wait for it. Its end puts a new job on the queue.
 _GROUP_SQL = f"""
-SELECT lower(COALESCE(iu.email, lu.email)) AS member, last.tz, c.insight_seq
-  FROM {_GROUP}
+SELECT {PAYER} AS member, last.tz, c.insight_seq
+  FROM {GROUP}
    AND c.id = CAST(:cid AS uuid)
    FOR NO KEY UPDATE OF c SKIP LOCKED
 """

@@ -529,9 +529,9 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/automation/assistant.py", "_load_assistant_about"):
         ("resolve_signature", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "get_assistant_settings"):
-        ("signature_forms", frozenset({"new"})),
+        ("signature_forms", frozenset({"new", "reply", "forward"})),
     ("routes/email/automation/assistant.py", "put_assistant_settings"):
-        ("signature_forms", frozenset({"new"})),
+        ("signature_forms", frozenset({"new", "reply", "forward"})),
     ("routes/email/automation/reply_card.py", "_load_mail"):
         ("resolve_signature", frozenset({"reply"})),
     ("routes/email/automation/held_card.py", "seal_of"):

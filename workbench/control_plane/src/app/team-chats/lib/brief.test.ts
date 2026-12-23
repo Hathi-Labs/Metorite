@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { assistantState, closeAssistant, openAssistant } from "@/lib/shell/assistant";
 
 import {
+  briefDay,
   dayWindow,
   openItems,
   peopleLine,
@@ -90,6 +91,13 @@ describe("the groups", () => {
     const { busy, quiet } = splitBrief(many);
     expect(busy).toHaveLength(25);
     expect(quiet).toHaveLength(25);
+  });
+});
+
+describe("the day of a link (TC-9d)", () => {
+  it("opens Yesterday for the morning push only", () => {
+    expect(briefDay("yesterday")).toBe("yesterday");
+    for (const other of [null, "", "today", "Yesterday", "2026-12-22"]) expect(briefDay(other)).toBe("today");
   });
 });
 

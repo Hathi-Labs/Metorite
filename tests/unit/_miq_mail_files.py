@@ -1,4 +1,5 @@
-"""Shared parts of the R8 tests of the stored file text (WS-MIQ MIQ-2).
+"""Shared parts of the R8 tests of the stored file text (WS-MIQ MIQ-2 and
+MIQ-3).
 
 The rows go in through the admin engine of ``test_h3_rls_promotion_rehearsal``,
 and the code under test runs as its role with no BYPASSRLS. The mail provider
@@ -57,7 +58,7 @@ def account(p: Any, org: str, owner: str, *, provider: str = "microsoft",
         hs=now - timedelta(days=1) if history else None))
 
 
-def mail(p: Any, org: str, aid: str, *, age: timedelta = timedelta(hours=1),
+def mail(p: Any, org: str, aid: str, *, age: timedelta | None = timedelta(hours=1),
          folder: str = "inbox") -> str:
     who = json.dumps({"name": "Acme", "email": "orders@acme.example"})
     return str(seed(
@@ -67,7 +68,7 @@ def mail(p: Any, org: str, aid: str, *, age: timedelta = timedelta(hours=1),
         "CAST(:frm AS jsonb), '[]'::jsonb, 'Our order', 'See the file.', :r, true, "
         "CAST(:o AS uuid)) RETURNING id",
         a=aid, p=f"pm-{uuid.uuid4().hex[:12]}", f=folder, frm=who,
-        r=datetime.now(UTC) - age, o=org))
+        r=None if age is None else datetime.now(UTC) - age, o=org))
 
 
 def attach(p: Any, org: str, mid: str, name: str, *, mime: str = "application/pdf",
