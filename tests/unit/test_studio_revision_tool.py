@@ -285,6 +285,9 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
     "bring back the previous version of my leave app", "revert the leave app to version 5",
     "undo the last edit I made to the leave app", "show the version history of our expense app",
     "set the app back to yesterday", "restore the draft of my claims app to version 2",
+    # BRAIN-4b: a name that only holds a native word, and a time after "of".
+    "roll back my project tasks app", "show the versions of our visitor notes app",
+    "put back the version of my claims app of yesterday", "show my claims app revisions",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-history", words), words
@@ -305,6 +308,16 @@ def test_the_words_load_the_pack(words: str) -> None:
     "undo the last change you made to the invoice", "revert the contract to the earlier version",
     "open my claims app and restore the version of the invoice from Monday",
     "restore version 2 of my custom app", "list the custom app revisions",
+    # BRAIN-4b, shape 1: an app of Metorite. Mutation: drop ``_NATIVE_APP`` -> red.
+    "undo the last change in the Tasks app", "undo my last change in the My Tasks app",
+    "roll back the CRM app", "revert the Calendar app", "show the history of the Email app",
+    "show the versions of the Notes app", "show the Projects app revisions",
+    "undo the last edit in the Team chats app", "roll back the Metorite app",
+    # BRAIN-4b, shape 2: "app" in another noun. Mutation: empty ``_APP_NOUN``, or drop "of" -> red.
+    "revert the app of the job applicant email", "roll back the app icon",
+    "show the history of the app password", "undo my last change to the app.yaml file",
+    "show the versions of the app launch plan", "undo my last change to the app's invoice",
+    "revert the app-store text", "show the versions of the mobile app contract",
 ])
 def test_the_words_of_other_apps_do_not_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-history", words) is None, words
@@ -508,7 +521,123 @@ def test_each_change_of_a_manifest_gives_a_line(change: dict[str, Any]) -> None:
 def test_a_new_order_gives_a_line() -> None:
     a = _manifest(objects=("one", "two"))
     b = _manifest(objects=("two", "one"))
-    assert st._rev_app_lines(a, b) == ["Record types: the order changes back"]
+    assert st._rev_app_lines(a, b) == [(st.REV_PLAIN, "Record types: the order changes back")]
+
+
+# -- 3b. Sensitive data and access (BRAIN-4b) -----------------------------------
+
+HR = {"role": "hr", "read": "all"}
+
+
+def _visit(level: str | None = None, access: Any = None, *, plain: int = 0) -> dict[str, Any]:
+    """An app whose record type holds an id number, with *plain* more fields."""
+    ssn = {"key": "ssn", "type": "text", **({"sensitivity": level} if level else {})}
+    more = [{"key": f"f{i:02d}", "type": "text"} for i in range(plain)]
+    visit = {"name": "visit", "fields": [*more, {"key": "site", "type": "text"}, ssn]}
+    return {**_manifest("Claims now"), "objects": [{**visit, **({"access": access} if access else {})}]}
+
+
+@pytest.mark.parametrize(("now", "after", "place", "words"), [
+    ("restricted", None, st.REV_OPENS, "restricted now, normal after"),
+    ("restricted", "personal", st.REV_OPENS, "restricted now, personal after"),
+    (None, "personal", st.REV_GUARDS, "normal now, personal after"),
+])
+def test_a_changed_level_has_its_own_line(now, after, place, words) -> None:
+    """Mutation: compare the two levels the other way round in ``_rev_change`` -> red."""
+    assert st._rev_app_lines(_visit(now), _visit(after)) == [
+        (place, f"Record type «visit», field «ssn»: level {words}")]
+
+
+def test_a_level_and_another_change_give_two_lines() -> None:
+    """Mutation: drop the last ``if`` of ``_rev_change`` -> red."""
+    back = _visit()
+    back["objects"][0]["fields"][-1]["type"] = "number"
+    assert [line for _, line in st._rev_app_lines(_visit("personal"), back)] == [
+        "Record type «visit», field «ssn»: level personal now, normal after",
+        "Record type «visit», field «ssn»: changes back"]
+    # ``normal`` and no level are the same level, and the difference still gives a line.
+    assert st._rev_app_lines(_visit("normal"), _visit()) == [
+        (st.REV_PLAIN, "Record type «visit», field «ssn»: changes back")]
+
+
+@pytest.mark.parametrize(("now", "after", "opens", "closes"), [
+    ([HR], None, "every person with the app, not only some roles", None),
+    (None, [HR], None, "only some roles, not every person with the app"),
+    ([HR], [HR, {"role": "all_staff", "read": "all", "write": "all"}],
+     "role «all_staff» reads all records and changes them", None),
+    ([HR, {"role": "lead", "read": "all"}], [HR], None, "role «lead» loses its access"),
+    ([{**HR, "read": {"where": "boss = $me"}}], [HR], "role «hr» reads all records, not only some", None),
+    ([HR], [{**HR, "read": {"where": "boss = $me"}}], None,
+     "role «hr» reads only the records where «boss» is the person"),
+    ([{**HR, "read": {"where": "boss = $me"}}], [{**HR, "read": {"where": "site = $me"}}],
+     "role «hr» reads the records by «site», not by «boss»", None),
+    ([HR], [{**HR, "write": "all"}], "role «hr» can change records", None),
+    ([{**HR, "write": "all"}], [HR], None, "role «hr» cannot change records"),
+    ([{**HR, "hide": ["ssn"]}], [HR], "role «hr» sees «ssn»", None),
+    ([HR], [{**HR, "reveal": ["ssn"]}], "role «hr» sees «ssn»", None),
+    ([{**HR, "reveal": ["ssn"]}], [HR], None, "role «hr» no longer sees «ssn»"),
+    ([{**HR, "hide": ["ssn"]}], [{**HR, "hide": ["site"]}], "role «hr» sees «ssn»",
+     "role «hr» no longer sees «site»"),
+    ([{**HR, "hide": ["gone"]}], [{**HR, "write": "all"}], "role «hr» can change records", None),
+])
+def test_a_changed_access_says_what_opens_and_what_closes(now, after, opens, closes) -> None:
+    """Mutations: swap ``more`` and ``less`` in ``_rev_role_words`` -> red. Drop
+    ``& set(kept)`` -> the last row is red."""
+    want = [(st.REV_OPENS, f"Record type «visit», access opens: {opens}")] if opens else []
+    want += [(st.REV_GUARDS, f"Record type «visit», access closes: {closes}")] if closes else []
+    assert st._rev_app_lines(_visit(access=now), _visit(access=after)) == want
+
+
+def test_an_access_or_a_list_that_no_line_can_name_is_never_cut() -> None:
+    """Mutation: ``REV_PLAIN`` in either fallback -> red."""
+    assert st._rev_app_lines(_visit(access=[HR]), _visit(access=[{"role": 1}]))[0][0] == st.REV_OPENS
+    twice = _visit("personal")
+    twice["objects"][0]["fields"] *= 2
+    assert st._rev_app_lines(twice, _visit())[0][0] == st.REV_OPENS
+
+
+def test_a_part_that_comes_or_goes_tells_its_sensitive_fields() -> None:
+    """Mutation: ``_rev_secret`` gives "" -> red."""
+    with_type, none = _visit("restricted"), {**_visit(), "objects": []}
+    says = ", with restricted data in «ssn»"
+    assert st._rev_app_lines(with_type, none) == [
+        (st.REV_GUARDS, f"Record type «visit»: goes away{says}")]
+    assert st._rev_app_lines(none, with_type) == [
+        (st.REV_GUARDS, f"Record type «visit»: comes back{says}")]
+    no_field = _visit()
+    no_field["objects"][0]["fields"].pop()
+    assert st._rev_app_lines(no_field, _visit("personal")) == [
+        (st.REV_GUARDS, "Record type «visit», field «ssn»: comes back, level personal")]
+
+
+async def test_what_opens_is_first_on_the_card_and_no_cap_hides_it(gw: Gateway, card: Card) -> None:
+    """Mutations: no ``sorted`` in ``_rev_app_lines`` -> red. ``always=0`` in ``_rev_revert`` -> red."""
+    def app(level: str | None, fields: int) -> dict[str, Any]:
+        made = _visit("restricted" if level else None, plain=fields)
+        made["objects"][0]["fields"] += [
+            {"key": f"s{i:02d}", "type": "text", **({"sensitivity": level} if level else {})}
+            for i in range(14)]
+        return made
+
+    gw.manifest = app("personal", 0)
+    gw.add(1, app(None, 20))
+    await _call(act="revert", revision=1)
+    parts = [x for x in card.shown[0]["context"].split("\n") if x.startswith("Record type")]
+    assert len(parts) == 15 > st.MAX_REVISION_CARD_LINES
+    assert all(x.endswith("now, normal after") for x in parts)
+    assert "and 20 more parts that this card does not show" in card.shown[0]["context"]
+
+
+async def test_a_card_that_cannot_hold_what_opens_changes_nothing(gw: Gateway, card: Card) -> None:
+    """Mutation: cut the lines that open -> red."""
+    def app(level: str) -> dict[str, Any]:
+        return {**_manifest("Claims now"), "objects": [{"name": "visit", "fields": [
+            {"key": f"s{i:03d}", "type": "text", "sensitivity": level} for i in range(150)]}]}
+
+    gw.manifest = app("personal")
+    gw.add(1, app("normal"))
+    out = await _call(act="revert", revision=1)
+    assert _said(out) == st._REV_WONT_FIT and card.shown == [] and gw.writes() == []
 
 
 # -- 4. The refusals ----------------------------------------------------------------
