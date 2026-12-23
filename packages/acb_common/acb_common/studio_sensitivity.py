@@ -10,6 +10,9 @@ rules, the grants or the other objects of the package.
   target from fields. The target takes the highest level of them. A chain keeps
   the level, also through another object.
 * **The refusals** (:func:`level_problems`). Each one names an object and a field.
+* **The views** (:func:`read_problems`). No view filters, sorts, groups or measures a
+  ``restricted`` field, because the door refuses that read for every person.
+* **What a publish opens** (:func:`raw_reveals`, :func:`raw_lowered`), for each card.
 
 A2 (``studio_manifest.py``) and the object store
 (``gateway/studio/objects_store.py``) call the same functions, and neither keeps
@@ -23,9 +26,10 @@ Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dc_field
+from typing import Any
 
 from acb_common.studio_access import Grant, access_reads
 from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
@@ -158,3 +162,89 @@ def _reasons(o: LevelObject, f: FieldSpec, level: str, via: bool) -> Iterator[tu
             level == RESTRICTED and rule.kind in (UNIQUE, GROUP_SUM_MIN))
         if keyed and f.key in rule.hot_keys():
             yield f"and rule `{rule.name}` reads it. Remove the rule or the level.", rule.name
+
+
+# --- the views, and what a publish opens. Each reads plain JSON and never raises ---
+
+
+@dataclass(frozen=True)
+class FieldRead:
+    """One use of a field in a view: the JSON path, the view, the object, the field and the
+    act (``filter``, ``sort``, ``group`` or ``measure``)."""
+
+    path: str
+    view: str
+    object: str
+    field: str
+    act: str
+
+
+def _maps(value: Any) -> list[tuple[int, Mapping[str, Any]]]:
+    items = value if isinstance(value, list | tuple) else ()
+    return [(i, x) for i, x in enumerate(items) if isinstance(x, Mapping)]
+
+
+def _view_object(view: Mapping[str, Any], uses: Mapping[str, str]) -> str | None:
+    """The object whose records *view* reads: the one of its source action, else ``object``."""
+    source = view.get("source") if isinstance(view.get("source"), Mapping) else {}
+    used = uses.get(str(source.get("action")), "")
+    if used.startswith("object:"):
+        return used.removeprefix("object:").split(".")[0]
+    found = source.get("object") or view.get("object")
+    return found if isinstance(found, str) else None
+
+
+def field_reads(views: Any, actions: Any) -> list[FieldRead]:
+    """Each field that a view of a manifest filters, sorts, groups or measures: the ``source.args``
+    of a table, a board, a chart or a stat, and the ``sort`` and the ``group_by`` of the view."""
+    uses: dict[str, str] = {}
+    for _i, a in _maps(actions):
+        uses.setdefault(str(a.get("id")), str(a.get("uses")))
+    out: list[FieldRead] = []
+    for vi, view in _maps(views):
+        name = _view_object(view, uses)
+        if name is None:
+            continue
+        source = view.get("source")
+        args = source.get("args") if isinstance(source, Mapping) else None
+        args = args if isinstance(args, Mapping) else {}
+        at = f"$.views[{vi}]"
+        found: list[tuple[str, Any, str]] = [
+            (f"{at}.sort", view.get("sort"), "sort"), (f"{at}.group_by", view.get("group_by"), "group")]
+        for key, act in (("filter", "filter"), ("sort", "sort"), ("group_by", "group"), ("measures", "measure")):
+            part, base = args.get(key), f"{at}.source.args.{key}"
+            if isinstance(part, Mapping):  # one sort, or one group
+                found.append((f"{base}.field", part.get("field"), act))
+            found += [(f"{base}[{i}].field", x.get("field"), act) for i, x in _maps(part)]
+        out += [FieldRead(path, str(view.get("id")), name, key, act)
+                for path, key, act in found if isinstance(key, str)]
+    return out
+
+
+def read_problems(reads: Iterable[FieldRead],
+                  levels: Mapping[str, Mapping[str, str]]) -> list[tuple[FieldRead, str]]:
+    """Each read of a ``restricted`` field, with one sentence. No sentence holds a value."""
+    return [(r, f"View `{r.view}` has a {r.act} on field `{r.field}` of `{r.object}`, which is restricted. "
+                "That works for no person. Remove it.")
+            for r in reads if levels.get(r.object, {}).get(r.field) == RESTRICTED]
+
+
+def raw_reveals(manifest: Any) -> list[tuple[str, str, str]]:
+    """Each object, role and field of a ``reveal`` in a manifest, sorted."""
+    doc = manifest if isinstance(manifest, Mapping) else {}
+    return sorted({(str(o.get("name")), str(g.get("role")), k)
+                   for _i, o in _maps(doc.get("objects")) for _j, g in _maps(o.get("access"))
+                   for k in (g["reveal"] if isinstance(g.get("reveal"), list) else ()) if isinstance(k, str)})
+
+
+def raw_lowered(old: Any, new: Any) -> list[tuple[str, str, str, str]]:
+    """Each object and field whose declared level goes down, with both levels. A field that
+    declares no level now keeps its stored one, so it is not in the list."""
+    def levels(manifest: Any) -> dict[tuple[str, str], str]:
+        doc = manifest if isinstance(manifest, Mapping) else {}
+        return {(str(o.get("name")), str(f.get("key"))): f["sensitivity"]
+                for _i, o in _maps(doc.get("objects")) for _j, f in _maps(o.get("fields"))
+                if isinstance(f.get("sensitivity"), str) and f["sensitivity"] in SENSITIVITIES}
+    was, now = levels(old), levels(new)
+    return sorted((o, k, was[o, k], level) for (o, k), level in now.items()
+                  if (o, k) in was and rank(level) < rank(was[o, k]))

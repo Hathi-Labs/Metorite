@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 6
+version: 7
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -113,6 +113,26 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 5. Put no token, key, password or database address in any file.
 6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A file in `pages/` must not import it. `studio_check` refuses the import, also in a test. Test your logic without a door.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
+
+## Sensitive fields
+
+1. When only some people may read a value, give its field a `sensitivity` in `data/<object>.json`. Use `personal` for a private phone or a birth date. Use `restricted` for a bank account or a health value. Studio refuses the key when the organization cannot use it yet. Then remove it, and say so to the member.
+2. A role reads the field in the app only when its grant in `access` names the field in `reveal`. The owner of the app always reads it. A `restricted` field needs `access` on its object.
+3. No title of a card or a record may come from a sensitive field. Put a normal field first, such as a name or a number.
+4. A sensitive value can be absent from a row, or it can be `[restricted]`. Show that as hidden, never as empty. Never send it back in a write.
+5. A `restricted` field takes no filter, sort, group or measure in a view, and a publish refuses one. A saved view stores no filter on a sensitive field.
+6. Each viewer and the chat can read a limit or a constant of a rule. Put no sensitive value there.
+7. A level goes down only when a person decides it. Ask the member before you lower a level or add a `reveal`. A publish refuses a lower level when the object holds records.
+
+```json
+{
+  "fields": [
+    {"key": "title", "type": "text"},
+    {"key": "contact_phone", "type": "phone", "sensitivity": "personal"}
+  ],
+  "access": [{"role": "planner", "read": "all", "write": "all", "reveal": ["contact_phone"]}]
+}
+```
 
 ## The guardrails
 

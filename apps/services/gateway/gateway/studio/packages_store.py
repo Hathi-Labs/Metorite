@@ -364,6 +364,7 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -1670,7 +1671,8 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         await objects_store.sync_objects(
             db, actor or owner, package_id=pid,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
-            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)),
+            reads=field_reads(manifest.get("views"), manifest.get("actions")))
     return SystemPackage(id=pid, owner=owner)
 
 

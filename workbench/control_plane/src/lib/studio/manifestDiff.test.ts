@@ -14,6 +14,25 @@ const base = () => ({
 const lines = (b: unknown, a: unknown) => diffLines(diffManifests(b, a), 50);
 const edit = (fn: (m: ReturnType<typeof base>) => void) => { const m = base(); fn(m); return m; };
 
+describe("what a publish opens (SHARE-2c-2)", () => {
+  const pay = (level: string | undefined, reveal: string[] = [], role = "hr") => ({
+    ...base(), objects: [{ name: "pay", label: "Pay", access: [{ role, read: "all", reveal }], fields: [{ key: "iban", label: "Bank account", type: "text", sensitivity: level }] }],
+  });
+  const LETS = "lets the role «hr» read the sensitive field «Bank account» in «Pay»";
+  it("names each new reveal, on a first version too, and before every other line", () => {
+    expect(lines(pay("restricted"), pay("restricted", ["iban"]))).toEqual([LETS]);
+    expect(diffLines(diffManifests(null, pay("restricted", ["iban"])), 1, true)[0]).toBe(LETS);
+    expect(lines(pay("restricted", ["iban"]), pay("restricted", ["iban"]))).toEqual([]);
+    expect(lines(pay("restricted", ["iban"], "boss"), pay("restricted", ["iban"]))[0]).toBe(LETS);
+  });
+  it("names a level that goes down, and not one that goes up or that the draft leaves out", () => {
+    expect(lines(pay("restricted"), pay("personal"))[0]).toBe("protects «Bank account» in «Pay» less: it goes from restricted to personal");
+    for (const [from, to] of [["personal", "restricted"], ["restricted", undefined], [undefined, "personal"]]) {
+      expect(lines(pay(from), pay(to)).join()).not.toContain("less");
+    }
+  });
+});
+
 describe("diffManifests", () => {
   it("finds nothing when nothing changed", () => {
     expect(diffManifests(base(), base())).toEqual([]);

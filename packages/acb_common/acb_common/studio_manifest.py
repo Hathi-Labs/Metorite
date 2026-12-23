@@ -54,6 +54,7 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    RESTRICTED,
     SENSITIVITIES,
     FieldError,
     FieldSpec,
@@ -71,7 +72,13 @@ from acb_common.studio_rules import (
     check_rules_fit,
     parse_rules,
 )
-from acb_common.studio_sensitivity import LevelObject, level_problems
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    field_reads,
+    level_problems,
+    package_levels,
+    read_problems,
+)
 
 STUDIO_VERSION = 1
 
@@ -2152,6 +2159,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
           for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
     out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
+    # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
+    if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
+        views = [v.model_dump(include={"id", "object", "source", "sort", "group_by"}) for v in m.views]
+        reads = field_reads(views, [a.model_dump(include={"id", "uses"}) for a in m.actions])
+        out.extend(_err(r.path, said) for r, said in read_problems(reads, package_levels(objects)))
 
 
 def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:

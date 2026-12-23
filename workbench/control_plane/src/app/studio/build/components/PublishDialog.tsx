@@ -139,6 +139,7 @@ export default function PublishDialog(p: PublishDialogProps) {
         {done ? (
           <div role="status" className="space-y-2 text-foreground">
             <p>{publishedWords(done)}</p>
+            {done.opened?.map((line) => <p key={line} data-publish-opened>{line}</p>)}
             <Button size="sm" icon="ExternalLink" href={previewHref(pkg)}>{OPEN_LIVE_APP}</Button>
           </div>
         ) : null}

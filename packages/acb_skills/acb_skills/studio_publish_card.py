@@ -535,6 +535,12 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
     m = re.fullmatch(r"Changes the `([^`]*)` rules of `([^`]*)`: (.*)\.", line)
     if m:
         return f"Changes the {_spaced(m.group(1))} rules of {names.of('table', m.group(2))}: {_plain(m.group(3))}"
+    m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to the role `([^`]*)`\.", line)
+    if m:
+        return f"The role {_plain(m.group(3))} can now read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Lowers the level of the field `([^`.]*)\.([^`]*)` from (\w+) to (\w+)\.", line)
+    if m:
+        return f"The field {_field(m, names)} is less protected: it goes from {m.group(3)} to {m.group(4)}"
     for pattern, kind, words in _LINES:
         m = re.fullmatch(pattern, line)
         if m:
@@ -542,6 +548,10 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
             return words.format(names.of(kind, raw) if kind else _service(raw) if raw.startswith("mcp:") else _spaced(raw))
     plain = re.sub(r"`([^`]*)`", lambda x: _spaced(x.group(1)), line)
     return _plain(plain.replace("the consent", "this card")).rstrip(".")
+
+
+def _field(m: re.Match[str], names: _Names) -> str:
+    return f"{names.of('field', m.group(1), m.group(2))} of {names.of('table', m.group(1))}"
 
 
 def _spaced(raw: str) -> str:

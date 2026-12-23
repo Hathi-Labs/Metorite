@@ -2573,14 +2573,15 @@ from before SHARE-2c-2 can title a card with a value, and a save there can clear
 hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
 has `reveal`.
 
-⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
-facts hold.
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** With it, these facts hold.
 
-- A saved view can store a filter value of a `personal` field. A change of a view can lose
-  a hidden condition.
-- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
-  That view then fails for each reader with no right.
-- The words for the builder do not explain a level.
+- A saved view stores no filter value of a sensitive field. A view from before a raise keeps
+  its value in the database, and no answer gives it. A new spec that would remove such a
+  condition is refused.
+- A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
+  view of a draft from before the raise stops the publish that raises the level. Remove it first.
+- The publish answer, the publish cards and the consent of an install name each new `reveal`
+  and each level that goes down.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no

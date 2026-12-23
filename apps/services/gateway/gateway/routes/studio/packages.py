@@ -514,6 +514,7 @@ from acb_common.studio_folder import (
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.db import tenant_session as _tenant_session
@@ -956,6 +957,9 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "options_set": list(result.options_set),
         # SHARE-2a: the levels that changed. With none, the answer of before.
         **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
+        # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
+        **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
+        **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
     }
 
 
@@ -996,6 +1000,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2a: a level that changed, as the object, the field and the level.
         **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
            if result.levels_set else {}),
+        # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
+        **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
+           if result.revealed else {}),
     }
 
 
@@ -2324,7 +2331,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=version.manifest.get("objects") or [])
+                db, user.email, package_id=pid, objects=version.manifest.get("objects") or [],
+                reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")))
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)

@@ -132,6 +132,7 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   }));
   checkAccess(manifest, objects, err);
   checkSensitivity(objects, err);
+  checkRestrictedReads(manifest, objects, err);
   checkNotes(objects, list(manifest.actions), err);
 
   const actions = list(manifest.actions);
@@ -501,6 +502,32 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
       if (bad !== undefined) err(at, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
       else if (new Set(keys).size !== keys.length) err(at, "The reveal of a grant names each field once.");
     });
+  });
+}
+
+/**
+ * SHARE-2c-2. No view filters, sorts, groups or measures a restricted field, the twin of `field_reads` and
+ * `read_problems` of `studio_sensitivity.py`. It reads the declared levels only, and the server the stored ones too.
+ */
+function checkRestrictedReads(manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  const restricted = new Set(objects.flatMap((o) => list(o.fields).filter((f) => f.sensitivity === "restricted").map((f) => `${text(o.name)}.${text(f.key)}`)));
+  if (restricted.size === 0) return;
+  const uses = new Map(list(manifest.actions).reverse().map((a) => [text(a.id), text(a.uses)]));
+  (Array.isArray(manifest.views) ? manifest.views : []).forEach((v: unknown, i) => {
+    if (!isObject(v)) return;
+    const source = isObject(v.source) ? v.source : {};
+    const args = isObject(source.args) ? source.args : {};
+    const object = /^object:([^.]+)/.exec(uses.get(text(source.action)) ?? "")?.[1] ?? (text(source.object) || text(v.object));
+    const no = (at: string, key: unknown, act: string) => {
+      if (restricted.has(`${object}.${text(key)}`)) err(`$.views[${i}].${at}`, `The view ${text(v.id)} has a ${act} on ${text(key)}, which is restricted. That works for no person. Remove it.`);
+    };
+    no("sort", v.sort, "sort");
+    no("group_by", v.group_by, "group");
+    for (const [key, act] of [["filter", "filter"], ["sort", "sort"], ["group_by", "group"], ["measures", "measure"]]) {
+      const part = args[key];
+      if (Array.isArray(part)) part.forEach((x, j) => { if (isObject(x)) no(`source.args.${key}[${j}].field`, x.field, act); });
+      else if (isObject(part)) no(`source.args.${key}.field`, part.field, act);
+    }
   });
 }
 

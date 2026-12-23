@@ -14,6 +14,7 @@ import { stableJson } from "./dataDoor";
 
 export type ChangeKind =
   | "app-name" | "app-purpose"
+  | "reveal-add" | "level-down"
   | "object-add" | "object-remove" | "object-label" | "object-rules"
   | "field-add" | "field-remove" | "field-label" | "field-type" | "field-required" | "field-optional"
   | "field-options" | "field-other"
@@ -121,6 +122,31 @@ function diffFields(out: Change[], obj: string, before: unknown, after: unknown)
   });
 }
 
+const LEVELS = ["normal", "personal", "restricted"];
+
+/**
+ * SHARE-2c-2. What a publish opens: each role that gets a sensitive field (`reveal`), and each declared level that
+ * goes down. The twin of `raw_reveals` and `raw_lowered` of `studio_sensitivity.py`. They come first, so no cut hides one.
+ */
+function diffOpened(before: unknown, after: unknown): Change[] {
+  const was = byKey(list(before), "name");
+  return list(after).flatMap((o) => {
+    const old = was.get(str(o.name)) ?? {};
+    const fields = byKey(list(o.fields), "key");
+    const oldFields = byKey(list(old.fields), "key");
+    const pairs = (of: Record<string, unknown>) => list(of.access).flatMap((g) =>
+      (Array.isArray(g.reveal) ? g.reveal : []).map((k) => ({ role: str(g.role), key: str(k) })));
+    const had = new Set(pairs(old).map((p) => `${p.role} ${p.key}`));
+    const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
+    const reveals = pairs(o).filter((p) => !had.has(`${p.role} ${p.key}`))
+      .map((p): Change => ({ kind: "reveal-add", name: word(p.key), in: shown(o, "name"), to: cleanName(p.role) }));
+    const lower = [...fields].filter(([k, f]) => LEVELS.indexOf(str(f.sensitivity)) >= 0
+      && LEVELS.indexOf(str(f.sensitivity)) < LEVELS.indexOf(str(oldFields.get(k)?.sensitivity)))
+      .map(([k, f]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: str(oldFields.get(k)?.sensitivity), to: str(f.sensitivity) }));
+    return [...reveals, ...lower];
+  });
+}
+
 function diffObjects(out: Change[], before: unknown, after: unknown): void {
   compareKeyed(list(before), list(after), "name", {
     add: (o) => out.push({ kind: "object-add", name: shown(o, "name") }),
@@ -207,6 +233,7 @@ export function diffManifests(before: unknown, after: unknown): Change[] {
   const out: Change[] = [];
   const a = isObject(after) ? after : {};
   const b = isObject(before) ? before : null;
+  out.push(...diffOpened(b?.objects, a.objects));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -242,6 +269,8 @@ export function changeLine(c: Change, first = false): string {
   switch (c.kind) {
     case "app-name": return `renames the app from ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "app-purpose": return "changes the purpose of the app";
+    case "reveal-add": return `lets the role ${q(c.to ?? "")} read the sensitive field ${n}${inn}`;
+    case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
     case "object-add": return first ? `makes the record type ${n}` : `adds the record type ${n}`;
     case "object-remove": return `removes the record type ${n}`;
     case "object-label": return `renames the record type ${q(c.from ?? "")} to ${q(c.to ?? "")}`;

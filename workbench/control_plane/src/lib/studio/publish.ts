@@ -16,6 +16,7 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { cleanName } from "./manifestDiff";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -37,7 +38,7 @@ export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
 
 export type PublishResult =
-  | { kind: "published"; version: number; created: string[]; fieldsAdded: number }
+  | { kind: "published"; version: number; created: string[]; fieldsAdded: number; opened?: string[] }
   | { kind: "stale"; message: string }
   | { kind: "problems"; message: string; problems: Problem[] }
   | { kind: "busy"; message: string }
@@ -150,7 +151,18 @@ export async function publishDraft(
   return {
     kind: "published", version: v.version, created: strings(sync.objects_created),
     fieldsAdded: Array.isArray(sync.fields_added) ? sync.fields_added.length : 0,
+    ...(openedLines(sync).length > 0 ? { opened: openedLines(sync) } : {}),
   };
+}
+
+/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level. */
+function openedLines(sync: Record<string, unknown>): string[] {
+  const rows = (v: unknown, size: number): string[][] =>
+    (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
+  return [
+    ...rows(sync.revealed, 3).map(([o, role, key]) => `The role «${role}» reads the field «${key}» in «${o}» now.`),
+    ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+  ];
 }
 
 /** The words for a good publish: the version and what the sync made. */

@@ -76,7 +76,12 @@ from acb_common.studio_manifest import (
     parse_uses,
 )
 from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    package_levels,
+    raw_lowered,
+    raw_reveals,
+)
 
 #: The runtime kinds, from the least to the most reach (``ai_studio.md`` §19.3).
 RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
@@ -808,6 +813,12 @@ def widens(old: Any, new: Any) -> list[str]:
     for s in b["sensitive_fields"]:
         if (s["object"], s["field"]) not in before_s:
             out.append(f"Adds the sensitive field `{s['object']}.{s['field']}`.")
+    # SHARE-2c-2: who reads a sensitive value now. No part of the consent hash holds these lines.
+    had = set(raw_reveals(old))
+    out += [f"Shows the field `{obj}.{key}` to the role `{role}`."
+            for obj, role, key in raw_reveals(new) if (obj, role, key) not in had]
+    out += [f"Lowers the level of the field `{obj}.{key}` from {was} to {now}."
+            for obj, key, was, now in raw_lowered(old, new)]
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

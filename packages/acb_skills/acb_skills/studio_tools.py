@@ -144,6 +144,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
+from acb_common.studio_sensitivity import raw_reveals
 
 from acb_skills import studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
@@ -536,6 +537,10 @@ def outline_text(manifest: Any, fence: bool = False) -> str:
     return "\n".join([
         head,
         _line("Objects", objs),
+        # SHARE-2c-2: the approval of a plan is the approval of its publish, so the card says who reads what.
+        *([_line("Sensitive fields that a role reads", [
+            f"{_name(role, fence)} reads {_name(f'{obj}.{key}', fence)}" for obj, role, key in seen])]
+          if (seen := raw_reveals(manifest)) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
@@ -3994,7 +3999,8 @@ _FIX_LINES = {
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
-    "sensitivity_refused": "Remove the new sensitivity or reveal, and never lower a stored level.",
+    "sensitivity_refused": ("Remove the new sensitivity or reveal, and never lower a stored level. No view may "
+                            "filter, sort, group or measure a restricted field."),
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
 #: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
@@ -5409,6 +5415,18 @@ def _problems(reply: _Reply, manifest: dict[str, Any]) -> dict[str, Any]:
                    note=_PROBLEMS_NOTE_FIRST if _code_first() else _PROBLEMS_NOTE)
 
 
+def _opened(sync: Any) -> dict[str, Any]:
+    """SHARE-2c-2. What the publish opened, in words: each role that reads a sensitive field now, and
+    each level that went down. With none, no key."""
+    def rows(key: str, size: int) -> list[list[str]]:
+        found = sync.get(key) if isinstance(sync, dict) else None
+        return [[_title_name(x) for x in r] for r in (found if isinstance(found, list) else [])
+                if isinstance(r, list) and len(r) == size]
+    said = [f"Role {role} reads {obj}.{key} now." for obj, role, key in rows("revealed", 3)]
+    said += [f"{obj}.{key} went from {was} to {now}." for obj, key, was, now in rows("lowered", 4)]
+    return {"opened": said} if said else {}
+
+
 def _published(reply: _Reply, pid: str) -> dict[str, Any]:
     """The result of a publish: the version, and the names of the tables."""
     data: dict[str, Any] = reply.data if isinstance(reply.data, dict) else {}
@@ -5420,7 +5438,7 @@ def _published(reply: _Reply, pid: str) -> dict[str, Any]:
     number = version.get("version") if isinstance(version, dict) else None
     return {"ok": True, "errors": [], "diff": [], "package_id": pid,
             "version": number, "tables": _line("Tables", names),
-            "changed": counts, "note": f"{_PKG_PUBLISHED} {_PKG_DATA}"}
+            "changed": counts, **_opened(sync), "note": f"{_PKG_PUBLISHED} {_PKG_DATA}"}
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)
