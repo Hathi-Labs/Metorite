@@ -105,6 +105,18 @@ describe("task 6671: a control submits only when it was a submit button at the s
     expect(gate.pressed(save)).toBe(true);
     expect(gate.pressed(save)).toBe(false);
   });
+  it("a click that never bubbled leaves no stale arm for the next click (review of PR 4895)", () => {
+    // Click 1 on Save is stopped by the screen, so pressed() never runs; Save turns into Edit; click 2 on Edit turns
+    // it into Save again. Mutation: drop the delete in start() -> click 2 submits.
+    const gate = createClickGate();
+    let attr = "submit";
+    const el = button({ attr: null, getAttribute: (n) => (n === "type" ? attr : null) });
+    gate.start(el);
+    attr = "button";
+    gate.start(el);
+    attr = "submit";
+    expect(gate.pressed(el)).toBe(false);
+  });
   it("nothing is armed for a click on no control", () => {
     const gate = createClickGate();
     gate.start(null);

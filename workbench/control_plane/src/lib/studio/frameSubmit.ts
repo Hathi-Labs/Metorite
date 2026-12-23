@@ -24,8 +24,10 @@
  *    browser's implicit submission does. With a button, the browser clicks the first one itself, and
  *    the first rule takes that click when it is an explicit submit button. With two or more fields,
  *    the browser submits nothing, and neither does this file.
- *  - The listeners are on `window`, in the bubble phase, so each handler of the screen runs first. A
- *    screen that calls `preventDefault` in its own click or key handler keeps that choice.
+ *  - The submit listeners are on `window`, in the bubble phase, so each handler of the screen runs first. A
+ *    screen that calls `preventDefault` in its own click or key handler keeps that choice. One more click
+ *    listener runs in the capture phase, first of all, and notes which control was a submit button when the
+ *    click started (`createClickGate`, task 6671).
  *  - The `submit` event that this file sends has no default action, so the frame never navigates.
  *
  * The decisions are pure (`submitOfClick`, `submitOfEnter`), so the node vitest holds them. The real
@@ -138,14 +140,17 @@ function send(plan: SubmitPlan, submitter: Element | null, win: Window & typeof 
  * Save button (type="submit") once the editor opened. React reused the same <button>, so when the click reached
  * the window in the bubble phase it was a submit button in a form, and the shim saved the quote the member only
  * meant to open. A browser does the same with allow-forms (it reads the type after the listeners), but the shim
- * is the only submit path of the frame, so it keeps to what the member pressed: a control submits only when it was
- * a submit control at the start of the click.
+ * is the only submit path of the frame, so it keeps to what the member pressed: a control submits only when it is
+ * a submit control both at the start of the click and when the click bubbles to the window.
  */
 export function createClickGate(): { start: (el: ControlLike | null | undefined) => void; pressed: (el: ControlLike | null | undefined) => boolean } {
   const armed = new WeakSet<object>();
   return {
     start(el) {
-      if (el && isSubmitControl(el)) armed.add(el);
+      // Each click decides again: a click that never bubbled (the screen stopped it) leaves no stale arm.
+      if (!el) return;
+      if (isSubmitControl(el)) armed.add(el);
+      else armed.delete(el);
     },
     pressed(el) {
       if (!el || !armed.has(el)) return false;
@@ -158,7 +163,7 @@ export function createClickGate(): { start: (el: ControlLike | null | undefined)
 const INSTALLED = "__ccFrameSubmit";
 
 /**
- * Install the two listeners on the window of the frame, once. Returns a function that removes them
+ * Install the three listeners on the window of the frame, once. Returns a function that removes them
  * (for a test). A second call returns a no-op.
  */
 export function installFrameSubmit(win: Window & typeof globalThis): () => void {
