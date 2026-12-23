@@ -1409,6 +1409,13 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
         out.append(f"Status set owned by {owner}{verdict}")
         if may is False and status_set.get("edit_refusal"):
             out.append(f"  Gateway said: {data(status_set.get('edit_refusal'))}")
+        if may is False and status_set.get("may_switch") is True:
+            # WS-64 PJM-2: the lanes belong to a space above, and this member
+            # may still give the project a set of its own.
+            out.append(
+                "  The server says you may give this project its own set "
+                "(set_status_set mode=own)."
+            )
     # The server checks a type, tag or field write when the tool runs. No
     # read answers it before, so this read claims nothing either way.
     out.append(

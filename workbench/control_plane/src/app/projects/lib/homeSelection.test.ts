@@ -36,7 +36,7 @@ describe("the default selection", () => {
 
   it("the page runs the effect through the helper, with the dashboard state", () => {
     expect(PAGE).toContain("const next = defaultSelection(visibleRoots, selected, showHome);");
-    expect(PAGE).toMatch(/\}, \[visibleRoots, selected, showHome\]\);/);
+    expect(PAGE).toMatch(/\}, \[visibleRoots, navRoots, membersOn, selected, showHome\]\);/);
   });
 
   it("the page reads no analytics on the dashboard", () => {

@@ -134,10 +134,18 @@ def test_every_status_door_asks_the_one_rule() -> None:
 def test_each_grant_write_locks_before_it_reads_the_right() -> None:
     from gateway.routes.projects import tree
 
-    for fn, right in ((tree.create_grant, "assert_may_write_grant("),
+    for fn, right in ((tree.create_grant, "assert_may_add_grant("),
                       (tree.delete_grant, "assert_may_revoke_grant(")):
         src = inspect.getsource(fn)
         assert 0 < src.index("await lock_grants(") < src.index("await " + right), fn.__name__
+
+
+def test_the_flip_is_the_owners() -> None:
+    """§9g.5: the flip is OWNER-GATE, so ``scripts/flag_flip.sh`` asks for the
+    owner's answer. Mutation: leave the flag out of ``OWNER_ONLY_FLAGS`` -> red."""
+    from acb_common.flag_registry import OWNER_ONLY_FLAGS
+
+    assert "project_members_orgs" in OWNER_ONLY_FLAGS
 
 
 def test_the_migration_is_an_expand() -> None:
@@ -348,8 +356,11 @@ class TestTheRights:
         assert r.status_code == 403 and r.json()["detail"] == _a().STATUS_EDIT_REFUSED
         read = (await _as(on, SUBBER, "GET", f"/nodes/{t.sub}/status-set")).json()
         assert (read["may_edit"], read["may_switch"]) == (False, True)
+        # An id in capitals names the same project, so the answer is the same.
+        read = (await _as(on, SUBBER, "GET", f"/nodes/{t.sub.upper()}/status-set")).json()
+        assert (read["may_edit"], read["may_switch"]) == (False, True)
         assert read["edit_refusal"] == _a().STATUS_EDIT_REFUSED
-        r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub}/status-set", {"mode": "own"})
+        r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub.upper()}/status-set", {"mode": "own"})
         assert r.status_code == 200, r.text
         r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub}/statuses", {"name": "Mine"})
         assert r.status_code == 201, r.text

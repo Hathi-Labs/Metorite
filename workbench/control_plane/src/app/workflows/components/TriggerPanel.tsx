@@ -30,6 +30,10 @@ import {
   isWhatsapp,
   WHATSAPP_CHANNEL_MESSAGE,
   isStudio,
+  IDLE_DEFAULT,
+  IDLE_MAX,
+  idleTimeout,
+  setIdleTimeout,
   patchAt,
   removeAt,
   setEventType,
@@ -366,11 +370,30 @@ export default function TriggerPanel({
                   }
                 />
                 {whatsapp ? (
-                  <p className="text-[10px] text-muted-foreground">
-                    Starts the workflow when a WhatsApp message reaches a
-                    number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
-                    The message arrives as <code>{"{{trigger.*}}"}</code>.
-                  </p>
+                  <>
+                    <p className="text-[10px] text-muted-foreground">
+                      Starts the workflow when a WhatsApp message reaches a
+                      number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
+                      The message arrives as <code>{"{{trigger.*}}"}</code>.
+                    </p>
+                    <Input
+                      inputSize="sm"
+                      type="number"
+                      min={1}
+                      max={IDLE_MAX}
+                      step={1}
+                      placeholder={`${IDLE_DEFAULT} minutes`}
+                      aria-label="Minutes to wait for the next message"
+                      value={idleTimeout(row)}
+                      onChange={(e) =>
+                        onChange(setIdleTimeout(triggers, index, e.target.value))
+                      }
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      How many minutes the run waits for the next message
+                      before it ends. Blank means {IDLE_DEFAULT} minutes.
+                    </p>
+                  </>
                 ) : crm ? (
                   (() => {
                     const type = String(row.config.event_type || CRM_FORM_SUBMITTED);

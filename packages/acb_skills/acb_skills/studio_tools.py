@@ -6511,7 +6511,9 @@ async def _version_read(pid: str, version: Any) -> dict[str, Any]:
         version=number if type(number) is int else version,
         published_at=_tag(found.get("published_at"), 40),
         outline=_outline_of(manifest),
+        # STU-ART: ``manifest_hash`` leaves the graphics out, so compare them too.
         same_as_draft=(manifest_hash(stored) == manifest_hash(manifest)
+                       and (stored.get("assets") or {}) == (manifest.get("assets") or {})
                        if isinstance(stored, dict) else None),
         note=_VERSION_NOTE)
 
@@ -6585,6 +6587,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         True, [], [], id=_tag(package.get("id"), 40), name=_name(package.get("name", ""), True),
         status=_tag(package.get("status"), 20), live_version=package.get("live_version"),
         objects=objects, actions=_declared_actions(reply))
+    if package.get("access", "owner") == "owner" and (graphics := _graphics(package)):
+        out["graphics"] = graphics
     if package.get("access", "owner") != "owner":
         # J2a: the member reads the installed version of an app that another member owns. A
         # value other than the owner's reads as a viewer. A viewer writes nothing, so the
@@ -6597,6 +6601,18 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     elif not objects:
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
+
+
+def _graphics(package: dict[str, Any]) -> list[dict[str, str]]:
+    """STU-ART. The graphics of the draft: name, kind and the start of the stamp. A new
+    picture under a name has a new stamp, so a second read shows whether one was made."""
+    manifest = package.get("manifest")
+    found = manifest.get("assets") if isinstance(manifest, dict) else None
+    if not isinstance(found, dict):
+        return []
+    return [{"name": name, "kind": _tag(ref.get("kind"), 20), "stamp": _tag(str(ref.get("stamp") or "")[:12], 12)}
+            for name, ref in sorted(found.items())
+            if re.fullmatch(_ART_NAME, str(name)) and isinstance(ref, dict)]
 
 
 def _app_index() -> bool:
@@ -9984,6 +10000,7 @@ WORKFLOW_ROUTE_VERSIONS = 20
 WORKFLOW_NODE_TYPES: frozenset[str] = frozenset({
     "trigger", "agent", "tool", "module", "condition", "set", "approval", "wait", "output",
     "pm_task", "pm_lifecycle", "studio_write", "human_step", "channel_post",
+    "wait_for_message",
 })
 #: The trigger kinds (a copy of ``crud.TRIGGER_KINDS``, held equal by the fence).
 WORKFLOW_TRIGGER_KINDS = ("manual", "api", "schedule", "webhook", "event")
@@ -14290,6 +14307,71 @@ STUDIO_LOGO_TOOLS = (studio_logo,)
 STUDIO_LOGO_NAMES = frozenset({"studio_logo"})
 
 
+# ── A graphic of an app (STU-ART, task 6546) ─────────────────────────────────
+
+#: A pattern as text, used with re.fullmatch: no studio module calls ``compile``.
+_ART_NAME = r"[a-z][a-z0-9_]{0,39}"
+_ART_KINDS = ("icon", "illustration", "banner", "cover")
+_ART_BAD_NAME = ("The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
+                 "characters.")
+_ART_BAD_KIND = "The kind is icon, illustration, banner or cover. Leave it out for a name the app has."
+_ART_BAD_SUBJECT = "The subject is text of at most 200 characters."
+_ART_MAYBE = ("The picture may still be in the making. Do not ask again now. Wait, then read the "
+              "app with studio_package_get: graphics shows each name and its stamp. Ask again only "
+              "when the member asks, because each picture is charged.")
+_ART_DONE = ("The app has the graphic. A screen draws it with AppImage, with door and name, and "
+             "a fallback of the same size. A graphic does not change the hash of the draft, so "
+             "the plan card and the next save still count. Do not name the tool to the member.")
+_ART_FAILED = "The picture could not be made now. Try again in a moment."
+_ART_MAX_SUBJECT = 200
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def studio_image(package_id: str, name: str, kind: str = "",
+                       subject: str = "") -> dict[str, Any]:
+    """Make one graphic of an app of the member, with the picture service.
+
+    Send the package id and the name that the screen draws, such as "hero" or
+    "empty_orders". For a new name also send the kind: icon, illustration,
+    banner or cover. The subject says what the picture shows, in at most 200
+    characters. A name that the app has gets a new picture. The Console charges
+    each picture, so call it once for each graphic, after the plan is approved.
+    """
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_LOGO_NO_ID)
+    if not isinstance(name, str) or not re.fullmatch(_ART_NAME, name):
+        return _refusal(_ART_BAD_NAME)
+    if kind and kind not in _ART_KINDS:
+        return _refusal(_ART_BAD_KIND)
+    if not isinstance(subject, str) or len(subject) > _ART_MAX_SUBJECT:
+        return _refusal(_ART_BAD_SUBJECT)
+    body = {"subject": subject.strip(), **({"kind": kind} if kind else {})}
+    try:
+        # The path is a literal, so the chat-parity fence reads the route.
+        reply = await _send("POST", f"/studio/packages/{pid}/assets/{name}", body,
+                            "make", _ART_MAYBE, timeout=150.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_LOGO_NOT_YOURS, status=404)
+    if not reply.ok:
+        detail = _detail(reply)
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        text = message if isinstance(message, str) and message else _ART_FAILED
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+    data = reply.data if isinstance(reply.data, dict) else {}
+    return _result(True, [], [], package_id=pid, name=name, kind=_tag(data.get("kind"), 20),
+                   note=_ART_DONE)
+
+
+#: The one tool of the dark pack ``studio-art`` (STU-ART).
+STUDIO_ART_TOOLS = (studio_image,)
+#: The names of :data:`STUDIO_ART_TOOLS`, the one list. The run drops them while the org is
+#: off ``STUDIO_ART_ORGS`` (``_tool_injection._drop_studio_art_unless_on``).
+STUDIO_ART_NAMES = frozenset({"studio_image"})
+
+
 #: The eight tools, in the order of the skill family ``studio``.
 STUDIO_TOOLS = (
     studio_describe,
@@ -14326,6 +14408,8 @@ __all__ = [
     "SHARE_ACTS",
     "STEP_STATES",
     "STUDIO_APPROVAL_TOOLS",
+    "STUDIO_ART_NAMES",
+    "STUDIO_ART_TOOLS",
     "STUDIO_CODE_NAMES",
     "STUDIO_CODE_TOOLS",
     "STUDIO_LOGO_NAMES",
@@ -14365,6 +14449,7 @@ __all__ = [
     "studio_draft",
     "studio_file_save",
     "studio_files",
+    "studio_image",
     "studio_install_package",
     "studio_interview",
     "studio_list_actions",

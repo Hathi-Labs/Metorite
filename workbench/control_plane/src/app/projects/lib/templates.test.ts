@@ -137,7 +137,8 @@ describe("the words", () => {
       "Client Projects",
     );
     expect(text).toContain("uses the statuses of Client Projects");
-    expect(text).toContain("Ask an organization admin");
+    expect(text).toContain("Ask a project admin or an organization admin");
+    expect(text).not.toMatch(/\w+:\w+:\w+/);
   });
   it("prefers the route's own sentence, and falls back in plain words", () => {
     expect(refusalText(403, "Save it from such a project.")).toBe("Save it from such a project.");

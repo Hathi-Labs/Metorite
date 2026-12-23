@@ -11,7 +11,11 @@ import uuid
 
 import pytest
 
+from tests import _route_cache
 from tests._kept_fakes import KeptFakes
+
+# Task 5747: a second test app reuses the routes that the first one built.
+_route_cache.install()
 
 # ── CIV-4e-2 (task 4499): a test id never holds a random value ──────────────
 #
