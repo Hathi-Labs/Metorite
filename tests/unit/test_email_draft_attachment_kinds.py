@@ -138,7 +138,7 @@ async def test_an_imap_draft_save_with_a_file_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _noop)
     monkeypatch.setattr(drafting, "_account_forms", _noop)
-    monkeypatch.setattr(drafting, "_signed_draft", lambda _f, body: body)
+    monkeypatch.setattr(drafting, "_signed_draft", lambda _f, body, *_a, **_k: body)
     req = drafting.DraftUpsertRequest(account_id="a-1", attachments=[
         SendAttachment(filename="quote.pdf", content_b64="aGk=")])
     with pytest.raises(HTTPException) as got:
