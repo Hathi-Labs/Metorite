@@ -23,6 +23,9 @@ export const SCOPE_TABS: { id: ProjectScope; label: string }[] = [
 
 export const BROWSE_LABEL = "Browse projects";
 export const NO_PROJECT_TITLE = "You are not in a project yet";
+/** The empty sidebar with members on. The dark product keeps its own line. */
+export const NO_PROJECT_RAIL =
+  "You are not in a project yet. Join one below, or create a space with the + above.";
 export const NO_PROJECT_BODY =
   "Join a project that is open to everyone, or ask a project admin to add you.";
 export const NOTHING_TO_JOIN =

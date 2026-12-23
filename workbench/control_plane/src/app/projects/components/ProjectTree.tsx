@@ -443,6 +443,8 @@ function Node({
    * read-only for dragging, and no row becomes draggable.
    */
   onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  /** The line of an empty tree, when the caller knows a better next step. */
+  emptyText?: string;
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
   onCancelCreate?: () => void;
@@ -888,6 +890,7 @@ export function ProjectTree({
   onOpenSettings,
   onMove,
   onDropNode,
+  emptyText,
   creating,
   onCommitCreate,
   onCancelCreate,
@@ -972,7 +975,7 @@ export function ProjectTree({
     return (
       <div className="px-2 py-6">
         <p className="text-sm text-muted-foreground">
-          No spaces yet. Create one with the + above.
+          {emptyText ?? "No spaces yet. Create one with the + above."}
         </p>
       </div>
     );

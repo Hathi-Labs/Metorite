@@ -68,6 +68,7 @@ import { type MembersRead, canShare } from "./lib/projectMembers";
 import {
   BROWSE_LABEL,
   NO_PROJECT_BODY,
+  NO_PROJECT_RAIL,
   NO_PROJECT_TITLE,
   SCOPE_TABS,
   type ProjectScope,
@@ -974,11 +975,13 @@ function ProjectNav({
             activeTab={scope}
             onTabChange={(id) => onScope(id as ProjectScope)}
             variant="segmented"
+            chrome="inline"
           />
         </div>
       ) : null}
       <ProjectTree
         roots={split.active}
+        emptyText={onBrowse ? NO_PROJECT_RAIL : undefined}
         selectedId={app ? null : selectedId}
         onSelect={(project) => {
           onSelect(project);
