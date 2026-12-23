@@ -10,7 +10,7 @@ import {
   savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
 import { TicketEditor, plural } from "./editor";
 import {
   PRIORITIES, STATUSES, channelLabel, dueText, isOpenWork, isOverdue, isoTime, priorityOf, queueOrder, statusOf, summaryOf, timeOf,
@@ -113,7 +113,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lost = useRef<Lost | null>(null);
-  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "customer", "subject"], (records ?? []).map((r) => String(r.id)),
+  const run = (plan: Plan, at: number) => sendOnce(door, lost, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
@@ -198,7 +198,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const openTicket = async (row: TicketRow) => {
     openRun.current += 1;
-    lost.current = null;
     const run = openRun.current;
     setTried(false);
     setNotice(null);
@@ -221,7 +220,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const startNew = () => {
     openRun.current += 1;
-    lost.current = null;
     setTried(false);
     // A ticket names the member who opened it. With no email, the screen writes nothing.
     if (!myEmail) {
@@ -244,7 +242,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     setTried(false);
     setNotice(null);
-    lost.current = null;
     const copy = copyOfSample(form, real.map((r) => r.number), Date.now(), me);
     setOpen((o) => ({ mode: "edit", form: copy, before: copy, v: (o?.v ?? 0) + 1, r: o?.r ?? 0, copied: true }));
   };
@@ -292,9 +289,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (typed: string, at: number): Promise<boolean> => {
     if (!open?.form.id || !open.before) return true;
+    const unread: Notice = lost.current?.at === open.form.id
+      ? { tone: "error", title: ["The change to ticket", open.form.number, "may be saved"].join(" "), text: READ_FAILED }
+      : { tone: "error", title: "The ticket could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
     if (!fresh) {
-      setNotice({ tone: "error", title: "The ticket could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return false;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
@@ -302,14 +302,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       current = record ? await readTicket(door, record) : null;
     } catch {
-      setNotice({ tone: "error", title: "The ticket could not be checked", text: "Nothing was written. Check the connection, then try again." });
+      setNotice(unread);
       return false;
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
-      if (lost.current) {
+      if (current && lost.current?.at === open.form.id) {
         lost.current = null;
-        setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: "The connection dropped during your last change. This is the ticket as it is stored now." });
+        setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: STORED_NOW });
         return false;
       }
       setNotice({ tone: "error", title: ["Ticket", open.form.number, "changed. Check it, then try again."].join(" "),
@@ -341,9 +341,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change.", at))) return;
       // One write: the ticket. On the live app it is one approval.
-      const res = await run(plan);
+      const res = await run(plan, at);
       if (res.unsure) {
-        if (await checkFresh("", at)) setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: UNSURE_TEXT });
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: res.message });
         void load();
         return;
       }
@@ -388,9 +388,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(TYPED_LOST, at))) return;
-      const res = await run(plan);
+      const res = await run(plan, at);
       if (res.unsure) {
-        if (await checkFresh("", at)) setNotice({ tone: "error", title: "The change may not be saved", text: UNSURE_TEXT });
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: "The change may not be saved", text: res.message });
         void load();
         return;
       }

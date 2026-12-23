@@ -8,8 +8,13 @@ import type { ActionResult, Row, StudioDataDoor } from "@cc/ui/blocks";
  * each later send. Each reference app holds the same copy of this file, and `referenceApps.test.ts` compares them.
  */
 
-/** A write whose answer was lost. `data` is null for an update: the app compares the record itself before a write. */
+/**
+ * A write whose answer was lost. `at` names the form or the record that sent it: the id of a stored record, or a name of
+ * its own for each new form. So the write never counts for another form or another record. `data` is null for an update:
+ * the app compares the record itself before a write.
+ */
 export interface Lost {
+  at: string;
   action: string;
   data: Record<string, unknown> | null;
   known: ReadonlySet<string>;
@@ -21,9 +26,13 @@ export type Sent = ActionResult & { edited?: boolean };
 /** The words after a lost answer, when the page does not find the change. */
 export const UNSURE_TEXT = "The connection dropped, and the page does not find the change yet. Your edits are still here. Try again: the page looks for it first, so it is not stored twice.";
 /** The words of a second send that cannot look for the first one. Nothing is sent. */
-export const LOOK_FAILED = "The page could not look for your first save, so it sent nothing.";
-/** The words of a record that the first save stored, when the member typed more after it. */
-export const FIRST_SAVE_TEXT = "Your first save was stored. The edits that you made after it are not in it, so make them again.";
+export const LOOK_FAILED = "The page could not look for your first save, so it did not send this one. Your edits are still here. Try again when the connection is back.";
+/** The words of a record that the first save stored, when the second save holds something else. */
+export const FIRST_SAVE_TEXT = "Your first save was stored, and this is the record as it is now. A change that you made after it is not in it, so make that change again.";
+/** The words of a page that cannot read a record after its write lost the answer. */
+export const READ_FAILED = "The connection dropped during your last change, and the page cannot read what is stored now. The change may be saved. Try again when the connection is back.";
+/** The words of a record that is not as the page read it, after a write of this page lost its answer. */
+export const STORED_NOW = "The connection dropped during your last change. The page now shows what is stored. Text that you typed after that change is not kept.";
 
 /** A value as text, so a relation (`{ id }`) and its id compare equal, and a date compares by its day. */
 function plain(v: unknown): string {
@@ -31,7 +40,10 @@ function plain(v: unknown): string {
   return one === null || one === undefined ? "" : String(one).trim().toLowerCase();
 }
 
-/** The new record that a lost create stored, or null. `keys` name it, and the first key has an index in the store. */
+/**
+ * The new record that a lost create stored, or null. `keys` name it, with its author when the record has one, so the
+ * record of another member with the same number is never the one. The first key has an index in the store.
+ */
 export async function findLost(door: StudioDataDoor, lost: Lost, keys: readonly string[]): Promise<string | null> {
   const data = lost.data ?? {};
   const first = data[keys[0]];
@@ -42,42 +54,44 @@ export async function findLost(door: StudioDataDoor, lost: Lost, keys: readonly 
   return found ? String(found.id) : null;
 }
 
-/** Send one write. `known` gives the ids that the page held before it, and `count` counts a change that goes out. */
+/** Send one write of the form or the record `at`. An answer with `unsure` holds the words for the member. `known` gives the ids that the page held before it, and `count` counts a change that goes out. */
 export async function sendOnce(
-  door: StudioDataDoor, lost: { current: Lost | null }, plan: { action: string; args: Record<string, unknown> },
+  door: StudioDataDoor, lost: { current: Lost | null }, at: string, plan: { action: string; args: Record<string, unknown> },
   keys: readonly string[], known: Iterable<string>, count: () => void,
 ): Promise<Sent> {
   const create = /\.create$/.test(plan.action);
   const data = create ? ((plan.args.data ?? {}) as Record<string, unknown>) : null;
-  const first = lost.current;
-  if (create && first?.data && first.action === plan.action) {
+  const first = lost.current?.at === at && lost.current.action === plan.action ? lost.current : null;
+  if (create && first?.data) {
     let id: string | null;
     try {
       id = await findLost(door, first, keys);
     } catch {
-      return { ok: false, message: LOOK_FAILED };
+      return { ok: false, unsure: true, message: LOOK_FAILED };
     }
     if (id) {
       lost.current = null;
       return { ok: true, data: { id }, edited: typed(first.data) !== typed(data) };
     }
   }
-  const held = first?.data && first.action === plan.action ? first.known : new Set(known);
+  const held = first?.data ? first.known : new Set(known);
   count();
   const res = await door.run(plan.action, plan.args);
   if (!res.unsure) {
-    if (res.ok) lost.current = null;
+    if (res.ok && lost.current?.at === at) lost.current = null;
     return res;
   }
-  lost.current = { action: plan.action, data, known: held };
-  if (!create) return res;
-  const id = await findLost(door, lost.current, keys).catch(() => null);
-  if (!id) return res;
-  lost.current = null;
+  const mark: Lost = { at, action: plan.action, data, known: held };
+  lost.current = mark;
+  const open: Sent = { ok: false, unsure: true, message: UNSURE_TEXT };
+  if (!create) return open;
+  const id = await findLost(door, mark, keys).catch(() => null);
+  if (!id) return open;
+  if (lost.current === mark) lost.current = null;
   return { ok: true, data: { id } };
 }
 
-/** What the member typed, without a time that the page adds to each send. */
+/** What the member typed, without the time and the number that the page can give again to each send. */
 function typed(data: unknown): string {
-  return JSON.stringify(data, (k, v: unknown) => (/_(at|since)$/.test(k) ? undefined : v));
+  return JSON.stringify(data, (k, v: unknown) => (k === "number" || /_(at|since)$/.test(k) ? undefined : v));
 }

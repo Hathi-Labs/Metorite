@@ -12,7 +12,7 @@ import {
   type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
   type Plan,
 } from "./data";
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
 import { CandidateEditor, OpeningEditor, plural } from "./editor";
 import {
   OPENING_STATUSES, STAGES, dayText, daysInStage, daysText, isActive, isDay, isStuck, isoDay, longestFirst, moveKind, openingStatusOf,
@@ -149,11 +149,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lostSave = useRef<Lost | null>(null);
-  const run = async (plan: Plan) => {
+  const run = async (plan: Plan, at: number) => {
     const candidate = plan.action.startsWith("object:candidate.");
     setWaiting(true);
     try {
-      return await sendOnce(door, lostSave, plan, candidate ? ["name", "email", "opening"] : ["title", "team"],
+      return await sendOnce(door, lostSave, String(plan.args.id ?? `new-${at}`), plan,
+        candidate ? ["name", "email", "opening", "added_by_email"] : ["title", "team", "location"],
         ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
     } finally {
       setWaiting(false);
@@ -260,7 +261,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   /** Start on another record or page. Each load and each pick of before is out of date now. */
   const turn = () => {
     openRun.current += 1;
-    lostSave.current = null;
     dropPick();
     setTried(false);
     setPanel(null);
@@ -399,7 +399,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       current = await readShown(what, before.form.id);
     } catch {
-      setNotice({ tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(lostSave.current?.at === before.form.id
+        ? { tone: "error", title: ["The change to", nameOf(before), "may be saved"].join(" "), text: READ_FAILED }
+        : { tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
     }
     if (changedSince<CandidateForm | OpeningForm>(before.form, current?.form ?? null)) {
@@ -408,9 +410,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const lost = !own ? "" : edited || notKept(partsOf(drafts).filter((p) => p !== "owner" || !current));
       if (own) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
-      if (lostSave.current) {
+      if (current && lostSave.current?.at === before.form.id) {
         lostSave.current = null;
-        setNotice({ tone: "error", title: ["Check", nameOf(before)].join(" "), text: ["The connection dropped during your last change. This is the", what, "as it is stored now."].join(" ") });
+        setNotice({ tone: "error", title: ["Check", nameOf(before)].join(" "), text: STORED_NOW });
         void load();
         return false;
       }
@@ -436,9 +438,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(w.before, w.edited ?? "", at, w.opened))) return;
-      const res = await run(w.plan);
+      const res = await run(w.plan, at);
       if (res.unsure) {
-        if (await checkFresh(w.before, "", at, w.opened)) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: UNSURE_TEXT });
+        if (await checkFresh(w.before, "", at, w.opened)) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: res.message });
         void load();
         return;
       }

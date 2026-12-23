@@ -6,7 +6,7 @@ import {
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
 import {
   approvePlan, changedSince, createdId, firstChoice, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf,
   requestRowOf, rowOf, savePlan, type Plan, type RequestForm, type RequestRow,
@@ -88,7 +88,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lost = useRef<Lost | null>(null);
-  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "title"], (records ?? []).map((r) => String(r.id)),
+  // The number of the last form or record that the member opened, so a lost write never counts for another one.
+  const formRun = useRef(0);
+  const run = (plan: Plan) => sendOnce(door, lost, String(plan.args.id ?? `new-${formRun.current}`), plan, ["number", "title", "requester_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -152,6 +154,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── open, save, decide and leave ───────────────────────────────────────────
   const openRequest = async (row: RequestRow) => {
+    formRun.current += 1;
     setTried(null);
     setNotice(null);
     if (isSampleId(row.id)) {
@@ -174,7 +177,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   const startNew = () => {
-    lost.current = null;
+    formRun.current += 1;
     setTried(null);
     setNotice(null);
     setOpen({ mode: "edit", form: newRequest(real.map((r) => r.number), today, me) });
@@ -208,18 +211,26 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const checkFresh = async (): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
     const rows = await load();
+    const unread: Notice = lost.current?.at === open.form.id ? { tone: "error", title: `The change to request ${open.form.number} may be saved`, text: READ_FAILED }
+      : { tone: "error", title: "The request could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     if (!rows) {
-      setNotice({ tone: "error", title: "The request could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return null;
     }
     const record = rows.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
-    const now = record ? await readRequest(door, record) : null;
+    let now: RequestForm | null = null;
+    try {
+      now = record ? await readRequest(door, record) : null;
+    } catch {
+      setNotice(unread);
+      return null;
+    }
     if (changedSince(open.before, now)) {
       setOpen(now ? { mode: "view", form: now, before: now } : null);
       if (now) setChoice(firstChoice(now, today));
-      if (lost.current) {
+      if (now && lost.current?.at === open.form.id) {
         lost.current = null;
-        setNotice({ tone: "error", title: `Check request ${open.form.number}`, text: "The connection dropped during your last change. This is the request as it is stored now." });
+        setNotice({ tone: "error", title: `Check request ${open.form.number}`, text: STORED_NOW });
         return null;
       }
       setNotice({ tone: "error", title: "This request changed. Check it, then try again.",
@@ -254,7 +265,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       // One write: the request, its items and its quotes. On the live app it is one approval.
       const res = await run(plan);
       if (res.unsure) {
-        if (sample || (await checkFresh())) setNotice({ tone: "error", title: `Request ${form.number} may not be saved`, text: UNSURE_TEXT });
+        if (sample || (await checkFresh())) setNotice({ tone: "error", title: `Request ${form.number} may not be saved`, text: res.message });
         void load();
         return;
       }
@@ -302,7 +313,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       const res = await run(plan);
       if (res.unsure) {
-        if (await checkFresh()) setNotice({ tone: "error", title: "The decision may not be saved", text: UNSURE_TEXT });
+        if (await checkFresh()) setNotice({ tone: "error", title: "The decision may not be saved", text: res.message });
         void load();
         return;
       }

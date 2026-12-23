@@ -512,6 +512,16 @@ describe("a lost answer of the spend after Approve (task 6499)", () => {
     expect(count(w, "decide decline")).toBe(0);
   });
 
+  it("a raw fault that rolled the write back is a refusal at once, and no card waits", async () => {
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => ({ ...lost, status: 500 }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect((await refusal(p)).reason).toBe(ACTION_FAILED);
+    expect(w.card()).toBeNull();
+  });
+
   it("a session that ends before Try again leaves the result open", async () => {
     let n = 0;
     const reads = [request(), at("approved")];

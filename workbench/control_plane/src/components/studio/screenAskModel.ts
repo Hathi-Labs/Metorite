@@ -276,6 +276,8 @@ export async function runScreenAsk(
           if (lostAnswer(spent) || spent.code === "request_spent") {
             const now = await readBack(requestId);
             if (now?.state === "done") return finish(() => resolve({ ok: true }));
+            // A raw fault rolls the write back, so a request that is still approved after it did not run.
+            if (spent.status === 500 && now?.state === "approved") return again(lost ? LOST_SENTENCE : RETRY_SENTENCE);
             if (lostAnswer(spent)) {
               lost = true;
               if (now === null || now.state === "approved") return again(LOST_SENTENCE);
@@ -403,7 +405,8 @@ export async function runScreenAsk(
           if (!spent.ok && lostAnswer(spent)) {
             const now = await readBack(requestId);
             if (now?.state === "done") return finish(() => resolve({ ok: true }));
-            if (now === null || now.state === "approved") {
+            // A raw fault rolls the write back. A request that is still approved after it did not run, so it is a refusal.
+            if (now === null || (now.state === "approved" && spent.status !== 500)) {
               return finish(() => {
                 tryAgain({ ...shown, state: "approved" }, LOST_SENTENCE, true).then(resolve, reject);
               });

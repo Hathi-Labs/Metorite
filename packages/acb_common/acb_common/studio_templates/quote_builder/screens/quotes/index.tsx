@@ -7,9 +7,9 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, savePlan, type QuoteForm, type QuoteRow,
+  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, sameStored, savePlan, type QuoteForm, type QuoteRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, STORED_NOW, sendOnce, type Lost } from "./lost";
 import { QuoteDocument } from "./document";
 import { QuoteEditor, rupees } from "./editor";
 import { STATUSES, dayText, isExpired, isoDay, statusOf } from "./quote";
@@ -79,7 +79,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lost = useRef<Lost | null>(null);
-  const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost, { action, args }, ["number", "customer"],
+  // The number of the last form or record that the member opened, so a lost write never counts for another one.
+  const formRun = useRef(0);
+  // A quote names no author, so each text of its head must match.
+  const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost, String(args.id ?? `new-${formRun.current}`), { action, args },
+    ["number", "customer", "company", "email", "issued_on", "valid_until", "address", "terms"],
     (records ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -129,7 +133,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // ── open, save, mark as sent, delete and leave ─────────────────────────────
   const openQuote = async (row: QuoteRow, mode: Open["mode"] = "edit") => {
     setTried(false);
-    lost.current = null;
+    formRun.current += 1;
     if (isSampleId(row.id)) {
       const form = sampleForm(row.id, today);
       if (form) setOpen({ mode, form, before: form });
@@ -146,7 +150,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   const startNew = () => {
-    lost.current = null;
+    formRun.current += 1;
     setTried(false);
     setNotice(null);
     setOpen({ mode: "edit", form: newQuote(real.map((r) => r.number), today) });
@@ -164,16 +168,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * so show the quote as it is stored. A second save of the same new lines would add them twice. Answers true when it showed it.
    */
   const landed = async (): Promise<boolean> => {
-    if (!open?.form.id || !open.before || !lost.current) return false;
+    if (!open?.form.id || !open.before || lost.current?.at !== open.form.id) return false;
     const id = open.form.id;
     const fresh = await readAll(door, "object:quote.list");
     const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
     const now = record ? quoteFormOf(record, await readLines(door, id)) : null;
-    if (now && same(now, open.before)) return false;
+    if (now && sameStored(now, open.before)) return false;
     lost.current = null;
     setRecords(fresh);
     setOpen(now ? { ...open, form: now, before: now } : null);
-    setNotice({ tone: "error", title: `Check quote ${open.form.number}`, text: "The connection dropped during your last change. This is the quote as it is stored now." });
+    setNotice(now ? { tone: "error", title: `Check quote ${open.form.number}`, text: STORED_NOW }
+      : { tone: "error", title: `Quote ${open.form.number} is not in the app any more`, text: "Nothing more is saved. Another member can have deleted it." });
     return true;
   };
 
@@ -199,7 +204,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       // One write: the quote and each new, changed or removed line. On the live app it is one approval.
       const res = await run(plan.action, plan.args);
       if (res.unsure) {
-        if (sample || !(await landed())) setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: UNSURE_TEXT });
+        if (sample || !(await landed())) setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: res.message });
         void load();
         return;
       }
@@ -236,7 +241,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const res = await run("object:quote.update", { id: form.id, data: { status: "sent" } });
       if (res.unsure) {
-        if (!(await landed())) setNotice({ tone: "error", title: "The sent mark may not be saved", text: UNSURE_TEXT });
+        if (!(await landed())) setNotice({ tone: "error", title: "The sent mark may not be saved", text: res.message });
         void load();
         return;
       }

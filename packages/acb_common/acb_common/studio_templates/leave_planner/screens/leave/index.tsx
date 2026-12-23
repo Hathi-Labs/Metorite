@@ -9,7 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, sendOnce, type Lost } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
 import {
   addDays, balanceOf, clashes as findClashes, clashesWith, dayText, daysText, isActive, kindOf, monthDays, monthTitle, rangeText,
@@ -70,18 +70,21 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lost = useRef<Lost | null>(null);
+  // The number of the last form that opened, so a lost request never counts for the next one.
+  const formRun = useRef(0);
   const run = (action: string, args: Record<string, unknown>) => {
     const request = action.startsWith("object:leave.");
-    return sendOnce(door, lost, { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email"],
+    return sendOnce(door, lost, String(args.id ?? `new-${formRun.current}`), { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email", "team"],
       (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
   };
-  // A form that opens is a new record, so it does not look for an earlier one.
-  const openRequest = () => { lost.current = null; setRequesting(true); };
-  const startPerson = () => { lost.current = null; setEditing("new"); };
+  const openRequest = () => { formRun.current += 1; setRequesting(true); };
+  const startPerson = () => { formRun.current += 1; setEditing("new"); };
   /** Say that a change may not be stored, and show the lists as they are now. */
-  const unsure = async (what: string, text = UNSURE_TEXT) => {
-    await load();
-    setNotice({ tone: "error", title: `${what} may not be saved`, text });
+  const unsure = async (what: string, text?: string) => {
+    const read = await load();
+    setNotice({ tone: "error", title: `${what} may not be saved`,
+      text: text ?? (read ? "The connection dropped. The list shows what is stored now. Decide again if it still waits."
+        : "The connection dropped, and the page could not read the list again. Reload the page before you decide again.") });
   };
 
   // A success notice closes after 6 s. An error stays until the next action.
@@ -106,9 +109,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setPeople(p.map((r) => personOf(r as Record<string, unknown>)).sort((a, b) => a.name.localeCompare(b.name)));
       setLeaves(l.map((r) => leaveOf(r as Record<string, unknown>)));
       setFailed(null);
+      return true;
     } catch (e) {
       setFailed(e instanceof Error && e.message ? e.message : "The leave did not load.");
       setPeople((p) => p ?? []);
+      return false;
     }
   }, [door]);
   useEffect(() => {
@@ -143,7 +148,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.update", { id: leave.id, data: { status, decided_by: decidedBy || null } });
-      if (res.unsure) return await unsure("The decision", "The connection dropped. The list shows what is stored now. Decide again if it still waits.");
+      if (res.unsure) return await unsure("The decision");
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -168,7 +173,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.create", { data: requestData(draft) });
-      if (res.unsure) return await unsure("The request");
+      if (res.unsure) return await unsure("The request", res.message);
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
@@ -190,7 +195,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const res = person
         ? await run("object:teammate.update", { id: person.id, data: personData(draft, true) })
         : await run("object:teammate.create", { data: personData(draft, false) });
-      if (res.unsure) return await unsure(draft.name.trim() || "The person");
+      if (res.unsure) return await unsure(draft.name.trim() || "The person", res.message);
       if (!res.ok) {
         setNotice(notSaved(res.message, draft.name.trim() || "The person"));
         return;

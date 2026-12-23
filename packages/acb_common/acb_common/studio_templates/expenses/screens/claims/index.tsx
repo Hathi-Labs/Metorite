@@ -11,7 +11,7 @@ import {
   NO_VIEWER_EDIT, paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
-import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
 import { MAX_RECEIPTS, RECEIPT_TYPES, STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
@@ -96,7 +96,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
   const lost = useRef<Lost | null>(null);
-  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)),
+  const run = (plan: Plan, at: number) => sendOnce(door, lost, String(plan.args.id ?? `new-${at}`), plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -166,7 +166,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // ── open, save, decide and leave ───────────────────────────────────────────
   const openClaim = async (row: ClaimRow) => {
     openRun.current += 1;
-    lost.current = null;
     const run = openRun.current;
     setTried(null);
     setNotice(null);
@@ -189,7 +188,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const startNew = () => {
     openRun.current += 1;
-    lost.current = null;
     setTried(null);
     // A claim takes the email of the session. With none, the claim would name nobody, so the screen files none.
     if (!myEmail) {
@@ -274,9 +272,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (at: number): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
+    const unread: Notice = lost.current?.at === open.form.id ? { tone: "error", title: `The change to claim ${open.form.number} may be saved`, text: READ_FAILED }
+      : { tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
     if (!fresh) {
-      setNotice({ tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return null;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
@@ -284,15 +284,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       now = record ? await readClaim(door, record) : null;
     } catch {
-      setNotice({ tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return null;
     }
     if (changedSince(open.before, now)) {
       if (openRun.current === at) setLeaving(null);
       setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
-      if (lost.current) {
+      if (now && lost.current?.at === open.form.id) {
         lost.current = null;
-        setNotice({ tone: "error", title: `Check claim ${open.form.number}`, text: "The connection dropped during your last change. This is the claim as it is stored now." });
+        setNotice({ tone: "error", title: `Check claim ${open.form.number}`, text: STORED_NOW });
         return null;
       }
       setNotice({ tone: "error", title: `Claim ${open.form.number} changed. Check it, then try again.`,
@@ -328,9 +328,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       if (!sample && !(await checkFresh(at))) return;
       // One write: the claim, its expenses and its receipts. On the live app it is one approval.
-      const res = await run(plan);
+      const res = await run(plan, at);
       if (res.unsure) {
-        if (sample || (await checkFresh(at))) setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: UNSURE_TEXT });
+        if (sample || (await checkFresh(at))) setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: res.message });
         void load();
         return;
       }
@@ -372,9 +372,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(at))) return;
-      const res = await run(plan);
+      const res = await run(plan, at);
       if (res.unsure) {
-        if (await checkFresh(at)) setNotice({ tone: "error", title: "The decision may not be saved", text: UNSURE_TEXT });
+        if (await checkFresh(at)) setNotice({ tone: "error", title: "The decision may not be saved", text: res.message });
         void load();
         return;
       }
