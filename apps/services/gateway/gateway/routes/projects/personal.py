@@ -3235,7 +3235,7 @@ async def _organize(
     db: Any, vis: Any, email: str, task: Any, payload: OrganizeIn,
     moved_subtasks: list[str] | None = None,
     created_steps: list[tuple[str, list[Saved]]] | None = None,
-    *, user: Any,
+    *, user: Any, members_added: list[dict[str, str]] | None = None,
 ) -> tuple[str, ThreadMarkedDone | None]:
     """Apply one decision to ``task`` inside the caller's transaction.
 
@@ -3295,6 +3295,9 @@ async def _organize(
         if moved_subtasks is not None:
             # D-PM-38 — the caller emits one "moved" event per subtask.
             moved_subtasks.extend(shifted.get("subtask_ids", []))
+        # PJM-4: the route tells the client who joined the project.
+        (members_added if members_added is not None else []).extend(
+            shifted.get("members_added", []))
         task = await load_visible_task(db, vis, task_id)
 
     # ── 2. The shared facts — one deadline, one estimate, on the task ───────
@@ -3406,11 +3409,15 @@ async def organize_my_task(
         before = str(getattr(task, "project_id", "") or "")
         moved_subtasks: list[str] = []
         created_steps: list[tuple[str, list[Saved]]] = []
+        members_added: list[dict[str, str]] = []
         disposition, marked = await _organize(
             db, vis, email, task, payload, moved_subtasks=moved_subtasks,
-            created_steps=created_steps, user=user,
+            created_steps=created_steps, user=user, members_added=members_added,
         )
         result = await _read_my_task(db, email, task_id)
+        if members_added:
+            # PJM-4 (rule 10): the client says who joined the project.
+            result["members_added"] = members_added
     queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
     # way `POST /tasks/{id}/move` does. Automations bound to "Task moved"

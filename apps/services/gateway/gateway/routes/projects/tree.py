@@ -32,6 +32,8 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
+    ASSIGN_ADD_REFUSED,
+    GRANT_IN_USE,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,
@@ -41,9 +43,11 @@ from gateway.routes.projects.authority import (
     assert_may_move_project,
     assert_may_name_lead,
     assert_may_revoke_grant,
+    assign_scope,
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
+    got_tasks,
     grant_lead,
     grant_role,
     lock_grants,
@@ -2543,10 +2547,18 @@ async def read_project_audience(
         node = await load_visible_project(db, vis, project_id)
         if beyond:
             await load_visible_project(db, vis, beyond)
-        return await project_audience(
+        answer = await project_audience(
             db, str(node.id), vis.organization_id, people=asked,
             beyond=str(beyond).strip().lower(),
         )
+        scope = await assign_scope(db, user, node.id) if asked else None
+        if scope is not None:
+            # PJM-4 (rule 10): the card of an assign names who becomes a member.
+            answer["joins"] = scope.joiners(user, asked)
+            answer["may_add"] = scope.may_add
+            # The chat quotes the reason, and it never writes its own.
+            answer["refused"] = "" if scope.may_add else ASSIGN_ADD_REFUSED
+        return answer
 
 
 def _grant_echo(user: UserContext, row: Any) -> dict:
@@ -2642,7 +2654,13 @@ async def create_grant(
 async def delete_grant(
     project_id: str, grant_id: str,
     user: UserContext = Depends(get_current_user),
+    only_if_unused: bool = False,
 ) -> dict:
+    """Take back one grant.
+
+    *only_if_unused* is for the Undo of an assign (PJM-4). It answers 409 when
+    the person got the role ``admin`` since, or got another task of the project.
+    """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
@@ -2652,7 +2670,7 @@ async def delete_grant(
         await lock_grants(db, user, project_id)
         found = (await db.execute(
             text(
-                "SELECT subject, role FROM pm_project_grants "
+                "SELECT subject, role, created_at FROM pm_project_grants "
                 "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
             ),
             {"gid": grant_id, "pid": project_id},
@@ -2660,6 +2678,11 @@ async def delete_grant(
         if found is None:
             raise HTTPException(status_code=404, detail="Grant not found")
         await assert_may_revoke_grant(db, user, node, found.subject)
+        if only_if_unused and (
+            found.role == "admin"
+            or await got_tasks(db, user, project_id, found.subject, found.created_at)
+        ):
+            raise HTTPException(status_code=409, detail=GRANT_IN_USE)
         row = (await db.execute(
             text(
                 "DELETE FROM pm_project_grants "
