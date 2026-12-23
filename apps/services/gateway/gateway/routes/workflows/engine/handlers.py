@@ -106,6 +106,10 @@ class NodeServices:
     #: refuses an org off ``MODULE_RUN_ORGS``. ``None`` (a run with no org, or
     #: a stub) is always refused (STU-Q15a).
     organization_id: str | None = None
+    #: True when the run is a WhatsApp conversation (WB-46b-1): the run row
+    #: holds a ``conversation_key``. A ``wait_for_message`` node fails in any
+    #: other run, because no message can reach it.
+    conversation: bool = False
     #: ``is_stopped()`` → True when the workflow of the run is disabled
     #: (STU-J3c-1). The runner calls it before each node that it does not
     #: replay, and before the gate check. The wiring
@@ -371,6 +375,17 @@ async def _execute_human_step(
     return {"completed": True}
 
 
+async def _execute_wait_for_message(
+    block: dict[str, Any], state: dict[str, Any], services: NodeServices,
+) -> dict[str, Any]:
+    """The node ``wait_for_message`` (WB-46b-1). In a conversation the runner
+    pauses it, and it reaches this handler only when a message cleared it. The
+    runner adds the ids of that message. Each other run ends here."""
+    if not services.conversation:
+        raise NodeExecutionError("This step works only in a WhatsApp conversation.")
+    return {}
+
+
 #: The handlers of the nodes that act on an internal app. One table keeps
 #: ``execute_node`` under the complexity ceiling as the set grows.
 _INTERNAL_HANDLERS: dict[
@@ -381,4 +396,5 @@ _INTERNAL_HANDLERS: dict[
     "studio_write": _execute_studio_write,
     "channel_post": _execute_channel_post,
     "human_step": _execute_human_step,
+    "wait_for_message": _execute_wait_for_message,
 }

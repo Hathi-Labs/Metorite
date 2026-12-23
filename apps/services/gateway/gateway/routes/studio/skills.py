@@ -319,8 +319,10 @@ async def _catalog_ids(user: UserContext) -> Mapping[str, str]:
     the link, so a skill stays valid while the machine is off. A run of the
     skill still takes the 60 s filter."""
     may_use = actions.member_check(user)
+    rows = await actions.catalog_rows(may_use=may_use, link_filter="flag")
+    # BRAIN-8a: a core read is an action of an app only. It brings no chat tool.
     return actions.MemberClasses(
-        await actions.catalog_rows(may_use=may_use, link_filter="flag"), may_use)
+        [r for r in rows if not actions.is_core_read(str(r["id"]))], may_use)
 
 
 def _actions_of(body: dict[str, Any]) -> list[str]:

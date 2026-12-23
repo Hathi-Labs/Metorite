@@ -13,3 +13,5 @@ Fence: `test_studio_art_tool.py`, parity fences
 ## Done when
 
 Mira makes a graphic from a chat turn with `studio_image`, and the tool is absent with the flag off.
+
+From the ART-2 review: an open preview or live frame reads a picture once. `manifest_hash` leaves out `assets`. So put the stamps of `assets` in the frame key of the preview, or a new picture shows only after Restart.

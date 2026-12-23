@@ -1,0 +1,421 @@
+"""SHARE-2a (task 6585): the level of a field and the ``reveal`` of a grant, with no database.
+
+Spec: ``project-docs/specs/ai_studio_rows/SHARE-2.md``. Code: ``studio_fields.py``,
+``studio_access.py`` and ``studio_sensitivity.py``. The store is ``test_studio_sensitivity_r8.py``.
+
+The table ``tests/fixtures/studio_sensitivity_cases.json`` holds one case for each refusal
+that a manifest alone can show. ``draftProblems.test.ts`` reads the same table.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from acb_common import studio_access as sa
+from acb_common.studio_consent import consent
+from acb_common.studio_fields import (
+    FieldError,
+    check_can_be_hot,
+    parse_field_spec,
+    stored_field,
+)
+from acb_common.studio_manifest import validate_manifest
+from acb_common.studio_rules import parse_rules
+from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels
+from gateway.studio import objects_store as store
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = json.loads((ROOT / "tests/fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"]
+HEAD = {"studio": 1, "id": "pay_app", "name": "Pay", "purpose": "Pay runs.", "roles": ["hr"]}
+ADD = {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}
+
+
+def _field(key: str, level: str | None = None, kind: str = "number", **more: Any) -> Any:
+    return parse_field_spec({"key": key, "type": kind, "sensitivity": level, **more})
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
+    found = validate_manifest({**HEAD, "objects": case["objects"]})
+    assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
+    assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
+
+
+def test_a_normal_field_keeps_the_stored_spec_of_before() -> None:
+    for level in (None, "normal"):
+        assert "sensitivity" not in _field("a", level).stored_spec()
+    spec = _field("a", "personal").stored_spec()
+    assert spec["sensitivity"] == "personal"
+    assert stored_field("a", "number", spec, False).level == "personal"
+
+
+@pytest.mark.parametrize("raw", ["secret", 3, True, ["personal"], {}])
+def test_a_stored_level_that_the_code_does_not_know_is_restricted(raw: Any) -> None:
+    assert stored_field("a", "text", {"sensitivity": raw}, False).level == "restricted"
+
+
+def test_a_restricted_field_cannot_turn_hot() -> None:
+    check_can_be_hot(_field("a", "personal"))
+    with pytest.raises(FieldError, match="restricted field cannot be hot"):
+        check_can_be_hot(_field("a", "restricted"))
+
+
+def _of(reveal: Any, hide: Any = None) -> dict[str, Any]:
+    return {"role": "hr", "read": "all", "hide": hide, "reveal": reveal}
+
+
+def test_reveal_round_trips_and_an_unreadable_one_drops_the_grant() -> None:
+    grants = sa.parse_access([_of(["b", "a"])])
+    assert grants is not None and grants[0].stored()["reveal"] == ["b", "a"]
+    assert sa.stored_access([g.stored() for g in grants]) == grants
+    assert sa.stored_access([_of("a")]) == ()
+    assert "reveal" not in sa.Grant("hr").stored()
+    for bad in ("a", [1], ["A"], ["a", "a"]):
+        with pytest.raises(sa.AccessError) as refused:
+            sa.parse_access([_of(bad)])
+        assert refused.value.path.startswith("[0].reveal")
+
+
+def test_two_accesses_that_differ_in_reveal_are_not_the_same() -> None:
+    def parse(reveal: Any) -> Any:
+        return sa.parse_access([_of(reveal)])
+
+    assert sa.same_access(parse(["a", "b"]), parse(["b", "a"]))
+    assert not sa.same_access(parse(["a"]), parse(["a", "b"]))
+    assert not sa.same_access(parse(["a"]), parse(None))
+
+
+def test_a_grant_hides_each_sensitive_key_that_it_does_not_reveal() -> None:
+    """SHARE-2b. The right is a part of the ``hide`` keys, so each method of a scope follows it."""
+    viewer = sa.Viewer("m@pay.test", frozenset({"hr"}))
+    data, keys = {"iban": "x", "note": "y"}, ("iban",)
+
+    def scope(reveal: Any, hide: Any = None, *, sensitive: Any = keys, write: Any = "all") -> sa.Scope:
+        grant = {**_of(reveal, hide), "write": write}
+        return sa.scope_for(sa.parse_access([grant]), viewer, owner=False, sensitive=sensitive)
+
+    for no_right in (scope(None), scope(["note"]), scope(["iban"], ["iban"])):
+        assert no_right.hidden_for(data) == no_right.maybe_hidden() == no_right.unwritable(data) == {"iban"}
+        assert not no_right.shows_all(["iban"]) and no_right.shows_all(["note"])
+    # A reveal never lifts a `hide`, also beside another sensitive key.
+    assert scope(["iban"], ["iban"], sensitive=("iban", "note")).maybe_hidden() == {"iban", "note"}
+    for with_right in (scope(["iban"]), scope(None, sensitive=())):
+        assert not with_right.hidden_for(data) | with_right.maybe_hidden() | with_right.unwritable(data)
+        assert with_right.shows_all(["iban"])
+    # With no sensitive key, the grants are the parsed ones, unchanged.
+    grants = sa.parse_access([_of(["iban"], ["note"])])
+    assert grants is not None
+    assert sa.scope_for(grants, viewer, owner=False).grants[0] is grants[0]
+    assert sa.scope_for(grants, viewer, owner=True, sensitive=keys).open
+
+
+OPEN_LEVELS = {"iban": "restricted", "mail": "personal"}
+
+
+@pytest.mark.parametrize(("surface", "is_open", "absent", "marked"), [
+    ("app", False, set(), set()), ("app", True, set(), set()),
+    ("chat", False, set(), {"iban"}), ("chat", True, {"iban", "mail"}, set()),
+    *((s, o, {"iban", "mail"}, set()) for s in ("search", "export", "logic", None) for o in (True, False))])
+def test_the_surface_table(surface: Any, is_open: bool, absent: set[str], marked: set[str]) -> None:
+    """SHARE-2c. The table of the spec, for a viewer who has the right, the owner too."""
+    for owner in (True, False):
+        left = sa.withheld_keys(OPEN_LEVELS, surface, owner=owner, is_open=is_open)
+        marks = sa.marked_keys(OPEN_LEVELS, surface, is_open=is_open)
+        assert marks == marked and marks <= left
+        # An open object holds no restricted field. A level that this code does not know fails closed.
+        assert left - marks == ({"iban"} if surface == "app" and is_open and not owner else absent)
+        assert not sa.withheld_keys({}, surface, owner=owner, is_open=is_open)
+    assert sa.quiet_keys(OPEN_LEVELS, surface) == (set() if surface == "app" else set(OPEN_LEVELS))
+
+
+def test_a_viewer_has_no_surface_until_a_caller_names_one() -> None:
+    assert sa.Viewer("m@pay.test").surface is None
+    for bad in ("App", "", "web"):
+        with pytest.raises(ValueError, match="surface"):
+            sa.Viewer("m@pay.test", surface=bad)
+
+
+def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
+    for sent in (sa.MARK, f" {sa.MARK} ", ["a", sa.MARK], {"id": sa.MARK}, [{"minor": 1, "x": [sa.MARK]}]):
+        assert sa.holds_mark(sent), sent
+    for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
+        assert not sa.holds_mark(sent), sent
+
+
+#: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
+#: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
+GATEWAY = "apps/services/gateway/gateway"
+VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
+    ("routes/crm/form_module.py", ""): ["none"],
+    ("routes/crm/own_modules.py", "_viewer"): ["none"],
+    ("routes/crm/products.py", "_viewer"): ["none"],
+    ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
+    ("routes/studio/files.py", "_read"): ["none"],
+    ("routes/studio/invoke.py", "_check"): ["none"],
+    ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
+    ("routes/studio/invoke.py", "_plan_title"): ["none"],
+    ("routes/studio/invoke.py", "_record_before"): ["SURFACE_CHAT"],
+    ("routes/studio/invoke.py", "_record_unmoved"): ["none", "none"],
+    ("routes/studio/invoke.py", "_render_read"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_render_store"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_row_viewer"): ["surface", "surface"],
+    ("routes/studio/invoke.py", "_run_as_session"): ["none"],
+    ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
+    ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
+    ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/graph_records.py", "open_records"): ["none"],
+    ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
+    ("studio/objects_store.py", "_check_cross_relations"): ["none"],
+    ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
+    **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
+    ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
+    ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
+}
+#: The places that may name the surface `app`.
+APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+#: A call that builds a viewer, and the place of its positional surface.
+_BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
+
+
+def _surface_sites(words: str) -> tuple[dict[str, list[str]], set[str]]:
+    """The surfaces that each top-level function of *words* names, and the functions that name `app`."""
+    tree, sites, app = ast.parse(words), {}, set()
+    for top in tree.body:
+        name = getattr(top, "name", "")
+        for n in ast.walk(top):
+            if isinstance(n, ast.ImportFrom) and any(a.name in _BUILDERS and a.asname for a in n.names):
+                sites.setdefault(name, []).append("an alias of a builder")
+            if isinstance(n, (ast.Name, ast.Attribute)) and ast.unparse(n).endswith("SURFACE_APP"):
+                app.add(name)
+            if isinstance(n, ast.Attribute) and n.attr == "surface" and isinstance(n.ctx, ast.Store):
+                sites.setdefault(f"{name} sets", []).append(ast.unparse(n))
+            if not isinstance(n, ast.Call):
+                continue
+            call = ast.unparse(n.func).rpartition(".")[2]
+            named = [ast.unparse(k.value) for k in n.keywords if k.arg in ("surface", None)]
+            if call in _BUILDERS:
+                at = _BUILDERS[call]
+                place = [ast.unparse(n.args[at])] if at is not None and len(n.args) > at else []
+                sites.setdefault(name, []).append((named or place or ["none"])[0])
+                if "'app'" in (named or place):
+                    app.add(name)
+            elif any(k.arg == "surface" for k in n.keywords) or (
+                    call == "setattr" and len(n.args) > 1 and ast.unparse(n.args[1]) == "'surface'"):
+                # Any callee can carry the surface to a viewer, as `_Outcome` does.
+                value = named or [ast.unparse(n.args[2])]
+                sites.setdefault(name, []).append(f"{call} {value[0]}")
+                if "'app'" in value:
+                    app.add(name)
+    return sites, app
+
+
+def _all_sites() -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
+    root, sites, app = Path(__file__).resolve().parents[2], {}, set()
+    for part in ("apps", "packages", "scripts"):
+        for path in (root / part).rglob("*.py"):
+            if "node_modules" in path.parts or path.name == "studio_access.py" or ".venv" in path.parts:
+                continue
+            words = path.read_text(encoding="utf-8")
+            if not any(b in words for b in ("Viewer(", "row_viewer", "SURFACE_APP", "surface=")):
+                continue
+            rel = path.relative_to(root).as_posix().removeprefix(f"{GATEWAY}/")
+            found, places = _surface_sites(words)
+            if "studio" not in rel and "studio_access" not in words:
+                # The keyword `surface` of another domain. The literal `app` still counts there.
+                found = {k: kept for k, v in found.items() if (kept := [s for s in v if " " not in s])}
+            sites.update({(rel, k): sorted(v) for k, v in found.items()})
+            app |= {(rel, k) for k in places}
+    return sites, app
+
+
+def test_each_place_that_builds_a_viewer_names_its_surface_here() -> None:
+    """R7. A new reader of values fails here until this table names its surface."""
+    sites, _ = _all_sites()
+    assert sites.pop(("routes/studio/invoke.py", "invoke_action sets")) == ["out.surface"]
+    assert sites == {k: sorted(v) for k, v in VIEWERS.items()}
+
+
+def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof() -> None:
+    """R7. `app` shows each sensitive value, so the direct proof of the BFF decides it."""
+    assert _all_sites()[1] == APP_PLACES
+    routes = Path(store.__file__).parents[1] / "routes/studio"
+    door = next(n for n in ast.parse((routes / "invoke.py").read_text(encoding="utf-8")).body
+                if getattr(n, "name", "") == "invoke_action")
+    said = {ast.unparse(t): ast.unparse(n.value) for n in ast.walk(door) if isinstance(n, ast.Assign)
+            for t in n.targets}
+    assert said["direct"] == "_is_direct(request, user)"
+    assert said["out.surface"] == "SURFACE_APP if direct else SURFACE_CHAT"
+    csv = ast.parse((routes / "csv_import.py").read_text(encoding="utf-8"))
+    callers = {n.name: ast.unparse(n) for n in csv.body if isinstance(n, ast.AsyncFunctionDef)
+               and "_run_chunk(" in ast.unparse(n) and n.name != "_run_chunk"}
+    assert set(callers) == {"run_import"}
+    proof = callers["run_import"].index("if not _is_direct(request, user):\n        raise HTTPException(")
+    assert proof < callers["run_import"].index("_run_chunk(")
+
+
+@pytest.mark.parametrize("bad", [
+    "async def peek(db): return Viewer('a@b.c')", "x = _viewer.row_viewer(m, p, o, surface='app')",
+    "def f(m): return Viewer(m, frozenset(), None, 'app')", "def f(v): return replace(v, surface='app')",
+    "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V",
+    "def f(): return _Outcome(action='x', surface='app')", "def f(out): setattr(out, 'surface', 'app')",
+    "async def f(db): await _run_read(db, m, p, r, b'', _Outcome(action='x', surface='app'))"])
+def test_the_scan_sees_a_new_place(bad: str) -> None:
+    sites, app = _surface_sites(bad)
+    assert sites and ("app" not in bad.lower() or app)
+
+
+@pytest.mark.parametrize("call", ["scope_for", "source_scope", "_View", "withheld_keys", "stored_level"])
+def test_one_place_of_the_store_decides_the_right(call: str) -> None:
+    """R7. Each scope that reads or writes a value takes the stored levels. The two calls with none
+    ask for the row rule only. No other gateway file builds a scope or a view, or reads a level."""
+    home = Path(store.__file__)
+    # `mcp_actions.py` has a class `_View` of its own.
+    found = [(path, n) for path in ([home] if call == "_View" else home.parents[1].rglob("*.py"))
+             if call in (words := path.read_text(encoding="utf-8")) for n in ast.walk(ast.parse(words))
+             if isinstance(n, ast.Call) and ast.unparse(n.func).rpartition(".")[2] == call]
+    assert found and {path for path, _ in found} == {home}
+    if call in ("scope_for", "source_scope"):
+        bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
+        assert len(bare) == (2 if call == "scope_for" else 0), bare
+    if call == "_View":
+        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
+
+
+def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:
+    rules = parse_rules([
+        {"name": "sum", "kind": "formula", "target": "total", "expr": ADD, "rounding": "half_up"},
+        {"name": "twice", "kind": "formula", "target": "more", "rounding": "half_up",
+         "expr": {"fn": "add", "args": [{"ref": "total"}, {"ref": "total"}]}}])
+    return LevelObject("pay", [_field("a", a), _field("b"), _field("total", total),
+                               _field("more"), _field("run", kind="relation", to="run")],
+                       rules, more.pop("access", ()), **more)
+
+
+RUN = LevelObject("run", [_field("sum"), _field("half")], parse_rules([
+    {"name": "all", "kind": "rollup", "target": "sum", "source": "pay", "via": "run",
+     "agg": "sum", "field": "more"},
+    {"name": "h", "kind": "formula", "target": "half", "rounding": "half_up",
+     "expr": {"fn": "add", "args": [{"ref": "sum"}, {"ref": "sum"}]}}]), ())
+
+
+def test_a_dropped_rule_still_raises_its_target_and_the_refusal_names_both_fields() -> None:
+    old = parse_rules([{"name": "sum", "kind": "formula", "target": "total", "expr": ADD,
+                        "rounding": "half_up"}])
+
+    def pay(rules: Any = (), **total: Any) -> LevelObject:
+        return LevelObject("pay", [_field("a", "restricted"), _field("b"), _field("total", **total)],
+                           rules, (), was=old)
+
+    assert package_levels([pay()])["pay"]["total"] == "restricted" and level_problems([pay()]) == []
+    for total in ({"hot": True}, {"level": "normal"}):
+        [found] = level_problems([pay(**total)])
+        assert found.field == "total" and found.message.endswith("still holds values of `pay.a`.")
+        assert len(found.message.split()) <= 25
+    # A rule that stays is no dropped rule.
+    assert "still holds" not in level_problems([pay(old, hot=True)])[0].message
+
+
+def test_a_chain_of_formulas_and_a_roll_up_keep_the_highest_level() -> None:
+    for order in ([RUN, _pay("personal")], [_pay("personal"), RUN]):
+        levels = package_levels(order)
+        assert levels["pay"] == {"a": "personal", "b": "normal", "total": "personal",
+                                 "more": "personal", "run": "normal"}
+        assert levels["run"] == {"sum": "personal", "half": "personal"}
+    assert package_levels([_pay(None), RUN])["run"] == {"sum": "normal", "half": "normal"}
+
+
+def test_a_lookup_takes_the_level_of_its_table_and_of_its_own_keys() -> None:
+    def levels(price: str | None, sku: str | None) -> str:
+        table = LevelObject("price", [_field("sku", kind="text", hot=True), _field("amount", price)])
+        line = LevelObject("line", [_field("sku", sku, "text"), _field("cost")], parse_rules([
+            {"name": "find", "kind": "lookup", "target": "cost", "source": "price", "field": "amount",
+             "match": [{"field": "sku", "ref": "sku"}]}]))
+        return package_levels([line, table])["line"]["cost"]
+
+    assert levels(None, None) == "normal"
+    assert levels("restricted", None) == "restricted" and levels(None, "personal") == "personal"
+
+
+def test_a_target_cannot_declare_a_level_below_its_inputs() -> None:
+    for source, target in (("restricted", "normal"), ("restricted", "personal"), ("personal", "normal")):
+        [problem] = [p for p in level_problems([_pay(source, target)]) if p.field == "total"]
+        assert f"it reads a {source} field" in problem.message
+    assert level_problems([_pay("restricted")]) == level_problems([_pay("personal", "restricted")]) == []
+
+
+def test_a_key_rule_names_its_restricted_field_beside_the_hot_refusal() -> None:
+    fields = [_field("qty", "restricted", hot=True), _field("sku", "restricted", "text", hot=True)]
+    rules = parse_rules([{"name": "one", "kind": "unique", "fields": ["sku"]},
+                         {"name": "stock", "kind": "group_sum_min", "field": "qty",
+                          "group_by": ["sku"], "min": 0}])
+    found = level_problems([LevelObject("pay", fields, rules, ())])
+    assert {(p.field, p.rule) for p in found if p.rule} == {
+        ("sku", "one"), ("sku", "stock"), ("qty", "stock")}
+
+
+def test_a_computed_restricted_field_needs_access_too() -> None:
+    assert {p.field for p in level_problems([_pay("restricted", access=None)])} == {"a", "total", "more"}
+
+
+def test_a_level_that_the_manifest_leaves_out_is_the_stored_one() -> None:
+    kept = LevelObject("pay", [_field("a")], stored={"a": "restricted"}, access=())
+    assert package_levels([kept]) == {"pay": {"a": "restricted"}} and level_problems([kept]) == []
+    hot = LevelObject("pay", [_field("a", hot=True)], stored={"a": "restricted"}, access=())
+    assert [p.field for p in level_problems([hot])] == ["a"]
+
+
+def test_the_publish_answer_and_its_audit_name_a_level_only_when_one_changed() -> None:
+    from gateway.routes.studio import packages
+    from gateway.studio.objects_store import SyncResult
+
+    none, one = SyncResult(), SyncResult(levels_set=(("pay", "iban", "personal"),))
+    assert "levels_set" not in packages._sync_out(none) and "levels" not in packages._sync_audit(1, none)
+    assert one.changed and packages._sync_out(one)["levels_set"] == [["pay", "iban", "personal"]]
+    assert packages._sync_audit(1, one)["levels"] == ["pay.iban.personal"]
+
+
+def test_the_consent_lists_a_sensitive_field() -> None:
+    fields = [{"key": k, "type": "text", "sensitivity": level}
+              for k, level in (("iban", "personal"), ("note", "normal"), ("free", None))]
+    found = consent({**HEAD, "objects": [{"name": "pay", "fields": fields}]})
+    assert found["sensitive_fields"] == [{"object": "pay", "field": "iban"}]
+
+
+def test_the_consent_lists_a_computed_field_and_never_raises() -> None:
+    rule = {"name": "sum", "kind": "formula", "target": "total", "expr": ADD, "rounding": "half_up"}
+    fields = [{"key": "a", "type": "number", "sensitivity": "restricted"},
+              {"key": "b", "type": "number"}, {"key": "total", "type": "number"}]
+    cost = {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team",
+            "agg": "sum", "field": "total"}
+    team = {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [cost]}
+    pay = {"name": "pay", "fields": fields, "rules": [rule]}
+    found = consent({**HEAD, "objects": [team, pay]})
+    assert found["sensitive_fields"] == [
+        {"object": o, "field": f} for o, f in (("pay", "a"), ("pay", "total"), ("team", "cost"))]
+    for level in (3, [], {}, "secret"):
+        for rules in (None, 3, [None], [{}], [{"name": "x", "kind": []}], [{**rule, "expr": 3}],
+                      [{**cost, "source": [], "field": {}}]):
+            odd = {"name": "pay", "rules": rules, "fields": [
+                None, {}, {"key": []}, {"key": "a", "sensitivity": level}, {"key": "a"}]}
+            got = consent({**HEAD, "objects": [odd, odd, 3]})["sensitive_fields"]
+            assert {"object": "pay", "field": "a"} in got
+
+
+def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
+    """The title rule of the client reads it (``packagePreview.ts::isSensitive``). A normal
+    field keeps the answer of before. The app of a viewer (``viewer.project``) gets it too."""
+    from datetime import UTC, datetime
+
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "pay", None, "a@b.test", now, now,
+                             (_field("a", "personal"), _field("b"), _field("c", "restricted")))
+    a, b, c = _object_out(obj)["fields"]
+    assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
+    assert list(a) == [*b, "sensitivity"]

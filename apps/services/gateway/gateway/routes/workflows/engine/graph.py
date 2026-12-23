@@ -89,8 +89,16 @@ NODE_TYPES = frozenset(
         # `approval` node directly, one approval clears one such step, and its
         # config is literal (`CHANNEL_POST_KEYS`).
         "channel_post",
+        # WB-46b-1 (`whatsapp_bots.md` §14.3 WB-46) — a pause until the next
+        # message of the WhatsApp chat that started the run. It has no config.
+        "wait_for_message",
     }
 )
+
+#: The gate nodes. One pause row holds a run, so `wait_for_message` may not
+#: stand on a branch that is parallel to one of them
+#: (`_validate_message_waits`).
+GATE_TYPES = frozenset({"approval", "wait", "human_step", "wait_for_message"})
 
 #: The node types that ONE approval directly above clears (STU-B2c-2d,
 #: CH-TEAM-2b). The parked decision of that approval is the approval of the
@@ -335,6 +343,7 @@ def validate_graph(
     _validate_studio_writes(parsed, edge_keys, issues)
 
     upstream = _upstream_map(parsed)
+    _validate_message_waits(parsed, edge_keys, upstream, issues)
     for nid, node in parsed.nodes.items():
         _validate_node(
             nid,
@@ -478,6 +487,58 @@ def _validate_topology(
                 issues.append(
                     GraphIssue("unreachable", "node is not connected to the trigger", nid)
                 )
+
+
+def _validate_message_waits(
+    parsed: _Parsed,
+    edge_keys: set[tuple[str, str, str]],
+    upstream: dict[str, set[str]],
+    issues: list[GraphIssue],
+) -> None:
+    """Refuse a ``wait_for_message`` node that is parallel to another gate
+    (WB-46b-1). A run stores one pause row, so the second gate would wait
+    unseen, and the idle end of the message would cancel it unasked.
+
+    Two nodes are parallel when neither is upstream of the other, unless the
+    two arms of one condition part them: only one arm runs. A node has one
+    parent (no fan-in), so the path from the trigger is one line."""
+    waits = [n for n, node in parsed.nodes.items() if _node_type(node) == "wait_for_message"]
+    if not waits:
+        return
+    parent = {tgt: (src, handle) for src, tgt, handle in sorted(edge_keys)}
+
+    def path(nid: str) -> list[tuple[str, str]]:
+        """``(node, handle that leaves it)`` from the trigger to *nid*."""
+        steps: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        while nid in parent and nid not in seen:
+            seen.add(nid)
+            nid, handle = parent[nid]
+            steps.append((nid, handle))
+        return steps[::-1]
+
+    gates = [n for n, node in parsed.nodes.items() if _node_type(node) in GATE_TYPES]
+    for wait in waits:
+        for gate in gates:
+            if gate == wait or gate in upstream.get(wait, set()) or wait in upstream.get(gate, set()):
+                continue
+            shared = [
+                (a, b) for a, b in zip(path(wait), path(gate), strict=False) if a[0] == b[0]
+            ]
+            if not shared:
+                continue  # not one tree: the check above names that fault
+            (split, left), (_same, right) = shared[-1]
+            if _node_type(parsed.nodes[split]) in BRANCHING_TYPES and left != right:
+                continue
+            issues.append(
+                GraphIssue(
+                    "parallel_message_wait",
+                    "Wait for a message cannot run beside another step that waits. "
+                    "Put the two steps one after the other",
+                    wait,
+                )
+            )
+            break
 
 
 def _validate_studio_writes(

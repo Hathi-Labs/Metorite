@@ -16,6 +16,7 @@ import type { FieldSpec } from "./fieldCheck";
 import type { PreviewControls } from "./packagePreview";
 import { type ObjectRow, type PackageDetail, manifestDetail } from "./realDoor";
 import type { StudioDataDoor } from "./dataDoor";
+import { draftAsset } from "./realDoor";
 import { makeRefusingDoor } from "./sampleRows";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -110,11 +111,14 @@ export function pageDoorFor(
   return draftDoorFor(pkg, detail, true);
 }
 
-/** The preview door of a draft: the app's own sample rows, and no call to the gateway. */
+/**
+ * The preview door of a draft: the app's own sample rows. The one call to the gateway reads a graphic of the
+ * draft (STU-ART), a picture of the app itself.
+ */
 export function draftDoorFor(
   pkg: string, detail: Pick<PackageDetail, "draftHash" | "manifest">, codeFirst: boolean,
 ): StudioDataDoor {
-  return makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
+  return Object.assign(makeRefusingDoor(`${pkg}:${detail.draftHash ?? "draft"}`, frameDoorFields(detail.manifest), {
     samples: frameDoorSamples(detail.manifest), actions: frameDoorActions(detail.manifest), codeFirst,
-  });
+  }), { asset: draftAsset(pkg) });
 }

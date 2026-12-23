@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 PostSyncHook = Callable[[str], Awaitable[None]]
@@ -25,7 +26,9 @@ PostSyncHook = Callable[[str], Awaitable[None]]
 # scheduler captured DURING persist — it takes ``(account_id, changes)`` where
 # ``changes`` is a list of ``(message, old_categories)`` pairs (the categories a
 # message had BEFORE this sync's upsert overwrote them). See ``learn_label_changes``.
-LabelLearnHook = Callable[[str, list[Any]], Awaitable[None]]
+# The third argument is the start of the sync by the database clock, or None
+# (task 6501).
+LabelLearnHook = Callable[..., Awaitable[None]]
 # CE-16b. ``(org)``: whether the calendar reads the invites of this org.
 InvitesWantedHook = Callable[[str], bool]
 # ``(db, org, account_id, data, *, message_id, from_email, folder) -> word``.
@@ -139,8 +142,9 @@ async def run_hook(hook: PostSyncHook | None, account_id: str) -> None:
 
 async def run_label_learn_hook(
     hook: LabelLearnHook | None, account_id: str, changes: list[Any],
+    started_at: datetime | None = None,
 ) -> None:
     """Await the label-learning hook with the ``(message, old_categories)``
     changes captured during persist; no-op if unregistered or nothing changed."""
     if hook is not None and changes:
-        await hook(account_id, changes)
+        await hook(account_id, changes, started_at)
