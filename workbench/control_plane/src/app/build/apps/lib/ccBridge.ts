@@ -60,7 +60,7 @@ import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
-import { isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { ASSET_NAME, type AssetBytes, isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -554,7 +554,7 @@ __CF_FAIL__      e.code = code;
     window.cc = Object.freeze({
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
-        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES__
+        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES____SA_ASSET__
       })__CF_CC____SM_MAPS__
     });
   })();
@@ -616,6 +616,13 @@ const FILE_SDK: Readonly<Record<"SF_PICK" | "SF_FILES", string>> = {
         download: function (r) { r = r || {}; return call("door.download", [{ object: r.object, record: r.record, field: r.field, id: r.id }]); }`,
 };
 
+/**
+ * STU-ART (task 6545). `cc.door.asset`: the bytes of a graphic of the app. It is in the script only for an org
+ * on STUDIO_CODE_FIRST_ORGS and on STUDIO_ART_ORGS. Else `cc.door` has no `asset`, and `AppImage` draws its fallback.
+ */
+const ASSET_SDK = `,
+        asset: function (name) { return call("door.asset", [name]); }`;
+
 export interface BuildScreenSdkOpts {
   /** The id of the screen. The broker answers only this id ({@link acceptsBridgeMessage}). */
   slug: string;
@@ -638,6 +645,11 @@ export interface BuildScreenSdkOpts {
    * It does nothing without `codeFirst`. Absent or false: the script has no file method.
    */
   uploads?: boolean;
+  /**
+   * STU-ART. True for an org with the `studio_art` fact. It does nothing without `codeFirst`. Absent or false:
+   * the script has no `cc.door.asset`.
+   */
+  art?: boolean;
   /**
    * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. It does nothing without `codeFirst`. Absent or
    * false: `cc.maps` is absent ({@link MAPS_SDK}).
@@ -670,6 +682,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
     .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
+    .replace("__SA_ASSET__", on && opts.art === true ? ASSET_SDK : "")
     .replace("__SM_MAPS__", maps ? MAPS_SDK : "")
     .replace("__SM_ROUTE__", route ? MAPS_ROUTE_SDK : "")
     .replace("__SM_PLACE__", place ? MAPS_PLACE_SDK : "");
@@ -1355,6 +1368,10 @@ export type ScreenDispatcher = BridgeDispatcher & {
   stats(): { running: number; waiting: number; disposed: boolean };
 };
 
+/** STU-ART. The names of the manifest key `assets` (`studio_manifest.py` MAX_NAMES), and the calls of a second. */
+const ASSET_NAMES_MAX = 40;
+const ASSET_CALLS_PER_SECOND = 40;
+
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
@@ -1401,6 +1418,10 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
   let downloading = false;
   const liveSaves: (() => void)[] = [];
+  // STU-ART. Pictures have their own bucket and their own queue, so a grid of pictures never refuses a data read.
+  // The queue holds one call for each name of the manifest key `assets` (at most 40).
+  const assetTake = tokenBucket(ASSET_CALLS_PER_SECOND, now);
+  const assetReads = readQueue(2, ASSET_NAMES_MAX);
   // STU-MAPS MAPS-1a D4. The lane of the map part: its own bucket, its own queue and its own count for the mount.
   const maps = opts.maps === true;
   const mapTake = tokenBucket(lim.map_calls_per_second, now);
@@ -1663,6 +1684,25 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         return new TransferAnswer({ name: got.name, mime: got.mime, size: got.bytes.byteLength, bytes: got.bytes }, [got.bytes]);
       }, gone);
     },
+    // STU-ART: one graphic of the app, in a slot of the picture queue. A host with no asset read gives null.
+    "door.asset": async (args, gone) => {
+      const name = args[0];
+      if (typeof name !== "string" || !ASSET_NAME.test(name)) return null;
+      const read = opts.door.asset;
+      if (!read) return null;
+      return assetReads.run(async () => {
+        let got: AssetBytes | null;
+        try {
+          got = await read.call(opts.door, name);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+        if (gone.aborted) throw gone.reason;
+        if (!got) return null;
+        if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
+        return new TransferAnswer({ mime: got.mime, bytes: got.bytes }, [got.bytes]);
+      }, gone);
+    },
     // STU-FILE Q6. The parent reads the file through the same checks as `door.file`, then saves it with a
     // hidden link of its own. The frame gets `true`, and no byte. A download needs the activation of a click in
     // the frame, and one runs at a time, so a screen cannot fill the disk of the member.
@@ -1713,7 +1753,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const placeLane = mapsPlace && call.method === "maps.place";
     const method = lane ? mapTile : routeLane ? mapRoute : placeLane ? mapPlace : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
-    if (!(lane ? mapTake() : routeLane ? routeTake() : placeLane ? placeTake() : take())) throw new BridgeCallError("runtime_busy");
+    if (!(lane ? mapTake() : routeLane ? routeTake() : placeLane ? placeTake() : call.method === "door.asset" ? assetTake() : take())) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
     // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
@@ -1749,6 +1789,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       live.clear();
       reads.dispose();
       mapQueue.dispose();
+      assetReads.dispose();
       for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),
