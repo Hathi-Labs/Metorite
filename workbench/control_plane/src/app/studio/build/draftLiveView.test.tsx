@@ -42,7 +42,7 @@ const answer = vi.hoisted(() => ({ data: undefined as unknown, error: null as st
 vi.mock("@/lib/useCachedResource", () => ({ useCachedResource: () => ({ ...answer, loading: false, refreshing: false, refresh: () => {} }) }));
 
 import AppViewBar from "./components/AppViewBar";
-import Stage from "./components/Stage";
+import Stage, { graphicsKey } from "./components/Stage";
 
 const PKG = "11111111-2222-3333-4444-555555555555";
 const MANIFEST = {
@@ -170,5 +170,15 @@ describe("the stage", () => {
     expect(src).toContain("{p.page === APP_PAGE && !live ? (");
     expect(src).toMatch(/\{screen \? \(\s*<ScreenRun /);
     expect(src).toContain('className={live ? "hidden" : "min-h-0 flex-1 overflow-auto"}');
+  });
+});
+
+// STU-ART (task 6546). Mutation: drop `assets` from graphicsKey -> red.
+describe("the graphics key of the preview", () => {
+  it("changes when a picture changes, and stays for any other change", () => {
+    const at = (stamp: string, name = "a") => ({ name, assets: { hero: { stamp, kind: "banner" } } });
+    expect(graphicsKey(at("1"))).not.toBe(graphicsKey(at("2")));
+    expect(graphicsKey(at("1", "b"))).toBe(graphicsKey(at("1")));
+    expect(graphicsKey(null)).toBe(graphicsKey({}));
   });
 });

@@ -39,6 +39,8 @@ import {
   type AskFirst,
   audienceOf,
   canChange,
+  canJoin,
+  canLeave,
   everyoneLabel,
   memberHint,
   memberName,
@@ -117,7 +119,11 @@ function MemberRow({
       ) : (
         <span className="shrink-0 text-xs text-muted-foreground">{roleLabel(member.role)}</span>
       )}
-      {editable ? (
+      {canLeave(member) ? (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onRemove(member)}>
+          Leave
+        </Button>
+      ) : editable ? (
         <Button
           variant="ghost"
           size="icon-sm"
@@ -144,6 +150,7 @@ export function MembersView({
   onAdd,
   onRole,
   onRemove,
+  onJoin,
 }: {
   read: MembersRead;
   busy: boolean;
@@ -154,6 +161,7 @@ export function MembersView({
   onAdd: (subject: string, role: MemberRole) => Promise<boolean>;
   onRole: (m: ProjectMember, role: MemberRole) => void;
   onRemove: (m: ProjectMember) => void;
+  onJoin: () => void;
 }) {
   const [pick, setPick] = useState<SearchHit | null>(null);
   const [role, setRole] = useState<MemberRole>("member");
@@ -188,6 +196,17 @@ export function MembersView({
         </div>
         {above ? <p className={NOTE}>{above}</p> : null}
       </div>
+
+      {canJoin(read) ? (
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+            You can see this project, and you are not in it.
+          </span>
+          <Button size="sm" disabled={busy} onClick={onJoin}>
+            Join
+          </Button>
+        </div>
+      ) : null}
 
       {read.may_write ? (
         <div className="flex flex-wrap items-start gap-2">
@@ -272,7 +291,7 @@ export function MembersView({
   );
 }
 
-/** The dialog before its answer: a wait, or why the read failed. */
+/** The dialog before its answer: a wait, or why the read failed. `stale`: above a list that did not refresh. */
 export function MembersWait({
   error,
   onRetry,
@@ -298,6 +317,7 @@ export function MembersWait({
 
 export function MembersDialog({
   project,
+  me,
   read,
   readError,
   onRetry,
@@ -306,6 +326,8 @@ export function MembersDialog({
   onChanged,
 }: {
   project: { id: string; name: string };
+  /** The address of the reader, for Join. */
+  me: string;
   /** Null while the first read runs, or when it failed. */
   read: MembersRead | null;
   readError: string | null;
@@ -360,10 +382,12 @@ export function MembersDialog({
       Boolean(m.last_sight),
     );
     if (!removed || m.last_sight || m.last_admin) return;
+    // A person who left can come back alone only to an open project.
+    const back = read?.may_write || Boolean(read?.open_here || read?.open_above);
     toast.show({
       variant: "success",
-      title: `${m.you ? "You were" : `${memberName(m)} was`} removed from ${project.name}`,
-      action: {
+      title: m.you ? `You left ${project.name}` : `${memberName(m)} was removed from ${project.name}`,
+      action: !back ? undefined : {
         label: "Undo",
         // The old role goes with it: a grant with no role makes a member.
         onClick: () =>
@@ -408,6 +432,7 @@ export function MembersDialog({
               )
             }
             onRemove={(m) => ask(askBeforeRemove(m, project.name), () => void remove(m))}
+            onJoin={() => void act(() => projectsApi.grantAccess(project.id, me))}
           />
         ) : (
           <MembersWait error={readError} onRetry={onRetry} />

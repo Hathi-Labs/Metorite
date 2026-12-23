@@ -44,6 +44,8 @@ export interface MembersRead {
   personal?: boolean;
   company?: string;
   rows?: ProjectMember[];
+  /** PJM-3 — my own role, or null when I only see the project. */
+  my_role?: MemberRole | null;
   open_here?: string | null;
   /** The reader loses sight of the project when it is for members only. */
   open_last_sight?: boolean;
@@ -80,6 +82,15 @@ export function memberHint(m: ProjectMember): string {
  */
 export const canChange = (read: MembersRead, m: ProjectMember): boolean =>
   Boolean(read.may_write) && m.grant_id !== null && !m.lead;
+
+/** Can the reader leave with this row? It is their own grant on this project.
+ *  The lead stays a project admin by the lead, so the lead has no Leave. */
+export const canLeave = (m: ProjectMember): boolean =>
+  m.you && !m.lead && m.kind === "person" && m.grant_id !== null;
+
+/** Can the reader join? The project is open to everyone, and they are not in it. */
+export const canJoin = (read: MembersRead): boolean =>
+  read.my_role === null && Boolean(read.open_here || read.open_above);
 
 export interface MemberSection {
   key: string;
@@ -184,13 +195,13 @@ const LOSE_ADMIN = "You will no longer be a project admin here. Another project 
 export function askBeforeRemove(m: ProjectMember, projectName: string): AskFirst | null {
   if (!m.you && !m.last_sight && !m.last_admin) return null;
   return {
-    title: m.you ? `Remove yourself from ${projectName}?` : `Remove ${memberName(m)}?`,
+    title: m.you ? `Leave ${projectName}?` : `Remove ${memberName(m)}?`,
     body: m.last_sight
       ? LOSE_SIGHT
       : m.last_admin
         ? LOSE_ADMIN
-        : "You can still open it, because another access lets you in.",
-    confirmLabel: m.you ? "Remove me" : "Remove",
+        : "You are no longer a member by name. You can still open it.",
+    confirmLabel: m.you ? "Leave" : "Remove",
   };
 }
 
