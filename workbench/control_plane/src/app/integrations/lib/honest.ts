@@ -9,7 +9,6 @@ import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 
 /** The one line a member who cannot write reads, in place of each form. */
 export const ONLY_A_MANAGER = "Only an admin who manages integrations can add or change keys.";
-export const ONLY_A_MANAGER_PLUGINS = "Only an admin who manages integrations can install or remove a plugin.";
 
 export interface KeysGate {
   /** Add, configure, update and test. The gateway needs `integrations:manage`. */
@@ -107,7 +106,7 @@ export function withTakenName(existing: readonly string[] | null, taken: string 
 export function replaceWarning(name: string): string {
   return (
     `A server named ${name} exists. Adding it again replaces its address, ` +
-    "its saved header, its label, its description and its agent scope. It also " +
+    "its saved header, its label, its description and any limit on the AI agents that use it. It also " +
     "sets the read-only switch as in this form, and turns a disabled server on."
   );
 }
