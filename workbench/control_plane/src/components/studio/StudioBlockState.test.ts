@@ -49,6 +49,31 @@ describe("StudioBlockState", () => {
       expect(html).toContain("No visits yet.");
       expect(html).not.toContain("the claims");
     });
+    it("draws the no-access and not-found states over its children", () => {
+      expect(wrap({ forbidden: true })).toContain("You cannot open the items.");
+      expect(wrap({ missing: true })).toContain("was not found");
+      expect(wrap({ forbidden: true })).not.toContain("the claims");
+    });
+    it("draws its children while a filter is on (the view shows its own no-match state)", () => {
+      expect(wrap({ filtersActive: true })).toBe("<p>the claims</p>");
+    });
+    it("keeps the empty state when its children draw nothing, so a page is never blank", () => {
+      const html = renderToStaticMarkup(createElement(StudioBlockState, { loading: false, error: null }, []));
+      expect(html).toContain("No items yet.");
+    });
+    it("takes the shadcn names: isLoading for loading, and a row list for rows", () => {
+      const aliased = renderToStaticMarkup(createElement(StudioBlockState,
+        { isLoading: true, error: null } as Partial<StudioBlockStateProps>, createElement("p", null, "the claims")));
+      expect(aliased).toContain('aria-busy="true"');
+      const list = (rows: unknown[]) => renderToStaticMarkup(createElement(StudioBlockState,
+        { ...base, rows: rows as unknown as number }, createElement("p", null, "the claims")));
+      expect(list([{}, {}])).toBe("<p>the claims</p>");
+      expect(list([])).toContain("No visits yet.");
+    });
+    it("draws its children when a block that counts its rows has rows", () => {
+      const html = renderToStaticMarkup(createElement(StudioBlockState, { ...base, rows: 3 }, createElement("p", null, "the claims")));
+      expect(html).toBe("<p>the claims</p>");
+    });
     it("logs one error for a prop that it does not read, so the render check fails", () => {
       resetKitPropReports();
       const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);

@@ -19,7 +19,7 @@
  * Fence: `StudioBlockState.test.ts`.
  */
 
-import type { ReactNode } from "react";
+import { Children, type ReactNode, useRef } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton, SkeletonBoard, SkeletonRows } from "@/components/ui/Skeleton";
@@ -44,6 +44,13 @@ export interface StudioBlockStateProps extends Partial<BlockStateInput>, BlockSt
   children?: ReactNode;
 }
 
+/** The count of `rows`: a number, or the length of a row list (the shadcn name). Undefined when not given. */
+function rowCount(rows: unknown): number | undefined {
+  if (typeof rows === "number") return rows;
+  if (Array.isArray(rows)) return rows.length;
+  return undefined;
+}
+
 const BLOCK_STATE: PartSpec = {
   known: [
     "loading", "error", "forbidden", "retryable", "signedOut", "missing", "rows", "filtersActive",
@@ -59,6 +66,10 @@ const BLOCK_STATE: PartSpec = {
 export default function StudioBlockState(raw: StudioBlockStateProps) {
   const props = kitProps("StudioBlockState", raw, BLOCK_STATE);
   const { shape = "rows", onCreate, onClearFilters, onRetry, children } = props;
+  // A wrapper that drew its children once keeps them through a reload (review of PR 4848). A screen
+  // that sets loading again after each write would else lose the sort, search and page of a table.
+  const drewChildren = useRef(false);
+  const counted = rowCount(props.rows);
   const input: BlockStateInput = {
     loading: Boolean(props.loading),
     error: props.error ? String(props.error) : null,
@@ -66,12 +77,20 @@ export default function StudioBlockState(raw: StudioBlockStateProps) {
     retryable: props.retryable,
     signedOut: props.signedOut,
     missing: props.missing,
-    rows: typeof props.rows === "number" ? props.rows : 0,
+    rows: counted ?? 0,
     filtersActive: Boolean(props.filtersActive),
   };
   const kind = blockStateKind(input);
-  const wraps = children !== undefined && children !== null && typeof props.rows !== "number";
-  if (kind === null || (wraps && (kind === "empty" || kind === "filtered"))) return <>{children ?? null}</>;
+  // A wrapper: no rows given, and children that draw something. Children that draw nothing (an empty
+  // list, false) keep the empty state, because a page is never blank (blockState.ts rule 1).
+  const wraps = counted === undefined && Children.toArray(children).length > 0;
+  const showChildren = kind === null
+    || (wraps && (kind === "empty" || kind === "filtered"))
+    || (wraps && kind === "loading" && drewChildren.current);
+  if (showChildren) {
+    if (wraps) drewChildren.current = true;
+    return <>{children ?? null}</>;
+  }
 
   if (kind === "loading") {
     const label = blockLoadingLabel(props.noun);
