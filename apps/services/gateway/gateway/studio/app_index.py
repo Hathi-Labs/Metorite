@@ -37,15 +37,16 @@ if TYPE_CHECKING:
 #: The most characters of a purpose. A longer one ends with an ellipsis.
 MAX_PURPOSE = 140
 
-#: The verbs of an object action that read its records.
-_READ_VERBS = frozenset({"list", "get", "aggregate"})
+#: The verb that ``studio_record_list`` needs. An object with no list action
+#: gives a refusal there, so the index does not name it.
+_READ_VERBS = frozenset({"list"})
 _OBJECT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 
 
 @dataclass(frozen=True)
 class IndexRow:
     """One app of the index. ``purpose`` is empty when it may not show.
-    ``objects`` holds only the objects with a declared read action."""
+    ``objects`` holds only the objects with a declared list action."""
 
     id: str
     name: str
@@ -89,7 +90,7 @@ async def live_apps(
 
 
 def _readable_objects(manifest: Any) -> tuple[str, ...]:
-    """The objects of *manifest* that a declared action reads, in the order of
+    """The objects of *manifest* that a declared action lists, in the order of
     the manifest. An action that the door would refuse names no object."""
     if not isinstance(manifest, dict):
         return ()

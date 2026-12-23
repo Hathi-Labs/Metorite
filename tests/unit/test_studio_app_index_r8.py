@@ -255,3 +255,51 @@ def test_r8_the_list_route_gives_the_installed_apps_only_for_seen_and_with_the_f
     assert pid not in str(f10._go(w, lambda: ask("seen", vr.OWEN))["installed"])
     monkeypatch.setattr(get_settings(), "studio_app_index_orgs", "", raising=False)
     assert f10._go(w, lambda: ask("seen")) == f10._go(w, lambda: ask(None))
+
+
+def test_r8_a_slow_or_failed_read_gives_no_block_and_keeps_the_session(iworld, monkeypatch) -> None:
+    """Review findings P2-3 and P3-2: the read has a time limit, the limit ends with the
+    read, and a fault of the installs keeps the list of the member's own apps."""
+    from gateway.package_host import resolve
+    from gateway.studio import app_index
+    from orchestrator import _app_index
+
+    w = iworld
+    mine = f10._go(w, lambda: f10._own(w, vr.ANA_LOW, "My claims"))
+
+    async def read() -> tuple[list[str], str]:
+        async with tenant_session(w.a) as db:
+            with _app_index.scope() as holder:
+                await _app_index.read(db, vr.ANA_LOW, w.a)
+            left = await db.execute(text("SELECT current_setting('statement_timeout')"))
+            return list(holder), str(left.scalar_one())
+
+    held, before = f10._go(w, read)
+    assert mine in held[0]
+
+    async def slow(db: Any, *_a: Any, **_k: Any) -> Any:
+        await db.execute(text("SELECT pg_sleep(5)"))
+
+    monkeypatch.setattr(app_index, "index_rows", slow)
+    monkeypatch.setattr(_app_index, "STATEMENT_MS", 50)
+    held, after = f10._go(w, read)
+    assert held == [] and after == before != "50ms"
+    monkeypatch.undo()
+
+    async def broken(db: Any, **_k: Any) -> Any:
+        await db.execute(text("SELECT no_such_column"))
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "studio_app_index_orgs", "*", raising=False)
+    monkeypatch.setattr(resolve, "visible_installs", broken)
+
+    async def listed() -> Any:
+        token = vr.bind_tenant(w.a)
+        try:
+            return await vr.packages.list_packages(scope="seen", user=vr._user(w.a, vr.ANA_LOW))
+        finally:
+            vr.release_tenant(token)
+
+    out = f10._go(w, listed)
+    assert [p["id"] for p in out["packages"]] == [mine] and "installed" not in out

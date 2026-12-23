@@ -1237,11 +1237,17 @@ async def create_from_template(
 
 async def _installed_out(db: Any, user: UserContext) -> dict[str, Any]:
     """BRAIN-1. ``{"installed": [...]}``: the apps that *user* sees through an install
-    (``app_index.index_rows``), or ``{}`` for an org off ``STUDIO_APP_INDEX_ORGS``."""
+    (``app_index.index_rows``), or ``{}`` for an org off ``STUDIO_APP_INDEX_ORGS``. A fault
+    gives ``{}`` too, so the list of the member's own apps still answers."""
     if not app_index_on(user.organization_id):
         return {}
-    _owned, rows = await app_index.index_rows(
-        db, user.email, host=package_host_allowed(user.organization_id))
+    try:
+        async with db.begin_nested():
+            _owned, rows = await app_index.index_rows(
+                db, user.email, host=package_host_allowed(user.organization_id))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("studio.installed_unread", error_type=type(exc).__name__)
+        return {}
     return {"installed": [{"id": r.id, "name": r.name, "version": r.version,
                            "purpose": r.purpose, "objects": list(r.objects),
                            "access": viewer.VIEWER} for r in rows]}

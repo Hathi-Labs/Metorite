@@ -6577,6 +6577,30 @@ def _app_index() -> bool:
         return False
 
 
+async def _hold_chat(rows: Any) -> None:
+    """BRAIN-1 and F10b-1c. An answer that shows *rows* of a Studio app holds the chat, as
+    :func:`_tool_gaps` does. Other members and outside forms write the records. So each later
+    write of the chat shows its card. The hold is on where an app can come up with no builder
+    turn: the org is on ``STUDIO_APP_INDEX_ORGS`` or ``STUDIO_APP_SKILLS_ORGS``. The session
+    comes from the run binding only. A fault of a flag read counts as on."""
+    if not rows:
+        return
+    try:
+        from acb_common.studio_flags import app_index_on, app_skills_on
+
+        org = _run_org() or None
+        if not (app_index_on(org) or app_skills_on(org)):
+            return
+    except Exception as exc:  # fail closed: the chat holds
+        from acb_common import get_logger
+
+        get_logger("studio.tools").warning(
+            "studio_tools.hold_flag_unread", error_type=type(exc).__name__)
+    from acb_skills.egress import mark_untrusted_answer
+
+    await mark_untrusted_answer()
+
+
 def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
     """BRAIN-1. The apps that the member sees through an install, from the key ``installed`` of
     the list answer, or {} with no such app. Other members wrote the text, so it is framed."""
@@ -6705,6 +6729,7 @@ async def studio_record_list(
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _record_rows(data.get("records"))
+    await _hold_chat(rows)
     frame = UntrustedFrame.new()
 
     def text_of(chosen: list[dict[str, Any]]) -> str:
@@ -6805,6 +6830,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _history_rows(data.get("history"))
+    await _hold_chat(rows)
     cursor = data.get("next") if type(data.get("next")) is int else None
     frame = UntrustedFrame.new()
 
@@ -6900,6 +6926,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _run_rows(data.get("runs"))
+    await _hold_chat(rows)
     frame = UntrustedFrame.new()
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=repr)
     return _result(
@@ -7624,6 +7651,7 @@ async def studio_app_read(
     wrapped = door_value(data.get("result"), frozenset(door.route.plain))
     if len(compact_json(wrapped)) > MAX_APP_READ_CHARS:
         return _refusal(_APP_READ_BIG.format(limit=MAX_APP_READ_CHARS))
+    await _hold_chat(data.get("result"))
     return _result(True, [], [], package_id=pid, action=name, result=wrapped,
                    truncated=data.get("truncated") is True, note=_APP_READ_NOTE)
 

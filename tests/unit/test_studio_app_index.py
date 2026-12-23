@@ -53,8 +53,8 @@ def test_a_row_names_only_the_objects_that_an_action_reads() -> None:
     row = gi.index_row(_app(), owned=True)
     assert row is not None
     assert (row.id, row.name, row.version, row.objects) == (PID, "Claims", 3, ("claim",))
-    assert gi.index_row(_app(uses="object:claim.aggregate"), owned=True).objects == ("claim",)
-    assert gi.index_row(_app(uses="object:claim.create"), owned=True).objects == ()
+    for verb in ("create", "aggregate", "get"):  # studio_record_list needs the list action
+        assert gi.index_row(_app(uses=f"object:claim.{verb}"), owned=True).objects == ()
 
 
 @pytest.mark.parametrize("scope,review,shows", [
@@ -122,6 +122,48 @@ def test_25_owned_apps_leave_room_for_the_installs() -> None:
     text = oi.render([_row(n, purpose=long, objects=6) for n in range(25)],
                      [_row(100, viewer=True)])
     assert "App 100" in text
+
+
+@pytest.mark.parametrize("objects", [2, 6, 9])
+def test_a_long_purpose_takes_no_place_of_an_app(objects) -> None:
+    """Review finding P2-2. Mutation: render the full line of each app first -> red."""
+    own = [_row(n, purpose="p" * 140, objects=objects) for n in range(25)]
+    text = oi.render(own, [_row(100 + n, viewer=True, purpose="q" * 140) for n in range(9)])
+    assert len(text) <= oi.MAX_CHARS
+    assert text.count('"id":') == oi.MAX_APPS
+    assert sum(f'"App {100 + n}"' in text for n in range(9)) == 5
+    # One app keeps its objects and its purpose, cut to the length of the block.
+    one = oi.render(own[:1], [])
+    assert "p" * 79 + "…" in one and "p" * 80 not in one and "thing_0" in one
+
+
+# ── A record read holds the chat (F10b-1c, task 4399) ──────────────────────
+
+
+@pytest.mark.parametrize("flag", ["studio_app_index_orgs", "studio_app_skills_orgs", ""])
+@pytest.mark.parametrize("rows", [[{"id": "x"}], []])
+async def test_records_hold_the_chat_only_with_a_flag_and_a_row(monkeypatch, flag, rows) -> None:
+    from acb_common import get_settings
+    from acb_skills import egress
+
+    marked: list[bool] = []
+
+    async def _mark(*_a: Any, **_k: Any) -> bool:
+        marked.append(True)
+        return True
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", _mark)
+    monkeypatch.setattr(st, "_run_org", lambda: "org-a")
+    for name in ("studio_app_index_orgs", "studio_app_skills_orgs"):
+        monkeypatch.setattr(get_settings(), name, "org-a" if name == flag else "", raising=False)
+    await st._hold_chat(rows)
+    assert marked == ([True] if flag and rows else [])
+
+
+def test_each_read_mode_of_records_holds_the_chat() -> None:
+    """Mutation: drop one call of ``_hold_chat`` -> red."""
+    for fn in (st.studio_record_list, st._record_history, st._record_runs, st.studio_app_read):
+        assert "await _hold_chat(" in inspect.getsource(fn), fn.__name__
 
 
 # ── The path in the run ────────────────────────────────────────────────────

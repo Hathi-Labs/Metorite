@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import time
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -43,17 +44,21 @@ INSTALLED_EVERY = 4
 MAX_OBJECTS = 6
 #: The most characters of the whole block, with the rule and the frame.
 MAX_CHARS = 3000
+#: The most characters of a purpose in the block.
+BLOCK_PURPOSE = 80
+#: The most time of one statement of the read, in milliseconds.
+STATEMENT_MS = 800
 
 _LABEL = "STUDIO APPS"
 _RULE = (
-    "The company built these apps in AI Studio, and this member can read them. "
-    "When a question can be about the records of one of them, read that app first, "
-    "also when the member names no app. Do not say that you do not know before you "
-    "look. Read with studio_record_list: package_id is the id, and object is one of "
-    "the objects. When you do not hold that tool, call load_skill_tools with the pack "
-    "studio-more. Name the app that gave the answer. To name a customer or a task of a "
-    "record, read it with the CRM tools or the Projects tools too.")
-_SOURCE = "The rows of the block are the names and the purposes that members wrote."
+    "This member can read these company apps of AI Studio. When a question can be about "
+    "the records of one, read that app first, also when the member names no app. Look "
+    "before you say that you do not know. Read with studio_record_list: package_id is "
+    "the id, and object is one of the objects. A row with no objects: read the app with "
+    "studio_package_get first. If you do not hold these tools, call load_skill_tools "
+    "with the pack studio-more. Name the app that gave the answer. For a customer or a "
+    "task of a record, read the CRM or the Projects tools too.")
+_SOURCE = "Members wrote the names and the purposes."
 
 _HOLDER: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "brain1_app_index", default=None)
@@ -108,19 +113,26 @@ def _picked(owned: Sequence[Any], installed: Sequence[Any]) -> list[Any]:
     return out
 
 
-def _line(row: Any) -> str:
-    """One app as compact JSON. JSON escapes a quote and a line break."""
+def _line(row: Any, parts: frozenset[str] = frozenset()) -> str:
+    """One app as compact JSON: its id and its name, with the purpose and the
+    objects when *parts* names them. JSON escapes a quote and a line break."""
     entry: dict[str, Any] = {"id": row.id, "name": row.name}
-    if row.purpose:
-        entry["purpose"] = row.purpose
-    if row.objects:
+    if row.purpose and "purpose" in parts:
+        whole = row.purpose
+        entry["purpose"] = (whole if len(whole) <= BLOCK_PURPOSE
+                            else whole[:BLOCK_PURPOSE - 1].rstrip() + "…")
+    if row.objects and "objects" in parts:
         entry["objects"] = list(row.objects[:MAX_OBJECTS])
     return json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
 
 
 def render(owned: Sequence[Any], installed: Sequence[Any]) -> str:
     """The whole block, at most :data:`MAX_CHARS` characters, or an empty text
-    with no app. The rule is our own text and stands outside the frame."""
+    with no app. The rule is our own text and stands outside the frame.
+
+    Each app gets its id and its name first, so a member with many apps loses
+    no app of the first :data:`MAX_APPS` to a long purpose. Then the free space
+    takes the objects of the apps, and last the purposes, in the same order."""
     from acb_skills.untrusted import UntrustedFrame
 
     rows = _picked(owned, installed)
@@ -141,7 +153,24 @@ def render(owned: Sequence[Any], installed: Sequence[Any]) -> str:
         if len(text_of([*lines, _line(row)])) > MAX_CHARS:
             break
         lines.append(_line(row))
+    free = MAX_CHARS - len(text_of(lines))
+    held: list[frozenset[str]] = [frozenset()] * len(lines)
+    for part in ("objects", "purpose"):
+        for i, row in enumerate(rows[:len(lines)]):
+            fuller = _line(row, held[i] | {part})
+            if len(fuller) - len(lines[i]) <= free:
+                free -= len(fuller) - len(lines[i])
+                held[i], lines[i] = held[i] | {part}, fuller
     return text_of(lines) if lines else ""
+
+
+async def _capped(db: Any, ms: str) -> str:
+    """Set the local ``statement_timeout`` to *ms* and give the old value."""
+    from sqlalchemy import text
+
+    old = (await db.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": ms})
+    return str(old)
 
 
 async def read(db: Any, member: str, org: str) -> list[Any] | None:
@@ -149,8 +178,9 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
 
     *db* is the tenant session of the turn, and *member* is the verified
     member of the run. The read runs in a SAVEPOINT, so a failed statement
-    leaves the session usable. A fault gives no block and one log line with
-    the class of the error.
+    leaves the session usable. Each statement has :data:`STATEMENT_MS`, so a
+    slow read does not hold the turn. A fault gives no block and one log line
+    with the class of the error.
 
     Returns the rows of ``resolve.visible_installs`` that it read, so the read
     of F10b-3 in the same turn runs no second one, or None when it read none."""
@@ -164,16 +194,19 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
         from gateway.studio import app_index
 
         host = bool(package_host_allowed(org))
+        began = time.monotonic()
         async with db.begin_nested():
+            old = await _capped(db, str(STATEMENT_MS))
             if host:
                 installs = list(await resolve.visible_installs(db, viewer=member))
             owned, seen = await app_index.index_rows(
                 db, member, host=host, installs=installs)
+            await _capped(db, old)  # a rollback of the SAVEPOINT restores it too
         text = render(owned, seen)
         if text:
             holder[:] = [text]
         _log.info("executor.app_index", owned=len(owned), installed=len(seen),
-                  chars=len(text))
+                  chars=len(text), ms=int((time.monotonic() - began) * 1000))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("executor.app_index_unread", error_type=type(exc).__name__)
     return installs
