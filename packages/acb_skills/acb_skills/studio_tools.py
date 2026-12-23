@@ -2144,6 +2144,14 @@ async def _must_ask() -> bool:
         return True
 
 
+async def _must_ask_more() -> bool:
+    """:func:`_must_ask` for the writes of the pack ``studio-more`` that act at once in a clear
+    chat (BRAIN-1). With the index of apps on, a question about an app loads this pack in the
+    chat of any viewer, and a record can hold text that another person wrote. So each of these
+    writes then shows its card. The chat itself is not marked, so it loses nothing else."""
+    return _app_index() or await _must_ask()
+
+
 def _server_errors(reply: _Reply, by_id: bool) -> list[dict[str, str]]:
     """The server ``detail`` of a refusal, unchanged, as one error. A 404 has
     two causes the route cannot tell apart, so its sentence names both."""
@@ -2563,7 +2571,7 @@ async def studio_skill_save(
             not isinstance(actions, list) or not all(isinstance(a, str) for a in actions)):
         return _refusal("The actions must be a list of action ids.")
     try:
-        ask = await _must_ask()
+        ask = await _must_ask_more()
         if not sid:
             body: dict[str, Any] = {"description": description, "instructions": instructions}
             if actions is not None:
@@ -2973,7 +2981,7 @@ async def studio_skill_state(skill_id: str, state: str) -> dict[str, Any]:
                     "note": f"The skill is already {target}. Nothing changed."}
         if target == "published":
             return await _publish_after_card(sid, first)
-        if await _must_ask():
+        if await _must_ask_more():
             problem = _move_problem(current.get("state"), "paused")
             if problem:
                 return _route_says(409, problem)  # no card for a move that the route refuses
@@ -6029,7 +6037,7 @@ async def _lifetime_act(pid: str, act: str) -> dict[str, Any]:
         problem = _life_problem(life, act)
         if problem or life is None:
             return _refusal(problem or _LIFE_NO_INSTALL)
-        if await _must_ask():
+        if await _must_ask_more():
             pkg = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
             if not pkg.ok:
                 return _package_fail(pkg, "kept" if act == "keep" else "restored")
@@ -6597,30 +6605,6 @@ def _app_index() -> bool:
         return False
 
 
-async def _hold_chat(rows: Any) -> None:
-    """BRAIN-1 and F10b-1c. An answer that shows *rows* of a Studio app holds the chat, as
-    :func:`_tool_gaps` does. Other members and outside forms write the records. So each later
-    write of the chat shows its card. The hold is on where an app can come up with no builder
-    turn: the org is on ``STUDIO_APP_INDEX_ORGS`` or ``STUDIO_APP_SKILLS_ORGS``. The session
-    comes from the run binding only. A fault of a flag read counts as on."""
-    if not rows:
-        return
-    try:
-        from acb_common.studio_flags import app_index_on, app_skills_on
-
-        org = _run_org() or None
-        if not (app_index_on(org) or app_skills_on(org)):
-            return
-    except Exception as exc:  # fail closed: the chat holds
-        from acb_common import get_logger
-
-        get_logger("studio.tools").warning(
-            "studio_tools.hold_flag_unread", error_type=type(exc).__name__)
-    from acb_skills.egress import mark_untrusted_answer
-
-    await mark_untrusted_answer()
-
-
 def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
     """BRAIN-1. The apps that the member sees through an install, from the key ``installed`` of
     the list answer, or {} with no such app. Other members wrote the text, so it is framed."""
@@ -6754,7 +6738,6 @@ async def studio_record_list(
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _record_rows(data.get("records"))
-    await _hold_chat(rows)
     frame = UntrustedFrame.new()
 
     def text_of(chosen: list[dict[str, Any]]) -> str:
@@ -6910,7 +6893,6 @@ async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
     rows = _record_rows([data.get("record")])
     if not rows:
         return _refusal(_NO_SUCH_RECORD, status=404)
-    await _hold_chat(rows)
     frame = UntrustedFrame.new()
     more, note = _named_cells(frame, rows, data.get("names"))
     whole = json.dumps(rows[0], ensure_ascii=False, separators=(",", ":"), default=repr)
@@ -6987,8 +6969,6 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows, frame = _total_rows(data), UntrustedFrame.new()
-    if group is not None:  # a group key is text of a record, and a bare total is numbers only
-        await _hold_chat(rows)
     total = _total_values(data.get("measures"), data.get("currencies"), data.get("total"))
     rest = (_total_values(data.get("measures"), data.get("currencies"), data["other"])
             if isinstance(data.get("other"), dict) else None)
@@ -7095,7 +7075,6 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _history_rows(data.get("history"))
-    await _hold_chat(rows)
     cursor = data.get("next") if type(data.get("next")) is int else None
     frame = UntrustedFrame.new()
 
@@ -7191,7 +7170,6 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _run_rows(data.get("runs"))
-    await _hold_chat(rows)
     frame = UntrustedFrame.new()
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=repr)
     return _result(
@@ -7916,7 +7894,6 @@ async def studio_app_read(
     wrapped = door_value(data.get("result"), frozenset(door.route.plain))
     if len(compact_json(wrapped)) > MAX_APP_READ_CHARS:
         return _refusal(_APP_READ_BIG.format(limit=MAX_APP_READ_CHARS))
-    await _hold_chat(data.get("result"))
     return _result(True, [], [], package_id=pid, action=name, result=wrapped,
                    truncated=data.get("truncated") is True, note=_APP_READ_NOTE)
 

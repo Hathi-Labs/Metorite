@@ -137,33 +137,27 @@ def test_a_long_purpose_takes_no_place_of_an_app(objects) -> None:
     assert "p" * 79 + "…" in one and "p" * 80 not in one and "thing_0" in one
 
 
-# ── A record read holds the chat (F10b-1c, task 4399) ──────────────────────
+# ── The writes of studio-more show their card (review finding P2-1) ────────
 
 
-@pytest.mark.parametrize("flag", ["studio_app_index_orgs", "studio_app_skills_orgs", ""])
-@pytest.mark.parametrize("rows", [[{"id": "x"}], []])
-async def test_records_hold_the_chat_only_with_a_flag_and_a_row(monkeypatch, flag, rows) -> None:
-    from acb_common import get_settings
-    from acb_skills import egress
+@pytest.mark.parametrize("on,held,asks", [
+    (True, False, True), (False, False, False), (False, True, True)])
+async def test_with_the_index_on_a_write_of_the_pack_always_asks(
+    monkeypatch, on, held, asks,
+) -> None:
+    async def _held() -> bool:
+        return held
 
-    marked: list[bool] = []
-
-    async def _mark(*_a: Any, **_k: Any) -> bool:
-        marked.append(True)
-        return True
-
-    monkeypatch.setattr(egress, "mark_untrusted_answer", _mark)
-    monkeypatch.setattr(st, "_run_org", lambda: "org-a")
-    for name in ("studio_app_index_orgs", "studio_app_skills_orgs"):
-        monkeypatch.setattr(get_settings(), name, "org-a" if name == flag else "", raising=False)
-    await st._hold_chat(rows)
-    assert marked == ([True] if flag and rows else [])
+    monkeypatch.setattr(st, "_must_ask", _held)
+    monkeypatch.setattr(st, "_app_index", lambda: on)
+    assert await st._must_ask_more() is asks
 
 
-def test_each_read_mode_of_records_holds_the_chat() -> None:
-    """Mutation: drop one call of ``_hold_chat`` -> red."""
-    for fn in (st.studio_record_list, st._record_history, st._record_runs, st.studio_app_read):
-        assert "await _hold_chat(" in inspect.getsource(fn), fn.__name__
+def test_each_write_of_studio_more_that_acts_at_once_asks_the_index() -> None:
+    """Mutation: put ``_must_ask`` back in one of them -> red."""
+    for fn in (st.studio_skill_save, st.studio_skill_state, st._lifetime_act):
+        source = inspect.getsource(fn)
+        assert "await _must_ask_more()" in source and "await _must_ask()" not in source
 
 
 # ── The path in the run ────────────────────────────────────────────────────
