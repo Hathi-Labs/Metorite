@@ -295,9 +295,11 @@ def _allowed(workflows: bool) -> frozenset[str]:
     surface, not in FOLLOWS) is out for the same reason. ``projects-agents``
     (FORGE-W4) is out because ``AGENT_CHAT_START_ORGS`` is empty, which hides it.
     ``team-chats`` (TC-3b) is out because ``TEAM_CHATS_ORGS`` is empty.
-    ``maps`` (STU-MAPS MAPS-1b-i) is out because ``MAPS_ORGS`` is empty."""
+    ``maps`` (STU-MAPS MAPS-1b-i) is out because ``MAPS_ORGS`` is empty.
+    ``whatsapp-groups`` (TC-WA-3b) is out because ``TEAM_CHATS_CONNECT_ORGS`` is empty."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
+                                          tp.WA_GROUPS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",

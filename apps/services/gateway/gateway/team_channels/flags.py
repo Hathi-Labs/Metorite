@@ -18,6 +18,10 @@ second list of the same form. :func:`team_chats_allowed` is its one reader.
 It opens the history of a group, and the flip is the owner's only
 (``work_plan.md`` §6 D4).
 
+``TEAM_CHATS_OFF_ORGS`` (TC-L8, task 6174) turns Team chats off for one company
+while ``TEAM_CHATS_ORGS`` is ``*``. It wins over that list, also for Connect
+WhatsApp, and :func:`team_chats_allowed` is its one reader too.
+
 ``TEAM_CHATS_CONNECT_ORGS`` (D272, TC-WA-1, ``team_chats.md`` §7.12.1) is a
 third list of the same form. :func:`team_chats_connect_allowed` is its one
 reader, and it also needs ``TEAM_CHATS_ORGS``. It gates Connect WhatsApp, its
@@ -27,11 +31,11 @@ routes and the door of the link service. The flip is the owner's only.
 from __future__ import annotations
 
 
-def _listed(setting: str, organization_id: str | None) -> bool:
+def _listed(setting: str, organization_id: str | None, *, on_fault: bool = False) -> bool:
     """True when the comma list *setting* holds the org, or holds ``*``.
 
     The org comes from the session, never from the request (R5). A fault
-    reads as off, as ``integration_access_allowed`` does.
+    gives *on_fault*, which must be the value that closes the feature.
     """
     org = str(organization_id or "").strip().lower()
     if not org:
@@ -41,7 +45,7 @@ def _listed(setting: str, organization_id: str | None) -> bool:
 
         raw = str(getattr(get_settings(), setting, "") or "")
     except Exception:
-        return False
+        return on_fault
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -52,8 +56,10 @@ def team_channels_allowed(organization_id: str | None) -> bool:
 
 
 def team_chats_allowed(organization_id: str | None) -> bool:
-    """True when ``TEAM_CHATS_ORGS`` opens the org."""
-    return _listed("team_chats_orgs", organization_id)
+    """True when ``TEAM_CHATS_ORGS`` opens the org and ``TEAM_CHATS_OFF_ORGS``
+    does not close it."""
+    return _listed("team_chats_orgs", organization_id) and not _listed(
+        "team_chats_off_orgs", organization_id, on_fault=True)
 
 
 def team_chats_connect_allowed(organization_id: str | None) -> bool:

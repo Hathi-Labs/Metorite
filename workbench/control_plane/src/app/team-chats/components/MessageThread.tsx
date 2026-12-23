@@ -39,6 +39,7 @@ import {
   threadOf,
   type Thread,
 } from "../lib/thread";
+import { holeLine } from "../lib/connect";
 import { splitLinks } from "../lib/links";
 import { errorWords, timeOf } from "../lib/words";
 import { useLate } from "../lib/useLate";
@@ -238,7 +239,7 @@ export default function MessageThread({
     checkEdges();
   }, [thread, showMessage, checkEdges]);
 
-  const items = useMemo(() => threadItems(thread?.messages ?? []), [thread]);
+  const items = useMemo(() => threadItems(thread?.messages ?? [], undefined, thread?.holes), [thread]);
 
   if (failure !== null && thread === null) {
     return (
@@ -300,6 +301,7 @@ export default function MessageThread({
           ) : null}
           {items.map((item) => {
             if (item.kind === "day") return <DayLine key={item.key} label={item.label} />;
+            if (item.kind === "hole") return <HoleLine key={item.key} words={holeLine(item.hole, undefined, item.times)} />;
             if (item.kind === "note") {
               return (
                 <div key={item.key} ref={attach(item.message.id)} data-message={item.message.id} className="rounded-md">
@@ -395,6 +397,16 @@ function DayLine({ label }: { label: string }) {
       <span>{label}</span>
       <span className="h-px flex-1 bg-border" aria-hidden />
     </div>
+  );
+}
+
+/** Where messages may be missing. It says so quietly, in the place of the messages. */
+function HoleLine({ words }: { words: string }) {
+  return (
+    <p className="flex items-center justify-center gap-1.5 px-6 text-center text-[11px] text-muted-foreground">
+      <Icon name="CircleAlert" size={14} className="shrink-0" aria-hidden />
+      <span className="min-w-0">{words}</span>
+    </p>
   );
 }
 
