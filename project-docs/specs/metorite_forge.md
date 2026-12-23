@@ -1352,18 +1352,18 @@ The steer box sends the notice of SW-64. The agent reads it at its next Metorite
 
 Each one ships dark behind its flag, and a HIGH one never shares a pull request (§14). The order is the build order.
 
-| Slice | What | Tier | Flag | Depends on |
+| Slice (task) | What | Tier | Flag | Depends on |
 |---|---|---|---|---|
-| CLD-1 | The four fields of a place, the three groups and their states in `PlaceList` and in the chat card. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
-| CLD-2 | "+ Add a place" with the computer and server flow, through the steps of `BoxConnect.tsx` | STANDARD | `FORGE_PLACES_ORGS` | CLD-1 |
-| CLD-3 | The Claude cloud hand-off: the place, the prompt, the link on the run | STANDARD | `FORGE_PLACES_ORGS` | CLD-1, FORGE-STEER PR 3 |
-| CLD-S1 | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
-| CLD-4 | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
-| CLD-5 | The devcontainer Feature, and the Foreman that connects from a secret | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
-| CLD-6 | The codespace record, and create, start, stop and delete | HIGH | `FORGE_CODESPACES_ORGS` | CLD-4, CLD-5 |
-| CLD-7 | The caps of the admin and the two idle stops | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
-| CLD-8 | The flip for HathiLabs, and the demo: a task starts in a codespace from a phone and stops by itself | LOW, OWNER-GATE | all | CLD-7 |
-| CLD-9 | The fire token of a Claude cloud place. Built only on the owner's yes to question 2 | HIGH | `FORGE_CLAUDE_FIRE_ORGS` | CLD-3 |
+| CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat card. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
+| CLD-2 (6561) | "+ Add a place" with the computer and server flow, through the steps of `BoxConnect.tsx` | STANDARD | `FORGE_PLACES_ORGS` | CLD-1 |
+| CLD-3 (6562) | The Claude cloud hand-off: the place, the prompt, the link on the run | STANDARD | `FORGE_PLACES_ORGS` | CLD-1, FORGE-STEER PR 3 |
+| CLD-S1 (6563) | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
+| CLD-4 (6564) | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
+| CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects from a secret | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
+| CLD-6 (6566) | The codespace record, and create, start, stop and delete | HIGH | `FORGE_CODESPACES_ORGS` | CLD-4, CLD-5 |
+| CLD-7 (6567) | The caps of the admin and the two idle stops | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
+| CLD-8 (6568) | The flip for HathiLabs, and the demo: a task starts in a codespace from a phone and stops by itself | LOW, OWNER-GATE | all | CLD-7 |
+| CLD-9 (6569) | The fire token of a Claude cloud place. Built only on the owner's yes to question 2 | HIGH | `FORGE_CLAUDE_FIRE_ORGS` | CLD-3 |
 
 **Done when, and the fence of each slice (R7).** Each test file is new.
 
