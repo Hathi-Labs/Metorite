@@ -204,7 +204,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         store._expect(row["manifest"], expected_hash)
         if row.get("files") and files_expected_hash is None:  # G8b review, P2
             raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
-        encoded = store._check_publishable(row["manifest"], catalog)
+        encoded = store._check_publishable(row["manifest"], catalog, str(row["id"]))
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
                  "sha": store._sha256(encoded), "notes": note, "by": member, "at": tick()}
