@@ -30,6 +30,7 @@ import asyncio
 
 import email_ingestion.post_sync as post_sync
 import email_ingestion.scheduler as sched
+import gateway.routes.projects.agent_runs  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_common.settings import get_settings
 
