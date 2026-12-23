@@ -129,18 +129,51 @@ async def test_a_bulk_card_names_the_project_that_refuses(monkeypatch) -> None:
         [{"project_id": "mine", "assignees": [NEW.upper()]}], [NEW]) == {}
 
 
-async def test_my_tasks_says_who_joined(monkeypatch) -> None:
+MY_DOORS = {
+    "organize": lambda core: core.my_tasks_organize(
+        UUID, "delegate", project_id=UUID, assignee_name="N", assignee_email=NEW),
+    "delegate": lambda core: core.my_tasks_delegate(UUID, "N", assignee_email=NEW),
+    "delegate and move": lambda core: core.my_tasks_delegate(
+        UUID, "N", assignee_email=NEW, project_id=UUID),
+}
+
+
+@pytest.mark.parametrize("door", sorted(MY_DOORS))
+async def test_my_tasks_asks_before_a_person_joins(monkeypatch, door) -> None:
+    """D-OP-9: a write of access has a card. The receipt says who joined."""
     core = pytest.importorskip("skill_my_tasks.core")
+    writes_seen: list[str] = []
+    cards: list[str] = []
+    state: dict[str, Any] = {"view": {"joins": [NEW], "may_add": True}, "answer": ""}
 
     async def request(method: str, path: str, **_kw: Any) -> Any:
-        extra = {"members_added": [{"subject": NEW}]} if method != "GET" else {}
-        return {"id": UUID, "title": "T", "project_id": UUID, "rows": [], **extra}
+        if path.endswith("/audience"):
+            return state["view"]
+        if method == "GET":
+            return {"id": UUID, "title": "T", "project_id": UUID, "rows": []}
+        writes_seen.append(path)
+        return {"id": UUID, "title": "T", "project_id": UUID,
+                "members_added": [{"subject": NEW}]}
+
+    async def card(_title: str, detail: str, context: str = "") -> str:
+        cards.append(detail)
+        return state["answer"]
     monkeypatch.setattr(core, "_request", request)
-    assert NEW in await core.my_tasks_organize(
-        UUID, "delegate", assignee_name="N", assignee_email=NEW)
-    assert NEW in await core.my_tasks_delegate(UUID, "N", assignee_email=NEW, project_id=UUID)
-    assert NEW in core._joined_line({"members_added": [{"subject": NEW}]})
-    assert core._joined_line({}) == core._joined_line(None) == ""
+    monkeypatch.setattr(core, "_card", card)
+    out = await MY_DOORS[door](core)
+    assert NEW in out and NEW in cards[0] and writes_seen
+    # Denied, or not allowed: nothing is written.
+    writes_seen.clear()
+    state["answer"] = "denied"
+    assert await MY_DOORS[door](core) == "denied"
+    cards.clear()
+    state["view"] = {"joins": [NEW], "may_add": False, "refused": SAID}
+    assert SAID in await MY_DOORS[door](core)
+    assert not cards and not writes_seen
+    # Nobody joins: no card, as before.
+    state["view"] = {}
+    await MY_DOORS[door](core)
+    assert not cards and writes_seen
 
 
 async def test_the_plan_card(monkeypatch) -> None:

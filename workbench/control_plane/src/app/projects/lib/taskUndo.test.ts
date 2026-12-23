@@ -546,6 +546,13 @@ describe("the doors wire the helper (source)", () => {
     expect(hook).not.toMatch(/onClick: \(\) => void revert\(\)/);
   });
 
+  it("a quick add says the refusal of a person who is not in the project (PJM-4)", () => {
+    const hook = read("components/useTaskUndo.tsx");
+    expect(hook).toMatch(
+      /if \(!message\.includes\(ASSIGN_ADD_REFUSED\)\) throw err;\s+toast\.show\(\{ variant: "error"/,
+    );
+  });
+
   it("the board drag and the card Reopen toasts name the lane (round 2, fix C)", () => {
     const page = read("page.tsx");
     expect(page).not.toMatch(/receipt: "Task moved"/);

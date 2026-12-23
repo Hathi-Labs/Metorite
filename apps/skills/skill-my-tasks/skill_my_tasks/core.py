@@ -1768,6 +1768,9 @@ async def my_tasks_organize(
     if assignee_name:
         body["assignee"] = {"name": assignee_name,
                             "email": assignee_email or None}
+    if kind == "delegate" and (
+            stop := await _join_gate(project_id, item_id, assignee_email.strip())):
+        return stop
     item = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     mine = await _my_project_ids()
     # Before the status write, which reads the item again.
@@ -2206,6 +2209,8 @@ async def my_tasks_delegate(
         next_action: Optional re-phrase of the ask for the delegate.
     """
     who = (assignee_email or assignee_name).strip()
+    if stop := await _join_gate(project_id, item_id, who):
+        return stop
     if project_id:
         # One request, one transaction (`POST /my/tasks/{id}/organize`, S6a
         # decision 4): move, assign, WAITING. A delegate decision needs a
@@ -2243,6 +2248,34 @@ async def my_tasks_delegate(
     tail = await _status_tail(item, status, mine)
     return (f"Delegated to {assignee_name} — tracked as waiting-for → "
             f"{_fmt_item(item, mine)}{tail}{_joined_line(answer)}")
+
+
+async def _join_gate(project_id: str, item_id: str, who: str) -> str:
+    """The card of a hand-over that adds a person to the project, or ``""``.
+
+    WS-64 PJM-4 and D-OP-9: a write of access asks first. The server says who
+    joins (``authority.assign_scope``), so this is empty when nobody does. A
+    member who may not add people reads the server's words, and no card shows.
+    """
+    if "@" not in who:
+        return ""
+    pid = project_id or str((await _my_task(item_id)).get("project_id") or "")
+    if not pid:
+        return ""
+    try:
+        view = await _request("GET", f"{_NODES}/{pid}/audience", params={"people": who})
+    except _GatewayError as exc:
+        if exc.status == 404:  # They do not see the project. The write decides.
+            return ""
+        raise
+    joins = ", ".join(str(a) for a in (view or {}).get("joins") or [])
+    if not joins:
+        return ""
+    if view.get("may_add") is False:
+        return f"Not in this project: {joins}. {view.get('refused') or ''} Nothing was changed."
+    return await _card(
+        "Add this person to the project?",
+        f"{_data(joins)} joins the project with this task, and can then see all of its tasks.")
 
 
 def _joined_line(answer: Any) -> str:

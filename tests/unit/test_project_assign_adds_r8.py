@@ -207,6 +207,12 @@ class TestTheAssign:
         await _put(on, m.PADMIN, two, OUT)
         await _put(on, m.PADMIN, one)
         await undo(409)
+        # A task of a project below counts too, because the grant opens it.
+        below = m._task(on, t, m._sub(on, "Below", t.sub))
+        await _put(on, m.PADMIN, below, OUT)
+        await _put(on, m.PADMIN, two)
+        await undo(409)
+        await _put(on, m.PADMIN, below)
         # They became a project admin since.
         await _put(on, m.PADMIN, two)
         for role, want in (("admin", 409), ("member", 200)):
