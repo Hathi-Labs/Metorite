@@ -127,7 +127,7 @@ test('a run id is a file name only when it is a UUID', () => {
 });
 
 test('the watcher can only read: the client refuses every other tool', async () => {
-  assert.deepEqual([...READS].sort(), ['get_agent_run', 'list_agent_runs', 'whoami']);
+  assert.deepEqual([...READS].sort(), ['get_agent_run', 'get_task', 'list_agent_runs', 'whoami']);
   // Port 9 takes no call, so a tool that passed would end as "down".
   process.env.FOREMAN_TEST = '1';
   process.env.FOREMAN_METORITE_URL = 'http://127.0.0.1:9/mcp';

@@ -182,10 +182,16 @@ def shown_links(links: Iterable[Any], opened: Iterable[str]) -> list[Any]:
     return out
 
 
-async def open_refs(user: UserContext, refs: Iterable[str]) -> set[str]:
+async def open_refs(
+    user: UserContext, refs: Iterable[str], *, strict: bool = False,
+) -> set[str]:
     """The refs of *refs* that *user* can open, through the ``open`` of each
     source of ``retrieval/sources.REGISTRY``. A source that fails gives
-    nothing, so it fails closed."""
+    nothing, so it fails closed.
+
+    With *strict*, a source that fails raises its error again. Use it when a
+    missing ref changes a number: "the member may not open it" and "the check
+    failed" are then two answers. A refusal of the member never raises."""
     from gateway.retrieval import sources
 
     asked = list(dict.fromkeys(str(r) for r in refs if str(r or "")))
@@ -197,6 +203,8 @@ async def open_refs(user: UserContext, refs: Iterable[str]) -> set[str]:
         try:
             hits = await source.open_refs(user, mine)
         except Exception:
+            if strict:
+                raise
             continue
         out.update(f"{h.kind}:{h.id}" for h in hits)
     return out

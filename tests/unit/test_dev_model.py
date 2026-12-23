@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -273,6 +274,238 @@ class TestKeyFile:
         assert "customer_console/litellm_gemini4.py" in text
         assert "_is_gemini_3_or_newer" not in text
         assert _runner().PATCH.is_file()
+
+
+class TestSpendLog:
+    """Task 6522: the router writes one JSON line for each model call, so an eval
+    on the developer's key counts every call of the stack. The line holds names,
+    numbers and the time, and never the key, the prompt or the answer."""
+
+    def _fake_litellm_with_callbacks(self, tmp_path: Path) -> Path:
+        fake = tmp_path / "fake"
+        for pkg in ("litellm", "litellm/proxy", "litellm/integrations"):
+            (fake / pkg).mkdir(parents=True, exist_ok=True)
+        (fake / "litellm" / "__init__.py").write_text("callbacks = []\n", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "custom_logger.py").write_text(
+            "class CustomLogger:\n    pass\n", encoding="utf-8")
+        # run_server plays two calls through each callback: one that worked and one that failed.
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import asyncio, os, sys, yaml\n"
+            "import litellm\n"
+            "class Usage:\n"
+            "    prompt_tokens = 1200\n"
+            "    completion_tokens = 300\n"
+            "    class prompt_tokens_details:\n"
+            "        cached_tokens = 1000\n"
+            "class Resp:\n"
+            "    usage = Usage()\n"
+            "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
+            "    key = yaml.safe_load(open(cfg, encoding='utf-8'))['model_list'][0]['litellm_params']['api_key']\n"
+            "    kw = {'model': 'gemini/gemini-4-hydrogen', 'litellm_params': {'api_key': key},\n"
+            "          'messages': [{'role': 'user', 'content': 'the secret prompt'}],\n"
+            "          'standard_logging_object': {'model': 'gemini-4-hydrogen', 'model_group': 'tier-balanced',\n"
+            "                                      'response_cost': 0, 'messages': 'the secret prompt'}}\n"
+            "    for cb in litellm.callbacks:\n"
+            "        asyncio.run(cb.async_log_success_event(kw, Resp(), 0, 1))\n"
+            "        cb.log_failure_event(kw, None, 0, 1)\n"
+            "        refused = {'model': 'tier-balanced', 'litellm_call_id': 'c-1'}\n"
+            "        cb.log_failure_event(refused, None, 0, 1)\n"
+            "        asyncio.run(cb.async_log_failure_event(refused, None, 0, 1))\n"
+            "        retried = dict(kw, litellm_call_id='c-2')\n"
+            "        cb.log_failure_event({'model': 'tier-balanced', 'litellm_call_id': 'c-2'}, None, 0, 1)\n"
+            "        asyncio.run(cb.async_log_success_event(retried, Resp(), 0, 1))\n",
+            encoding="utf-8")
+        return fake
+
+    def test_a_start_with_the_log_writes_each_call_and_no_key(self, tmp_path):
+        """Mutation: skip install_spend_log in main, or write kwargs as they are → red."""
+        fake = self._fake_litellm_with_callbacks(tmp_path)
+        log = tmp_path / "state" / "model-spend.jsonl"
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8472",
+               "DEV_MODEL_SPEND_LOG": log.as_posix(),
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               # Windows: Path.home() reads USERPROFILE, and Python needs SYSTEMROOT.
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        text = log.read_text(encoding="utf-8")
+        assert KEY not in text and "secret prompt" not in text
+        rows = [json.loads(line) for line in text.splitlines()]
+        # The refused call reached both failure methods, and it has one line. The retried call
+        # (call id c-2) failed once and then worked: both lines stay, so the paid try counts.
+        assert [r["ok"] for r in rows] == [True, False, False, False, True]
+        assert rows[4]["prompt_tokens"] == 1200
+        ok = rows[0]
+        assert ok["model"] == "gemini-4-hydrogen" and ok["group"] == "tier-balanced"
+        assert (ok["prompt_tokens"], ok["completion_tokens"], ok["cached_tokens"]) == (1200, 300, 1000)
+        assert ok["cost_usd"] == 0.0 and ok["at"].endswith("Z")
+        assert set(ok) == {"at", "model", "group", "prompt_tokens", "completion_tokens", "cached_tokens",
+                           "cost_usd", "ok"}
+        assert KEY not in res.stdout + res.stderr
+
+    def test_no_log_name_and_no_cap_install_no_callback(self, tmp_path):
+        """Mutation: install the callback with no path and no cap → a file lands in the cwd."""
+        fake = self._fake_litellm_with_callbacks(tmp_path)
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import litellm\ndef run_server():\n    print('CALLBACKS', len(litellm.callbacks))\n",
+            encoding="utf-8")
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8474",
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "CALLBACKS 0" in res.stdout
+        assert _runner().spend_row({}, None, True)["prompt_tokens"] == 0
+
+    def test_a_row_reads_usage_when_litellm_gives_no_standard_object(self):
+        runner = _runner()
+        usage = {"prompt_tokens": 10, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 3}}
+        row = runner.spend_row({"model": "gemini/gemini-3.5-flash", "response_cost": 0.002},
+                               {"usage": usage}, True)
+        assert (row["model"], row["prompt_tokens"], row["completion_tokens"], row["cached_tokens"]) == (
+            "gemini/gemini-3.5-flash", 10, 4, 3)
+        assert row["cost_usd"] == 0.002 and row["group"] == ""
+
+    def test_a_log_that_cannot_be_written_never_fails_the_call(self, tmp_path, capsys):
+        runner = _runner()
+        runner.append_spend(tmp_path, {"ok": True})  # a folder, not a file
+        assert "took no line" in capsys.readouterr().err
+
+    @needs_bash
+    def test_dev_up_names_the_log_of_the_stack(self, tmp_path):
+        """Mutation: drop DEV_MODEL_SPEND_LOG from model_env → the router writes no log."""
+        res = _run(tmp_path / "repo", "--print-env", "--model")
+        assert res.returncode == 0, res.stderr
+        spend = _sections(res.stdout)["model"]["DEV_MODEL_SPEND_LOG"]
+        assert spend.replace("\\", "/").endswith(".dev_up/model-spend.jsonl")
+
+
+class TestBudgetCap:
+    """Task 6522: DEV_MODEL_MAX_BUDGET_USD caps the local router. LiteLLM's
+    local price map has no price for gemini-4-hydrogen, so the runner gives
+    each text model the price of the one rate table of the repo. LiteLLM's own
+    max_budget did not bind with no database (measured 2026-12-23), so the
+    spend callback refuses each new call past the cap."""
+
+    def test_the_rates_come_from_answer_limits(self, tmp_path):
+        """Mutation: rename _FALLBACK_RATES → the runner cannot price a call, and says so."""
+        runner = _runner()
+        assert runner.read_rates()["gemini-4-hydrogen"] == (1.5e-06, 7.5e-06, 7.5e-08)
+        other = tmp_path / "answer_limits.py"
+        other.write_text("RATES = {}\n", encoding="utf-8")
+        with pytest.raises(RuntimeError):
+            runner.read_rates(other)
+
+    def test_only_a_model_of_the_table_gets_its_price(self):
+        """Review of PR 4828: a price that LiteLLM's map gives always wins (answer_limits.py).
+        Mutation: price flash or Claude at the hydrogen rate → their count reads 15% low or 3 times low."""
+        runner = _runner()
+        rates = {"gemini-4-hydrogen": (1.0, 2.0, 0.5)}
+        data = {"model_list": [
+            {"model_name": "tier2", "litellm_params": {"model": "gemini/gemini-4-hydrogen"}},
+            {"model_name": "tier-fast", "litellm_params": {"model": "gemini/gemini-3.5-flash"}},
+            {"model_name": "own", "litellm_params": {"model": "gemini/gemini-4-hydrogen",
+                                                       "input_cost_per_token": 9.0}},
+            {"model_name": "tier-image", "litellm_params": {"model": "gemini/img"},
+             "model_info": {"mode": "image_generation"}},
+        ]}
+        hyd, flash, own, img = (m["litellm_params"] for m in runner.apply_prices(data, rates)["model_list"])
+        assert (hyd["input_cost_per_token"], hyd["output_cost_per_token"], hyd["cache_read_input_token_cost"]) == (
+            1.0, 2.0, 0.5)
+        assert "input_cost_per_token" not in flash and "input_cost_per_token" not in img
+        assert own["input_cost_per_token"] == 9.0 and own["output_cost_per_token"] == 2.0
+
+    def test_a_call_priced_at_zero_counts_at_the_ceiling(self):
+        """Mutation: add a LiteLLM price of 0 as 0 → a model with no price never reaches the cap."""
+        runner = _runner()
+        rates = {"a": (1.0, 4.0, 0.1), "b": (2.0, 3.0, 0.2)}
+        ceiling = runner.ceiling_of(rates)
+        assert ceiling == (2.0, 4.0, 0.2)
+        row = {"cost_usd": 0.0, "prompt_tokens": 10, "cached_tokens": 4, "completion_tokens": 5}
+        assert runner.call_cost(row, ceiling) == 6 * 2.0 + 4 * 0.2 + 5 * 4.0
+        assert runner.call_cost({**row, "cost_usd": 0.5}, ceiling) == 0.5
+        assert runner.call_cost({**row, "cost_usd": None}, None) == 0.0
+
+    @pytest.mark.parametrize("text,want", [("", None), (" ", None), ("10", 10.0), ("2.5", 2.5)])
+    def test_the_budget_text(self, text, want):
+        assert _runner().budget_from(text) == want
+
+    @pytest.mark.parametrize("text", ["0", "-1", "ten", "nan", "inf"])
+    def test_a_bad_budget_is_refused(self, text):
+        with pytest.raises(ValueError):
+            _runner().budget_from(text)
+
+    def test_a_start_with_a_cap_refuses_the_call_past_it(self, tmp_path):
+        """A fake LiteLLM plays pre-call checks and two calls of USD 5 under a cap of USD 7.5.
+        Mutation: drop the pre-call check, or count the cost of no call → no REFUSED line."""
+        fake = tmp_path / "fake"
+        for pkg in ("litellm", "litellm/proxy", "litellm/integrations"):
+            (fake / pkg).mkdir(parents=True, exist_ok=True)
+        (fake / "litellm" / "__init__.py").write_text("callbacks = []\n", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "custom_logger.py").write_text(
+            "class CustomLogger:\n    pass\n", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import asyncio, sys, yaml\n"
+            "import litellm\n"
+            "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
+            "    data = yaml.safe_load(open(cfg, encoding='utf-8'))\n"
+            "    hyd = [m for m in data['model_list'] if m['model_name'] == 'tier2'][0]['litellm_params']\n"
+            "    print('PRICE', hyd['input_cost_per_token'], hyd['output_cost_per_token'])\n"
+            "    print('NO-LITELLM-CAP', 'max_budget' not in (data.get('litellm_settings') or {}))\n"
+            "    kw = {'standard_logging_object': {'model': 'gemini-4-hydrogen', 'response_cost': 5.0}}\n"
+            "    free = {'standard_logging_object': {'model': 'x', 'response_cost': 0, 'prompt_tokens': 1000}}\n"
+            "    for cb in litellm.callbacks:\n"
+            "        asyncio.run(cb.async_log_success_event(free, None, 0, 1))\n"
+            "        print('FREE-COUNTS', round(cb.total, 6))\n"
+            "        for n in range(3):\n"
+            "            try:\n"
+            "                asyncio.run(cb.async_pre_call_hook(None, None, {'n': n}, 'completion'))\n"
+            "                print('PASSED', n)\n"
+            "            except Exception as exc:\n"
+            "                print('REFUSED', n, exc)\n"
+            "            asyncio.run(cb.async_log_success_event(kw, None, 0, 1))\n",
+            encoding="utf-8")
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8473",
+               "DEV_MODEL_MAX_BUDGET_USD": "7.5",
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "PRICE 1.5e-06 7.5e-06" in res.stdout and "NO-LITELLM-CAP True" in res.stdout
+        assert "PASSED 0" in res.stdout and "PASSED 1" in res.stdout
+        # A call that LiteLLM priced at 0 counts at the ceiling: 1000 input tokens x 4e-06, the
+        # input rate of argon, the highest of the table.
+        assert "FREE-COUNTS 0.004" in res.stdout
+        assert "REFUSED 2" in res.stdout and "USD 10.0040 of USD 7.5" in res.stdout
+        assert "the budget cap: USD 7.5" in res.stdout
+        bad = subprocess.run([sys.executable, RUNNER.as_posix(), "--dry-run"], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env={**env, "DEV_MODEL_MAX_BUDGET_USD": "ten"})
+        assert bad.returncode == 2 and "not a positive number" in bad.stderr
+
+    @needs_bash
+    def test_dev_up_passes_the_cap_to_the_router(self, tmp_path):
+        """Mutation: drop DEV_MODEL_MAX_BUDGET_USD from model_env → the env -i launch loses the cap."""
+        res = _run(tmp_path / "repo", "--print-env", "--model", extra={"DEV_MODEL_MAX_BUDGET_USD": "10"})
+        assert res.returncode == 0, res.stderr
+        assert _sections(res.stdout)["model"]["DEV_MODEL_MAX_BUDGET_USD"] == "10"
 
 
 @needs_bash

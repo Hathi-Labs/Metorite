@@ -42,7 +42,15 @@ export const LAYERS = {
   countriesFarFill: "cc-countries-far-fill",
   statesFill: "cc-states-fill",
   statesLine: "cc-states-line",
+  countriesHalo: "cc-countries-halo",
+  countriesFarHalo: "cc-countries-far-halo",
+  statesHalo: "cc-states-halo",
+  countriesEdge: "cc-countries-edge",
+  countriesFarEdge: "cc-countries-far-edge",
+  statesEdge: "cc-states-edge",
   districtsFill: "cc-districts-fill",
+  districtsHalo: "cc-districts-halo",
+  districtsEdge: "cc-districts-edge",
   districtsLine: "cc-districts-line",
   outline: "cc-outline",
   routeCasing: "cc-route-casing",
@@ -467,16 +475,53 @@ export function regionFill(p: MapPalette, max: number): Expression {
 }
 
 /**
- * The fills of the regions. With `statesOnly` (each value is a state of India, MAPS-1b-i), the
- * states draw at each zoom up to BORDER_MAX_ZOOM. India does not fit a chat card at the states
- * zoom, and the countries file holds no value of a state, so the map would show no fill there.
+ * The halo of tiny land (task 6429). A country of atolls fits the whole box, and each atoll then
+ * draws as a speck of 1 to 3 px. A style cannot read the drawn size of a polygon, so each filled
+ * region gets a line in its own fill colour. The line is 4 px wide. The atolls of the Maldives then
+ * measure 3 to 6 px across in a chat card (2026-12-23).
+ * It fades out from zoom 5 and is gone at zoom 7, where an atoll is large enough to see.
+ */
+export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 4, 5, 4, 7, 0];
+
+/** The source, the zoom range and the filter of a fill, with no key set to `undefined` (MapLibre rejects one). */
+function sameRange(f: LayerSpec): Partial<LayerSpec> {
+  const out: Record<string, unknown> = { source: f.source };
+  for (const k of ["minzoom", "maxzoom", "filter"] as const) if (f[k] !== undefined) out[k] = f[k];
+  return out as Partial<LayerSpec>;
+}
+
+/** The halo of one filled region layer (`TINY_LAND_HALO`), in the fill colour of the region. */
+function haloOf(p: MapPalette, max: number, fill: LayerSpec, id: string): LayerSpec {
+  return {
+    ...sameRange(fill), id, type: "line",
+    paint: {
+      "line-color": regionFill(p, max),
+      "line-opacity": ["case", [">", VALUE, 0], 0.85, 0],
+      "line-width": TINY_LAND_HALO,
+    },
+  } as LayerSpec;
+}
+
+/** Light mode only: a 1 px edge on each filled region keeps a pale step visible against the land. */
+function edgeOf(color: string, fill: LayerSpec, id: string): LayerSpec {
+  return {
+    ...sameRange(fill), id, type: "line",
+    paint: { "line-color": color, "line-opacity": ["case", [">", VALUE, 0], 0.9, 0], "line-width": 1 },
+  } as LayerSpec;
+}
+
+/**
+ * The fills of the regions, with the halo and the light-mode edge of each. With `statesOnly` (each
+ * value is a state of India, MAPS-1b-i), the states draw at each zoom up to BORDER_MAX_ZOOM. India
+ * does not fit a chat card at the states zoom, and the countries file holds no value of a state, so
+ * the map would show no fill there. `districtLayers` gives each district the edge, and only an island district the halo.
  */
 export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
     "fill-color": regionFill(p, max),
     "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0],
   };
-  return [
+  const fills: LayerSpec[] = [
     { id: LAYERS.countriesFill, type: "fill", source: SOURCES.countries, maxzoom: STATES_MIN_ZOOM, paint },
     {
       id: LAYERS.countriesFarFill,
@@ -492,7 +537,19 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
       maxzoom: BORDER_MAX_ZOOM, paint,
     },
   ];
+  const halos = [LAYERS.countriesHalo, LAYERS.countriesFarHalo, LAYERS.statesHalo];
+  const edges = [LAYERS.countriesEdge, LAYERS.countriesFarEdge, LAYERS.statesEdge];
+  const lines = fills.map((f, i) => haloOf(p, max, f, halos[i]));
+  if (p.regionEdge) fills.forEach((f, i) => lines.push(edgeOf(p.regionEdge!, f, edges[i])));
+  return [...fills, ...lines];
 }
+
+/**
+ * The districts that get the halo: those of the island territories, Lakshadweep and the Andaman
+ * and Nicobar Islands. On the mainland a halo makes each shared border heavy and blurred (task
+ * 6494, the owner picked this on 2026-12-23). A key is `IN-<state>-<district>`.
+ */
+export const ISLAND_DISTRICTS: Expression = ["in", ["slice", ["get", "key"], 0, 5], ["literal", ["IN-LD", "IN-AN"]]];
 
 /**
  * The fill and the lines of the districts of India (MAPS-1b-ii). The line is thinner and fainter than
@@ -500,11 +557,14 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
  * border does (CRX rule 7).
  */
 export function districtLayers(p: MapPalette, max: number): LayerSpec[] {
+  const fill: LayerSpec = {
+    id: LAYERS.districtsFill, type: "fill", source: SOURCES.districts, maxzoom: BORDER_MAX_ZOOM,
+    paint: { "fill-color": regionFill(p, max), "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0] },
+  };
   return [
-    {
-      id: LAYERS.districtsFill, type: "fill", source: SOURCES.districts, maxzoom: BORDER_MAX_ZOOM,
-      paint: { "fill-color": regionFill(p, max), "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0] },
-    },
+    fill,
+    { ...haloOf(p, max, fill, LAYERS.districtsHalo), filter: ISLAND_DISTRICTS } as LayerSpec,
+    ...(p.regionEdge ? [edgeOf(p.regionEdge, fill, LAYERS.districtsEdge)] : []),
     {
       id: LAYERS.districtsLine,
       type: "line",

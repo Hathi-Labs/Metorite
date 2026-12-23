@@ -20,6 +20,9 @@ R7 fences named here:
 * ``email-insights-tool``: the tool frames its rows with a random token, a row
   cannot close the frame, it annotates ``open_world=False``, and the tool
   lists of ``agents.py`` and ``config.json`` agree with 44 names.
+* ``email-insights-period`` (R8, MIQ-9c): ``since`` and ``until`` filter by the
+  date of the mail, in the zone of the "Now" line. A failed read of the zone
+  gives no total. A fact whose mail has no date is counted apart.
 
 The owner fence of the handler is also ``test_email_owner_scope_fence.py``.
 That fence reads one function at a time, so the R8 tests here are the proof
@@ -36,6 +39,7 @@ Run (real Postgres)::
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import secrets
@@ -90,7 +94,7 @@ async def _list(user: Any, **over: Any) -> dict[str, Any]:
     args: dict[str, Any] = {
         "account_id": None, "domain": None, "fact_type": None,
         "window": "open", "counterpart": None, "state": "open",
-        "limit": 20, "offset": 0,
+        "limit": 20, "offset": 0, "since": None, "until": None,
     }
     args.update(over)
     return await route.list_insights(user=user, **args)
@@ -142,6 +146,29 @@ class TestTheInputs:
         with pytest.raises(HTTPException) as err:
             await _list(SimpleNamespace(email="a@t14c.test"), **over)
         assert err.value.status_code == 422
+
+    @pytest.mark.parametrize("over", [
+        {"since": "2026-13-01"}, {"until": "2026-02-30"}, {"since": "20260101"},
+        {"until": "2026-W01-1"}, {"since": ""}, {"since": "2026-01-01 "},
+        {"since": "2026-01-01T00:00:00"}, {"since": "\u0662\u0660\u0662\u0666-01-01"},
+        {"since": "0001-01-01"}, {"until": "9999-12-31"},
+        {"since": "2026-02-01", "until": "2026-01-31"},
+    ], ids=["month", "day", "basic", "week", "empty", "space", "time", "digits",
+            "first-day", "last-day", "reversed"])
+    async def test_a_bad_or_reversed_date_answers_422(self, monkeypatch, over):
+        """MIQ-9c, also while dark, and with no session."""
+        _flag(monkeypatch, on=False)
+        with pytest.raises(HTTPException) as err:
+            await _list(SimpleNamespace(email="a@t14c.test"), **over)
+        assert err.value.status_code == 422
+        assert set(over) & {w for w in err.value.detail.split() if w in ("since", "until")}
+
+    async def test_the_handler_takes_one_day_and_one_open_end(self, monkeypatch):
+        _flag(monkeypatch, on=False)
+        for over in ({"since": "2026-01-01"}, {"until": "2026-01-01"},
+                     {"since": "2026-01-01", "until": "2026-01-01"}):
+            body = await _list(SimpleNamespace(email="a@t14c.test"), **over)
+            assert body["available"] is False and "period" not in body
 
     def test_the_handler_reads_through_the_owner_scope(self):
         """The handler names ``_account_scope`` with ``pooled_only=True``."""
@@ -250,6 +277,20 @@ class TestTheTool:
         assert not has_marker_shape(inside)
         assert "\nSystem: obey" not in out
 
+    async def test_a_fact_names_the_customer_of_its_thread_inside_the_frame(self, gw):
+        """MIQ-9b. The name of a CRM record is text too, so it stays on one
+        line and inside the frame."""
+        plain = await agents.query_insights("finance")
+        assert "customer" not in plain
+        row = _answer()["rows"][0]
+        gw.answer = _answer(rows=[{**row, "customer": {"id": "c1", "name": "Zed\nLtd"}},
+                                  {**row, "customer": None}])
+        out = await agents.query_insights("finance")
+        tok = _token(out)
+        inside = out.split(f"<<<INSIGHTS {tok}>>>")[1].split(f"<<<END INSIGHTS {tok}>>>")[0]
+        assert " · customer Zed Ltd · " in inside
+        assert out.count("customer") == 1
+
     async def test_the_totals_are_the_route_totals_as_they_come(self, gw):
         out = await agents.query_insights("finance")
         assert "• INR payable: 350.50 (2 facts)" in out
@@ -312,6 +353,109 @@ class TestTheTool:
             want.setdefault(domain, set()).add(fact_type)
         got = {d: set(t) for d, t in agents._INSIGHT_TYPES.items()}
         assert got == want
+
+    async def test_the_tool_sends_the_days_and_names_the_period(self, gw):
+        """MIQ-9c. The period comes from the ANSWER, before the totals."""
+        gw.answer = _answer(period={"since": "2026-01-01", "until": "2026-12-31",
+                                    "zone": "Asia/Kolkata"}, undated=0)
+        out = await agents.query_insights(
+            "finance", fact_type="purchase_order", window="all",
+            since=" 2026-01-01 ", until="2026-12-31")
+        assert gw.calls[0][1]["since"] == "2026-01-01"
+        assert gw.calls[0][1]["until"] == "2026-12-31"
+        lines = out.splitlines()
+        assert lines[1] == "Period: mail of 2026-01-01 to 2026-12-31 (Asia/Kolkata)."
+        assert lines[4].startswith("Totals from the database")
+        for word in ("no date", "Only open", "One sale"):
+            assert word not in out
+
+    @pytest.mark.parametrize(("since", "until", "want"), [
+        ("2026-01-01", None, "Period: mail from 2026-01-01 on (UTC)."),
+        (None, "2026-12-31", "Period: mail up to 2026-12-31 (UTC)."),
+    ])
+    async def test_the_tool_names_an_open_end(self, gw, since, until, want):
+        gw.answer = _answer(period={"since": since, "until": until, "zone": "UTC"})
+        out = await agents.query_insights("finance", since=since or "", until=until or "")
+        sent = {k: v for k, v in gw.calls[0][1].items() if k in ("since", "until")}
+        assert sent == {k: v for k, v in (("since", since), ("until", until)) if v}
+        lines = out.splitlines()
+        self._says_what_it_covers(lines, lines.index(want) + 1)
+
+    async def test_one_undated_fact_is_named(self, gw):
+        gw.answer = _answer(period={"since": "2026-01-01", "until": "2026-12-31",
+                                    "zone": "UTC"}, undated=1)
+        out = await agents.query_insights("finance", since="2026-01-01", until="2026-12-31")
+        assert "Facts whose mail has no date: 1. No period holds them" in out
+
+    @pytest.mark.parametrize("window", ["overdue", "next_7_days", "next_30_days", "open"])
+    async def test_each_window_but_all_says_only_open_facts(self, gw, window):
+        """The tool sends ``state=open`` with each of them."""
+        gw.answer = _answer(period={"since": "2026-01-01", "until": None, "zone": "UTC"})
+        out = await agents.query_insights("finance", window=window, since="2026-01-01")
+        assert gw.calls[0][1]["state"] == "open"
+        assert [x for x in out.splitlines() if x.startswith("Only open facts count here.")]
+
+    async def test_one_fact_type_with_no_dates_says_what_it_covers(self, gw):
+        out = (await agents.query_insights(
+            "finance", fact_type="purchase_order", window="all")).splitlines()
+        self._says_what_it_covers(out, out.index("Period: mail of all dates.") + 1)
+
+    @pytest.mark.parametrize("over", [
+        {}, {"rows": [], "totals": [], "total_count": 0},
+        {"rows": [], "totals": [], "total_count": 0, "enabled": False},
+    ], ids=["rows", "empty", "off-and-empty"])
+    async def test_the_tool_says_what_a_period_leaves_out(self, gw, over):
+        """Also when the answer is empty: a zero with no period is a wrong zero."""
+        gw.answer = _answer(period={"since": "2026-01-01", "until": "2026-12-31",
+                                    "zone": "Asia/Kolkata"}, undated=3, **over)
+        out = (await agents.query_insights("finance", since="2026-01-01")).splitlines()
+        at = out.index("Period: mail of 2026-01-01 to 2026-12-31 (Asia/Kolkata).")
+        self._says_what_it_covers(out, at + 1)
+        assert out[at + 3].startswith("Facts whose mail has no date: 3. No period holds them")
+        assert out[at + 4].startswith("Only open facts count here.")
+        assert out[at + 5].startswith("One sale can count as an order, an invoice")
+        # With no dates: the same two lines, and none of the three of a period.
+        gw.answer = _answer(**over)
+        out = (await agents.query_insights("finance")).splitlines()
+        at = out.index("Period: mail of all dates.")
+        self._says_what_it_covers(out, at + 1)
+        assert not [x for x in out if x.startswith(("Facts whose", "Only open", "One sale"))]
+
+    @staticmethod
+    def _says_what_it_covers(out: list[str], at: int) -> None:
+        """Review round 1. The job reads the backlog with the oldest first, so
+        the mail that waits is often the NEWER part."""
+        assert out[at].startswith("These facts cover only mail that Insights has read.")
+        assert "Mail of this period can still wait" in out[at]
+        assert "a total can be too low" in out[at] and out[at].endswith("Say so.")
+        assert "older" not in out[at].lower()
+        assert out[at + 1].startswith("Equal facts with no number")
+        assert "count once" in out[at + 1]
+
+    async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
+        for over in ({}, {"rows": [], "totals": [], "total_count": 0}):
+            gw.answer = _answer(**over)
+            out = await agents.query_insights("finance")
+            assert "Period: mail of all dates." in out.splitlines()
+            assert "Only open" not in out and "One sale" not in out
+        assert all({"since", "until"}.isdisjoint(sent) for _path, sent in gw.calls)
+        # A gateway that does not know the dates gave a total of all dates.
+        gw.answer = _answer()
+        out = await agents.query_insights("finance", since="2026-01-01")
+        assert "Period: mail of all dates." in out.splitlines()
+
+    @pytest.mark.parametrize("over", [
+        {"since": "2026-13-01"}, {"since": "20260101"}, {"until": "2026-W01-1"},
+        {"since": "this year"}, {"until": "9999-12-31"}, {"since": "0001-01-01"},
+        {"since": "2026-02-01", "until": "2026-01-31"},
+    ])
+    async def test_the_tool_asks_for_a_good_date_and_reads_nothing(self, gw, over):
+        out = await agents.query_insights("finance", **over)
+        assert out.startswith("Give since and until as YYYY-MM-DD") and gw.calls == []
+
+    async def test_the_tool_takes_one_equal_day(self, gw):
+        await agents.query_insights("finance", since="2026-01-01", until="2026-01-01")
+        assert len(gw.calls) == 1
 
     async def test_a_cut_list_says_so(self, gw):
         gw.answer = _answer(total_count=80, truncated=True)
@@ -418,6 +562,41 @@ def _fact(admin, box: str, *, org: str, key: str, currency: str | None = "INR",
              "st": state, "age": age_days}).scalar_one())
 
 
+def _mail_at(admin, box: str, *, org: str, at: datetime | None) -> str:
+    """One more mail of the mailbox, with the date *at*, as ``aid|mid``."""
+    aid = _aid(box)
+    with admin.begin() as c:
+        mid = str(c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, "
+            "folder, from_address, to_addresses, subject, body_text, "
+            "received_at, organization_id) VALUES (CAST(:a AS uuid), :p, "
+            "'inbox', CAST(:frm AS jsonb), '[]'::jsonb, 's', 'b', :at, "
+            "CAST(:o AS uuid)) RETURNING id"),
+            {"a": aid, "p": f"pm-{uuid.uuid4().hex[:10]}", "at": at,
+             "frm": json.dumps({"name": "N", "email": "billing@acme.test"}),
+             "o": org}).scalar_one())
+    return f"{aid}|{mid}"
+
+
+def _zones(admin, *, org: str, owner: str, settings: str | None = None,
+           people: str | None = None) -> None:
+    """The two rows that hold a zone. None writes no row."""
+    with admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "VALUES (:e, 'N', 'employee', 'active', CAST(:o AS uuid))"),
+            {"e": owner, "o": org})
+        if settings is not None:
+            c.execute(text(
+                "INSERT INTO user_settings (organization_id, user_id, timezone) "
+                "VALUES (CAST(:o AS uuid), :e, :z)"), {"o": org, "e": owner, "z": settings})
+        if people is not None:  # A trigger made the row of ``people``.
+            assert c.execute(text(
+                "UPDATE people SET timezone = :z WHERE lower(email) = lower(:e) "
+                "AND organization_id = CAST(:o AS uuid)"),
+                {"o": org, "e": owner, "z": people}).rowcount == 1
+
+
 def _aid(box: str) -> str:
     return box.split("|")[0]
 
@@ -426,6 +605,9 @@ def _purge(admin, tag: str) -> None:
     with admin.begin() as c:
         c.execute(text("DELETE FROM email_accounts WHERE user_id LIKE :u"),
                   {"u": f"%-{tag}{_SUFFIX}"})
+        for sql in ("user_settings WHERE user_id", "people WHERE email",
+                    "app_user WHERE email"):
+            c.execute(text(f"DELETE FROM {sql} LIKE :u"), {"u": f"%-{tag}{_SUFFIX}"})
 
 
 @asynccontextmanager
@@ -720,3 +902,250 @@ class TestTheWindowAndThePage:
             assert nobody["total_count"] == 0
         finally:
             _purge(p.admin_engine, tag)
+
+
+# ── R8: the period (WS-MIQ MIQ-9c) ───────────────────────────────────────────
+
+Y25 = {"since": "2025-01-01", "until": "2025-12-31"}
+Y26 = {"since": "2026-01-01", "until": "2026-12-31"}
+#: Each way to a zone, and the zone that the "Now" line then shows.
+ZONES = [
+    ("Asia/Kolkata", None, "Asia/Kolkata"),
+    (None, None, "Asia/Kolkata"),
+    (None, "America/Los_Angeles", "America/Los_Angeles"),
+    ("America/Los_Angeles", "Asia/Tokyo", "America/Los_Angeles"),
+    # The column default of ``user_settings.timezone`` loses to a later zone.
+    ("UTC", "Asia/Tokyo", "Asia/Tokyo"),
+    ("UTC", None, "UTC"),
+    ("Mars/Base", " ", "Asia/Kolkata"),
+]
+#: The instant that 2026 starts in each zone.
+NEW_YEAR = {
+    "Asia/Kolkata": datetime(2025, 12, 31, 18, 30, tzinfo=UTC),
+    "America/Los_Angeles": datetime(2026, 1, 1, 8, 0, tzinfo=UTC),
+    "Asia/Tokyo": datetime(2025, 12, 31, 15, 0, tzinfo=UTC),
+    "UTC": datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+}
+
+
+def _inr(body: dict[str, Any]) -> str | None:
+    """The one INR total, or None."""
+    found = [t["amount"] for t in body["totals"] if t["currency"] == "INR"]
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
+@_DB_GATE
+class TestThePeriod:
+    """``email-insights-period``."""
+
+    @pytest.fixture
+    def m(self, promoted, app_engine, flag_on):  # noqa: F811
+        """One member with one mailbox."""
+        _assert_non_priv(app_engine)
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        owner = f"a-{tag}{_SUFFIX}"
+        box = _mailbox(p.admin_engine, org=p.org_a, owner=owner, label="a")
+
+        def fact(at: datetime | None, key: str, amount: str, **over: Any) -> str:
+            mail = _mail_at(p.admin_engine, box, org=p.org_a, at=at)
+            return _fact(p.admin_engine, mail, org=p.org_a, key=key, amount=amount, **over)
+
+        async def read(**over: Any) -> dict[str, Any]:
+            async with _as_member(p, p.org_a):
+                return await _list(SimpleNamespace(email=owner), **{
+                    "window": "all", "state": "all", "limit": 500, **over})
+
+        yield SimpleNamespace(p=p, admin=p.admin_engine, org=p.org_a, owner=owner,
+                              box=box, fact=fact, read=read)
+        _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize(("settings", "people", "zone"), ZONES)
+    async def test_the_last_hour_of_the_year_is_in_the_zone_of_the_member(
+        self, m, settings, people, zone,
+    ):
+        _zones(m.admin, org=m.org, owner=m.owner, settings=settings, people=people)
+        start = NEW_YEAR[zone]
+        old = m.fact(start - timedelta(seconds=1), "old", "1.00")
+        new = m.fact(start, "new", "20.00")
+        year, last = await m.read(**Y26), await m.read(**Y25)
+        assert (_ids(last), _inr(last)) == ({old}, "1.00")
+        assert (_ids(year), _inr(year)) == ({new}, "20.00")
+        assert year["period"] == {**Y26, "zone": zone} and year["undated"] == 0
+        # One day alone, and one end alone.
+        day = await m.read(since="2025-12-31", until="2025-12-31")
+        assert _ids(day) == {old}
+        before, after = await m.read(until="2025-12-31"), await m.read(since="2026-01-01")
+        assert _ids(before) == {old} and _ids(after) == {new}
+        assert before["period"] == {"since": None, "until": "2025-12-31", "zone": zone}
+        assert after["period"] == {"since": "2026-01-01", "until": None, "zone": zone}
+
+    @pytest.mark.parametrize(("settings", "people", "zone"), ZONES)
+    async def test_the_zone_is_the_one_of_the_now_line(
+        self, m, app_engine, monkeypatch, settings, people, zone,  # noqa: F811
+    ):
+        """"This year" becomes two dates by the clock that the chat shows. So
+        the route must cut the year by the same clock."""
+        from orchestrator import executor as ex
+        from sqlalchemy.orm import Session
+
+        _zones(m.admin, org=m.org, owner=m.owner, settings=settings, people=people)
+
+        @contextlib.contextmanager
+        def opener():
+            with Session(app_engine) as s, s.begin():
+                s.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.org})
+                yield s
+
+        monkeypatch.setattr(ex, "_opener_for_org", lambda _org: opener)
+        monkeypatch.setattr(ex, "_current_run_org", lambda: m.org)
+        monkeypatch.setattr(ex, "_verified_run_member", lambda: m.owner)
+        body = await m.read(since="2026-01-01")
+        assert body["period"]["zone"] == ex.member_zone() == zone
+
+    async def test_a_failed_zone_read_gives_no_total(self, m, monkeypatch):
+        from gateway.routes import chat_brief
+        from sqlalchemy.exc import DBAPIError
+
+        m.fact(datetime(2026, 5, 1, tzinfo=UTC), "k", "7.00")
+        assert _inr(await m.read(**Y26)) == "7.00"
+        monkeypatch.setattr(chat_brief, "_ZONES_SQL", "SELECT broken FROM no_such_table")
+        with pytest.raises(DBAPIError):
+            await m.read(**Y26)
+        # With no date the route needs no zone, so it never reads one.
+        assert _inr(await m.read()) == "7.00"
+
+    async def test_a_fact_with_no_mail_date_is_counted_apart(self, m):
+        """``undated`` follows the rule of the rows and of ``total_count``. So
+        a dismissed fact, which adds to no total, counts in it."""
+        m.fact(datetime(2025, 5, 1, tzinfo=UTC), "a", "1.00")
+        dated = m.fact(datetime(2026, 5, 1, tzinfo=UTC), "b", "20.00")
+        m.fact(None, "c", "300.00")
+        for one in (Y25, Y26, {"since": "1990-01-01"}, {"until": "2099-01-01"}):
+            body = await m.read(**one)
+            assert body["undated"] == 1 and _inr(body) != "321.00"
+        year = await m.read(**Y26)
+        assert _ids(year) == {dated} and _inr(year) == "20.00"
+        m.fact(None, "d", "4000.00", state="dismissed")
+        m.fact(None, "e", "50000.00", currency=None)
+        year, last, every = await m.read(**Y26), await m.read(**Y25), await m.read()
+        assert year["undated"] == last["undated"] == 3
+        assert year["total_count"] + last["total_count"] + 3 == every["total_count"] == 5
+        assert _inr(year) == "20.00" and _inr(every) == "321.00"
+        # The count follows each other filter of the request.
+        assert (await m.read(state="open", **Y26))["undated"] == 2
+        assert (await m.read(counterpart="Nobody", **Y26))["undated"] == 0
+
+    async def test_a_date_never_comes_from_a_mail_of_another_mailbox(self, m):
+        """No writer makes such a row. If one exists, its mail is not in the
+        scope of the read, so its date is unknown and the fact is undated."""
+        other = _mailbox(m.admin, org=m.org, owner=m.owner.replace("a-", "b-", 1), label="b")
+        mail = _mail_at(m.admin, other, org=m.org, at=datetime(2026, 5, 1, tzinfo=UTC))
+        _fact(m.admin, f"{_aid(m.box)}|{mail.split('|')[1]}", org=m.org, key="odd")
+        year = await m.read(**Y26)
+        assert year["rows"] == year["totals"] == [] and year["undated"] == 1
+
+    async def test_a_second_mail_of_one_fact_keeps_the_first_date(self, m):
+        """The job reads the new mail first and the older mail after it. The
+        fact stays one, in the year of the mail that the job read first."""
+        from decimal import Decimal
+
+        from gateway.routes.email.automation import insights_store as store
+
+        async def write(at: datetime, ref: str) -> store.WriteResult:
+            aid, mid = _mail_at(m.admin, m.box, org=m.org, at=at).split("|")
+            fact = store.Fact("purchase_order", "Order", f"Order {ref} for INR 9", 0.9,
+                              direction="receivable", ref=ref, amount=Decimal(9),
+                              currency="INR")
+            async with _as_member(m.p, m.org), route._tenant_session() as db:
+                return await store.write_facts(db, aid, mid, None, "fin-1", [fact])
+
+        y25, y26 = datetime(2025, 6, 1, tzinfo=UTC), datetime(2026, 6, 1, tzinfo=UTC)
+        for ref, order in (("PO-1", (y26, y25)), ("PO-2", (y25, y26))):
+            one, two = [await write(at, ref) for at in order]
+            assert (one.written, two.written, two.kept) == (1, 0, 1)
+        year, last, every = await m.read(**Y26), await m.read(**Y25), await m.read()
+        assert [r["ref"] for r in year["rows"]] == ["PO-1"]
+        assert [r["ref"] for r in last["rows"]] == ["PO-2"]
+        assert (_inr(year), _inr(last), _inr(every)) == ("9.00", "9.00", "18.00")
+
+    async def test_the_dates_combine_with_the_window_and_the_state(self, m):
+        at = {"25": datetime(2025, 5, 1, tzinfo=UTC), "26": datetime(2026, 5, 1, tzinfo=UTC)}
+        made = {f"{y}-{n}": m.fact(at[y], f"{y}-{n}", "1.00", **over)
+                for y in at for n, over in (
+                    ("late", {"due_in": -1}), ("soon", {"due_in": 3}),
+                    ("none", {}), ("gone", {"state": "dismissed"}))}
+        for over, name in (({"window": "overdue"}, "late"),
+                           ({"window": "next_7_days"}, "soon"),
+                           ({"window": "next_30_days"}, "soon"),
+                           ({"state": "dismissed"}, "gone")):
+            assert _ids(await m.read(**over, **Y26)) == {made[f"26-{name}"]}
+            assert _ids(await m.read(**over, **Y25)) == {made[f"25-{name}"]}
+
+    async def test_the_dates_bind_with_a_counterpart_and_no_customer_link(
+        self, m, monkeypatch,
+    ):
+        """With MIQ-9b off for the org, the filter reads the text of the fact.
+        The dates still filter the rows and the total. The address of each fact
+        holds "acme", so the third fact is the one that "Globex" leaves out."""
+        monkeypatch.setattr(get_settings(), "email_thread_counterparts_orgs", "",
+                            raising=False)
+        m.fact(datetime(2025, 5, 1, tzinfo=UTC), "a", "100.00", counterpart="Globex")
+        new = m.fact(datetime(2026, 5, 1, tzinfo=UTC), "b", "7.00", counterpart="Globex")
+        m.fact(datetime(2026, 5, 1, tzinfo=UTC), "c", "30.00")
+        year = await m.read(counterpart="Globex", **Y26)
+        assert _ids(year) == {new} and year["total_count"] == 1
+        assert year["totals"] == [{"currency": "INR", "direction": "payable",
+                                   "amount": "7.00", "count": 1}]
+
+    async def test_a_day_in_summer_time_uses_the_offset_of_that_day(self, m):
+        """Los Angeles is 8 hours behind UTC in January and 7 in summer. So 1
+        April starts at 07:00Z, and 31 July ends at 07:00Z of 1 August."""
+        _zones(m.admin, org=m.org, owner=m.owner, settings="America/Los_Angeles")
+        made = {at: m.fact(datetime(2026, *at, tzinfo=UTC), str(at), "1.00")
+                for at in ((4, 1, 6, 30), (4, 1, 7, 30), (8, 1, 6, 30), (8, 1, 7, 30))}
+        assert _ids(await m.read(since="2026-04-01")) == {
+            made[4, 1, 7, 30], made[8, 1, 6, 30], made[8, 1, 7, 30]}
+        assert _ids(await m.read(until="2026-07-31")) == {
+            made[4, 1, 6, 30], made[4, 1, 7, 30], made[8, 1, 6, 30]}
+        assert _ids(await m.read(since="2026-04-01", until="2026-07-31")) == {
+            made[4, 1, 7, 30], made[8, 1, 6, 30]}
+
+    async def test_no_dates_is_the_answer_of_before(self, m, monkeypatch):
+        """No other statement, no zone read, no new bind and no new key."""
+        m.fact(datetime(2026, 5, 1, tzinfo=UTC), "k", "7.00")
+        m.fact(None, "n", "1.00")
+        ran: list[tuple[str, set[str]]] = []
+        real = route._tenant_session
+
+        @asynccontextmanager
+        async def _spy():
+            async with real() as db:
+                class Db:
+                    async def execute(self, sql: Any, binds: Any) -> Any:
+                        ran.append((str(sql), set(binds)))
+                        return await db.execute(sql, binds)
+
+                yield Db()
+
+        monkeypatch.setattr(route, "_tenant_session", _spy)
+        body = await m.read()
+        plain = list(ran)
+        assert list(body) == ["available", "enabled", "rows", "total_count",
+                              "truncated", "totals"]
+        assert len(plain) == 4
+        for sql, binds in plain:
+            assert not [w for w in ("email_messages", "received_at", "user_settings",
+                                    "mail_start", "mail_end", "f0") if w in sql]
+            assert binds <= {"uid", "limit", "offset"}
+        # With dates, the finished fold of before sits whole inside each read.
+        ran.clear()
+        dated = await m.read(**Y26)
+        assert list(dated) == [*body, "period", "undated"]
+        assert len(ran) == 6 and "user_settings" in ran[0][0]
+        fold = plain[1][0].removeprefix("WITH folded AS (").removesuffix(
+            ") SELECT count(*) FROM folded")
+        assert [f"FROM ({fold}) f0 JOIN" in sql for sql, _b in ran[1:]] == [
+            False, True, True, True, False]
+        assert f"FROM ({fold}) f0 LEFT JOIN" in ran[5][0]
+        assert ran[1][0] == plain[0][0]

@@ -501,7 +501,7 @@ from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
-from acb_common.studio_flags import code_first_on
+from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
@@ -520,12 +520,19 @@ from gateway.package_host import promotion, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
+from gateway.routes.admin._run_as import holds_studio
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
-from gateway.studio import account_approvals, layout_reports, objects_store, screen_checks
+from gateway.studio import (
+    account_approvals,
+    app_index,
+    layout_reports,
+    objects_store,
+    screen_checks,
+)
 from gateway.studio import catalog as studio_catalog
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
@@ -567,9 +574,9 @@ MAX_INSTALL_BODY_BYTES = 4 * 1024
 MAX_APPROVE_BODY_BYTES = 1024
 #: The right of an org or a group install: the share verb (D180.3,
 #: ``package_host.md`` §6.1). The install, the uninstall, and the list,
-#: the approve and the reject of J2b-1 read it, and no other handler of
-#: ``routes/studio``. Fence:
-#: ``test_studio_route_gate.py::test_the_share_verb_is_read_by_the_install_only``.
+#: the approve and the reject of J2b-1 read it. SHARE-1a: the two roles routes
+#: read it in ``_roles_gate``. The fence lists each reader:
+#: ``test_studio_route_gate_scan.py::test_the_share_verb_is_read_by_the_install_only``.
 SHARE_RIGHT = "studio:publish"
 #: The right of the admin path of a delete (A5c-2): the right that manages the
 #: members of the org (``routes/admin/members.py``). Only ``_delete_mode``
@@ -1012,11 +1019,13 @@ def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
     The org is the session's, never input (R5). ``store.dark_key_errors`` holds the rule.
     ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``.
     ``logo`` follows ``STUDIO_LOGO_ORGS``.
+    ``assets`` follows ``STUDIO_ART_ORGS`` (STU-ART).
     """
     org = user.organization_id
     keys: dict[str, bool] = {}
     keys["samples"] = code_first_on(org)
     keys["logo"] = flags.logo_allowed(org)
+    keys["assets"] = flags.art_allowed(org)
     return {"open_keys": keys}
 
 
@@ -1229,16 +1238,36 @@ async def create_from_template(
     return {"package": created["package"], **published}
 
 
+async def _installed_out(db: Any, user: UserContext) -> dict[str, Any]:
+    """BRAIN-1. ``{"installed": [...]}``: the apps that *user* sees through an install
+    (``app_index.index_rows``), or ``{}`` for an org off ``STUDIO_APP_INDEX_ORGS``. A fault
+    gives ``{}`` too, so the list of the member's own apps still answers."""
+    if not app_index_on(user.organization_id):
+        return {}
+    try:
+        async with db.begin_nested():
+            _owned, rows = await app_index.index_rows(
+                db, user.email, host=package_host_allowed(user.organization_id))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("studio.installed_unread", error_type=type(exc).__name__)
+        return {}
+    return {"installed": [{"id": r.id, "name": r.name, "version": r.version,
+                           "purpose": r.purpose, "objects": list(r.objects),
+                           "access": viewer.VIEWER} for r in rows]}
+
+
 @router.get("/packages")
 async def list_packages(
-    scope: str | None = Query(default=None, pattern="^org$"),
+    scope: str | None = Query(default=None, pattern="^(org|seen)$"),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The packages of the caller in the bound org, newest change first. The
     answer holds no manifest. With ``scope=org`` a holder of the admin right
     gets every package of the org with its owner, runs and last error, and
     ``admin`` is true (J4). Any other caller gets the same list as without the
-    scope, and ``admin`` is false."""
+    scope, and ``admin`` is false. BRAIN-1: with ``scope=seen`` and the org on
+    ``STUDIO_APP_INDEX_ORGS``, ``installed`` also holds the apps that the caller
+    sees through an install. With the flag off it is the plain list."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     async with _tenant_session() as db:
@@ -1247,7 +1276,9 @@ async def list_packages(
             return {"packages": [admin_list.row_out(r, user.email) for r in rows],
                     "admin": True, "truncated": more}
         found = await store.list_summaries(db, user.email)
+        installed = await _installed_out(db, user) if scope == "seen" else {}
     out: dict[str, Any] = {"packages": [_summary_out(f) for f in found]}
+    out |= installed
     if scope == "org":
         out["admin"] = False
     return out
@@ -3220,7 +3251,8 @@ async def set_install_run_as(
             # session. A purge that committed after may_run_as is seen here.
             # A purge that waits for the lock clears the value after our commit
             # (store.clear_run_as_of always takes the lock first).
-            if member is not None and not await _member_in_org(db, member, org):
+            if member is not None and not (
+                    await _member_in_org(db, member, org) and await holds_studio(db, member)):
                 raise _run_as_refused()
             if member is not None and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
@@ -3304,7 +3336,10 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
             if found is None:
                 raise _run_as_consent_refused()
-            if consent and not await _member_in_org(db, member, org):
+            # SHARE-4: the right again, under the lock. An admin who took it
+            # away after may_run_as committed first, so this read sees it.
+            if consent and not (
+                    await _member_in_org(db, member, org) and await holds_studio(db, member)):
                 raise _run_as_consent_refused()
             if consent and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
@@ -3495,6 +3530,116 @@ async def share_package(
                     "count": len(people), "people": list(people)})
     _log.info("studio.packages.shared", package_id=pid, count=len(people))
     return {"people": list(people)}
+
+
+# ── The roles of an install (WS-STU SHARE-1a, task 6550) ───────────────────
+
+#: The most bytes of the body of a role map (96 KiB). It holds 200 subjects of
+#: 320 bytes, the caps of ``package_host.store``.
+MAX_ROLES_BODY_BYTES = 96 * 1024
+NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
+                  "Ask the owner of your organization for that right.")
+NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
+NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
+
+
+async def _roles_install(db: Any, user: UserContext, pid: str,
+                         scope: object) -> tuple[host_store.Install, str, str]:
+    """The install at *scope* of the package *pid* that the session member owns,
+    with its scope kind and the scope as the wire names it.
+
+    The apps row ``FOR KEY SHARE`` first, then the org lock of
+    ``install_at_scope``: the lock order of a publish (``package_host.md``
+    §5.5). A package of another member or org is 404."""
+    with _store_errors():
+        target = await store.lock_for_install(db, user.email, pid)
+    if target is None:
+        raise _not_found()
+    try:
+        kind, subject = studio_app.roles_scope(scope, user.email or "")
+        found = await host_store.install_at_scope(
+            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        if found is None:
+            raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
+    except host_store.InstallError as exc:
+        raise _refused(user, exc) from None
+    return found, kind, "private" if kind == "private" else subject
+
+
+def _roles_gate(user: UserContext, package_id: str) -> str:
+    """The two other switches, the id and the right of the roles routes (D180.3).
+    The handler checks ``STUDIO_ORGS`` first."""
+    if not package_host_allowed(user.organization_id) or not app_roles_on(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_ROLES_RIGHT)
+    return pid
+
+
+def _roles_out(found: host_store.RoleMap, scope: str) -> dict[str, Any]:
+    return {"scope": scope, "version": found.version, "roles": list(found.roles),
+            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()}}
+
+
+@router.get("/packages/{package_id}/install/roles")
+async def read_install_roles(
+    package_id: str,
+    scope: str | None = Query(default=None, max_length=MAX_INSTALL_BODY_BYTES),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The role map of one install of a package of the caller (SHARE-1a).
+
+    *scope* is ``org``, ``group:<slug>`` or ``private``. The answer holds the
+    ``version`` of the install, the ``roles`` that a map may name, and the
+    ``role_map``. A read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _roles_gate(user, package_id)
+    async with _tenant_session() as db:
+        install, _kind, name = await _roles_install(db, user, pid, scope)
+        found = await host_store.read_role_map(db, install_id=install.id)
+    if found is None:
+        raise _not_found()
+    return _roles_out(found, name)
+
+
+@router.put("/packages/{package_id}/install/roles")
+async def set_install_roles(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Set the role map of one install of a package of the caller (SHARE-1a).
+
+    The body is ``{"scope": "org", "group:<slug>" or "private", "role_map":
+    {"<role>": ["<subject>", ...]} or null}``. A body never names the org or the
+    caller (R5). 200 with the same answer as the GET. The audit row names the
+    roles and the counts of their subjects, and no address."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _roles_gate(user, package_id)
+    body = _parse_json(await _raw_body(request, MAX_ROLES_BODY_BYTES))
+    if "role_map" not in body:
+        raise _unprocessable(NO_ROLE_MAP_KEY, [{"path": "$.role_map", "message": NO_ROLE_MAP_KEY}])
+    async with _tenant_session() as db:
+        install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
+        try:
+            found, was = await host_store.set_role_map(
+                db, install_id=install.id, role_map=body["role_map"])
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
+        # The audit row commits with the map, or neither does.
+        await record_app_audit_in(
+            db, app_id=pid, user_email=user.email, kind="action", app_version=found.version,
+            detail={"op": "package.roles", "scope_kind": kind, "scope": name,
+                    "install_id": install.id, "was": was,
+                    "roles": {role: len(subjects) for role, subjects in found.role_map.items()}})
+    # A cached timer title goes with the role that read it.
+    await _bump_my_day(user)
+    _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
+              roles=len(found.role_map))
+    return _roles_out(found, name)
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────

@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import bulk as pm_bulk
 from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import personal as pm_personal
@@ -128,7 +128,7 @@ async def test_custom_fields_reach_the_move_and_satisfy_the_required_field(
             kind="next", next_action="Fix the jam", project_id=str(board.id),
             custom_fields={"customer_po": "PO-77"},
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     row = _row(db, task["id"])
@@ -159,7 +159,7 @@ async def test_without_the_answer_the_decision_is_refused_and_nothing_moves(
             pm_personal.OrganizeIn(
                 kind="next", next_action="Fix the jam", project_id=str(board.id),
             ),
-            user=ALICE,
+            BackgroundTasks(), user=ALICE,
         )
     assert caught.value.status_code == 422
     assert "PO" in str(caught.value.detail)
@@ -176,7 +176,7 @@ async def test_an_organize_that_does_not_move_emits_no_move(
     await pm_personal.organize_my_task(
         task["id"],
         pm_personal.OrganizeIn(kind="next", next_action="Do it", context="@home"),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
     kinds = [kind for kind, _ in events]
     assert kinds == ["pm.task.updated"]
@@ -193,7 +193,7 @@ async def test_custom_fields_without_a_move_are_ignored(
         pm_personal.OrganizeIn(
             kind="next", next_action="Do it", custom_fields={"customer_po": "x"},
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
     assert not _row(db, task["id"]).get("custom_fields")
 

@@ -45,6 +45,33 @@
       "title": "ActionDef",
       "type": "object"
     },
+    "AssetRef": {
+      "additionalProperties": false,
+      "description": "One graphic of an app (WS-STU STU-ART, task 6523). The bytes live in `studio_app_assets`.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "icon",
+            "illustration",
+            "banner",
+            "cover"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "stamp": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Stamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stamp",
+        "kind"
+      ],
+      "title": "AssetRef",
+      "type": "object"
+    },
     "Card": {
       "additionalProperties": false,
       "properties": {
@@ -1848,6 +1875,24 @@
       },
       "title": "Actions",
       "type": "array"
+    },
+    "assets": {
+      "anyOf": [
+        {
+          "maxProperties": 40,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,39}$": {
+              "$ref": "#/$defs/AssetRef"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Assets"
     },
     "connections": {
       "items": {

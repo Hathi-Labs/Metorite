@@ -21,6 +21,7 @@ from typing import Any
 
 from acb_auth import UserContext, require_permission
 from fastapi import Depends, HTTPException
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
@@ -381,6 +382,10 @@ async def delete_group(
         # ACC-1 (integrations_console.md §3.9.2): nobody deletes a group that
         # a rule of who can use an integration names.
         await assert_group_rule_gate(db, org_id, slug, admin, deleting=True)
+        # SHARE-1d: a new group with this slug gets no old app role. The order
+        # of the locks: the org row and the group row (both in the gate above),
+        # then the org lock of `package_install`.
+        await _run_as.drop_app_roles(db, subject=f"group:{slug}", actor_email=admin.email)
         await db.execute(
             text("DELETE FROM org_group "
                  "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),
@@ -437,6 +442,8 @@ async def add_group_member(
         await assert_group_rule_gate(db, org_id, slug, admin)
         member = await get_member(db, org_id, req.email)
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await db.execute(
             text(
                 # H6 slice 4 (D48) DUAL-WRITE: shadow `user_identity_id` via the
@@ -472,6 +479,8 @@ async def add_group_member(
                  "reason": f"group membership: {slug}", "by": admin.email},
             )
             granted = bool(getattr(result, "rowcount", 0))
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("group_member_added", group=slug, email=member["email"],
@@ -513,6 +522,8 @@ async def remove_group_member(
         # ACC-1: the same gate as the add (integrations_console.md §3.9.2).
         await assert_group_rule_gate(db, org_id, slug, admin)
         member = await get_member(db, org_id, email)
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         result = await db.execute(
             text(
                 "DELETE FROM org_group_member "
@@ -526,6 +537,8 @@ async def remove_group_member(
                 status_code=404,
                 detail=f"'{email}' is not a member of '{slug}'.",
             )
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("group_member_removed", group=slug, email=member["email"],

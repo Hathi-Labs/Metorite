@@ -350,6 +350,22 @@ jobs:
           git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && base="$(git rev-parse HEAD^1)"
           bash scripts/ci_advisory.sh --ratchet "$base" "process fence" -- uv run python scripts/fences.py run process
 
+      # Task 5744. The shards below have a database, and main's unit batch has
+      # none. A database test with no gate (`_DB_GATE`) was green here and red on
+      # main: 8 red batches in a row on 2026-12-21. This job has no database, so
+      # it runs the database tests that the PR changes, and each one must skip.
+      # On GitHub, HEAD is the merge ref and HEAD^1 is main. The PC lane
+      # (run_suite.sh) runs this step on the branch head, which can be a merge of
+      # main itself. There the base is the merge base, with one process.
+      # Fence: test_no_db_tests.py.
+      - name: Changed database tests skip with no database (blocking)
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+            uv run python scripts/no_db_tests.py --base "$(git rev-parse HEAD^1)"
+          else
+            uv run python scripts/no_db_tests.py --base "$(git merge-base origin/main HEAD)" --workers 0
+          fi
+
       # Non-blocking report: the FULL ruff check (all configured rules incl. the
       # ~1.3k-finding style backlog + C901 complexity hotspots). This is the
       # ratchet dashboard — the number should trend down; rules graduate to the

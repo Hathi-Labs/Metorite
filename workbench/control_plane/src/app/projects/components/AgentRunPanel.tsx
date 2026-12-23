@@ -49,6 +49,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Textarea } from "@/components/ui/Input";
 import { useAccess } from "@/components/AccessProvider";
+import { usePhone } from "@/hooks/usePhone";
 import { hasCapability } from "@/lib/access";
 import ElicitationCard from "@/components/ElicitationCard";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
@@ -101,8 +102,18 @@ import {
   withdrawShown,
   withdrawTarget,
   writeFailure,
+  newIdempotencyKey,
 } from "../lib/agentRuns";
 import { goneAddressee } from "../lib/agentQuestions";
+import {
+  canOpenSession,
+  canSteer,
+  reachOf,
+  sentSteer,
+  STEER_MAX,
+  steerPayload,
+} from "../lib/agentReach";
+import { AgentOpenSession } from "./AgentOpenSession";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
 import { hostSourceWord } from "../lib/agentPlace";
@@ -207,6 +218,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /** An answer sent from here, until the re-read carries it. */
   const [sent, setSent] = useState<AgentActivity | null>(null);
   const [reply, setReply] = useState("");
+  const replyInput = useRef<HTMLTextAreaElement | null>(null);
+  const steerKey = useRef<{ text: string; key: string } | null>(null);
+  const phone = usePhone();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -676,6 +690,25 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     if (ok) setReply("");
   }
 
+  /** FORGE-STEER: the same box, but a message to the running agent. A retry
+   * of the same words sends the same key, so one message is one row. */
+  async function sendSteer() {
+    const text = reply.trim();
+    if (!text) return;
+    const held = steerKey.current;
+    const key = held && held.text === text ? held.key : newIdempotencyKey();
+    steerKey.current = { text, key };
+    const ok = await write(
+      () => agentRunsApi.steer(shownRunId, steerPayload(text, key)),
+      state ?? "working",
+      "Could not send the message.",
+    );
+    if (ok) {
+      steerKey.current = null;
+      setReply("");
+    }
+  }
+
   async function release() {
     const ok = await write(
       () => agentRunsApi.release(shownRunId),
@@ -824,6 +857,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </>
   );
 
+  // FORGE-STEER: the two keys come to the run's own member only, with the flag
+  // on. A missing key draws nothing new.
+  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  const steering = canReply && canSteer(live) && isRunMember(live, me);
+  const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
+  const openControl = canOpen ? (
+    <AgentOpenSession
+      phone={phone}
+      reach={reachOf(live.reach)}
+      externalLink={live.external_link}
+      onMessage={canReply ? () => replyInput.current?.focus() : undefined}
+    />
+  ) : null;
+
   const stopControl = canStop ? (
     // In the docked panel the control is its icon, with its name as the label
     // and the tip. A wider panel shows the word too.
@@ -917,11 +964,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <AgentReplyBox
               value={reply}
               onChange={setReply}
-              onSend={() => void sendReply()}
+              onSend={() => void (steering ? sendSteer() : sendReply())}
               busy={busy}
-              label={`Reply to ${client}`}
-              placeholder={BLOCK_COPY.tell}
+              inputRef={replyInput}
+              label={steering ? BLOCK_COPY.message : `Reply to ${client}`}
+              placeholder={steering ? `${BLOCK_COPY.message}\u2026` : BLOCK_COPY.tell}
               sendLabel={BLOCK_COPY.send}
+              maxLength={steering ? STEER_MAX : undefined}
             />
           ) : null
         }
@@ -936,7 +985,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           }
           wrap={asking && gone !== null}
           time={elapsed}
-          end={stopControl}
+          end={
+            openControl || stopControl ? (
+              <>
+                {openControl}
+                {stopControl}
+              </>
+            ) : undefined
+          }
           sub={
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
               {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
@@ -965,6 +1021,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />
+
+        {lastSteer ? (
+          <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
+            {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
+          </p>
+        ) : null}
 
         {/* The newest thought, and the images that the agent put on it. */}
         {!asking && ephemeral && live.status !== "failed" ? (

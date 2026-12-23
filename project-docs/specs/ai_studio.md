@@ -1944,6 +1944,22 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 - **The page.** The Workflows pill, the Workflows section and the Module Studio tab of `/studio` keep reading `workflows` (`lib/studio/library.ts`). The page gate of `/studio` needs `feature:studio`, so each viewer of the pill holds it already. The editor `/studio/workflows/:id` has the same page gate. So J1-3 changes no page, and a write needs only the `workflows` that the pill checks.
 - **Finding, kept as it is: the hook token on a read.** `GET /workflows/{id}` (`crud.get_workflow`) returns `hook_token`, `hook_url` and `hook_path` to each holder of `feature:workflows`. The token starts the published workflow from outside, with no session. By rule 1 that is use, not authoring. But a reader who cannot write still holds a credential. A later slice can show the token only to a writer or a publisher. J1-3 records the finding and changes nothing.
 
+### Group SHARE — Team use of a shared app (epic task 6530)
+
+Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c build C8b. SHARE-2 is the reach half of C9. SHARE-3 is the Studio half of epic 5694. This is Rung 2 (demo task 2893). The demo: two members add and edit records in one shared app, and each sees only what their role allows.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
+| **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
+| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
+| **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
+
 ### Groups K, L and M — Templates, code, pinned answers
 
 | Id | Status | Tier | Gate | Row |
@@ -1997,7 +2013,7 @@ Epic: task 6502. §6.9 holds the slices S0 to S4, with the task, the tier, the n
 
 **STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
 
-- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. The same migration adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **The bounds of a generate** (PR 4187 review).
@@ -2013,6 +2029,37 @@ Epic: task 6502. §6.9 holds the slices S0 to S4, with the task, the tier, the n
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
 
+### Group ART — Graphics of an app (task 6523)
+
+The owner (2026-12-23): "We should also have the ability to create app icons, graphics, etc., using the image tier." STU-ART builds on the STU-LOGO seam: the same Router call, the same daily cap, the same audit and one image path. Each rung ends in a demo. Rung 1 is ART-1 to ART-3: Mira gives a new app its own icons. Rung 2 is ART-4: the member changes them in the IDE. Rung 3 is ART-5 and ART-6.
+
+**The model.** A graphic is a named asset of one app. The bytes are immutable, and the manifest holds the names.
+
+| Part | Rule |
+|---|---|
+| Store | `studio_app_assets`, one row for each distinct image of a package: package, `stamp` (64 hex, the SHA-256 of the stored bytes), `kind`, `mime` (`image/webp`), the bytes, width, height, `source`, maker, time. FORCE RLS, composite foreign key to `apps`. A row is never updated. |
+| Names | The optional manifest key `assets`: `{ "<name>": { "stamp": "<64 hex>", "kind": "<kind>" } }`. A name matches `[a-z][a-z0-9_]{0,39}`. At most 40 names. It never holds a URL. Only the graphics routes, a revert and a rollback change the map. A save of the manifest or of the folder keeps the stored map and ignores its own, because the `based_on` hash cannot see a graphic made after the read. |
+| Checks | A new package names no picture. A release to the app store and a template install refuse the key, because neither carries the bytes. |
+| Kinds | `icon` 256x256, `illustration` 768x768, `banner` 1024x341, `cover` 1024x1024. Each one is a centre crop of the one 1024 px picture that the model returns, so nothing is scaled up. Each stored image is at most 600 KB. |
+| Caps | At most 40 names and 120 stored images for each package. At the cap, the route first deletes the images that the draft, no version and none of the newest 10 draft revisions names. If none is free, it refuses. Both caps are checked BEFORE the billed call. An upload checks the cap again under the row lock, and it is refused while a picture of the app is being made. |
+| Versions | `manifest_hash` leaves `assets` out, as it leaves `logo` out, so a picture voids no plan card. The three places that compare by hash to decide "did anything change" (the revision writer, revert and the folder save) also compare `assets`. A revert and a rollback copy the map of the old version, so the old pictures come back. A name whose picture was deleted leaves the map. An old version with no map keeps the current map. |
+| Who reads which map | The owner reads the draft map. An installed viewer reads the map of the LIVE version. |
+| Consent | `assets` asks for no new consent, because a picture opens no access. |
+| Money | One picture is one generate of the logo seam: the same `app_audit` op, so the cap of 20 each day counts logos and graphics together. One generate of a package runs at a time, and the lock is shared with the logo. The 15 s cooldown is for each package and name. |
+| Prompt | The image call takes text only. So the prompt names the main colours of the app logo, read from the stored 256 px PNG, and the house style of the kind. |
+| Flag | `STUDIO_ART_ORGS`, empty by default. It also needs `STUDIO_ORGS`. Off, each asset route answers 404, a save that changes the key is refused, and the run drops the pack `studio-art`. |
+
+**Not in this group.** A price in words or numbers: the price of a picture is Console data, and the tenant plane does not read it. So each act says that it uses one picture of AI credits.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
+| **ART-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
+| **ART-3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
+| **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
+| **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
+| **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
+
 ### Group CF-EX — The reference apps (task 5554)
 
 The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten reference apps, built to the bar of an app that a good designer builds with Claude Code, replace the template gallery. They are also the example library of Mira.
@@ -2021,6 +2068,7 @@ The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten r
 
 - **The seam.** A template stays `<id>.json`, the one manifest shape (D205). `CODE_TEMPLATE_IDS` names a reference app. Its folder `<id with _>/` beside the manifest holds its draft files: `screens/<name>/`, with the tests in `screens/<name>/tests/`. `get_template_files` reads them. The install route saves them with the package in one session, through `store.save_draft_files`, so the code-right gate and the draft checks apply. Then it publishes with their hash. A resumed draft with other files gets 409 `package_exists`. `_template_served` serves a reference app to an org on `STUDIO_CODE_FIRST_ORGS` only. No table and no migration.
 - **The gallery.** The two reference apps come first. The nine block templates stay until a later slice replaces each one.
+- **The lines are hot.** The back field of each lines relation is `hot`, such as `quote_line.quote`. The screen reads the lines of one record by that field. The store refuses a filter on a field that is not hot above 5,000 records, and then no record opens. An app that a member installed before 2026-12-22 keeps its cold field. Its owner sets the field hot in the draft and publishes.
 - **Mira.** `kit_zip.studio_examples()` reads each reference app from the registry, so the kit and Mira read the files that a member installs.
 - **The limits of the frame that the apps work around.** Each screen write asks for its own approval card, under the frame, and a frame takes at most 5 writes for each page load. A dialog and a toast of the kit draw in a frame as tall as its content, so they can be out of sight. The frame maps each `--cat-*` slot to the muted ink. So each app saves in one write, and it counts its 5 changes and warns before the last one. Each app shows each result and each form in the page, and fills by status hues.
 
@@ -2033,6 +2081,40 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The replace.** `studio_templates.REPLACED_BY` maps `purchase-requests` to `purchasing`. `_template_listed` leaves the block template out of the list and the install for an org on `STUDIO_CODE_FIRST_ORGS`, and that org sees the reference app. Each other org keeps the block template, unchanged. The publish still asks `_template_served`, so a package made from the block template still publishes.
 - **The stale check.** Just before each save and each decision, the screen reads the request again. When another member decided it, or changed any field that a save writes, the screen writes nothing. It shows the request as it is now, and says "This request changed. Check it, then try again." The edits of the member are not kept, and the notice says so. A save writes `status` only when it changes. An approval also writes nothing when another approval took its PO number.
 - **The limits.** The write still waits for its approval card, and the platform has no stale check for a screen write. So a change in that short window can still land under the write. The store has no counter that a screen can call, so two approvals in that window can give one PO number twice. The app holds no file, so a quote PDF is not attached. A role cannot hold the approval: each member who opens the app can approve, and the app only says when the approver raised the request.
+
+**STU-CF-EX-4 (task 6419).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-expense`, cut from `stu-ref-purchase`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `expenses`, "Expense claims", replaces the block template `expense-claims`.
+
+- **The app.** A member files a claim with a title, a note and up to 30 expenses. Each expense has a day, a category, an amount in rupees and a reason. The receipts are photos or PDFs of the claim. Another member approves the claim, or rejects it with a reason. Finance then marks it paid, with the day and the reference of the payment. The pages are My claims, Approvals and To pay. My claims has four stat tiles, search, a filter for each status, and a sort. Approvals and To pay have a search. Each page has a real empty state. Marked samples show while the app holds no claim, and the app saves nothing of a sample.
+- **The writes.** One save writes the claim, its expenses (the lines field `lines`) and its receipts in one write. An approval, a rejection and a payment are one write each. The app counts the 5 changes of a page, as the other reference apps do.
+- **The receipts.** `receipts` is a `many` file field of the claim, so it holds at most 20 files. "Add a receipt" calls `door.pickFile`: the parent page opens the picker, uploads the file and gives the screen its id. The save claims each id in the same one write. A saved receipt opens in `FileView`, and a PDF downloads. The screen owns the pick. Save and Send wait while a receipt uploads, and Skip this file ends the wait. The file goes only to the claim that was open at the click. With `STUDIO_FILE_UPLOAD_ORGS` off, the SDK of the frame has no `pickFile`, and the page says that it cannot attach a file. The draft preview keeps a pick on the screen only, and the save leaves it out.
+- **The stale check.** Just before each save and each decision, the screen reads the claim and its expenses again. Another member can change a field that the save writes, an expense or a receipt id. Then the screen writes nothing. It says "Claim CLM-2026-0001 changed. Check it, then try again.", with the number of the claim. It says that the edits and the added receipts are not kept. Each update also names `receipts`, also with no change. So the platform keeps the `updated_at` of the claim that the card read (STU-FILE Q3). It refuses the write with 409 `record_changed` when the claim moved before Approve. That closes the window that STU-CF-EX-3 leaves open, for each write that this app makes.
+- **The stored sums.** A save writes `total` and `line_count`, so the stale check compares the stored values too.
+- **The own claim.** The screen refuses a decision and a payment of the person who filed the claim. It compares the email of `useMe()` with `claimant_email`, and it shows no button then. A viewer with no email can decide nothing. Approvals lists no claim of the viewer.
+- **It fails closed.** A claim with no `claimant_email` cannot be decided, and the screen says so. Only the person who filed an open claim can change it. A viewer with no email cannot file or change a claim.
+- **The skill.** The chat skill finds claims (`find_claims`). No skill pack serves a `get`. It files no claim, because a claim from the chat could name no person.
+- **A new send.** A send clears the old decision and its reason, also when an earlier save made the claim a draft.
+- **The fields wait too.** The fields of the editor and of the decision are off while a write waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
+- **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
+
+### Group BRAIN — Studio apps join the company brain (task 6529)
+
+The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
+
+Each slice extends a present seam: the action door, the `studio` search source, the D128 graph writer and `chat_parity.py`. None adds a second one. BRAIN-0 was a read, and its result is on the task: the packs `studio-approvals`, `studio-workflows`, `studio-views` and `studio-share` are off because only the owner writes `TOOL_PACKS`.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **BRAIN-1** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-1.md) |
+| **BRAIN-2** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2.md) |
+| **BRAIN-2b** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
+| **BRAIN-3** | open | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
+| **BRAIN-4** | open | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
+| **BRAIN-5** | open | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-6** | open | HIGH | AGENT-SAFE. After C9 | [row](ai_studio_rows/BRAIN-6.md) |
+| **BRAIN-7** | open | HIGH | AGENT-SAFE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
+| **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
+| **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -2494,7 +2576,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. C8b adds the role map of an install. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 

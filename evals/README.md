@@ -26,6 +26,7 @@ Three complementary layers, from cheapest/most-deterministic to most realistic:
 | [`books_first/`](books_first/README.md) | Task 5533. Six member questions about orders and payments, with Zoho Books and a mailbox both attached. An `api_read` of `zoho_books` with the right op, name filter and date range must come before any mail tool. The real orchestrator run, tool list and "Connected systems" block. `--live` asks the real model | `--scripted`: no. `--live`: yes, a manual run with a USD 0.50 cap | `--scripted`: `skill-eval.yml`. The scorer and its mutations: the unit job (`test_books_first_eval.py`) |
 | [`project_rules_proposer/`](project_rules_proposer/README.md) | WS-ALN ALN-5b. Six synthetic pages for the rule proposer, with a scripted answer for each. The real prompt, call shape, `judge` and `fit` run on each answer, and six bars score the run. `--live` reads pages of the repo and writes the proposals for a lead to mark. `--score` gives the share that the lead accepted | `--scripted`: no. `--live`: yes, through the Router, under a budget of USD 0.50 | `--scripted` and the checker mutations: the unit job (`test_project_rules_static.py`) |
 | [`triage_verdict/`](triage_verdict/README.md) | WS-SF SF-3. 32 synthetic intake items, each with SF-2 candidates, a scripted decide answer and a label. The real `triage_verdict` runs on each, and six bars score the run. The duplicate answer must be right in 80% of the cases or more | `--scripted`: no. `--live`: yes, the decide tier through the Router, under a budget of USD 0.50. Without a model it prints SKIP | `--scripted` and the checker mutations: the unit job (`test_triage_verdict.py`) |
+| [`studio_builds/`](studio_builds/README.md) | Task 6522 (STU-EVAL). Mira builds the example apps of `briefs.json` in the local Studio, in a real browser, with a robot member. The review captures, the preview rows, the frozen regex checks and the spend of each build. A reviewer who did not build scores each app with `RUBRIC.md` | Yes: the model router of a local stack (`dev_up.sh --model`), with the owner's budget line. `run.sh` stops at `--budget-usd` | The briefs, the frozen checks and the spend count: the unit job (`test_studio_builds_eval.py`) |
 
 ## Golden workflow fixtures (`trajectories/workflows/*.json`)
 
@@ -76,6 +77,7 @@ evals/
   books_first/          Task 5533: the order questions, the harness with Zoho Books and mail, the scorer, the runner
   project_rules_proposer/ WS-ALN ALN-5b: the synthetic pages, the scripted answers, the checks, the runner
   triage_verdict/         WS-SF SF-3: the synthetic items, the scripted answers, the checks, the runner
+  studio_builds/          Task 6522: the briefs, the robot member, the captures, the spend count, the rubric
 ```
 
 ## Running locally

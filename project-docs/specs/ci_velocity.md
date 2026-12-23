@@ -25,6 +25,8 @@ CIV-33e are BUILT.
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
 unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
+**CIV-9e is BUILT on 2026-12-23** (task 6590, branch `civ-r8-workers`). Each R8 shard
+of a release runs 4 pytest-xdist workers too.
 **CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
 The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
@@ -1220,6 +1222,16 @@ marker with a named owner. The red rate over the next 50 runs is under 20%.
 **Verify:** the sorted table, in the task.
 AGENT-SAFE. STANDARD tier.
 
+**A PR also runs its database tests with no database (task 5744).** The shards
+of pr-check have a database, and main's unit batch has none. So a database test
+with no gate passed on the PR and turned main red. That was 8 of the 10 red
+batches in the week to 2026-12-23. The `Lint` job now runs
+`scripts/no_db_tests.py` on the database tests that the PR adds or changes. A
+missing `_DB_GATE` blocks the PR there.
+
+Limits: a changed helper or fixture file does not select the tests that import
+it. A file with no gate, no R8 name and no `_r8` import is not selected. Fence: `tests/unit/test_no_db_tests.py`.
+
 ### CIV-9 · A faster full suite
 
 **Done when:**
@@ -1245,8 +1257,21 @@ check of each hot row takes a slow plan. A forced case of the rollup seed took
 184 s, and 12 s with an `ANALYZE` between the two inserts. Both fixtures now
 run it. This rule is advisory (R7): no test fails when a new seed omits it.
 
-**Left.** `r8-suite` runs each shard in one process. pytest-xdist there is the
-large lever, and it edits `deploy.yml` (HIGH: deploy path).
+**CIV-9e (task 6590, HIGH: release path).** Each `r8-suite` shard runs four
+pytest-xdist workers, one file at a time each, as pr-check does. Each worker has
+its own two databases (`tests/conftest.py`), and both services keep their data in
+memory. The file list goes through `scripts/pytest_only_selected.py`. The list,
+the split, the guard and the 90-minute limit do not change.
+
+**Measured 2026-12-23** on commit `54d673e743`. The test step of the slowest shard
+took 25 minutes with four workers (trial run 51272487920). It took 47 minutes with
+one process (release run 51256744738). The same 36,806 test ids ran with the same
+results. The trial needed no retry, and the release run needed one. The lowest free
+memory of the trial was 3.0 GB.
+
+A shard fails when its report holds no test. Its log gets a memory line each 30 s.
+
+Fence: `tests/unit/test_deploy_pipeline.py`.
 
 **Files:** `tests/unit/_tenant_ladder.py`, `tests/unit/_customer_console_ladder.py`,
 `tests/unit/test_crm_field_studio_r8.py`, `.test_durations`.
@@ -1552,7 +1577,17 @@ no tested launcher. The first run is manual:
 **Known limits.** A selection miss is matched through `commits/<sha>/pulls`,
 because a squash merge gives main a new sha. A red batch with no PR run in the
 window is not counted. Run time is `updated_at` minus `run_started_at`, so a
-rerun adds to it.
+rerun counts with its last try only. A red run that a rerun turned green
+counts as green.
+
+**The whole week (task 5755).** The script reads the run lists day by day, with
+no cap below 5,000 runs. It reads the jobs of an even sample of 300 pr-check
+runs, and of up to 300 red ones. Every failed read gets one more try with a
+longer limit, and the script ends by itself after 9 minutes. The CI metrics say
+which span they cover.
+
+Until 2026-12-23 it read only the newest 200 runs, so a busy week looked like
+its last 14 hours. Numbers from before that date do not compare with later ones.
 
 ## 6. Order
 

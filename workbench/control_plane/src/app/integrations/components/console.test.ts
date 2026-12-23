@@ -143,10 +143,10 @@ describe("the MCP form", () => {
 });
 
 describe("the rail", () => {
-  it("has Connections, API keys, Plugins and Skills, and no Email", () => {
+  it("has Connections, API keys and AI agents, and no retired view", () => {
     const html = renderToStaticMarkup(createElement(IntegrationsRail, { view: "connections", onSelect: noop }));
-    for (const label of ["Connections", "API keys", "Plugins", "Built-in skills"]) expect(html).toContain(label);
-    expect(html).not.toContain("Email");
+    for (const label of ["Connections", "API keys", "AI agents"]) expect(html).toContain(label);
+    for (const gone of ["Email", "Plugins", "skills", "MCP"]) expect(html).not.toContain(gone);
     expect(html).toContain('aria-current="page"');
   });
 });
@@ -221,7 +221,7 @@ describe("the API keys view", () => {
     expect(keys).not.toMatch(/line-clamp-1">\{api\.label\}/);
   });
   it("uses the muted-foreground token for section labels", () => {
-    for (const f of ["ApiKeysView", "PluginsView", "SkillsView"]) {
+    for (const f of ["ApiKeysView", "AssistantView"]) {
       const src = readFileSync(join(DIR, `components/${f}.tsx`), { encoding: "utf-8" });
       expect(src, f).not.toMatch(/text-muted(?![-\w])/);
     }

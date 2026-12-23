@@ -4,8 +4,8 @@ undo endpoints, and the background run + process-past jobs."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime, timezone
+from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion.import_window import history_sql
@@ -77,6 +77,7 @@ from gateway.routes.email.core import (
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
+from gateway.routes.email.signature import SignatureForms
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -277,6 +278,7 @@ async def rules_history(
     account_id: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     include_deleted: bool = Query(False),
+    since: Annotated[datetime | None, Query()] = None,
     user: UserContext = Depends(get_current_user),
 ):
     """Executed-rule audit log for the user's accounts.
@@ -284,7 +286,13 @@ async def rules_history(
     By default, entries whose underlying message was deleted upstream (moved to
     TRASH by delta reconciliation — e.g. an AI draft the user discarded) are
     hidden, so History reflects the live mailbox. Pass ``include_deleted=true``
-    to see the full immutable log."""
+    to see the full immutable log.
+
+    ``since`` (EM-S11b) is the start time of a run. The route then returns the
+    rows that were written from that time, newest ACT first. Without it the
+    order is that of the mail, so the rows of a sweep of old mail fall under
+    the limit. ``idx_email_executed_rules_account`` serves the filter and the
+    sort for one mailbox."""
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous")
@@ -300,6 +308,14 @@ async def rules_history(
             # never synced; drop only those we know were trashed/deleted.
             scope += (" AND (em.id IS NULL OR "
                       "lower(coalesce(em.folder, '')) NOT IN ('trash', 'deleted'))")
+        # Newest mail first. With ``since``, newest act first.
+        order = "COALESCE(em.received_at, er.created_at) DESC, er.id DESC"
+        if since is not None:
+            params["since"] = since if since.tzinfo else since.replace(tzinfo=UTC)
+            scope += " AND er.created_at >= :since"
+            if account_id:
+                scope += " AND er.account_id = CAST(:aid AS uuid)"
+            order = "er.created_at DESC, er.id DESC"
         rows = (await db.execute(text(
             f"""SELECT er.id, er.rule_id, er.rule_name, er.subject, er.from_address,
                        er.status, er.automated, er.actions_taken, er.reason,
@@ -314,7 +330,7 @@ async def rules_history(
                 LEFT JOIN email_ai_drafts d
                   ON d.account_id = er.account_id AND d.thread_id = em.thread_id
                 WHERE {scope}
-                ORDER BY COALESCE(em.received_at, er.created_at) DESC, er.id DESC
+                ORDER BY {order}
                 LIMIT :limit"""
         ), params)).fetchall()
 
@@ -541,7 +557,7 @@ async def retry_failed_executions(
             db, account_id, owner)
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
-        about, signature = await _load_assistant_about(db, account_id)
+        about, forms = await _load_assistant_about(db, account_id)
 
         # One lookup per distinct rule rather than per row: a batch repair is
         # usually a handful of rules across many messages.
@@ -579,7 +595,7 @@ async def retry_failed_executions(
             errors: list[dict[str, str]] = []
             taken = await _apply_rule_actions(
                 db, provider, str(r.message_id), r.provider_message_id,
-                actions, email, about, signature, owner,
+                actions, email, about, forms, owner,
                 account_id=account_id, errors_out=errors,
                 rule_id=str(r.rule_id),
             )
@@ -700,12 +716,12 @@ async def approve_execution(
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
 
-        about, signature = await _load_assistant_about(db, str(row.account_id))
+        about, forms = await _load_assistant_about(db, str(row.account_id))
         email = {"subject": row.subject or "", "from": _sender_email(row.from_address),
                  "body": row.body_text or "", "thread_id": row.thread_id or ""}
         taken = await _apply_rule_actions(
             db, provider, str(row.message_id), row.provider_message_id,
-            actions, email, about, signature, row.user_id,
+            actions, email, about, forms, row.user_id,
             account_id=str(row.account_id), rule_id=str(row.rule_id),
         )
         await db.execute(text(
@@ -1332,7 +1348,7 @@ async def run_rules_on_message(
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
 
-        about, signature = await _load_assistant_about(db, req.account_id)
+        about, forms = await _load_assistant_about(db, req.account_id)
         # Multi-rule execution (inbox-zero parity): apply EVERY matching rule.
         mr_row = (await db.execute(text(
             "SELECT multi_rule_execution FROM email_assistant_settings "
@@ -1361,7 +1377,7 @@ async def run_rules_on_message(
         # log_no_match is off — this path always has something to apply.
         await _apply_matches(
             db, provider, row, frm, email, matches,
-            apply=True, dry_run=False, about=about, signature=signature,
+            apply=True, dry_run=False, about=about, forms=forms,
             account_user=acc.user_id, account_id=req.account_id,
             log_no_match=False,
         )
@@ -1390,7 +1406,7 @@ async def run_rules_on_message(
 
 async def _apply_and_log_match(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
-    match: dict[str, Any], apply: bool, about: str, signature: str,
+    match: dict[str, Any], apply: bool, about: str, forms: SignatureForms,
     account_user: str, account_id: str, *, sole_match: bool = True,
 ) -> None:
     """Apply one matched rule's actions (or compute a dry-run preview) and log an
@@ -1445,7 +1461,7 @@ async def _apply_and_log_match(
         ), {"id": str(r.id)})).scalar() or pmid
         actions_taken = await _apply_rule_actions(
             db, provider, str(r.id), pmid,
-            rule["actions"], email, about, signature, account_user,
+            rule["actions"], email, about, forms, account_user,
             account_id=account_id, errors_out=action_errors,
             rule_id=str(rule.get("id") or ""),
         )
@@ -1535,7 +1551,7 @@ async def _apply_and_log_match(
 async def _apply_matches(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     matches: list[dict[str, Any]], *, apply: bool, dry_run: bool,
-    about: str, signature: str, account_user: str, account_id: str,
+    about: str, forms: SignatureForms, account_user: str, account_id: str,
     log_no_match: bool = True, cold_blocker: str | None = None,
 ) -> None:
     """Apply already-classified ``matches`` and log to ``email_executed_rules``
@@ -1567,7 +1583,7 @@ async def _apply_matches(
         for match in matches:
             await _apply_and_log_match(
                 db, provider, r, frm, email, match, apply,
-                about, signature, account_user, account_id,
+                about, forms, account_user, account_id,
                 sole_match=len(matches) == 1,
             )
         if apply and not dry_run and not held:
@@ -1818,7 +1834,7 @@ async def _process_past_emails_job(
                 _past_job_finish(account_id, token=job_token)
                 return
 
-            about, signature = await _load_assistant_about(db, account_id)
+            about, forms = await _load_assistant_about(db, account_id)
             owner_row = (await db.execute(text(
                 "SELECT user_id, email_address FROM email_accounts WHERE id = :aid"
             ), {"aid": account_id})).fetchone()
@@ -1907,7 +1923,7 @@ async def _process_past_emails_job(
                 await _apply_matches(
                     db, provider, r, frm, email, matches,
                     apply=apply, dry_run=dry_run, about=about,
-                    signature=signature, account_user=account_user,
+                    forms=forms, account_user=account_user,
                     account_id=account_id,
                 )
                 await _stamp_processed_watermark(
@@ -2091,7 +2107,7 @@ async def _run_rules_job(
             if not rows:
                 return
 
-            about, signature = await _load_assistant_about(db, account_id)
+            about, forms = await _load_assistant_about(db, account_id)
             owner_row = (await db.execute(text(
                 "SELECT user_id, email_address FROM email_accounts WHERE id = :aid"
             ), {"aid": account_id})).fetchone()
@@ -2203,7 +2219,7 @@ async def _run_rules_job(
                     await _apply_matches(
                         db, provider, r, frm, email, matches,
                         apply=apply, dry_run=dry_run, about=about,
-                        signature=signature, account_user=account_user,
+                        forms=forms, account_user=account_user,
                         account_id=account_id, cold_blocker=cold_blocker,
                         log_no_match=not skipped,
                     )

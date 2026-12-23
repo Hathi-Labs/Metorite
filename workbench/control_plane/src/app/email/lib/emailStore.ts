@@ -13,7 +13,7 @@ import {
   toSearchParams,
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
-import { splitQuotedText } from "./quoting";
+import { splitTrailingQuote } from "./quoting";
 import type { DraftHandOver } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
@@ -558,6 +558,10 @@ interface EmailState {
     to: string;
     subject: string;
     replyToBody?: string;
+    /** `replyToBody` is a reply that the server holds, or a sent reply that
+     *  came back. The server signs it as a reply, so the composer shows that
+     *  form (WS-17 SG-5b, `openingBody`). */
+    keptBody?: boolean;
     /** A pop-out hands over an edit that the inline reply did not save yet.
      *  The composer opens dirty, so it saves that edit (EM-G3c-2). */
     unsavedEdit?: boolean;
@@ -668,7 +672,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */
@@ -880,12 +884,14 @@ const UNDO_SEND_MS = 5000;
  *  failed send both use it (UXD-2). The body splits back into the text that
  *  the member wrote and the quoted chain, as the composer keeps them. */
 function reopenDefaults(p: api.SendEmailParams) {
-  const { main, quoted } = splitQuotedText(p.bodyText || "");
+  const { main, quoted } = splitTrailingQuote(p.bodyText || "");
   return {
     accountId: p.accountId,
     to: p.to.join(", "),
     subject: p.subject,
     replyToBody: main,
+    // A reply that comes back takes the reply form, as its send did.
+    keptBody: Boolean(p.replyToMessageId),
     quote: quoted || undefined,
     replyToMessageId: p.replyToMessageId,
     cc: p.cc?.length ? p.cc.join(", ") : undefined,
@@ -2511,7 +2517,9 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // middle of a run does not read as its end.
     set({
       accounts: before.map((a) =>
-        a.id === account.id ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob } : a,
+        a.id === account.id
+          ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob, sweepJob: account.sweepJob ?? a.sweepJob }
+          : a,
       ),
     });
     // A copy from the server can carry another flag of the pool, so the one
