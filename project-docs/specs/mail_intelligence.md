@@ -396,16 +396,20 @@ This step goes before steps 1 to 4 above. **The fact with the number always stay
 
 A clearer fact never takes the place of a number, because the number is the only proof that two equal orders are two. Two monthly mails in one thread, each with a body and a badly read scan, are two rows.
 
-⚠️ **The cost.** A bad scan (OCR, confidence 0.3) can show a wrong due date, and the clear date of the body is lost. The row says "check this". Task 6595 owns the repair.
+⚠️ **The cost.** A fact of confidence 0.3 can show a wrong due date, and the clear date of the body is lost. A bad scan (OCR) gets 0.3, and so does a digital file over 20,000 characters today. The row says "check this". Task 6595 owns the repair.
 
 These cases stay apart:
 
 - Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
 - One source of one mail that gives the fact with and without a number.
 - Two mails in two threads, also inside 21 days.
-- A fact with no number that the member marked as done or dismissed, and then a number. No later mail and no new version removes a row with a mark.
+- A fact with no number that the member marked as done or dismissed, and then a number. No later mail removes a row with a mark.
 
-**Which replies join.** The sender rule is the one of the key of a fact with a number: the domain of the sender. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
+⚠️ **A new version can remove a mark.** A new version of the extractor can read a number that the old version missed in the same source. `_DELETE_OLDER_SQL` then replaces the marked row, and the mark goes. The code did this before MIQ-9e too, and only one version exists today. The first version bump must repair it (task 6595).
+
+**Which replies join.** Between a fact with a number and one with none, the sender rule is the domain of the sender, as in the key of a fact with a number. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins.
+
+Between two facts with no number, only the same address joins, also in one thread. So a colleague who chases an order with no number makes a second row. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
 
 The row that stays is one whole fact: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number. The counts `kept` and `deleted` of the write log show the join.
 
@@ -438,7 +442,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 1. Two equal orders with no number, in two threads and 30 days apart, are 2 rows. Each period counts its own.
 2. A reminder in a new thread after 10 days joins. A reply in the thread after 60 days joins.
 3. A gap of 21 days is one fact, and 21 days and 1 second is two.
-4. A second read, and a read with a newer version, make no new row. Each row keeps its `state`.
+4. A second read, and a read with a newer version that gives the same facts, make no new row. Each row keeps its `state`.
 5. The two orders in two pooled mailboxes, with the same Message-IDs, count as 2 in All inboxes.
 6. The order of the writes does not change points 1 and 5. The table above holds for three facts.
 7. A row with an old key takes its reminder and keeps its key. An order after 30 days gets its own row.
@@ -453,11 +457,14 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high: a reminder with no number in a new thread, more than 21 days after the first mail of its group.
 - Too high: a reminder with no number in ANOTHER thread than the fact with the number, also inside 21 days.
 - Too high: a reply from the other side of the thread that repeats the amount alone, when the job reads it. Its domain is another one.
-- ⚠️ Too high: a PO that somebody sends again in a NEW thread, with its body. The number keeps its row in the first thread, so the body finds no number and makes a second row. A later chase with no number in the new thread does the same.
+- Too high: a colleague of the sender chases an order with no number. The two addresses differ, so the order has 2 rows.
+- Too high: the member marked a fact with no number as done, and then its PO comes in the thread. The mark stays, so the order has 2 rows.
+- ⚠️ Too high: a PO that somebody sends again in a NEW thread, with its body. The number keeps its row in the first thread, so the body finds no number and makes a second row. A later chase with no number in the new thread does the same. Task 6631 owns the repair.
 - Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
 - Too high or right, by the order of the writes: a reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.
 - Too high: a clear body joined an equal fact of another thread, so it has no row. The PDF with the number of the same mail then makes its own row.
-- Too low: a new order with no number in the thread of an old order with a number and the same amount.
+- Too low: one order with no number and another order with a number, in one thread and with the same amount. They are 1 row in each order of the mails.
+- Too low: the member deletes the mail of the PO after its number took the fact with none. The row goes with its mail, so the order is gone. The first mail is still there, but its fact left no trace.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
 

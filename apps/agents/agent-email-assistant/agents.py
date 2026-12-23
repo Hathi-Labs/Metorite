@@ -3488,8 +3488,8 @@ _INSIGHT_COVER = (
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
     "Equal facts with no number (one type, amount, currency and sender) count once when they "
     "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
-    "as one, and a late reminder can show as a second order. A new order with no number in "
-    "the thread of an equal numbered order does not count.",
+    "as one, and a late reminder, or one in another thread, can show as a second order. An "
+    "order with no number in the thread of an equal numbered order does not count apart.",
 )
 
 

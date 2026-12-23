@@ -1187,6 +1187,16 @@ class TestSentAgainOrOrderedAgain:
         mine = {r["dedupe_key"] for r in b.rows()}
         assert (len(mine), len(theirs), mine & theirs) == (2, 2, set())
 
+    async def test_a_number_takes_nothing_from_another_mailbox(self, b):
+        """Two pooled mailboxes hold one thread. The number is in mine only."""
+        colleague = _mailbox(b.p, b.p.org_b, b.tag)
+        await b.write(b.mail(0, thread="t-1", box=colleague), box=colleague)
+        (theirs,) = b.rows(colleague)
+        res = await b.write(b.mail(1, thread="t-1"), self.order("PO-77"))
+        assert (res.written, res.deleted) == (1, 0)
+        assert [r["id"] for r in b.rows(colleague)] == [theirs["id"]]
+        assert [r["ref"] for r in b.rows()] == ["PO-77"]
+
     async def test_two_writers_of_one_mailbox_make_one_group(self, b):
         """The second writer waits for the commit of the first, and it then
         sees the group. With no lock it makes a second row at once."""
@@ -1205,6 +1215,29 @@ class TestSentAgainOrOrderedAgain:
                 waited = not done
             res = await asyncio.wait_for(task, 20)
         assert (waited, res.kept, len(b.rows())) == (True, 1, 1)
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
+    async def test_a_number_and_a_plain_fact_at_one_time_make_one_row(self, b, number_first):
+        """Both writers take the lock. The first transaction stays open while
+        the second one runs, so a writer with no lock cannot see its row."""
+        steps = [(b.mail(0, thread="t-1"), self.order("PO-77")),
+                 (b.mail(1, thread="t-1"), self.order())]
+        first, second = steps if number_first else steps[::-1]
+
+        async def put(db: Any, step: tuple[str, Fact]) -> store.WriteResult:
+            return await store.write_facts(db, b.home.aid, step[0], None, "fin-1", [step[1]])
+
+        async def late() -> store.WriteResult:
+            async with tenant_session() as db:
+                return await put(db, second)
+
+        async with _as_member(b.p, b.p.org_b):
+            async with tenant_session() as db:
+                await put(db, first)
+                task = asyncio.create_task(late())
+                done, _ = await asyncio.wait({task}, timeout=2)
+            await asyncio.wait_for(task, 20)
+        assert (not done, [r["ref"] for r in b.rows()]) == (True, ["PO-77"])
 
 
 @_DB_GATE

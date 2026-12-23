@@ -437,8 +437,10 @@ class TestTheTool:
         assert "in one mail, in one thread, or at most " \
                f"{store.SENT_AGAIN_DAYS} days apart" in out[at + 1]
         assert "two equal orders can show as one" in out[at + 1]
-        assert "a late reminder can show as a second order" in out[at + 1]
-        assert "in the thread of an equal numbered order does not count" in out[at + 1]
+        assert "a late reminder, or one in another thread, can show as a second order" \
+               in out[at + 1]
+        assert out[at + 1].endswith("An order with no number in the thread of an equal "
+                                    "numbered order does not count apart.")
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):
