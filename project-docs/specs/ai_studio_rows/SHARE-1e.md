@@ -19,7 +19,9 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **The member of the chat tool.** It is the verified member of the run. A run with no member, or a chat that another person can read, gets the short output.
 
-**What the cut covers.** The output of the trigger step is a copy of the payload. The graph that the run pinned names that step. When that graph cannot be read, the output of each step takes the cut. A later step can hold a whole copy too, because an output step can answer `{{trigger}}`. Each whole copy takes the cut, at any depth. A live event over 8000 characters shows no preview.
+**What the cut covers.** The output of the trigger step is a copy of the payload. The graph that the run pinned names that step. When that graph cannot be read, the output of each step takes the cut.
+
+A later step can hold a whole copy too, because an output step can answer `{{trigger}}`. Each whole copy takes the cut, at any depth. A live event over 8000 characters shows no preview.
 
 **The stream.** It reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
 

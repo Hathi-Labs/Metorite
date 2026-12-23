@@ -378,3 +378,13 @@ def test_an_author_who_was_not_checked_gets_the_short_payload(door, monkeypatch)
         "source": "studio", "event_type": "studio.record.created",
         "package_id": PKG, "op": "create"}
     assert triggers.shared_payload(["record_id"]) == {}
+
+
+def test_the_trigger_step_is_cut_by_its_id_and_not_only_as_an_equal_copy() -> None:
+    """An output of the trigger step that differs from the stored payload."""
+    from gateway.routes.workflows.runs import _RunCut
+
+    cut = _RunCut(frozenset({"start"}), {"object": "visit", "record_id": REC})
+    drift = {"output": {"object": "visit", "record_id": REC, "actor": "x@a.test", "n": 1}}
+    assert cut.result("start", drift) == {"output": {"object": "visit"}}
+    assert cut.result("later", drift) == drift  # the gap of C8d
