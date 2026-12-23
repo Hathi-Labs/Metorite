@@ -1042,8 +1042,10 @@ class TestSentAgainOrOrderedAgain:
         ("buyer@acme.test", "billing", 2), ("billing", "buyer@acme.test", 2),
         ("buyer@acme.test", None, 2), (None, "buyer@acme.test", 2),
         ("billing", "accounts", 2), ("billing", "billing", 1),
+        ("billing@", "accounts@", 2),
     ], ids=["colleague", "other-side", "freemail-same", "freemail-other", "plain-no-host",
-            "number-no-host", "plain-none", "number-none", "two-no-host", "same-no-host"])
+            "number-no-host", "plain-none", "number-none", "two-no-host", "same-no-host",
+            "two-empty-hosts"])
     async def test_which_senders_a_number_takes(
         self, b, number_from, plain_from, want, number_first,
     ):
@@ -1052,6 +1054,17 @@ class TestSentAgainOrOrderedAgain:
         for mid, fact in (steps if number_first else steps[::-1]):
             await b.write(mid, fact)
         assert len(b.rows()) == want
+
+    @pytest.mark.parametrize(("one", "two"), [
+        ("buyer@acme.test", "billing"), ("buyer@acme.test", None), (None, "billing"),
+        ("billing", "accounts"),
+    ])
+    def test_the_sender_rule_is_never_null(self, b, one, two):
+        """A NULL is not false under a NOT, so a caller would take the wrong arm."""
+        rule = store._same_sender("CAST(:one AS text)", "CAST(:two AS text)")
+        with b.p.admin_engine.connect() as c:
+            got = c.execute(text(f"SELECT {rule}"), {"one": one, "two": two, "free": []})
+            assert got.scalar_one() is False
 
     @pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (0, 2, 1), (1, 2, 0)])
     async def test_two_numbers_of_one_thread_stay_two(self, b, order):
