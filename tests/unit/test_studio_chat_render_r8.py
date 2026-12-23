@@ -325,7 +325,7 @@ def test_r8_5_a_refused_write_rolls_the_spend_back_and_closes(chat) -> None:
 async def _publish(w: Any, sensitivity: str | None = None) -> None:
     """A new version of the app of Owen, with a *sensitivity* on the title field."""
     async with tenant_session(w.a) as db:
-        found = await packages.packages_store.get_package(db, dr.OWEN, w.pid)
+        found = await invoke.packages_store.get_package(db, dr.OWEN, w.pid)
         doc = json.loads(json.dumps(found.manifest))
     doc["purpose"] = f"Bill the work again {uuid.uuid4().hex[:6]}."
     if sensitivity is not None:
@@ -354,10 +354,11 @@ def test_r8_f1_a_publish_after_the_card_is_app_changed(chat) -> None:
     assert fresh != rid and later[0] == 200, later
 
 
-def test_r8_f1_a_sensitive_title_gives_the_card_a_neutral_name(chat) -> None:
+def test_r8_f1_a_sensitive_title_gives_the_card_a_neutral_name(chat, monkeypatch) -> None:
     """The first PDF names the title. Then the title field turns ``personal``. Mutation:
     read ``held_names`` in each case of ``_open_render_card`` -> red."""
     w = chat
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
 
     async def go() -> Any:
         assert (await dr._render(w.a, dr.OWEN, w.pid, w.r1))[0] == 200
