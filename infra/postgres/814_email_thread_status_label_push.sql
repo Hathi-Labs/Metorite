@@ -13,14 +13,16 @@
 --
 -- What: two columns on `email_thread_status`, both nullable, with no default,
 --   no CHECK, no index and no backfill.
---   `labels_before`: the conversation labels that the thread wore before the
---   act. NULL means "no opinion": the last write was no act of the member, or
---   it came before this file.
---   `labels_pushed_at`: the time when the mail server had each label of the
---   act. NULL beside a `labels_before` means that the push did not finish.
+--   `labels_before`: the conversation labels that the last act of the member
+--   replaced.
+--   `labels_pushed_at`: the act stores its own `classified_at` here. Equal
+--   means that the label push did not finish. A later time is the end of the
+--   push. The two columns count only while it is not older than
+--   `classified_at`, so each later status write ends them.
 --
--- Who writes them: only `gateway/routes/email/automation/stale_labels.py`, and
---   `replyzero._upsert_thread_status`, which clears both.
+-- Who writes them: only the statement of an act of the member and the mark of
+--   its push (`gateway/routes/email/automation/stale_labels.py`), and only with
+--   `EMAIL_STALE_LABEL_ORGS` on.
 --
 -- R6, expand only: old code names no new column, so it runs on the new schema
 --   unchanged. `ADD COLUMN` with no default rewrites no row. Idempotent:

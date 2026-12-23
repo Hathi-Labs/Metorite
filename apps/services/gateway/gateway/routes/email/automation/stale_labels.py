@@ -2,8 +2,8 @@
 6501).
 
 Spec: ``email_app_master_plan.md`` §6.6, "A read that is older than the push".
-Dark behind ``EMAIL_STALE_LABEL_ORGS``. The flag gates the verdict only. The
-two columns are written with the flag off too, so a flip has honest data.
+Dark behind ``EMAIL_STALE_LABEL_ORGS``. With the flag off, nothing here reads,
+writes or locks anything, and each statement of an act is the one of before.
 
 The member sets the status of a thread: a Fix, a dismiss, a Done, a reopen, a
 move back, or the tick of a task. The status and the local label change first,
@@ -14,9 +14,14 @@ old label on in the mail client, so it undid the act.
 The status row now holds what decides it:
 
 - ``labels_before``: the conversation labels that the act replaced
-  (:func:`remember_act`). NULL means "no opinion".
-- ``labels_pushed_at``: when the mail server had each label of the act
-  (:func:`mark_pushed`). NULL means that the push did not finish.
+  (:func:`before_act`).
+- ``labels_pushed_at``: the act stores its own ``classified_at`` here, in the
+  same statement. A later time is the end of the push (:func:`mark_pushed`).
+
+Each status write sets a new ``classified_at``. So the two columns count only
+while ``labels_pushed_at >= classified_at``. A later write of anyone ends them,
+also of older code and with the flag off, and it does not name them. EQUAL
+means that the push did not finish.
 
 **The verdict** (:func:`settle_stale`). A label that came back is stale only
 when it is in ``labels_before``, AND the push did not finish or the sync
@@ -85,55 +90,80 @@ def _label_of(status: str) -> str | None:
     return {**mark_done._RESTORE_LABELS, "DONE": "Done"}.get(status)
 
 
-#: The labels of the thread now, and the ones of an earlier act whose push did
-#: not finish. ``:keep`` holds the labels that the new status allows, so a label
-#: that the act sets again is never "before". The SET reads the old row.
-_REMEMBER_SQL = """
-    UPDATE email_thread_status s SET
-        labels_before = ARRAY(
-            SELECT DISTINCT b.lab FROM (
-                SELECT unnest(m.categories) AS lab FROM email_messages m
-                 WHERE m.account_id = s.account_id
-                   AND m.thread_id = s.thread_id
-                UNION ALL
-                SELECT unnest(s.labels_before) WHERE s.labels_pushed_at IS NULL
-            ) b
-            WHERE b.lab = ANY(CAST(:conversation AS text[]))
-              AND NOT b.lab = ANY(CAST(:keep AS text[]))
-            ORDER BY b.lab),
-        labels_pushed_at = NULL
-    WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = :tid
-    RETURNING s.classified_at
+#: The stamp of the act, and each label that a message of the thread wears.
+_NOW_SQL = """
+    SELECT now() AS at,
+           ARRAY(SELECT DISTINCT unnest(categories) FROM email_messages
+                  WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
+           ) AS labels
 """
 
 
-async def remember_act(
+@dataclass(frozen=True)
+class Memory:
+    """What an act adds to ITS OWN status statement. Empty with the flag off,
+    so the statement is then the one of before.
+
+    ⚠️ Never write the two columns with a second UPDATE in the same transaction.
+    Postgres checks the foreign keys again when a transaction updates its own
+    new row, and that locks the mailbox row and the organization row."""
+
+    #: For a SET list, an INSERT column list and its VALUES. Each one starts
+    #: with a comma, or it is empty.
+    sets: str = ""
+    cols: str = ""
+    vals: str = ""
+    params: dict[str, Any] = field(default_factory=dict)
+    #: ``classified_at`` of the act: the ``now()`` of its transaction.
+    written_at: Any = None
+
+
+async def before_act(
     db: Any, account_id: str, thread_id: str, status: str,
     *, follow_up: bool = False,
-) -> Any:
-    """Store the labels that this act of the member replaces. Call it in the
-    block of the act, AFTER the write of the status and BEFORE any change of a
-    label. Returns ``classified_at`` of the row, the stamp for
-    :func:`mark_pushed`, or None.
+) -> Memory:
+    """Read the labels that this act of the member replaces. Call it in the
+    block of the act, right BEFORE the write of the status, and add the result
+    to that statement. With the flag off it runs no statement.
 
-    *follow_up* says that the act keeps "Follow-up". The block holds the status
-    row already, so this waits for nothing. It runs in a savepoint, and a fault
-    is logged: the act of the member must stand."""
+    *follow_up* says that the act keeps "Follow-up". The labels of an earlier
+    act whose push did not finish stay in the list. A label that the act sets
+    is never in it.
+
+    ⚠️ It locks the status row first, so it can wait for another writer of that
+    row, for as long as the write of the act would. The labels are then the
+    ones that the other writer left. It runs in a savepoint, and a fault is
+    logged: the act of the member must stand."""
+    if not stale_label_on():
+        return Memory()
     from gateway.routes.email.automation import mark_done
 
     label = _label_of(status)
-    keep = [label] if label else []
+    keep = {label} if label else set()
     if follow_up or label == "Awaiting Reply":
-        keep.append(_FOLLOW_UP)
+        keep.add(_FOLLOW_UP)
+    params = {"aid": account_id, "tid": thread_id}
     try:
         async with _savepoint(db):
-            return (await db.execute(text(_REMEMBER_SQL), {
-                "aid": account_id, "tid": thread_id, "keep": keep,
-                "conversation": list(mark_done._CONVERSATION_LABELS)})).scalar()
+            row = (await db.execute(text(
+                "SELECT labels_before, labels_pushed_at = classified_at AS open "
+                "FROM email_thread_status "
+                "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+                "FOR NO KEY UPDATE"), params)).fetchone()
+            now = (await db.execute(text(_NOW_SQL), params)).one()
     except Exception as exc:
         _log.warning("email.stale_label_remember_failed",
                      account_id=account_id, error=str(exc)[:160])
-        return None
+        return Memory()
+    before = set(now.labels) & set(mark_done._CONVERSATION_LABELS)
+    if row is not None and row.open:
+        before |= set(row.labels_before or ())
+    return Memory(
+        sets=(", labels_before = CAST(:labels_before AS text[]), "
+              "labels_pushed_at = now()"),
+        cols=", labels_before, labels_pushed_at",
+        vals=", CAST(:labels_before AS text[]), now()",
+        params={"labels_before": sorted(before - keep)}, written_at=now.at)
 
 
 @dataclass
@@ -179,24 +209,25 @@ async def mark_pushed(
 ) -> None:
     """The push of the act of *written_at* ended. *gone* is
     :meth:`PushReport.gone`. Call it with no session open, after the last
-    provider call. Best effort.
+    provider call. Best effort. With the flag off it opens no session.
 
     - The stamp: a newer act has another ``classified_at``, so the late push of
       an older act marks nothing.
     - The proof: each label of ``labels_before`` must be gone. A job that sends
       a difference sends nothing for a label that an earlier push left behind,
       so its own success does not prove that one."""
-    if written_at is None or gone is None:
+    if written_at is None or gone is None or not stale_label_on():
         return
     try:
         async with _tenant_session() as db:
             await db.execute(text(
                 f"SET LOCAL lock_timeout = {_MARK_LOCK_MS}"))
             await db.execute(text(
-                "UPDATE email_thread_status SET labels_pushed_at = now() "
+                "UPDATE email_thread_status SET labels_pushed_at = "
+                "GREATEST(now(), classified_at + interval '1 microsecond') "
                 "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
                 "AND classified_at = CAST(:at AS timestamptz) "
-                "AND labels_pushed_at IS NULL "
+                "AND labels_pushed_at = classified_at "
                 "AND labels_before <@ CAST(:gone AS text[])"
             ), {"aid": account_id, "tid": thread_id, "at": written_at,
                 "gone": sorted(gone)})
@@ -207,14 +238,16 @@ async def mark_pushed(
 
 # ── The verdict of a sync ────────────────────────────────────────────────────
 
-#: The rows with an opinion that is still open for a read that started at
-#: ``:started``. A read with no known start counts as a new one.
+#: The rows whose LAST write is an act with labels, and whose push did not
+#: finish, or finished after ``:started``. A read with no known start counts as
+#: a new one.
 _OPEN_SQL = """
     SELECT s.thread_id, s.status, s.classified_at, s.labels_before
       FROM email_thread_status s
      WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = ANY(:tids)
        AND s.labels_before IS NOT NULL
-       AND (s.labels_pushed_at IS NULL
+       AND s.labels_pushed_at >= s.classified_at
+       AND (s.labels_pushed_at = s.classified_at
             OR CAST(:started AS timestamptz) < s.labels_pushed_at)
 """
 

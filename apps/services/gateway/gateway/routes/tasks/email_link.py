@@ -186,12 +186,19 @@ async def propagate_task_done_to_thread(
     if cur is not None and cur.status == "DONE":
         return None
 
+    # Lazy: the email package must not load with the tasks package (cycle).
+    from gateway.routes.email.automation import stale_labels
+    from gateway.routes.email.automation.label_settle import status_stamp
+
+    # Task 6501: with its flag on, it locks the status row that the next
+    # statement writes, and reads the labels. It takes no message row.
+    memory = await stale_labels.before_act(db, account_id, thread_id, "DONE")
     if cur is not None:
         await db.execute(text(
             "UPDATE email_thread_status SET status = 'DONE', "
-            "classified_at = now(), reason = 'Task completed' "
+            f"classified_at = now(), reason = 'Task completed'{memory.sets} "
             "WHERE account_id = :aid AND thread_id = :tid"
-        ), {"aid": account_id, "tid": thread_id})
+        ), {"aid": account_id, "tid": thread_id, **memory.params})
     else:
         # Heuristic mode (no stored status yet) — create one as DONE, anchored
         # on the thread's latest message (mirrors resolve_thread's create path).
@@ -202,19 +209,14 @@ async def propagate_task_done_to_thread(
         ), {"aid": account_id, "tid": thread_id})).fetchone()
         await db.execute(text(
             "INSERT INTO email_thread_status (account_id, thread_id, status, "
-            "last_message_id, last_message_at, reason) "
-            "VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Task completed') "
+            f"last_message_id, last_message_at, reason{memory.cols}) "
+            f"VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Task completed'{memory.vals}) "
             "ON CONFLICT (account_id, thread_id) "
-            "DO UPDATE SET status = 'DONE', classified_at = now()"
-        ), {"aid": account_id, "tid": thread_id,
+            f"DO UPDATE SET status = 'DONE', classified_at = now(){memory.sets}"
+        ), {"aid": account_id, "tid": thread_id, **memory.params,
             "lmid": lm.id if lm else None,
             "lmat": lm.received_at if lm else None})
 
-    # Lazy: the email package must not load with the tasks package (cycle).
-    from gateway.routes.email.automation import stale_labels
-    from gateway.routes.email.automation.label_settle import status_stamp
-    # Task 6501: it reads the labels of the thread and takes no message row.
-    await stale_labels.remember_act(db, account_id, thread_id, "DONE")
     return ThreadMarkedDone(
         account_id, thread_id, await status_stamp(db, account_id, thread_id))
 

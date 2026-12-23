@@ -2087,9 +2087,8 @@ class FlagRegistry(BaseSettings):
     # `email_stale_label_orgs` lists the organization ids whose label learner
     # leaves alone an old label that a sync read before the label push of the
     # member's own act ended, or `*` for each one. Empty means off, the
-    # default: the learner acts as before. The status row stores the labels
-    # before the act, and the end of the push, with the flag on and off. The
-    # one reader is
+    # default: the learner acts as before. Then no act reads or writes the
+    # two columns of the rule. The one reader is
     # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
     # no restart. A value on a box is an `enforcement-flip`.

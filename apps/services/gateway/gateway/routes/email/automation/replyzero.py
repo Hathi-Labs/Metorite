@@ -84,7 +84,7 @@ async def _upsert_thread_status(
     guard: bool = False, seen_at: Any = None, keep_held: bool = False,
     member_guard: bool = False, member_seen: Any = None,
     member_wins: bool = False, approval: Any = approval_ask.NO_MARK,
-    member_act: bool = False,
+    memory: stale_labels.Memory = stale_labels.Memory(),
 ) -> bool:
     """Write a thread's Reply Zero status. Returns True when it wrote the row.
 
@@ -129,10 +129,9 @@ async def _upsert_thread_status(
     statement and its parameters are the old ones. This is the ONE writer
     of the column.
 
-    ``member_act`` (task 6501) is for the Fix of the member. It keeps
-    ``labels_before`` and ``labels_pushed_at`` for ``stale_labels.remember_act``,
-    which the Fix calls next. Each other write clears both, because the labels
-    of the member's act are no longer the right ones. A HELD row keeps them."""
+    ``memory`` (task 6501) is for the Fix of the member: the labels that it
+    replaces (``stale_labels.before_act``), in this one statement. It is empty
+    with ``EMAIL_STALE_LABEL_ORGS`` off, and the statement is the old one."""
     automated = preserve_done or guard or keep_held
     marked = approval is not approval_ask.NO_MARK
     mark_col = ", approval_ask" if marked else ""
@@ -156,27 +155,23 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    forget = "" if member_act else "".join(
-        f",\n             {col} = "
-        f"{mark_done.keep_held_expression(automated, col, 'NULL')}"
-        for col in ("labels_before", "labels_pushed_at"))
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
     params = {"aid": account_id, "tid": thread_id, "st": status, "mid": msg_id,
-              "mat": msg_at, "reason": reason}
+              "mat": msg_at, "reason": reason, **memory.params}
     if marked:
         params["appr"] = approval
     if guard:
         # The uuid and timestamp values carry a cast, so each one has an
         # explicit type. `:aid` also appears in the guard, with the same cast.
         rows = ("SELECT CAST(:aid AS uuid), :tid, :st, CAST(:mid AS uuid),\n"
-                f"                  CAST(:mat AS timestamptz), :reason, now(){mark_val}\n"
+                f"                  CAST(:mat AS timestamptz), :reason, now(){mark_val}{memory.vals}\n"
                 f"            WHERE {_NO_NEWER_MAIL_SQL}")
         returning = "\n           RETURNING 1"
         params["seen"] = seen_at
     else:
-        rows = f"VALUES (:aid, :tid, :st, :mid, :mat, :reason, now(){mark_val})"
+        rows = f"VALUES (:aid, :tid, :st, :mid, :mat, :reason, now(){mark_val}{memory.vals})"
         returning = ""
     where = ""
     if member_guard:
@@ -187,7 +182,7 @@ async def _upsert_thread_status(
     result = await db.execute(text(
         f"""INSERT INTO email_thread_status
              (account_id, thread_id, status, last_message_id, last_message_at,
-              reason, classified_at{mark_col})
+              reason, classified_at{mark_col}{memory.cols})
            {rows}
            ON CONFLICT (account_id, thread_id) DO UPDATE SET
              status = {status_expr},
@@ -195,7 +190,7 @@ async def _upsert_thread_status(
              last_message_at = {at_expr},
              reason = {reason_expr}, classified_at = {classified_expr},{mark_set}
              -- Re-arm the follow-up reminder whenever the thread changes hands.
-             follow_up_reminded_at = {reminder_expr}{forget}{where}{returning}"""
+             follow_up_reminded_at = {reminder_expr}{memory.sets}{where}{returning}"""
     ), params)
     if not (guard or member_guard):
         return True
@@ -2622,7 +2617,7 @@ async def _reconcile_labels_bg(
     provider calls stay inside the block, as they did before, and EM-T4a-4
     owns that I/O.
 
-    *written_at* is the stamp of the act (``stale_labels.remember_act``). With
+    *written_at* is the stamp of the act (``stale_labels.before_act``). With
     it, a whole push is stored on that act after the block (task 6501)."""
     if not thread_id:
         return
@@ -2704,18 +2699,18 @@ async def apply_thread_status_correction(
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "ORDER BY received_at DESC NULLS LAST LIMIT 1"
             ), {"aid": account_id, "tid": thread_id})).fetchone()
+            memory = stale_labels.Memory() if automated else (
+                await stale_labels.before_act(
+                    db, account_id, thread_id, rz_status))
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
                 latest.received_at if latest else None, "Fix correction",
                 keep_held=automated, member_guard=seen is not None,
                 member_seen=(seen or {}).get(thread_id),
-                member_act=not automated)
+                memory=memory)
             if not wrote:
                 return {"ok": False, "member": True}
-            if not automated:
-                await stale_labels.remember_act(
-                    db, account_id, thread_id, rz_status)
             # The upsert holds the row lock, so this read stays true until
             # the block commits. No read with the flag off.
             held = automated and await mark_done.thread_is_held(
@@ -3456,23 +3451,28 @@ async def resolve_thread(
                 db, background, account_id=req.account_id,
                 thread_id=req.thread_id, done=req.done, restore=req.restore,
                 user_email=user.email or "anonymous")
-        keep_label, status = "Done", "DONE"
+        keep_label = "Done"
         if req.dismiss:
             # A dead loop the user will never answer: file it as FYI. DONE
             # would lie (nothing was completed — and it would close captured
             # tasks); leaving it NEEDS_REPLY keeps a zombie in the ledger.
-            keep_label = status = "FYI"
+            keep_label = "FYI"
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "FYI")
             await db.execute(text(
                 "UPDATE email_thread_status SET status = 'FYI', "
-                "reason = 'Dismissed by the user', classified_at = now() "
+                "reason = 'Dismissed by the user', classified_at = now()"
+                f"{memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
         elif req.done:
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "DONE")
             res = await db.execute(text(
                 "UPDATE email_thread_status SET status = 'DONE', "
-                "classified_at = now() "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
             if res.rowcount == 0:
                 # Heuristic mode (no stored status yet) — create one as DONE.
                 lm = (await db.execute(text(
@@ -3482,11 +3482,11 @@ async def resolve_thread(
                 ), {"aid": req.account_id, "tid": req.thread_id})).fetchone()
                 await db.execute(text(
                     "INSERT INTO email_thread_status (account_id, thread_id, "
-                    "status, last_message_id, last_message_at, reason) "
-                    "VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done') "
+                    f"status, last_message_id, last_message_at, reason{memory.cols}) "
+                    f"VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done'{memory.vals}) "
                     "ON CONFLICT (account_id, thread_id) "
-                    "DO UPDATE SET status = 'DONE', classified_at = now()"
-                ), {"aid": req.account_id, "tid": req.thread_id,
+                    f"DO UPDATE SET status = 'DONE', classified_at = now(){memory.sets}"
+                ), {"aid": req.account_id, "tid": req.thread_id, **memory.params,
                     "lmid": lm.id if lm else None,
                     "lmat": lm.received_at if lm else None})
             # Marking the thread Done closes any OPEN task captured from it (the
@@ -3520,19 +3520,19 @@ async def resolve_thread(
                 lm and (lm.folder or "").lower() == "sent") else "NEEDS_REPLY"
             keep_label = (
                 "Awaiting Reply" if new_status == "AWAITING" else "Needs Reply")
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, new_status)
             await db.execute(text(
-                "UPDATE email_thread_status SET status = :st, classified_at = now() "
+                "UPDATE email_thread_status SET status = :st, "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id})
-            status = new_status
-        # Task 6501: no label has changed yet, so this still sees each one.
-        written_at = await stale_labels.remember_act(
-            db, req.account_id, req.thread_id, status)
+            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id,
+                **memory.params})
         # Collapse the provider/local labels to match the new status (clears the
         # stale Reply / Awaiting / Follow-up that the status update alone left).
         background.add_task(
             _reconcile_labels_bg, req.account_id, req.thread_id, keep_label,
-            written_at)
+            memory.written_at)
         return {"ok": True, "thread_id": req.thread_id, "done": req.done}
 
 

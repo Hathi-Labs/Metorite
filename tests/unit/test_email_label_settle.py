@@ -339,9 +339,8 @@ async def test_a_thread_that_needs_no_change_calls_no_provider(env):
     env.db.messages[2].categories = ["Awaiting Reply"]
     await _PATHS["fix"][0]()
     assert env.provider.sent == []
-    # The status, the account, the token, one mirror block and the mark of the
-    # push (task 6501). No look.
-    assert env.state["opens"] == 5
+    # The status, the account, the token and one mirror block. No look.
+    assert env.state["opens"] == 4
 
 
 # ── The token ──────────────────────────────────────────────────────────────
@@ -451,8 +450,7 @@ async def test_two_workers_that_disagree_end_with_no_error(env):
     with structlog.testing.capture_logs() as caps:
         got = await _PATHS["fix"][0]()
     assert got["ok"] is True
-    # The last one is the mark of the push (task 6501).
-    assert env.state["opens"] == 3 + label_settle._ROUNDS + 1
+    assert env.state["opens"] == 3 + label_settle._ROUNDS
     assert "email.label_rounds_spent" in {c["event"] for c in caps}
 
 

@@ -478,7 +478,9 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     stamp, refused = None, 0
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
-            stamp = await _stamp(db, account_id, thread_id)
+            # No read with the flag of task 6501 off.
+            stamp = (await _stamp(db, account_id, thread_id)
+                     if stale_labels.stale_label_on() else None)
             state = await _mirror_state(db, account_id, thread_id)
         if state == sent:
             break
@@ -846,26 +848,30 @@ def _anchor_sql() -> str:
                  AND m.received_at > {since}))"""
 
 
-def _done_upsert_sql() -> str:
+def _done_upsert_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
     """The write of Mark done. ``follow_up_reminded_at`` stays, so "Move back"
     gives no second nudge."""
     return f"""
     INSERT INTO email_thread_status
         (account_id, thread_id, status, last_message_id, last_message_at,
-         reason, classified_at)
+         reason, classified_at{memory.cols})
     VALUES (CAST(:aid AS uuid), :tid, 'DONE', {_LATEST_SQL}, {_anchor_sql()},
-            :reason, now())
+            :reason, now(){memory.vals})
     ON CONFLICT (account_id, thread_id) DO UPDATE SET
         status = EXCLUDED.status,
         last_message_id = EXCLUDED.last_message_id,
         last_message_at = EXCLUDED.last_message_at,
         reason = EXCLUDED.reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     RETURNING classified_at
 """
 
 
-def _restore_sql() -> str:
+def _restore_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
     """The write of a move back. Its WHERE asks the hold in the write itself,
     so a move back of a thread that new mail or another write changed since
     Done finds no row (D4). A message of the member that is newer than the
@@ -879,7 +885,7 @@ def _restore_sql() -> str:
                             WHERE account_id = CAST(:aid AS uuid)
                               AND thread_id = :tid),
         reason = :reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
       AND {held_sql('email_thread_status')}
       AND NOT EXISTS (SELECT 1 FROM email_messages newer
@@ -895,9 +901,12 @@ def _restore_sql() -> str:
 
 #: The write of a reopen with the flag on. The status is the one of before
 #: (``replyzero.resolve_thread``). The reason makes it a write of the member.
-_REOPEN_SQL = """
+def _reopen_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
+    return f"""
     UPDATE email_thread_status SET status = :st, reason = :reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
     RETURNING classified_at
 """
@@ -970,9 +979,10 @@ async def resolve_marked(
     params = {"aid": account_id, "tid": thread_id}
     if done:
         previous = await _previous_state(db, account_id, thread_id)
-        await db.execute(text(_done_upsert_sql()), {
-            **params, "reason": MANUAL_DONE_REASON})
-        await stale_labels.remember_act(db, account_id, thread_id, "DONE")
+        memory = await stale_labels.before_act(
+            db, account_id, thread_id, "DONE")
+        await db.execute(text(_done_upsert_sql(memory)), {
+            **params, "reason": MANUAL_DONE_REASON, **memory.params})
         await _settle_in_request(db, account_id, thread_id, "Done")
         # Done closes each open task of the thread, as before. It runs last and
         # in a savepoint, so its failure cannot undo the writes above.
@@ -988,12 +998,13 @@ async def resolve_marked(
     if restore is None:
         return await _reopen(db, background, account_id, thread_id)
     reason = RESTORED_FOLLOW_UP_REASON if restore.follow_up else RESTORED_REASON
-    written = (await db.execute(text(_restore_sql()), {
-        **params, "st": restore.status, "reason": reason})).scalar()
+    memory = await stale_labels.before_act(
+        db, account_id, thread_id, restore.status, follow_up=restore.follow_up)
+    written = (await db.execute(text(_restore_sql(memory)), {
+        **params, "st": restore.status, "reason": reason,
+        **memory.params})).scalar()
     if written is None:
         raise HTTPException(status_code=409, detail=MOVED_ON_DETAIL)
-    await stale_labels.remember_act(
-        db, account_id, thread_id, restore.status, follow_up=restore.follow_up)
     await _settle_in_request(
         db, account_id, thread_id, _RESTORE_LABELS[restore.status],
         follow_up=restore.follow_up)
@@ -1021,14 +1032,14 @@ async def _reopen(
     ), {"aid": account_id, "tid": thread_id})).fetchone()
     status = "AWAITING" if (
         latest and (latest.folder or "").lower() == "sent") else "NEEDS_REPLY"
-    written = (await db.execute(text(_REOPEN_SQL), {
+    memory = await stale_labels.before_act(db, account_id, thread_id, status)
+    written = (await db.execute(text(_reopen_sql(memory)), {
         "aid": account_id, "tid": thread_id, "st": status,
-        "reason": REOPENED_REASON})).scalar()
+        "reason": REOPENED_REASON, **memory.params})).scalar()
     if written is None:
         background.add_task(
             _reconcile_labels_bg, account_id, thread_id, _RESTORE_LABELS[status])
         return {"ok": True, "thread_id": thread_id, "done": False}
-    await stale_labels.remember_act(db, account_id, thread_id, status)
     await _settle_in_request(db, account_id, thread_id, _RESTORE_LABELS[status])
     background.add_task(push_labels, account_id, thread_id)
     return {"ok": True, "thread_id": thread_id, "done": False}

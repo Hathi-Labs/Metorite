@@ -695,8 +695,10 @@ of another surface alone (D10).
 - The follow-up scan uses one database connection at a time since EM-T4a-3 PR 1 (§10.4.6). Before that, it used two with the flag on.
 - The learner guard compares with the rows of its one ask. A reopen or a Fix of the
   member between the read of the sync and that ask can still lose to the learner.
-  With `EMAIL_STALE_LABEL_ORGS` on, only an act in the moment between the verdict
-  below and the write of the learner can still lose.
+  With `EMAIL_STALE_LABEL_ORGS` on, an act can still lose in two ways. It lands
+  after the verdict below, and before that ask. With `EMAIL_MARK_DONE_ORGS` off
+  there is no ask, so the way is open until the write of the learner. Or the label
+  that comes back is not in the list of the act (the limits below, "Two acts").
 
 **A read that is older than the push (task 6501).** 🔨 Part 1 BUILT, NOT MERGED.
 Dark behind `EMAIL_STALE_LABEL_ORGS`. Migration 814 adds two nullable columns to
@@ -708,20 +710,31 @@ back. The learner read it as a change in the mail client, and it undid the act.
 The hold protects a Done by hand only, and the window of 10 minutes a move back.
 
 - `labels_before` holds the conversation labels that the act replaced. The Fix, a
-  dismiss, a Done, a reopen, a move back and the tick of a task write it, with the
-  flag on and off. When an earlier push did not finish, its labels stay in the
-  list. The label of the new status is never in it. NULL means "no opinion".
-- `labels_pushed_at` is the end of the push. NULL means that it did not finish. A
-  label job writes it only when three things are true. No message refused. The act
-  is still the last one (`classified_at`). Each label of `labels_before` is gone.
-- An automated write and the learner clear both. A held row keeps them.
+  dismiss, a Done, a reopen, a move back and the tick of a task write it. When an
+  earlier push did not finish, its labels stay in the list. The label of the new
+  status is never in it.
+- `labels_pushed_at` starts as the `classified_at` of the act. Equal means that the
+  push did not finish. A label job writes the end of the push, a later time, only
+  when three things are true. No message refused. The act is still the last write.
+  Each label of `labels_before` is gone.
+- Each status write sets a new `classified_at`, so it ends the two columns and does
+  not name them. That holds for a rule, the learner, older code and a time with the
+  flag off. A held row keeps its `classified_at`, so it keeps the act.
+- **With the flag off, nothing here is read, written or locked.** Each act sends the
+  statements of before. The flag adds the two columns to the ONE status statement
+  of the act. ⚠️ A second UPDATE of the row in one transaction checks the foreign
+  keys again. It locks the mailbox and the organization, and it can deadlock with
+  a mailbox delete.
+- With the flag on, the act locks the status row and reads the labels first. The
+  wait is the one of its status write. The mark of a push is one more transaction.
+  It gives up after 2 s on a busy status row.
 
 **The verdict.** A conversation label that came back is stale only when two things
-are true. It is in `labels_before`. And `labels_pushed_at` is NULL, or later than
-the start of the sync.
+are true. It is in `labels_before` of the last status write. And the push did not
+finish, or it ended after the start of the sync.
 The start is `email_sync_log.started_at`. Each time comes from the database clock.
 
-A third label always wins. So does the old label in a sync that starts after the
+A third conversation label always wins. So does the old label in a sync that starts after the
 push. A stale label teaches nothing, and the local labels go right again. The
 verdict sends nothing to the mail server.
 
@@ -738,8 +751,13 @@ Limits of part 1:
   take the new label off in the app, until the next read. The status stays.
 - Two acts can come after the start of one sync. When the first push ended, the
   second act starts a new list. The first old label then counts as a third one.
-- A late read that brings back only a cleanup label, such as Newsletter, still
-  teaches a pattern. The verdict reads conversation labels only.
+- The verdict reads conversation labels only. A late read that brings back only a
+  cleanup label, such as Newsletter, still teaches a pattern. The other way round,
+  a member adds Newsletter in the mail client beside a stale label. The verdict
+  then drops the whole mail, so that Newsletter teaches nothing. Part 2 owns it.
+- A reopen after a stale read can send the old label itself. Its job (`converge`)
+  sends the labels that the app holds then. The status ends NEEDS_REPLY, and the
+  mail server ends "Done". Part 2 owns it.
 - The label in the app can be wrong for the moment between the write of the sync and
   the verdict. It stays wrong when another writer holds the rows for 1.7 s.
 
@@ -2651,7 +2669,7 @@ What a member does: a member ticks a task that came from an email. The tick make
 - **A Done with the flag off.** With `EMAIL_MARK_DONE_ORGS` off, a Done or a reopen of a thread that has a status row keeps the old reason. The row cannot say that a member wrote it, so the reply wins, as before PR 3. The first Done of a thread with no row stores "Marked done", and it wins. A closed task ("Task completed") does not void the reply, as before.
 - **The label learner.** It stores "Fix correction", as the Fix does. So a label that the member put on in the mail client counts as an act of the member. No other automated write can store a reason of the member or of a closed task. `mark_done.automated_reason` changes it to "Auto-classified", with the flag on and off.
 - **A slow sign-in of an older label job.** A dismiss, or a Done by hand with the flag off, commits its status and starts `_reconcile_labels_bg`. When that job is slow at its sign-in, a Fix, a reply or a tick can run whole. The older job then writes its label last, here and at the provider. The status is right, and the label is wrong. This was so before PR 3. `test_a_slow_sign_in_beats_a_later_write_known_limit` asserts the wrong end of today. EM-T4a-4 (task 599) owns it, and it turns the test around.
-- **The label step of a tick can be lost.** It runs in the background after the answer (task 6520). These causes leave the old label: a restart of the gateway, a refused or unanswered sign-in, no database connection after one retry, or rows busy for 60 s. A label call that the provider refuses leaves the old label at the provider only. The task and the status stand. Each cause except a restart writes a log line with the id of the mailbox. A refused label call writes `email.label_push_refused`. A restart writes none. No job sets the label later. Before task 6520, a refused sign-in left the old label too.
+- **The label step of a tick can be lost.** It runs in the background after the answer (task 6520). A restart of the gateway or a refused or unanswered sign-in leaves the old label. So does no database connection after one retry, or rows busy for one minute. A label call that the provider refuses leaves the old label at the provider only. The task and the status stand. Each cause except a restart writes a log line with the id of the mailbox. A refused label call of a tick or a Fix writes `email.label_push_refused`, and so does one of the reply job or the learner. A Done, a dismiss, a reopen and a move back write none. A restart writes none. No job sets the label later. Before task 6520, a refused sign-in left the old label too.
 - **A tick can wait for a rules job.** With `EMAIL_MARK_DONE_ORGS` off, a rules job writes the status row first and holds it during its label calls. A tick of the same thread waits until those calls end. A run with two calls of 3 s waited 6.2 s, and main waited 6.4 s. With the flag on, the wait is one commit. PR 5 owns it.
 - **The rules job writes its status last.** With the flag on, a rules job in its provider call beats a Fix or a reply. It beats a tick only when it says that the mail needs a reply. The status and the label then agree on the rules result, and the Fix answered `ok`. Task 6501 owns it.
 - **Three writers.** With the flag on and one message row held, a Done by hand, the rules job and a Fix can end NEEDS_REPLY with no local label. The rules job reads the hold before its I/O, and it writes the status after the Fix ended the hold. On main the same order ends with "Done" and "FYI". PR 5 owns it.

@@ -1514,8 +1514,10 @@ sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
 For each listed org, such a label teaches the label learner nothing. That holds
 when the sync started before the label push of the act ended. `*` lists every
 org, and the default is empty. Empty keeps the learner as before.
-The status row stores the two columns of the rule in both cases, so a
-switch-off loses nothing.
+
+With the flag off, no act reads or writes the two columns of the rule. An act
+from before a flip on has no protection. A flip off and on again is safe: each
+status write between the two ends the older act.
 
 ⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
 a label again that the mail server refused.
