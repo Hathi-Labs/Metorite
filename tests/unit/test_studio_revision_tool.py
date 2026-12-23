@@ -27,6 +27,16 @@ and path against the REAL router. The twin on a real database is
   ``test_the_tool_is_the_one_tool_of_a_dark_pack`` goes red.
 * M10. ``_rev_revert``: drop the ``writable`` check.
   ``test_a_member_with_no_code_right_gets_the_refusal_and_no_card`` goes red.
+* M11. ``_rev_revert``: drop the ``done.status >= 500`` branch.
+  ``test_a_server_error_of_the_restore_says_that_it_may_have_worked`` goes red.
+* M12. ``_rev_fail``: answer ``_REV_MAYBE`` for a status of 500 or more.
+  ``test_a_server_error_of_a_read_says_that_nothing_changed`` goes red.
+* M13. ``tool_packs._AN_APP``: take "draft" for "app" too.
+  ``test_the_words_of_other_apps_do_not_load_the_pack`` goes red.
+* M14. ``tool_packs._APP_GO_BACK``: drop the two ``roll`` forms at the end.
+  ``test_the_words_load_the_pack`` goes red.
+* M15. ``tool_packs._AN_APP``: drop the prepositions from the words that end it.
+  ``test_the_words_of_other_apps_do_not_load_the_pack`` goes red.
 """
 from __future__ import annotations
 
@@ -262,10 +272,14 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
 
 
 @pytest.mark.parametrize("words", [
-    "which versions of my claims app do I have?", "put back the version of yesterday",
+    "which versions of my claims app do I have?", "which versions of my claims app do I have",
+    "restore version 4 of my claims app", "roll back my claims app",
+    "go back to version 3 of the claims app", "undo my last change to the claims app",
+    "put back the version of my claims app from yesterday", "roll the claims app back",
+    "restore yesterday's version of my claims app", "which versions does my claims app have?",
     "show me an earlier version of the leave app", "undo my last change to the app",
     "restore my claims app to the version of Monday", "list the revisions of the app",
-    "set the app back to yesterday", "restore the draft",
+    "set the app back to yesterday", "restore the draft of my claims app to version 2",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-history", words), words
@@ -276,6 +290,12 @@ def test_the_words_load_the_pack(words: str) -> None:
     "show the versions of this file", "restore the last version of the quote form",
     "roll back the custom app to version 2", "which versions of my custom app exist?",
     "revert the page to the earlier version", "open my claims app",
+    "show the versions of my email draft", "undo my last change to the email draft",
+    "previous versions of the draft contract", "restore the draft",
+    "put back the version of the handbook page from yesterday",
+    "undo my last change to the Acme deal", "show the earlier versions of the Knowledge page",
+    "restore version 2 of the invoice", "show the versions of my email draft in the app",
+    "restore version 2 of my custom app", "list the custom app revisions",
 ])
 def test_the_words_of_other_apps_do_not_load_the_pack(words: str) -> None:
     assert tp.matched_layer("studio-history", words) is None, words
@@ -545,3 +565,28 @@ async def test_a_lost_answer_says_that_the_restore_may_have_worked(
     monkeypatch.setattr(gw, "request", broken)
     out = await _call(act="revert", revision=1)
     assert out["ok"] is False and _said(out) == st._REV_MAYBE
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+async def test_a_server_error_of_the_restore_says_that_it_may_have_worked(
+    gw: Gateway, card: Card, status: int,
+) -> None:
+    gw.add(1)
+    gw.refuse = (status, {"detail": "Upstream broke."})
+    out = await _call(act="revert", revision=1)
+    assert len(gw.writes()) == 1 and out["ok"] is False and out["status"] == status
+    assert _said(out) == st._REV_MAYBE
+    assert "Nothing was restored" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+@pytest.mark.parametrize("act", ["list", "revert"])
+async def test_a_server_error_of_a_read_says_that_nothing_changed(
+    gw: Gateway, card: Card, monkeypatch, status: int, act: str,
+) -> None:
+    gw.add(1)
+    monkeypatch.setattr(gw, "request", lambda method, url, headers: gw._r(
+        status, {"detail": "Upstream broke."}))
+    out = await _call(act=act, **({"revision": 1} if act == "revert" else {}))
+    assert out["ok"] is False and card.shown == [] and gw.writes() == []
+    assert st._REV_MAYBE not in json.dumps(out) and st._REV_KEPT in json.dumps(out)

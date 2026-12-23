@@ -14291,6 +14291,9 @@ STUDIO_LOGO_NAMES = frozenset({"studio_logo"})
 # * ``revert`` ALWAYS shows ONE card (:func:`_decide`), in a clear chat too. It
 #   reads the revision and then the draft before the card, and it sends the two
 #   hashes of that read. So the store refuses when the draft moved behind the card.
+#   A change of the pictures alone is not seen, because ``manifest_hash`` leaves
+#   ``assets`` out. The history keeps the old map, so no picture is lost.
+# * A status of 500 or more after the POST says that the restore may have worked.
 # * Only ``approved`` sends the POST. Each other decision changes nothing.
 # * Each 404 gives ONE sentence: the flag off, no such app, an app of another
 #   member, an app of another org and a missing revision read the same.
@@ -14595,6 +14598,8 @@ async def _rev_revert(pid: str, seq: int) -> dict[str, Any]:
             None, "restore", _REV_MAYBE, timeout=60.0, via=ACTOR_VIA)
     except _Refused as exc:
         return _refusal(str(exc), decision=decision)
+    if done.status >= 500:  # The write may have committed before the answer broke.
+        return _refusal(_REV_MAYBE, status=done.status, decision=decision)
     if not done.ok:
         return _rev_fail(done, decision=decision)
     made = done.data.get("revision") if isinstance(done.data, dict) else None
