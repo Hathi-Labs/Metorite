@@ -191,7 +191,7 @@ async def person_reach(
 async def suggest_assignees(
     q: str = "",
     due: str | None = None,
-    project_id: str | None = Query(None),
+    project_id: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> PickerResponse:
     """People and agents matching ``q``, with the facts an assigner needs.

@@ -24,13 +24,16 @@ from tests.unit._projects_agent_fakes import approve, fake_gateway
 from tests.unit.test_projects_agent_writes import UUID, responder
 
 NEW = "new@y.test"
+#: The server's words. The tool quotes them, and it writes no reason itself.
+SAID = "The server says why."
 
 
 def _server(may_add: bool | None) -> Any:
     def answer(call: dict) -> Any:
         if call["path"].endswith("/audience"):
             asked = str(call["params"]["people"]).split(",")
-            return {"joins": asked, "may_add": may_add} if may_add is not None else {}
+            return {} if may_add is None else {
+                "joins": asked, "may_add": may_add, "refused": "" if may_add else SAID}
         # A copy: `assign` writes the new set into the task that it read.
         return copy.deepcopy(responder(call))
     return answer
@@ -68,7 +71,7 @@ async def test_a_plain_member_is_refused_before_the_card(monkeypatch, door) -> N
     asked = approve(monkeypatch)
     calls = fake_gateway(monkeypatch, _server(False))
     out = await DOORS[door]()
-    assert "Only a project admin can add people" in out and NEW in out
+    assert SAID in out and NEW in out
     assert asked == [] and all(c["method"] == "GET" for c in calls)
 
 
@@ -86,7 +89,7 @@ async def test_the_batch_card(monkeypatch) -> None:
     assert f"joins the project: «{NEW}»" in cards[-1]
     fake_gateway(monkeypatch, _server(False))
     out, more = await _batch(monkeypatch)
-    assert more == [] and "Only a project admin can add people" in out
+    assert more == [] and SAID in out
 
 
 async def test_an_agent_and_a_name_are_not_asked_about(monkeypatch) -> None:

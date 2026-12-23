@@ -32,6 +32,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
+    ASSIGN_ADD_REFUSED,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,
@@ -2553,6 +2554,8 @@ async def read_project_audience(
             # PJM-4 (rule 10): the card of an assign names who becomes a member.
             answer["joins"] = scope.joiners(user, asked)
             answer["may_add"] = scope.may_add
+            # The chat quotes the reason, and it never writes its own.
+            answer["refused"] = "" if scope.may_add else ASSIGN_ADD_REFUSED
         return answer
 
 

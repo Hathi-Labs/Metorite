@@ -209,6 +209,7 @@ class TestThePicker:
         for who, may in ((m.MEMBER, False), (m.PADMIN, True)):
             view = (await m._as(on, who, "GET", path)).json()
             assert (view["joins"], view["may_add"]) == ([OUT], may)
+            assert view["refused"] == ("" if may else m._a().ASSIGN_ADD_REFUSED)
         hidden = await m._as(on, OUT, "GET", f"/assignees?project_id={t.sub}")
         assert hidden.status_code == 404
 

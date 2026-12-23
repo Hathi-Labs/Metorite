@@ -754,9 +754,9 @@ async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
     view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
     joins = ", ".join(str(a) for a in view.get("joins") or [])
     if joins and view.get("may_add") is False:
-        raise AssignRefused(
-            f"{joins} is not in this project. Only a project admin can add people. "
-            "Nothing was changed.")
+        raise AssignRefused(" ".join(filter(None, (
+            f"Not in this project: {joins}.", str(view.get("refused") or ""),
+            "Nothing was changed."))))
     return {JOINS_KEY: data(joins)} if joins else {}
 
 
