@@ -620,8 +620,8 @@ async def test_r8_hp3a_an_archive_root_in_another_members_personal_tree(live) ->
     assert owner["archived_root_id"] == root and owner["archived_root_hidden"] is False
 
 
-async def test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name(  # noqa: F811
-        live, monkeypatch) -> None:
+async def test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name(
+        live, monkeypatch) -> None:  # noqa: F811
     """A3 and A5. The route answers 422 in the spec's words and changes no
     row. The chat says the same words before any card."""
     from skill_projects import guarded as G

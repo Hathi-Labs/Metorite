@@ -17,7 +17,7 @@ The R8 half (the flag and the move guard on a real database) is
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -363,10 +363,10 @@ class TestTheHiddenArchiveRoot:
 class TestTheHiddenOwner:
     """Task 6484 (row HP-3a, A7): a row of a hidden root is not org-wide."""
 
-    HIDDEN = {"name": "Bug", "project_id": None, "owner_hidden": True}
-    ORG = {"name": "Bug", "project_id": None, "owner_hidden": False}
-    OLD_ORG = {"name": "Bug", "project_id": None}
-    OURS = {"name": "Bug", "project_id": SPACE, "owner_hidden": False}
+    HIDDEN: ClassVar[dict[str, Any]] = {"name": "Bug", "project_id": None, "owner_hidden": True}
+    ORG: ClassVar[dict[str, Any]] = {"name": "Bug", "project_id": None, "owner_hidden": False}
+    OLD_ORG: ClassVar[dict[str, Any]] = {"name": "Bug", "project_id": None}
+    OURS: ClassVar[dict[str, Any]] = {"name": "Bug", "project_id": SPACE, "owner_hidden": False}
 
     def test_the_two_null_owners_differ_by_the_flag(self):
         rows = [self.HIDDEN, self.ORG, self.OLD_ORG, self.OURS]
