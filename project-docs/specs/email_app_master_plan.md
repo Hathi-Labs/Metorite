@@ -17935,7 +17935,8 @@ eval set before the build.
      calls `as_mailbox_owner`, because `mailbox_owner` opens a session (`scheduler_hooks.py`
      ~:38). With the flag off, the hook opens no session.
    - The account id comes from the loop. The loop reads it from `email_accounts`, never from mail.
-2. **The batch.** The job selects at most 10 messages of the mailbox, newest first. Each one has
+2. **The batch.** The job selects at most 10 messages of the mailbox. Mail of the last 24 hours
+   goes first, newest first. The backlog follows, OLDEST first (§13.9.2 "As built"). Each one has
    `insights_at IS NULL`, `insights_tries < 3` and a `received_at` at or after the sync floor of
    the mailbox. The floor is `import_window.sync_floor` with
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
@@ -18133,7 +18134,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}` and `undated` |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}`, `undated` and `unread: {waiting, more, gave_up, off}` |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with
@@ -18145,6 +18146,8 @@ add two currencies. Name the source mail of each item.
   one row. Each sum counts it once.
 - The window uses UTC dates. The mail period uses the zone of the member
   (`mail_intelligence.md` §6.2).
+- `unread` counts the mail of the period that the job has not read, in the mailboxes of the total
+  (WS-MIQ MIQ-9d, `mail_intelligence.md` §6.2).
 
 ### 13.9 Slices
 

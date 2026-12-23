@@ -58,6 +58,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from acb_common import get_settings
@@ -88,9 +89,12 @@ __all__ = [
     "BUSY_LIMIT_HOURS",
     "DOMAINS",
     "MAX_TRIES",
+    "UNREAD_CAP",
     "BatchStats",
     "Pending",
+    "Unread",
     "count_pending",
+    "count_unread",
     "extract_insights",
     "job_ready",
     "run_batch",
@@ -386,11 +390,16 @@ _SKIP_CASE = (
     "   THEN 'unsubscribe' "
     "END")
 
-# The rows that a batch may read: not read yet, under the tries, and past the
-# grace time of the rules (D-EM-76).
-_PENDING = (
+# The rows that the job has not finished: not read yet, and under the tries.
+# The one copy of this rule. The batch and the count of a period both use it.
+_NOT_READ = (
     "em.account_id = CAST(:aid AS uuid) "
-    "AND em.insights_at IS NULL AND em.insights_tries < :max_tries "
+    "AND em.insights_at IS NULL AND em.insights_tries < :max_tries ")
+
+# The rows that a batch may read now: also past the grace time of the rules
+# (D-EM-76).
+_PENDING = (
+    f"{_NOT_READ}"
     "AND (em.rules_processed_at IS NOT NULL "
     "     OR em.received_at < now() - make_interval(mins => :grace)) ")
 
@@ -763,6 +772,51 @@ async def count_pending(db: Any, account_id: str) -> Pending:
             out.candidates += 1
             out.files += files
     return out
+
+
+#: The most unread mails that :func:`count_unread` counts in one mailbox.
+UNREAD_CAP = 1000
+
+
+class Unread(NamedTuple):
+    """The mail of a period that gave no facts yet, in one mailbox.
+    ``waiting`` is at most ``UNREAD_CAP + 1``."""
+
+    waiting: int
+    gave_up: int
+
+
+async def count_unread(
+    db: Any, account_id: str, start: datetime | None, end: datetime | None,
+) -> Unread:
+    """Count the mail of ``account_id`` from *start* up to, not with, *end*
+    (WS-MIQ MIQ-9d). None leaves that end open. A mail with no date counts
+    only when both ends are open.
+
+    ``waiting``: the job has not finished it, and no free filter skips it. It
+    holds the mail in the grace time of the rules, because that mail can hold
+    a fact too. ``gave_up``: the job stopped after :data:`MAX_TRIES` tries.
+
+    ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
+    the member may read. A fault raises, and never reads as 0."""
+    binds: dict[str, Any] = {
+        "aid": account_id, "max_tries": MAX_TRIES, "cap": UNREAD_CAP + 1,
+        "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES)}
+    # Plain bounds, so that an index on received_at serves them.
+    days = ""
+    if start is not None:
+        days += "AND em.received_at >= :start "
+        binds["start"] = start
+    if end is not None:
+        days += "AND em.received_at < :end "
+        binds["end"] = end
+    row = (await db.execute(text(
+        "SELECT (SELECT count(*) FROM (SELECT 1 FROM email_messages em "
+        f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL LIMIT :cap) w) AS waiting, "
+        "(SELECT count(*) FROM email_messages em "
+        "WHERE em.account_id = CAST(:aid AS uuid) "
+        f"{days}AND em.insights_tries >= :max_tries) AS gave_up"), binds)).one()
+    return Unread(int(row.waiting), int(row.gave_up))
 
 
 async def _plan(
