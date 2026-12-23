@@ -1900,6 +1900,26 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **It fails closed.** A viewer with no email sees no candidate on Mine, and the app writes nothing in that name.
 - **The limits.** The store does not enforce the reason, the offer or the seats, so another app or the API can write past them. Each member who opens the app can read each note, because no role hides one. The chat instruction names the rule for the notes, and no code of the chat enforces it. The kit gives no list of members, so the owner box takes the email of another member as typed text. The offer amount is for a year, in rupees only. The board and the list show the first 50 candidates of a stage. One read takes at most 2,000 records. When the store holds more, each list and each record page says so. The seats count only the candidates of that read. Two members who hire at once can go over the seats. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it.
 
+### Group BRAIN — Studio apps join the company brain (task 6529)
+
+The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
+
+Each slice extends a present seam: the action door, the `studio` search source, the D128 graph writer and `chat_parity.py`. None adds a second one. BRAIN-0 was a read, and its result is on the task: the packs `studio-approvals`, `studio-workflows`, `studio-views` and `studio-share` are off because only the owner writes `TOOL_PACKS`.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **BRAIN-1** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-1.md) |
+| **BRAIN-2** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2.md) |
+| **BRAIN-2b** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
+| **BRAIN-3** | open | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
+| **BRAIN-4** | open | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
+| **BRAIN-5** | open | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-6** | open | HIGH | AGENT-SAFE. After C9 | [row](ai_studio_rows/BRAIN-6.md) |
+| **BRAIN-7** | open | HIGH | AGENT-SAFE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
+| **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
+| **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
 | Id | Status | Tier | Gate | Row |
