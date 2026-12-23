@@ -2848,6 +2848,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_task_edit_card_answer.py.
     project_edit_card_orgs: str = ""
 
+    # ── The members of a project (WS-64 PJM-1, D-OP-18) ─────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an email grant or a `group:` grant on a project makes a
+    # member, who deletes and moves any task there and changes its statuses.
+    # A grant of the role `admin` makes a project admin. Off, a stored role
+    # changes nothing. The one reader is
+    # `gateway.routes.projects.flags.project_members_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_project_members_r8.py.
+    project_members_orgs: str = ""
+
     # ── The rules of a project (WS-ALN ALN-5a) ──────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3430,6 +3442,16 @@ class FlagRegistry(BaseSettings):
     # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
+
+    # WS-STU BRAIN-2 (task 6534): STUDIO_RECORD_SUMS_ORGS lists the org ids
+    # where the chat tool studio_record_list also counts, sums and groups the
+    # records of a Studio app, and opens one record. `*` opens every org. Empty
+    # opens none, and a call with a new argument reads nothing. Reader:
+    # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
+    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    studio_record_sums_orgs: str = ""
 
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for

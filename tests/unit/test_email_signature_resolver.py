@@ -604,7 +604,6 @@ def test_the_two_wrappers_call_the_resolver() -> None:
 #: reaches it: a call of a resolver-backed function, or a parameter whose
 #: callers are such functions. A new caller fails until it is added here.
 STRIP_CALLERS: dict[str, str] = {
-    "_cleanup_thread_drafts": "calls _account_forms",
     "_learn_from_sent": "calls _account_forms",
     "_compose_assist_run": "step.signature, from _ComposeStep.block_1",
     "_compose_draft": "a parameter of _compose_assist_run",
@@ -1159,6 +1158,11 @@ def test_sg5a_the_three_seals_take_one_form(seal: tuple[str, str]) -> None:
     rel, name = seal
     called = {_name(c) for c in _calls(_functions(_GATEWAY / rel)[name])}
     assert "held_form" in called, (rel, name)
+    # Task 6608: the rule of the digests that a card holds already.
+    for call in _calls(_functions(_GATEWAY / rel)[name]):
+        if _name(call) == "held_form":
+            assert any(k.arg == "seal" and getattr(k.value, "value", None) is True
+                       for k in call.keywords), (rel, name)
     assert not called & {"of", "for_body", "resolve_signature"}, (rel, name, called)
 
 
@@ -1813,3 +1817,273 @@ def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) 
             want = row["opens"].get(f"{name} {key}", row["text"])
             assert drafting._signed_draft(forms, row["text"], kind) == want, (name, key)
             assert drafting._signed_draft(forms, want, kind) == want, (name, key)
+
+
+# ── 12. Task 6608: a name inside a sentence is not a signature ──────────────
+
+_NAME = "Ravi Kumar"
+_CARD = f"{_NAME}\nravi@example.com"
+_CALL = f"{_NAME} will call you at five."
+_WROTE = "On Mon, Lee wrote:\nHi."
+#: A pasted name, and a layout whose compact form is only a name.
+_NAME_BOXES = {
+    "pasted": sig.SignatureForms(_NAME, _NAME),
+    "pasted none": sig.SignatureForms(_NAME, _NAME, reply_mode="none"),
+    **{mode: sig.SignatureForms("", _CARD, _NAME, mode, rendered=True)
+       for mode in sig.REPLY_MODES},
+}
+
+
+@pytest.mark.parametrize("quote", ["", _WROTE], ids=["alone", "quote"])
+@pytest.mark.parametrize("kind", ["new", "reply"])
+@pytest.mark.parametrize("box", list(_NAME_BOXES))
+def test_6608_a_sentence_goes_out_unchanged_with_one_signature(
+        box: str, kind: str, quote: str) -> None:
+    """The text and the HTML hold the sentence as the member wrote it, and one
+    signature under it and above the quote. ``none`` gives a reply none."""
+    forms = _NAME_BOXES[box]
+    body = "\n\n".join(p for p in (_CALL, quote) if p)
+    form = forms.for_body(kind, body)
+    assert form == forms.of(kind)
+    want = "\n\n".join(p for p in (_CALL, form, quote) if p)
+    text_, html = build_signed_bodies(form, body, above_quote=forms.rendered)
+    assert text_ == want
+    if form:
+        assert html == want.replace("\n", "<br>")
+    # The next save, and a send of the signed text, add no second one.
+    assert drafting._signed_draft(forms, text_, kind) == text_
+    again = build_signed_bodies(forms.for_body(kind, text_), text_, above_quote=forms.rendered)
+    assert again == (text_, html if form else None)
+    # An HTML part of the caller gets the signature too.
+    if form and not quote:
+        assert build_signed_bodies(form, body, f"<p>{_CALL}</p>")[1] == (
+            f"<p>{_CALL}</p><br><br>" + form.replace("\n", "<br>"))
+
+
+@pytest.mark.parametrize("line", [
+    f"Thanks, {_NAME}", f"Cheers {_NAME}", f"-- {_NAME}", f"{_NAME} (mobile)", f"{_NAME}.",
+    f"{_NAME} Acme Ltd +91 98450 12345", f"{_NAME} \u0915\u0932", f"{_NAME} \u7530\u4e2d",
+    f"{_NAME} \u01c5", f"{_NAME} ravi@example.com", f"{_NAME} www.example.com",
+    f"{_NAME} contoso.com", f"{_NAME} mobile: +91 98450", f"{_NAME} tel:+91", f"{_NAME} m/98450",
+    f"{_NAME} ravi@localhost", f"{_NAME} m +91 98", f"{_NAME} tel. +91 98",
+    f"{_NAME} mobile : 98", f"{_NAME} m 98450 12345", f"{_NAME} t 020 7946 0000",
+    f"{_NAME} t (020) 7946-0000", f"{_NAME} t 0.2.0.7.9.4", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
+    f"Please ask {_NAME}.",  # a named limit, as on main
+    f"{_NAME}'s team will call.",  # a named limit, as on main
+    f"{_NAME} Singh will call.",  # a named limit, as on main
+])
+def test_6608_a_signed_line_stays_signed(line: str) -> None:
+    """Two signatures are worse than none, so each other match counts, also
+    under a sentence that holds the name. The HTML swap takes that match."""
+    for body in (f"Hi.\n\n{line}", f"{_CALL}\n\n{line}"):
+        for box, forms in _NAME_BOXES.items():
+            text_, html = build_signed_bodies(
+                forms.for_body("new", body), body, above_quote=forms.rendered)
+            assert text_ == body, box
+            assert _CALL not in body or _CALL in (html or ""), box
+
+
+def test_6608_a_form_of_two_lines_counts_before_a_word() -> None:
+    body = "Hi.\n\nRavi Kumar\nAcme in Pune"
+    forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
+    assert drafting._signed_draft(forms, body, "new") == body
+
+
+@pytest.mark.parametrize("rest", [
+    "will.", "will...", "will, a.b", "will write to ravi@example.com", "from Contoso: Pune",
+    "will\n@home", "calls\u00a0at 5:30", "will\r\nx.y", "will_.call you.",
+    "has 3 questions", "will call at 5", "paid 12345 rupees", "will call +91 98450 12345",
+    "will\n+91 98450 12345", "has 3 of 98450 parts",
+])
+def test_6608_only_the_next_word_can_be_a_contact_word(rest: str) -> None:
+    """A dot at the end of a word is no inner dot, and a contact word later on
+    the line, or on the next line, does not make the sentence a contact line."""
+    for box in ("pasted", "full"):
+        forms, body = _NAME_BOXES[box], f"{_NAME} {rest}"
+        assert drafting._signed_draft(forms, body, "new") == f"{body}\n\n{forms.full}"
+        html = f"<p>{body.replace(chr(10), '<br>')}</p>"
+        assert sig.sign_html(_NAME, html) != html
+    contact = f"<p>{_NAME} <a href='mailto:ravi@example.com'>ravi@example.com</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
+    contact = f"<p>{_NAME} m <a href='tel:+9198450'>98450&nbsp;12345</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
+
+
+def test_6608_a_live_text_and_a_reflowed_name_take_the_rule() -> None:
+    """``spaced`` reads other white space in the name (task 6469)."""
+    for forms in _NAME_BOXES.values():
+        for name in (_NAME, "Ravi  Kumar"):
+            body = f"{name} will call you.\n\n{name}"
+            form = forms.for_body("new", body, spaced=True)
+            assert build_signed_bodies(
+                form, body, above_quote=forms.rendered, spaced=True)[0] == body
+            alone = f"{name} will call you."
+            assert drafting._signed_draft(forms, alone, "new", spaced=True) == (
+                f"{alone}\n\n{forms.full}")
+        # The name in the sentence hides no other spacing of the signature.
+        mixed = f"{_CALL}\n\nRavi  Kumar"
+        assert drafting._signed_draft(forms, mixed, "new", spaced=True) == mixed
+        # A name on its own line of the quote does not sign the new text.
+        quoted = f"{_WROTE}\nRavi  Kumar"
+        assert drafting._signed_draft(
+            forms, f"Ravi  Kumar will call.\n\n{quoted}", "new", spaced=True) == (
+            f"Ravi  Kumar will call.\n\n{forms.full}\n\n{quoted}")
+
+
+def test_6608_the_html_of_a_gmail_draft_takes_the_rule() -> None:
+    """``sign_html`` keeps the HTML of a Gmail draft, and a name in a sentence
+    does not sign it. The text half of the same mail is signed."""
+    for signature in (_NAME, f"<b>{_NAME}</b>"):
+        for html in (f"<div>{_CALL}</div>", f"<p><b>{_NAME}</b>&nbsp;will call.</p>"):
+            signed = sig.sign_html(signature, html)
+            assert signed == f"{html}<br><br>{sig.signature_html(signature)}"
+            assert sig.sign_html(signature, signed) == signed
+        for html in (f"<div>Thanks, {_NAME}</div>", f"<div>{_CALL}</div><div>{_NAME}</div>",
+                     f"<div>{_NAME}</div><div>Acme</div>", f"<p>{_NAME} (mobile)</p>"):
+            assert sig.sign_html(signature, html) == html
+    # The start of a block and a table cell end the line, as a reader sees it.
+    for html in (f"<div>Thanks,<br>{_NAME} <div>founder, Acme</div></div>",
+                 f"<table><tr><td>{_NAME}</td> <td>sales lead</td></tr></table>",
+                 f"<table><tr><th>{_NAME}</th> <TD style='x'>sales lead</TD></tr></table>",
+                 f"<div>{_NAME} <p>founder</p></div>", f"<div>{_NAME} <hr/>founder</div>"):
+        assert sig.sign_html(_NAME, html) == html
+    for html in (f"<div>{_NAME} <b>will</b> call.</div>", f"<div>{_NAME} <time>today</time></div>"):
+        assert sig.sign_html(_NAME, html) != html
+    # A picture has no text, and a form of two lines counts as before.
+    logo = '<img src="https://example.com/l.png">'
+    assert sig.sign_html(logo, f"<p>Hi {logo} there</p>") == f"<p>Hi {logo} there</p>"
+    assert sig.sign_html(f"{_NAME}<br>Acme", f"<p>{_NAME}<br>Acme India</p>") == (
+        f"<p>{_NAME}<br>Acme India</p>")
+
+
+def test_6608_a_strip_leaves_the_sentence_and_takes_the_signature() -> None:
+    """The AI bar, the learning and the compare of drafts read the words of the
+    member. A signed and an unsigned copy of one draft fold the same."""
+    signed = f"{_CALL}\n\n{_NAME}"
+    assert sig.strip_signature_text(_NAME, signed) == _CALL
+    assert sig.strip_signature_text(_NAME, _CALL) == _CALL
+    for forms in _NAME_BOXES.values():
+        assert drafting._fold_own(forms, signed) == drafting._fold_own(forms, _CALL)
+        # Another text of the member stays another text. Main read these two as
+        # one, because it took the name of the sentence out.
+        gone = f"will call you at five.\n\n{_NAME}"
+        assert drafting._fold_own(forms, gone) != drafting._fold_own(forms, _CALL)
+
+
+def test_6608_only_a_compare_folds_the_white_space_first() -> None:
+    """A seal of main does not find a form that a line end splits. A digest
+    that did would refuse the old card."""
+    split = "Please ask Ravi\nKumar."
+    assert drafting._fold_draft(_NAME, split) == "please ask ."
+    assert drafting._fold_draft(_NAME, split, seal=True) == "please ask ravi kumar."
+
+
+@pytest.mark.parametrize("sentence", ["so {} will call you at five.", "{} will call you."])
+def test_6608_a_wrapped_copy_of_a_draft_folds_the_same(sentence: str) -> None:
+    """The live HTML of Outlook wraps a line straight after the name."""
+    flat, wrapped = sentence.format(_NAME), sentence.format(f"{_NAME}\n").replace("\n ", "\n")
+    for forms in _NAME_BOXES.values():
+        folds = {drafting._fold_own(forms, f"Hi,\n\n{text_}{end}")
+                 for text_ in (flat, wrapped, sentence.format("Ravi\nKumar"))
+                 for end in ("", f"\n\n{_NAME}")}
+        assert folds == {f"hi, {flat.lower()}"}
+
+
+async def test_6608_draft_with_ai_gives_a_sentence_the_full_form(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a seal counts the name in a sentence. The step of "Draft with AI"
+    takes the form of new mail for it, and the strip keeps each word."""
+    forms = _NAME_BOXES["short"]
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    for body, want in ((_CALL, _CARD), (f"{_CALL}\n\n{_NAME}", _NAME)):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        assert step.signature == want
+        assert sig.strip_signature_text(step.signature, body) == _CALL
+
+
+def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
+    """A random compare of the pasted form with the frozen code of main."""
+    import random
+    import re
+
+    rnd = random.Random(6608)
+    parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will.", "\u00e9vite",
+             " ravi@example.com", " contoso.com", " tel:", " and/or", " m +91",
+             " m 98450 12345", " has 3",
+             "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
+             "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
+    forms, differ = _NAME_BOXES["pasted"], 0
+    for _ in range(6000):
+        body = "".join(rnd.choice(parts) for _ in range(rnd.randint(1, 9)))
+        main = _main_build_signed_bodies(_NAME, body)
+        now = build_signed_bodies(forms.for_body("reply", body), body)
+        assert drafting._signed_draft(forms, now[0], "reply") == now[0], body
+        if now == main:
+            continue
+        differ += 1
+        goes_on = (r"[ \u00a0]+(?=[a-z\u00e9])"
+                   r"(?![^ \u00a0\r\n]*(?:[@:/]|[^\W_]\.[^\W_]))"
+                   r"(?![^ \u00a0\r\n]+[ \u00a0]+(?:[+:]|\(?\d(?:[ \u00a0.()-]*\d){5}))")
+        assert re.search(_NAME + goes_on, body), body
+        if now[0] != body:  # signed now: no match of the form counted
+            assert not re.search(f"{_NAME}(?!{goes_on})", body), body
+    assert differ > 100
+
+
+#: Digests that main (``ee325eb1d6``) gave, one for each text. ``draft_text_seal``
+#: gave the same one for a pasted name and for the layout in each mode.
+_NAME_SEALS = {
+    _CALL: "dc015c75b0c95223ccf74b633a1d04c6475f941d00b0156ca5347d3b5630e53d",
+    f"{_CALL}\n\n{_NAME}": "e66ca37704c7bb86ea8826df57c0bddb8c6d4e432fb9ee969e7c70a4a8b2722f",
+    f"{_CALL}\n\n{_WROTE}": "16d7ab2a881bef57e3d0f2843391abc6acc4e57cdd76f53827d55ac51c2d14ee",
+}
+
+
+@pytest.mark.parametrize("box", list(_NAME_BOXES))
+@pytest.mark.parametrize("body", list(_NAME_SEALS), ids=["sentence", "signed", "quote"])
+async def test_6608_a_card_of_main_sends_the_approved_words_and_one_signature(
+        monkeypatch: pytest.MonkeyPatch, body: str, box: str) -> None:
+    """The digest of a card or a schedule from before the release does not
+    change. The approved words go whole, and an unsigned text gets the
+    signature that each unsigned draft gets."""
+    _flag(monkeypatch, "*")
+    forms, digest = _NAME_BOXES[box], _NAME_SEALS[body]
+
+    async def _forms(*_a: Any, **_k: Any) -> sig.SignatureForms:
+        return forms
+
+    monkeypatch.setattr(drafting, "_account_forms", _forms)
+    monkeypatch.setattr(drafting, "signature_forms", _forms)
+    monkeypatch.setattr(sig, "signature_forms", _forms)
+    assert await _seal(monkeypatch, _Db(), body) == digest
+    sent = await _send_draft(monkeypatch, _Db(), body, kind="new", expect=drafting.DraftExpect(
+        to=["kim@client.test"], text_digest=digest))
+    assert sent["sent"] == "pm-d"
+    assert sent["body_text"] == drafting._signed_draft(forms, body, "new")
+    assert sent["body_text"].startswith(_CALL)
+    assert sent["body_html"].startswith(f"{_CALL}<br><br>{_NAME}")
+    with pytest.raises(HTTPException) as caught:
+        await _send_draft(monkeypatch, _Db(), body.replace("five", "six"), kind="new",
+                          expect=drafting.DraftExpect(to=["kim@client.test"],
+                                                      text_digest=digest))
+    assert caught.value.status_code == 409
+
+
+async def test_6608_the_send_route_signs_a_sentence_that_holds_the_name(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``POST /email/send`` with a pasted name, for new mail and for a reply."""
+    for reply_to in (None, "m-1"):
+        sent = await _send(monkeypatch, _Db(_NAME), _CALL, reply_to)
+        assert sent["body_text"] == f"{_CALL}\n\n{_NAME}"
+        assert sent["body_html"] == f"{_CALL}<br><br>{_NAME}"

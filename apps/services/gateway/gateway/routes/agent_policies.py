@@ -75,7 +75,7 @@ from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.agent_guidance import project_chains
-from gateway.routes.projects.authority import guidance_write_refusal
+from gateway.routes.projects.authority import guidance_write_refusal, members_on
 from gateway.routes.projects.core import (
     ORG_VOCABULARY_WRITE,
     actor,
@@ -117,6 +117,8 @@ SHAPE_REFUSED = "The store cannot hold this policy. Check the scope and the valu
 #: only on a unique violation of this index (migration 404).
 VERSION_INDEX = "pm_agent_policies_version"
 LEAD_REFUSED = "Only the project lead or an organization admin can change the agent policies of this project."
+#: The same 403, for an org in ``PROJECT_MEMBERS_ORGS`` (WS-64 PJM-1).
+LEAD_REFUSED_MEMBERS = "Only a project admin can change the agent policies of this project."
 AGENT_WRITE_REFUSED = "An agent connection cannot change a policy. A member does it in Settings."
 ARCHIVED_REFUSED = "This project is archived, so its agent policies cannot change."
 SAVE_BUSY = "Another save of this policy was in progress. Try again."
@@ -629,7 +631,8 @@ async def _assert_may_write(
         if spec.auth_path or spec.admin_only:
             raise HTTPException(status_code=403, detail=AUTH_PATH_REFUSED)
         if await guidance_write_refusal(db, user, project):
-            raise HTTPException(status_code=403, detail=LEAD_REFUSED)
+            raise HTTPException(status_code=403, detail=(
+                LEAD_REFUSED_MEMBERS if members_on(user) else LEAD_REFUSED))
         return
     if admin:
         return

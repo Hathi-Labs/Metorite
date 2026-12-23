@@ -99,6 +99,7 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.routes.projects.authority import (
     PERSONAL_GUIDANCE_REFUSED,
     guidance_write_refusal,
+    members_on,
 )
 from gateway.routes.projects.core import actor, load_visible_project, resolve_visibility
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -156,6 +157,8 @@ RULE_NOT_FOUND = "Rule not found"
 RULE_WRITE_REFUSED = (
     "Only the project lead or a Projects admin can change the rules of this project."
 )
+#: The same 403, for an org in ``PROJECT_MEMBERS_ORGS`` (WS-64 PJM-1).
+RULE_WRITE_REFUSED_MEMBERS = "Only a project admin can change the rules of this project."
 #: The 403 of a rule write on a personal tree.
 PERSONAL_RULE_REFUSED = "A personal space has no shared rules. Write the rule on a team project."
 
@@ -438,7 +441,8 @@ async def _assert_writable(db: Any, user: UserContext, project: Any) -> None:
     if refused == PERSONAL_GUIDANCE_REFUSED:
         raise HTTPException(status_code=403, detail=PERSONAL_RULE_REFUSED)
     if refused:
-        raise HTTPException(status_code=403, detail=RULE_WRITE_REFUSED)
+        raise HTTPException(status_code=403, detail=(
+            RULE_WRITE_REFUSED_MEMBERS if members_on(user) else RULE_WRITE_REFUSED))
 
 
 async def _writable_project(db: Any, user: UserContext, project_id: str) -> Any:

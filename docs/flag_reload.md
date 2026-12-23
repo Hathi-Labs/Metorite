@@ -2174,6 +2174,14 @@ one reader is `acb_skills.task_card.task_edit_card_on`. The tool and the card
 gate ask it at each card, so a reload applies to the next card. A flip stays
 OWNER-GATE (`enforcement-flip`, EAC-7).
 
+`PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
+project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
+whom a grant names is a member, and a grant of the role `admin` makes a project
+admin. `*` lists every org, and the default is empty. Empty means that a stored
+role changes nothing. Its one reader is
+`gateway.routes.projects.flags.project_members_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `PROVIDER_ALERT_ORGS` names the org whose admins hear when an AI vendor runs
 out of credit or runs low (`customer_console.md` §6A.17b, AO-2). They get one
 bell row and one phone push. Set it to the operator org id. The default is
@@ -2669,6 +2677,14 @@ The one reader of `STUDIO_PRESS_ORGS` is
 also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
+(`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
+a Studio app, and she opens one record by its id. The door runs each read as the
+member. `*` lists every org, and the default is empty, so a call with a new
+argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
+The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
 (`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
