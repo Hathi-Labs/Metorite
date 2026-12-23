@@ -19,7 +19,7 @@ import path from 'node:path';
 import { getAdapter } from './adapters.mjs';
 import { connectionInfo, loadToken, mcpConfig, NOT_CONNECTED, redact } from './connection.mjs';
 import { plain, shown, whoIs } from './connect.mjs';
-import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob } from './jobs.mjs';
+import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, stopSessionOf } from './jobs.mjs';
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
@@ -250,7 +250,11 @@ function jobActs(job, w, now) {
   if (!w.lostSince.has(job)) w.lostSince.set(job, now);
   if (now - w.lostSince.get(job) < lostSeenMs()) return true;
   // If it ever wakes, it stops. The request is written at once, one time, and the watcher does not wait for an answer.
-  if (w.lostSince.get(job) !== 0) { w.lostSince.set(job, 0); stopJob(job).catch(() => {}); }
+  if (w.lostSince.get(job) !== 0) {
+    w.lostSince.set(job, 0);
+    stopJob(job).catch(() => {});
+    try { stopSessionOf(loadJob(job)); } catch { /* no job */ } // a lost supervisor cannot do it
+  }
   return false;
 }
 
@@ -475,7 +479,7 @@ async function startOne(w, c, n) {
     if (worksIn(listJobs(), place.folder)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // a person works on with a job there
     const background = settings().remoteControl && Boolean(getAdapter(w.agent).bg);
     const title = background ? await titleOf(w.reader, c.taskId) : null;
-    if (background) closeSessionsOf(c.taskId);
+    closeSessionsOf(c.taskId); // also after the setting went off
     job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig(), ...(title ? { background, title } : {}) });
     if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title });
   } catch (e) {

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sleep, until } from './helpers.mjs';
 import { asks, ended, once, run, world } from './forge-helpers.mjs';
-import { bgIdOf, linkOf, maskEmail, modeOf, sessionName } from '../src/bg.mjs';
+import { bgIdOf, linkOf, maskEmail, modesOf, sessionName } from '../src/bg.mjs';
 import { MODE_ERROR } from '../src/safety.mjs';
 
 const BG = { extraEnv: { FOREMAN_BG_POLL_MS: '100', FOREMAN_BG_SILENT_MS: '8000' } };
@@ -22,7 +22,7 @@ test('the values that come from Claude Code are read with care', () => {
   assert.equal(bgIdOf('Workspace not trusted.'), null);
   assert.equal(linkOf('cse_01Abcdefgh'), 'https://claude.ai/code/session_01Abcdefgh');
   assert.equal(linkOf('cse_../../x'), null);
-  assert.equal(modeOf(null), null);
+  assert.deepEqual(modesOf(null), []);
   assert.equal(maskEmail('Vera@Example.COM'), 'v***@example.com');
   for (const bad of ['no-address', '@x.com', 'a@', null]) assert.equal(maskEmail(bad), null);
   assert.equal(sessionName(6524, 'Open it\n--yolo "now"', 'x'), '6524 · Open it --yolo now');
@@ -96,5 +96,57 @@ world('a stop of a working background job stops its session', BG, async (f) => {
   await sleep(500);
   assert.equal(f.run(['stop', asks(f)[0].id]).code, 0);
   await until(() => asks(f)[0].status === 'stopped');
+  assert.equal(stops(f).length, 1);
+});
+
+world('a stop during the start waits for the session, and stops it', BG, async (f) => {
+  on(f);
+  behave(f, { state: 'working', delayMs: 1500 });
+  f.add(run());
+  once(f);
+  await until(() => starts(f).length === 1);
+  assert.equal(f.run(['stop', asks(f)[0].id]).code, 0);
+  await until(() => asks(f)[0].status === 'stopped', 30000);
+  assert.equal(stops(f).length, 1, 'the session that the start made is stopped');
+});
+
+world('a session that waits for a person gives its slot back and stays open', { extraEnv: { ...BG.extraEnv, FOREMAN_BG_BLOCKED_MS: '500' } }, async (f) => {
+  on(f);
+  behave(f, { state: 'blocked' });
+  f.add(run());
+  once(f);
+  await ended(f);
+  assert.equal(asks(f)[0].status, 'done');
+  assert.deepEqual(stops(f), []);
+});
+
+world('a mode wider than the folder allows ends the session', BG, async (f) => {
+  on(f);
+  behave(f, { mode: 'auto', state: 'working' });
+  f.add(run());
+  once(f);
+  await until(() => asks(f).some((j) => j.status === 'failed'), 60000);
+  assert.equal(result(f).error, MODE_ERROR);
+});
+
+world('a state that Foreman does not know ends the job and keeps the session id', { extraEnv: { ...BG.extraEnv, FOREMAN_BG_SILENT_MS: '1500' } }, async (f) => {
+  on(f);
+  behave(f, { state: 'dreaming' });
+  f.add(run());
+  once(f);
+  await until(() => asks(f).some((j) => j.status === 'failed'), 60000);
+  assert.equal(stops(f).length, 1);
+  assert.match(result(f).sessionId, /^[0-9a-f]{8}-/);
+});
+
+world('a lost supervisor: a forced stop still closes the session', BG, async (f) => {
+  on(f);
+  behave(f, { state: 'working' });
+  f.add(run());
+  once(f);
+  await until(() => asks(f)[0]?.bgId, 30000);
+  process.kill(asks(f)[0].supervisorPid, 'SIGKILL');
+  await sleep(5000); // the heartbeat goes stale (FOREMAN_STALE_MS)
+  f.run(['stop', asks(f)[0].id, '--force'], { env: { FOREMAN_STOP_WAIT_MS: '500' } });
   assert.equal(stops(f).length, 1);
 });

@@ -35,12 +35,17 @@ export function linkOf(v) {
 /**
  * The state of one background session, or null when there is no readable file.
  * @param {string} id
- * @returns {{state:string,link:string|null,result:string,sessionId:string|null,transcript:string|null}|null}
+ * @returns {{state:string,link:string|null,result:string,sessionId:string|null,transcript:string|null,changedAt:number|null}|null}
  */
 export function bgState(id, env = process.env) {
   if (!BG_ID.test(id)) return null;
   let o;
-  try { o = JSON.parse(fs.readFileSync(path.join(claudeHome(env), 'jobs', id, 'state.json'), 'utf8')); } catch { return null; }
+  let changedAt = null;
+  const file = path.join(claudeHome(env), 'jobs', id, 'state.json');
+  try {
+    o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    changedAt = fs.statSync(file).mtimeMs;
+  } catch { return null; }
   if (!o || typeof o !== 'object') return null;
   const result = o.output && typeof o.output.result === 'string' ? o.output.result : '';
   return {
@@ -49,22 +54,22 @@ export function bgState(id, env = process.env) {
     result: result.slice(-4000),
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     transcript: typeof o.linkScanPath === 'string' ? o.linkScanPath : null,
+    changedAt,
   };
 }
 
-/** The permission mode that the session says it started in, or null. Reads only the head of the file. @param {string|null} file */
-export function modeOf(file) {
-  if (!file) return null;
+/** Each permission mode that the head of the transcript names. @param {string|null} file @returns {string[]} */
+export function modesOf(file) {
+  if (!file) return [];
   let head = '';
   try {
     const fd = fs.openSync(file, 'r');
     try {
-      const buf = Buffer.alloc(64 * 1024);
+      const buf = Buffer.alloc(256 * 1024);
       head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString('utf8');
     } finally { fs.closeSync(fd); }
-  } catch { return null; }
-  const m = /"permissionMode":"([A-Za-z]+)"/.exec(head);
-  return m ? m[1] : null;
+  } catch { return []; }
+  return [...head.matchAll(/"permissionMode":"([A-Za-z]+)"/g)].map((m) => m[1]);
 }
 
 /**

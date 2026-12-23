@@ -101,7 +101,8 @@ With this setting, `foreman watch` starts each job as `claude --bg` with Remote 
 - The job ends when the turn ends. The session stays open, so you can write to it. `foreman stop <id>` closes it, and so does a new job for the same task.
 - The watcher closes a session that nobody used for 12 hours.
 - Run `claude` in the folder one time and accept the trust question. Else the job starts without Remote Control, and `foreman read <id>` says so.
-- Claude Code does not document the file that holds the link. When a later version changes it, the job fails after 90 seconds and says so.
+- Claude Code does not document the file that holds the link. When a later version removes it or names a new state, the job fails after 90 seconds and says so.
+- A session that waits for a person for 10 minutes gives its slot back and stays open. A working session with no change for 3 hours is stopped.
 
 ### When no agent could take a task
 

@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { readJson, writeJson, writeFileAtomic, testNumber } from './store.mjs';
 import { MODE_ERROR, scrubEnv } from './safety.mjs';
 import { endTree } from './tree.mjs';
-import { bgIdOf, bgState, modeOf } from './bg.mjs';
+import { bgIdOf, bgState, modesOf } from './bg.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -31,6 +31,11 @@ const emit = (text) => { try { fs.appendFileSync(path.join(dir, 'out.log'), text
 const pollMs = testNumber('FOREMAN_BG_POLL_MS') ?? 2000;
 /** The longest time with no state file. */
 const silentMs = testNumber('FOREMAN_BG_SILENT_MS') ?? 90000;
+/** A session that waits for a person this long gives its slot back. It stays open. */
+const blockedMs = testNumber('FOREMAN_BG_BLOCKED_MS') ?? 10 * 60000;
+/** A state file that no turn changed for this long belongs to a session that is stuck or gone. */
+const stallMs = testNumber('FOREMAN_BG_STALL_MS') ?? 3 * 3600 * 1000;
+const STATES = new Set(['working', 'blocked', 'done', 'failed', 'stopped']);
 
 const hbFile = path.join(dir, `heartbeat.${turn}`);
 const stopFile = path.join(dir, `stop.${turn}.req`);
@@ -42,6 +47,9 @@ let bgId = null;
 let child = null;
 let ended = false;
 let ending = false;
+let sessionId = null;
+/** Resolves when `claude --bg` has ended, so its session id is known if it made one. */
+let launched = Promise.resolve();
 const options = () => ({ cwd: spec.cwd, env: scrubEnv(process.env), shell: false, windowsHide: true });
 
 /** `claude stop <id>`. It never throws, and it waits at most 20 seconds. */
@@ -58,7 +66,7 @@ function stopSession() {
   });
 }
 
-function finish(status, error, text = '', sessionId = null) {
+function finish(status, error, text = '') {
   if (ended) return;
   ended = true;
   if (current()) {
@@ -66,7 +74,7 @@ function finish(status, error, text = '', sessionId = null) {
   }
   if (text) emit(`${text}\n`);
   if (error) emit(`\n[error] ${error}\n`);
-  update({ status, endedAt: new Date().toISOString(), sessionId });
+  update({ status, endedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) });
   process.exit(0);
 }
 
@@ -74,7 +82,13 @@ function finish(status, error, text = '', sessionId = null) {
 async function end(status, error) {
   if (ending || ended) return;
   ending = true;
+  // A start that is still on its way can make a session after a kill. So wait
+  // for its id, and end the start only when it does not answer.
+  let late;
+  await Promise.race([launched, new Promise((r) => { late = setTimeout(r, Math.min(silentMs, 30000)); })]);
+  clearTimeout(late);
   if (child && child.exitCode === null) endTree(child.pid);
+  if (!bgId) { bgId = bgIdOf(out); if (bgId) update({ bgId }); }
   await stopSession();
   finish(status, error);
 }
@@ -82,7 +96,8 @@ async function end(status, error) {
 let started = Date.now();
 let link = null;
 let doneSeen = 0;
-let sessionId = null;
+let blockedAt = 0;
+let knownAt = Date.now();
 function poll() {
   const st = bgState(bgId);
   if (!st) {
@@ -96,14 +111,19 @@ function poll() {
     update({ link, sessionId });
     emit(`[link] ${link}\n`);
   }
-  // A wider mode than the person gave must not run.
-  const mode = modeOf(st.transcript);
-  if (mode && (mode === 'bypassPermissions' || (spec.mode && mode !== spec.mode))) { end('failed', MODE_ERROR); return; }
-  if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result, sessionId); return; }
-  if (st.state === 'stopped') { finish('stopped', null, st.result, sessionId); return; }
+  // A wider mode than the person gave must not run. `default` asks for each act.
+  const given = spec.mode || 'acceptEdits';
+  if (modesOf(st.transcript).some((m) => m !== given && m !== 'default')) { end('failed', MODE_ERROR); return; }
+  if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result); return; }
+  if (st.state === 'stopped') { finish('stopped', null, st.result); return; }
+  if (STATES.has(st.state)) knownAt = Date.now();
+  else if (Date.now() - knownAt > silentMs) { end('failed', 'The background session shows a state that Foreman does not know, so the job ended.'); return; }
+  blockedAt = st.state === 'blocked' ? blockedAt || Date.now() : 0;
+  if (blockedAt && Date.now() - blockedAt > blockedMs) { finish('done', null, st.result || 'The session waits for a person. Open it to answer.'); return; }
+  if (st.state === 'working' && st.changedAt && Date.now() - st.changedAt > stallMs) { end('failed', 'The background session did not move for a long time, so the job ended.'); return; }
   // Two looks: a session that only starts can read as done for a moment.
   doneSeen = st.state === 'done' ? doneSeen + 1 : 0;
-  if (doneSeen >= 2) finish('done', null, st.result, sessionId);
+  if (doneSeen >= 2) finish('done', null, st.result);
 }
 
 const beating = setInterval(() => {
@@ -124,7 +144,7 @@ async function fallBack(reason) {
 let out = '';
 let err = '';
 try {
-  child = spawn(spec.command, spec.args, { ...options(), stdio: ['pipe', 'pipe', 'pipe'] });
+  child = spawn(spec.command, spec.args, { ...options(), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
 } catch (e) {
   finish('failed', `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`);
 }
@@ -136,7 +156,10 @@ if (child) {
   child.stdin.end(spec.stdin || undefined);
   const limit = setTimeout(() => end('failed', 'The background start did not answer, so the job ended.'), silentMs);
   child.on('error', (e) => finish('failed', `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`));
+  let answered = () => {};
+  launched = new Promise((r) => { answered = r; });
   child.on('exit', (code) => setTimeout(() => {
+    answered(undefined);
     clearTimeout(limit);
     if (ending || ended) return;
     bgId = bgIdOf(out);

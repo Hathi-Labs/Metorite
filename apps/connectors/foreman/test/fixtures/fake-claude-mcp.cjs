@@ -24,6 +24,7 @@ function background(prompt) {
   const set = bgSet();
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: a, prompt, cwd: process.cwd(), bg: true }) + '\n');
   if (set.untrusted) { console.error('Workspace not trusted. Run `claude` once and accept the trust prompt.'); process.exit(1); }
+  if (set.delayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, set.delayMs);
   const id = require('crypto').randomBytes(4).toString('hex');
   const dir = path.join(bgHome(), id);
   fs.mkdirSync(dir, { recursive: true });

@@ -25,11 +25,16 @@ export function rememberRun(job, o) {
 /** The background jobs of this machine that have a session. */
 const sessions = () => listJobs({ all: true }).filter((j) => j.bgId && !fs.existsSync(closedFile(j.id)));
 
-/** True when a person wrote to the session of this job, and it works again. @param {{bgId?:string}} job */
-export const sessionWorks = (job) => Boolean(job.bgId) && bgState(String(job.bgId))?.state === 'working';
+/** True when a person wrote to the session of a finished job, and it works again. @param {{status?:string,bgId?:string}} job */
+export function sessionWorks(job) {
+  if (job.status !== 'done' || !job.bgId) return false;
+  const st = bgState(job.bgId);
+  return st?.state === 'working' && Date.now() - (st.changedAt ?? 0) < IDLE_KEEP_MS;
+}
 
+/** Close one session. It stays in the list when `claude stop` fails and the session is still there. */
 function close(job) {
-  stopSessionOf(job);
+  if (!stopSessionOf(job) && bgState(job.bgId)) return;
   try { fs.writeFileSync(closedFile(job.id), '', { mode: 0o600 }); } catch { /* disk */ }
 }
 
@@ -38,10 +43,14 @@ export function closeSessionsOf(taskId) {
   for (const j of sessions()) if (j.task === taskId) { try { close(j); } catch { /* the next start tries again */ } }
 }
 
-/** Close each session that nobody used for a long time. @param {number} now */
+/**
+ * Close each session that nobody used for a long time, and each session of a
+ * job that is gone. @param {number} now
+ */
 export function closeIdle(now) {
   for (const j of sessions()) {
-    if (!j.endedAt || now - Date.parse(j.endedAt) < IDLE_KEEP_MS || sessionWorks(j)) continue;
+    const used = Math.max(Date.parse(j.endedAt || '') || 0, bgState(j.bgId)?.changedAt ?? 0);
+    if (j.status !== 'gone' && (!j.endedAt || now - used < IDLE_KEEP_MS)) continue;
     try { close(j); } catch { /* the next tick tries again */ }
   }
 }

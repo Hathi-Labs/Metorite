@@ -184,11 +184,12 @@ export function tellJob(idText, text) {
  * Close the background session of a job (FORGE-STEER). A job of the watcher stays
  * open after its turn, so that a person can write to it.
  * @param {{agent:string|null,bgId?:string}} job
+ * @returns {boolean} true when `claude stop` ran and said yes
  */
 export function stopSessionOf(job) {
-  if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent) return;
+  if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent) return false;
   const program = getAdapter(job.agent).programs.map((p) => findProgram(p)).find(Boolean);
-  if (program) runShort(program, ['stop', job.bgId], 20000);
+  return program ? runShort(program, ['stop', job.bgId], 20000).ok && true : false;
 }
 
 /** @param {{all?:boolean}} [o] */
@@ -272,6 +273,7 @@ export async function stopJob(idText, opts = {}) {
     // The heartbeat stayed stale for the whole wait. The person ends the job: the slot is free.
     if (j.status === 'running' || j.status === 'starting') return { ...j, note: `The job ${id} woke while Foreman waited, and it ends by its stop request.` };
     fs.writeFileSync(path.join(dir, `gone.${turn}`), String(Date.now()), { mode: 0o600 });
+    stopSessionOf(j); // its supervisor cannot do it
     return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
   }
   return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
@@ -292,6 +294,7 @@ export function requestStop(id) {
 export async function stopAll() {
   const out = [];
   for (const j of listJobs()) out.push(await stopJob(j.id));
+  for (const j of listJobs({ all: true })) if (FINAL.has(j.status)) stopSessionOf(j);
   return out;
 }
 
