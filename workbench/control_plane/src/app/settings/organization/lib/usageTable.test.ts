@@ -229,7 +229,7 @@ describe("the read", () => {
     expect(hook).toMatch(/if \(!enabled\) return;[\s\S]{0,120}await check\(\);/);
     expect(hook).toContain("if (!enabled || !open || checked !== true || asked.current) return;");
     const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
-    expect(page).toContain('useUsageReport(canReadUsage, tab === "usage")');
+    expect(page).toContain('useUsageReport(canReadUsage, tab === "usage", search)');
   });
 });
 
@@ -320,8 +320,9 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
   it("the default sends no params", () => {
     expect(usageReportUrl(null)).toBe("/api/admin/usage/members");
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
-    // The first read, when the tab opens, is the default.
-    expect(hook).toMatch(/asked\.current\) return;[\s\S]{0,80}await load\(null\);/);
+    // The first read, when the tab opens, is the range of the link, else the
+    // default (ORG-USAGE-4b).
+    expect(hook).toMatch(/asked\.current\) return;[\s\S]{0,80}await reader\.open\(\);/);
   });
 
   it("both dates send both", () => {
