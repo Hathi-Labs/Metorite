@@ -143,12 +143,14 @@ export default function GraphicsSheet({ open, phone, onClose, pkg, manifest, onC
                     <p className="truncate text-xs font-medium text-foreground" title={g.name}>{g.name}</p>
                     <p className="text-[11px] text-muted-foreground">{ART_KIND_LABELS[g.kind]}</p>
                   </div>
-                  <Button variant="secondary" size="sm" icon="Sparkles" disabled={off}
-                    onClick={() => start({ act: "make", name: g.name, kind: g.kind, subject: "" })}>Make again</Button>
-                  <Button variant="ghost" size="icon-sm" icon="Upload" disabled={off} aria-label={`Upload an image for ${g.name}`}
-                    title="Upload an image" onClick={() => pick(g.name, g.kind)} />
-                  <Button variant="ghost" size="icon-sm" icon="Trash2" disabled={off} aria-label={`Delete ${g.name}`}
-                    title="Delete" onClick={() => start({ act: "delete", name: g.name })} />
+                  <div className="ml-auto flex items-center gap-1">
+                    <Button variant="secondary" size="sm" icon="Sparkles" disabled={off}
+                      onClick={() => start({ act: "make", name: g.name, kind: g.kind, subject: "" })}>Make again</Button>
+                    <Button variant="ghost" size="icon-sm" icon="Upload" disabled={off} aria-label={`Upload an image for ${g.name}`}
+                      title="Upload an image" onClick={() => pick(g.name, g.kind)} />
+                    <Button variant="ghost" size="icon-sm" icon="Trash2" disabled={off} aria-label={`Delete ${g.name}`}
+                      title="Delete" onClick={() => start({ act: "delete", name: g.name })} />
+                  </div>
                 </li>
               ))}
             </ul>
