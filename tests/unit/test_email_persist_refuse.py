@@ -361,7 +361,14 @@ class _StoredCategoriesDb(_RecordingDb):
 
 
 async def test_a_refused_shell_never_feeds_the_label_learner():
-    shell, real = _gmail_shell(), _gmail_draft()
+    # Gmail answered its label list, so only the refusal keeps the shell out
+    # (task 6635 keeps out a mail with no honest label list).
+    gmail = _gmail()
+    gmail._label_ids_by_name = {}
+    shell = gmail._parse_gmail_message({"id": _GMAIL_ID})
+    real = gmail._parse_gmail_message({
+        "id": "18c0draft", "labelIds": ["DRAFT"],
+        "internalDate": "1764583200000"})
     db = _StoredCategoriesDb()
     floor = datetime(2000, 1, 1, tzinfo=UTC)
     _, label_changes, _ = await scheduler._write_messages(
