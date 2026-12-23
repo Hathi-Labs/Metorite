@@ -2550,6 +2550,21 @@ until its member signs in again and turns it on. A reload applies a change. The 
 OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
 then changes apps that other members use.
 
+`STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
+back up its records and files. The MCP edge shows `studio_export_data`, which
+gives the records of that backup to the agent of the owner. `*` lists every org,
+and the default is empty. Empty means that the edge hides the tool and each
+backup route answers 404, to a person too.
+
+Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
+`gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
+`STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
+while the two files hold different values of that flag. A reload applies a change.
+A flip to off deletes no backup: the daily loop deletes each one after its 30
+days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
+it, because the records of an app then leave Metorite.
+
 `STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
 a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
 app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in

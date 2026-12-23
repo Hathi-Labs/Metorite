@@ -233,9 +233,12 @@ _ORG_BYTES_SQL = (
 )
 
 #: STU-FILE Q9. The keys of a list that a row of the org holds, in ONE
-#: statement. ``studio_upload_key_idx`` serves it.
+#: statement. ``studio_upload_key_idx`` serves it. STU-MCP S3a: a backup holds
+#: a key too, so the sweep keeps the bytes that only a backup names.
 _HELD_KEYS_SQL = (
     "SELECT object_key FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_key = ANY(CAST(:keys AS text[])) "
+    "UNION SELECT object_key FROM studio_backup_files "
     f"WHERE organization_id = {_BOUND_ORG} AND object_key = ANY(CAST(:keys AS text[]))"
 )
 
@@ -621,4 +624,43 @@ async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: 
     res = await db.execute(text(_DROP_SQL), {
         **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
         "key": _key(field_key), "keep": _id(keep_id, "file_id")})
+    return int(res.rowcount or 0)
+
+
+#: STU-MCP S3a (``ai_studio.md`` §6.9). The files of one app into a backup, with
+#: each column. A staged upload has no record, and a released one is out of its
+#: field, so neither goes in. ``FOR KEY SHARE`` stops a delete of the row until
+#: the backup commits, and then :func:`held_keys` counts the key.
+_FILE_COPY_COLUMNS = (
+    "id, object_id, record_id, field_key, name, mime, size_bytes, content, created_by, "
+    "created_at, app_version, source, object_key, sha256"
+)
+_COPY_TO_BACKUP_SQL = (
+    f"INSERT INTO studio_backup_files (backup_id, {_FILE_COPY_COLUMNS}) "
+    f"SELECT CAST(:bid AS uuid), {_FILE_COPY_COLUMNS} FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND record_id IS NOT NULL AND released_at IS NULL FOR KEY SHARE"
+)
+#: The bytes that a copy adds to Postgres: the renders. An upload adds a key.
+_RENDER_BYTES_SQL = (
+    "SELECT coalesce(sum(size_bytes), 0) FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND record_id IS NOT NULL AND released_at IS NULL AND content IS NOT NULL"
+)
+
+
+async def render_bytes(db: Any, package_id: str) -> int:
+    """The bytes of the render files of the package *package_id*, for the size
+    limit of a backup (STU-MCP S3a)."""
+    return int((await db.execute(text(_RENDER_BYTES_SQL), {
+        "pid": _id(package_id, "package_id")})).scalar_one())
+
+
+async def copy_files_to_backup(db: Any, package_id: str, backup_id: str) -> int:
+    """STU-MCP S3a. Copy each file that a record of the package *package_id*
+    holds into the backup *backup_id*, and answer the count. The bytes of an
+    upload stay in the object store. A row that a sweep deleted after the
+    snapshot of the caller raises 40001, and the caller runs the copy again."""
+    res = await db.execute(text(_COPY_TO_BACKUP_SQL), {
+        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})
     return int(res.rowcount or 0)

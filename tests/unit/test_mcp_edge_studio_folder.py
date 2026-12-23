@@ -149,7 +149,8 @@ def test_one_tool_publishes_and_none_installs_or_shares():
     S1 (§6.9) amends the rule: ``studio_publish`` is the ONE tool that
     publishes, and the publish route is its only route."""
     reached: set[tuple[str, str]] = set()
-    for name in ("studio_pull", "studio_check", "studio_push", "studio_publish"):
+    for name in ("studio_pull", "studio_check", "studio_push", "studio_publish",
+                 "studio_export_data"):
         tool = tools.TOOLS[name]
         pairs = {(tool.method, tool.route), *(("GET", r) for r in tool.routes),
                  *tool.alt_writes}
@@ -355,7 +356,8 @@ def test_branch_zero_refuses_each_studio_pair_without_studio_write(pair, monkeyp
     when the connection row lacks ``studio:write``. ``projects:write`` is not
     enough. With the scope, a write claims the cap with ``studio:write`` in
     place of ``projects:write``. STU-MCP S1: the publish needs
-    ``studio:release``, so a grant of ``studio:write`` never publishes."""
+    ``studio:release``, so a grant of ``studio:write`` never publishes. S3a: the
+    backup of the data needs it too, a read too."""
     from acb_auth import deps
 
     nonce = None if pair[0] == "GET" else "n" * 32
@@ -369,7 +371,7 @@ def test_branch_zero_refuses_each_studio_pair_without_studio_write(pair, monkeyp
         return None
 
     monkeypatch.setattr(deps, "_claim_write", claim)
-    publish = pair[1].endswith("/versions")
+    publish = pair[1].endswith("/versions") or "/backups" in pair[1]
     needs = "studio:release" if publish else "studio:write"
     other = _connection(("studio:write" if publish else "studio:release",))
     assert asyncio.run(deps._claim_call(other, None, nonce, "v", pair)) == "write_scope"

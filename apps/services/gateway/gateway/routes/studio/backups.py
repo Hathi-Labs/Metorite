@@ -1,0 +1,136 @@
+"""The backup routes of a Studio app (STU-MCP S3a-1, task 6507).
+
+Spec: ``project-docs/specs/ai_studio.md`` §6.9, "S3: the data". The store is
+``gateway/studio/data_backups.py``. Fence, R8:
+``tests/unit/test_studio_data_backup_r8.py``.
+
+* ``POST /studio/packages/{id}/backups`` starts a backup of the data.
+* ``GET .../backups/{backup_id}`` reads its state and its counts.
+* ``GET .../backups/{backup_id}/records`` reads one page of one table.
+
+**Who.** Only the owner of the app. Each other caller gets the refusal of the
+draft routes (``packages._no_draft``). ``STUDIO_DATA_HANDOVER_ORGS`` gates each
+route, for a person too, and its answer is 404 while it leaves the org out. A
+signed agent also needs ``studio:release`` at branch 0.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any
+
+from acb_auth import UserContext, get_current_user
+from fastapi import Depends, HTTPException, Query
+from gateway.db import tenant_session as _tenant_session
+from gateway.routes.apps._common import record_app_audit_in
+from gateway.routes.studio import flags
+from gateway.routes.studio.actions import NOT_FOUND, router
+from gateway.routes.studio.packages import _no_draft, _package_id, _store_errors
+from gateway.studio import data_backups
+from gateway.studio import packages_store as store
+
+#: How long the POST waits for a small copy. The edge stops a call after 10 s.
+START_WAIT_SECONDS = 5.0
+
+NO_BACKUP = "This app has no such backup, or the backup has expired. Make a new one."
+NO_OBJECT = "This backup has no table of that name."
+NOT_READY = "This backup is not ready. Read its state first."
+
+
+def _gate(user: UserContext) -> None:
+    if not flags.data_handover_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+def _backup_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        raise _no_backup() from None
+
+
+def _no_backup() -> HTTPException:
+    return HTTPException(status_code=404, detail={"code": "no_backup", "message": NO_BACKUP})
+
+
+def _out(b: data_backups.Backup) -> dict[str, Any]:
+    ready = b.state == data_backups.READY
+    return {"backup_id": b.id, "state": b.state, "failure": b.failure,
+            "app_version": b.app_version, "created_at": b.created_at,
+            "expires_at": b.expires_at, "bytes": b.bytes,
+            "counts": b.summary.get("counts", {}) if ready else {},
+            "objects": b.summary.get("objects", []) if ready else [],
+            "needed_bytes": b.summary.get("needed"), "limit_bytes": b.summary.get("limit")}
+
+
+async def _owned(db: Any, user: UserContext, pid: str) -> None:
+    if await store.get_package(db, user.email, pid) is None:
+        raise await _no_draft(db, user, pid)
+
+
+@router.post("/packages/{package_id}/backups", status_code=201)
+async def start_backup(package_id: str,
+                       user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """Start a backup of the data of an app of the caller. A copy that runs
+    already is the answer, with ``created`` false. A small copy is ready in
+    this answer. For a large one, read the state again."""
+    _gate(user)
+    pid = _package_id(package_id)
+    via = user.agent.actor_via if user.agent is not None else None
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        with _store_errors():
+            backup, created = await data_backups.start(db, user.email, pid, via=via)
+        if created:
+            await record_app_audit_in(db, app_id=pid, user_email=user.email, kind="action", detail={
+                "op": "package.data_backup", "backup": backup.id, **({"via": via} if via else {})})
+    if created:
+        job = data_backups.launch(str(user.organization_id), pid, backup.id)
+        await asyncio.wait({job}, timeout=START_WAIT_SECONDS)
+        async with _tenant_session() as db:
+            backup = await data_backups.read(db, pid, backup.id) or backup
+    return {**_out(backup), "created": created}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}")
+async def get_backup(package_id: str, backup_id: str,
+                     user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The state of one backup, with the count of the records of each table."""
+    _gate(user)
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        backup = await data_backups.read(db, pid, bid)
+    if backup is None:
+        raise _no_backup()
+    return _out(backup)
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/records")
+async def list_backup_records(
+    package_id: str, backup_id: str,
+    object: str = Query(min_length=1, max_length=48),
+    cursor: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=data_backups.PAGE_RECORDS, ge=1, le=data_backups.PAGE_RECORDS),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One page of the records of one table of the backup, in id order: at most
+    500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page."""
+    _gate(user)
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        backup = await data_backups.read(db, pid, bid)
+        if backup is None:
+            raise _no_backup()
+        if backup.state != data_backups.READY:
+            raise HTTPException(status_code=409, detail={
+                "code": "backup_not_ready", "message": NOT_READY})
+        found = next((o for o in backup.summary["objects"] if o["name"] == object), None)
+        if found is None:
+            raise HTTPException(status_code=404, detail={
+                "code": "no_object", "message": NO_OBJECT})
+        records, after = await data_backups.list_records(db, backup, found["id"],
+                                                         after=cursor or "", limit=limit)
+    return {"backup_id": backup.id, "object": object, "records": records, "next_cursor": after}
