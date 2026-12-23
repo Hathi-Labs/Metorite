@@ -392,8 +392,8 @@ function writeOn(
   if (verb === "delete") {
     const at = store.rows.findIndex((r) => r.id === args?.id);
     if (at < 0) return { ok: false, message: "That record is gone." };
-    store.rows.splice(at, 1);
-    return { ok: true, message: PREVIEW_KEPT };
+    const [gone] = store.rows.splice(at, 1);
+    return { ok: true, message: PREVIEW_KEPT, data: { deleted: true, id: gone.id } };
   }
   const at = verb === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
   if (verb === "update" && at < 0) return { ok: false, message: "That record is gone." };
@@ -411,9 +411,12 @@ function writeOn(
     const fieldErrors = Object.fromEntries(checked.problems.map((p) => [p.field, p.message]));
     return { ok: false, message: checked.problems[0]?.message ?? "Fix the marked fields.", data: { fieldErrors } };
   }
-  if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...checked.value };
-  else store.rows.push({ id: `s${store.next++}`, ...checked.value });
-  return { ok: true, message: PREVIEW_KEPT };
+  const id = at >= 0 ? store.rows[at].id : `s${store.next++}`;
+  if (at >= 0) store.rows[at] = { id, ...checked.value };
+  else store.rows.push({ id, ...checked.value });
+  // Task 6658: the record in the shape of the live door, {ok, data: {record: {id, data}}}, so a screen that
+  // reads res.data.record.id after a create works in the draft as it does live.
+  return { ok: true, message: PREVIEW_KEPT, data: { record: { id, data: { ...checked.value } } } };
 }
 
 /**

@@ -33,10 +33,11 @@ function draw(
   state: Partial<PageState> = {},
   renderView: (id: string) => ReactNode = (id) => createElement("i", { "data-v": id }, id),
   views: ViewDef[] = VIEWS,
+  codeFirst?: boolean,
 ): string {
   return renderToStaticMarkup(createElement(StudioPage, {
     title: "Visits", manifest: { views, pages }, state: { ...EMPTY_PAGE_STATE, ...state },
-    onTab: () => {}, onCloseSide: () => {}, renderView,
+    onTab: () => {}, onCloseSide: () => {}, renderView, codeFirst,
   }));
 }
 
@@ -277,5 +278,28 @@ describe("focus after the side view closes", () => {
 
   it("makes the scroller focusable by code", () => {
     expect(draw([{ id: "p", cells: [{ view: "a-table" }] }])).toMatch(/<div[^>]*tabindex="-1"[^>]*data-page-scroller|<div[^>]*data-page-scroller[^>]*tabindex="-1"/);
+  });
+});
+
+
+describe("task 6659: a lone code screen fills its page on the code-first fact", () => {
+  // Round 5 of the Studio build eval: a page of one code cell and no cols drew at half width (382 of 814 px),
+  // because StudioPage built the page again without the fact. Mutation: drop `codeFirst` from the buildPage call
+  // of StudioPage -> the first case is red.
+  const code: ViewDef[] = [{ id: "desk", block: "code" }];
+  const page: PageDef[] = [{ id: "home", cells: [{ view: "desk" }] }];
+  it("on the fact, the code cell spans the two columns of the page", () => {
+    const html = draw(page, {}, undefined, code, true);
+    expect(html).toContain("@xl:grid-cols-2");
+    expect(html).toContain("@xl:col-span-2");
+  });
+  it("off the fact, the code cell keeps main's one column", () => {
+    expect(draw(page, {}, undefined, code, false)).not.toContain("@xl:col-span-2");
+  });
+  it("reads the fact itself when the caller does not pass it, and the app frame passes its own", () => {
+    expect(SRC).toMatch(/buildPage\(manifest, pageId, state\.tab, codeFirst \?\? factOn\)/);
+    expect(SRC).toContain("useStudioCodeFirstOn()");
+    const frame = readFileSync(new URL("../../app/studio/package-preview/AppFrame.tsx", import.meta.url), "utf-8");
+    expect(frame).toContain("<StudioPage bare codeFirst={codeFirst}");
   });
 });
