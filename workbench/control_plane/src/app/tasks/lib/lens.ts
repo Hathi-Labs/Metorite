@@ -808,13 +808,14 @@ export async function lensCompleteItem(id: string): Promise<MyTask> {
  * each child's status before and after, which is what Undo puts back.
  */
 export async function lensCompleteCascade(id: string): Promise<{
-  item: MyTask;
+  /** Null when the close landed and the read after it failed. */
+  item: MyTask | null;
   changes: CascadeChange[];
   cascaded: number;
 }> {
   const raw = await post(`tasks/${id}/complete?include_subtasks=true`);
   return {
-    item: await lensGetItem(id),
+    item: (await readBackDone([id]))[0] ?? null,
     changes: cascadeChanges(raw),
     cascaded: Number(raw?.subtasks_completed ?? 0),
   };
@@ -1276,6 +1277,13 @@ export async function lensCaptureBatch(titles: string[]): Promise<MyTask[]> {
 const readBack = (ids: string[]): Promise<MyTask[]> =>
   Promise.all(ids.map(lensGetItem));
 
+/** MW-1. The read after a `/complete`. A read that fails takes its row out of
+ *  the answer, and must not turn a close that landed into a refusal. */
+const readBackDone = async (ids: string[]): Promise<MyTask[]> =>
+  (await Promise.allSettled(ids.map(lensGetItem))).flatMap((r) =>
+    r.status === "fulfilled" ? [r.value] : [],
+  );
+
 /**
  * Some of a selection went through and some did not. Carries the rows that
  * DID, so a caller can show them rather than pretend nothing happened.
@@ -1316,7 +1324,7 @@ export async function lensBulkDispose(
     );
     const done = ids.filter((_, i) => settled[i].status === "fulfilled");
     const failed = ids.length - done.length;
-    const items = await readBack(done);
+    const items = await readBackDone(done);
     if (failed) {
       const first = settled.find((s) => s.status === "rejected") as
         | PromiseRejectedResult
