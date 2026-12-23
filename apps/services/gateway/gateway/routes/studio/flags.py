@@ -378,8 +378,8 @@ def folder_allowed(organization_id: str | None) -> bool:
 
 
 def mcp_publish_allowed(organization_id: str | None) -> bool:
-    """True when an outside agent may publish a Studio app of its member
-    (STU-MCP S1, ``ai_studio.md`` §6.9). Default OFF. It calls
+    """True when an outside agent may publish a Studio app of its member, and
+    overwrite its draft (STU-MCP S1 and S2, ``ai_studio.md`` §6.9). Default OFF. It calls
     ``agent_oauth.studio_publish_allowed``, the one reader of
     ``STUDIO_MCP_PUBLISH_ORGS``, which also needs :func:`folder_allowed`. The
     org comes from the session, never from request input (R5)."""
