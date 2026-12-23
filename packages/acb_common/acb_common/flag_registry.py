@@ -2082,6 +2082,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_signature_resolver.py.
     email_signature_templates_orgs: str = ""
 
+    # ── A label that a sync brings back late (task 6501) ────────────────────
+    #
+    # `email_stale_label_orgs` lists the organization ids whose label learner
+    # leaves alone an old label that a sync read before the label push of the
+    # member's own act ended, or `*` for each one. Empty means off, the
+    # default: the learner acts as before. Then no act reads or writes the
+    # two columns of the rule. The one reader is
+    # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
+    # no restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    email_stale_label_orgs: str = ""
+
     # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
     #
     # `email_thread_counterparts_orgs` lists the organization ids whose mail
