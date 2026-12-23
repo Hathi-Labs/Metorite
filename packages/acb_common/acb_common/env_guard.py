@@ -589,6 +589,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
+    # a project in an org. A tenant must not set it, so only the owner writes it.
+    "PROJECT_MEMBERS_ORGS",
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",

@@ -1072,6 +1072,11 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
+    # WS-64 PJM-1 (D-OP-18): dark behind PROJECT_MEMBERS_ORGS. PJM-2 (task 6512)
+    # gives `grant_access` the role and removes this row.
+    ("POST", "/projects/nodes/{project_id}/grants"): {
+        "role": "Dark behind PROJECT_MEMBERS_ORGS. PJM-2 (task 6512) gives grant_access the role.",
+    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
