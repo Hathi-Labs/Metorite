@@ -2882,6 +2882,11 @@ class _View:
         a value that only the surface withholds blocks none."""
         return with_formulas(self.scope.maybe_hidden() | self.tainted, self.rules)
 
+    def no_right_on(self, data: Mapping[str, Any]) -> frozenset[str]:
+        """SHARE-2b. :meth:`hidden` by the right alone, on the record *data*. It
+        decides a write, as :meth:`no_right` does."""
+        return with_formulas(self.scope.hidden_for(data) | self.tainted, self.rules)
+
     def shown(self, record: Record) -> Record:
         """*record* with each hidden key gone."""
         hidden = self.hidden(record.data)
@@ -5663,7 +5668,7 @@ def _check_delete(batch: _Batch, held: _Held, before: Mapping[str, Any]) -> None
                            "a rule over data that you cannot read uses it.")
     if held.scope is None:
         return
-    hidden = held.view().hidden(before)
+    hidden = held.view().no_right_on(before)
     for rule in held.rules:
         if rule.kind != GROUP_SUM_MIN or rule.name not in held.taint:
             continue
@@ -5688,7 +5693,7 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
     rule. A hidden link field refuses the save whatever it holds, and a line
     of another record gets the one text of a blocked write."""
     bound = held.scope is not None and not held.scope.open
-    if bound and link.via in held.view().hidden(before or {}):
+    if bound and link.via in held.view().no_right_on(before or {}):
         raise AccessDenied(_BLOCKED.format(name=held.name))
     if _parent_of(link.via, before) != parent:
         if bound:
@@ -5716,8 +5721,10 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     the visible values of the stored record leave. A hidden roll-up target in
     *fresh*, which a derived write computes again, counts at its largest. A
     hidden formula target that does not read hidden data counts as it is.
-    Each refusal gets one text. The owner gets the real cap."""
-    hidden = frozenset() if held.scope is None or before is None else held.view().hidden(before)
+    Each refusal gets one text. The owner gets the real cap. A value that only
+    the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
+    hidden = (frozenset() if held.scope is None or before is None
+              else held.view().no_right_on(before))
     if not hidden:
         return record_json(after)
     by_key = {f.key: f for f in held.fields}

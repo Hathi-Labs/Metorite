@@ -501,6 +501,7 @@ from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
@@ -927,7 +928,9 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
             "units": None if f.units is None else list(f.units),
             "normal": f.stored_spec().get("normal"), "critical": f.stored_spec().get("critical"),
             "conversions": f.stored_spec().get("conversions"),
-            "format": f.format} for f in obj.fields],
+            "format": f.format,
+            # SHARE-2b. The stored level, for the title rule of the client. Absent when normal.
+            **({} if f.level == NORMAL else {"sensitivity": f.level})} for f in obj.fields],
         "rules": [r.stored() for r in obj.constraints],
         "created_at": obj.created_at, "updated_at": obj.updated_at,
     }

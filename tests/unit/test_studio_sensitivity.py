@@ -256,3 +256,18 @@ def test_the_consent_lists_a_computed_field_and_never_raises() -> None:
                 None, {}, {"key": []}, {"key": "a", "sensitivity": level}, {"key": "a"}]}
             got = consent({**HEAD, "objects": [odd, odd, 3]})["sensitive_fields"]
             assert {"object": "pay", "field": "a"} in got
+
+
+def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
+    """The title rule of the client reads it (``packagePreview.ts::isSensitive``). A normal
+    field keeps the answer of before. The app of a viewer (``viewer.project``) gets it too."""
+    from datetime import UTC, datetime
+
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "pay", None, "a@b.test", now, now,
+                             (_field("a", "personal"), _field("b"), _field("c", "restricted")))
+    a, b, c = _object_out(obj)["fields"]
+    assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
+    assert list(a) == [*b, "sensitivity"]

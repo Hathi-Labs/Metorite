@@ -684,6 +684,74 @@ def test_r8_an_editor_writes_a_personal_field_of_an_open_object_and_no_answer_ho
     assert _why(right, Viewer(ME, installed=held), "contact", {"fee": 5}).startswith("AccessDenied")
 
 
+TEAM: list[dict[str, Any]] = [
+    {"name": "team", "fields": [_f("note", "text"), _f("bio", "longText", "personal"), _f("cost")],
+     "rules": [_roll("line", "amount", "team")]},
+    {"name": "line", "fields": [_f("amount", hot=True), _f("team", "relation", to="team", hot=True)]},
+]
+#: `total` holds a personal value of the open object `part`. Its group rule reads other records.
+STOCK: list[dict[str, Any]] = [
+    {"name": "part", "fields": [_f("fee", level="personal", hot=True),
+                                _f("stock", "relation", to="stock", hot=True)]},
+    {"name": "stock", "fields": [_f("who", "person", hot=True), _f("kind", "text", hot=True), _f("cost"),
+                                 _f("plus"), _f("total", hot=True)],
+     "rules": [_roll("part", "fee", "stock"), _plus_one("total", "cost", "plus"),
+               {"name": "floor", "kind": "group_sum_min", "field": "total", "group_by": ["kind"], "min": 0}],
+     "access": [{"role": "hr", "read": {"where": "who = $me"}, "write": "all",
+                 "reveal": ["cost", "total"]}]},
+]
+
+
+def _extra(w: Any, objects: list[dict[str, Any]], act: Any) -> Any:
+    """Run ``act(write, ids)`` over APP with *objects*. ``write(viewer, op, name, id, data)`` is one batch."""
+    async def go(db: Any, pid: str, _ids: Any) -> Any:
+        await store.sync_objects(db, OWNER, package_id=pid, objects=[*APP, *objects])
+        oid = {o.name: o.id for o in await store.list_objects(db, pid)}
+
+        async def write(viewer: Viewer, op: str, name: str, rid: str | None = None,
+                        data: dict[str, Any] | None = None) -> Any:
+            return (await store.apply_writes(db, viewer.email, package_id=pid, viewer=viewer, writes=[
+                Write(op, oid[name], rid, data)]))[0]
+
+        async def read(name: str, rid: str) -> dict[str, Any]:
+            return (await store.get_record(db, oid[name], rid, package_id=pid, viewer=AS_OWNER)).data
+        return await act(write, read)
+    return _with(w, go)
+
+
+@pytest.mark.parametrize("save", ["the record", "a child"])
+@pytest.mark.parametrize("who", ["an editor", "a member with no install"])
+def test_r8_a_value_that_only_the_surface_withholds_blocks_no_write(right, who, save) -> None:
+    """The right decides a write, and the surface does not. The largest size of `bio` is over
+    the cap of a record, so a save that counts it at that size refuses each longer value."""
+    held = {o["name"]: parse_access(o.get("access")) for o in [*APP, *TEAM]}
+    viewer = Viewer(ME, frozenset({EDITOR}), installed=held) if who == "an editor" else NOBODY
+
+    async def act(write: Any, read: Any) -> None:
+        team = (await write(AS_OWNER, "create", "team", data={"note": "hi", "bio": "zqbio"})).id
+        if save == "the record":
+            done = await write(viewer, "update", "team", team, {"note": "hi" * 40})
+            assert done.data["note"] == "hi" * 40 and "bio" not in done.data
+            return
+        line = (await write(viewer, "create", "line", data={"amount": 7, "team": {"id": team}})).id
+        await write(viewer, "update", "line", line, {"amount": 1_234_567})
+        assert (await read("team", team))["cost"] == 1_234_567
+        await write(viewer, "delete", "line", line)
+        await write(viewer, "delete", "team", team)
+    _extra(right, TEAM, act)
+
+
+def test_r8_a_delete_reads_the_right_and_not_the_surface(right) -> None:
+    """The viewer has the right to `total`, and an open object withholds its source. The
+    delete lowers no group, so the group rule reads no record of another member."""
+    async def act(write: Any, read: Any) -> None:
+        rows = [(await write(AS_OWNER, "create", "stock", data={"who": ME, "kind": "a", "plus": n})).id
+                for n in (100, -9)]
+        await write(HRV, "delete", "stock", rows[1])
+        assert (await read("stock", rows[0]))["plus"] == 100
+    _extra(right, STOCK, act)
+
+
 def test_r8_a_title_is_the_record_id_when_its_field_is_sensitive(right) -> None:
     async def act(db: Any, pid: str, i: Any) -> list[Any]:
         return [(await store.record_titles(db, i["o_contact"], [i["contact"]], package_id=pid, viewer=v))
