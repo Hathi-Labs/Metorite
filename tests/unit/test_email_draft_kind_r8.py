@@ -9,10 +9,11 @@ The real routes and the real SQL run against the promoted two-org catalog of
 (NOSUPERUSER, NOBYPASSRLS). The provider is a fake, so no mail leaves. With no
 ``TENANT_LADDER_DATABASE_URL`` the database half skips, and a skip is no pass.
 
+``test_email_draft_kind_calls.py`` holds the scan of the callers. A database
+file that also lists Python files runs for every Python change (CIV-3d).
+
 Mutations this file catches (R7):
 
-* a call of ``_upsert_local_draft`` with no ``kind=`` ->
-  ``test_each_call_names_the_kind``;
 * the synced INSERT or ``_SYNCED_COLUMNS`` names the column ->
   ``test_the_sync_never_names_the_column``;
 * the upsert writes ``EXCLUDED.draft_kind`` with no COALESCE ->
@@ -31,7 +32,6 @@ Run (real Postgres)::
 # ruff: noqa: F811 -- `promoted` and `app_engine` are fixtures of an import.
 from __future__ import annotations
 
-import ast
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -66,33 +66,7 @@ KINDS = ("new", "reply", "forward")
 NOBODY: dict[str, list[str]] = {"to": [], "cc": [], "bcc": []}
 
 
-# ── the two source scans, with no database ──────────────────────────────────
-
-
-def _calls_with_no_kind(source: str) -> tuple[int, list[int]]:
-    """How many calls of ``_upsert_local_draft`` *source* holds, and the line
-    of each one that passes no ``kind=``."""
-    calls = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)
-             and getattr(n.func, "id", getattr(n.func, "attr", "")) == "_upsert_local_draft"]
-    return len(calls), [c.lineno for c in calls if "kind" not in {k.arg for k in c.keywords}]
-
-
-def test_each_call_names_the_kind() -> None:
-    found, bad = 0, []
-    for path in sorted((ROOT / "apps").rglob("*.py")):
-        source = path.read_text(encoding="utf-8-sig")
-        if "_upsert_local_draft(" not in source:
-            continue
-        calls, lines = _calls_with_no_kind(source)
-        found += calls
-        bad += [f"{path.relative_to(ROOT)}:{line}" for line in lines]
-    assert found >= 4, "the scan no longer finds the writers of a draft"
-    assert not bad, f"pass kind= (new, reply, forward or None): {bad}"
-
-
-def test_the_scan_finds_a_call_with_no_kind() -> None:
-    planted = "async def f():\n    await d._upsert_local_draft(db, 'a', 'p', subject='s')\n"
-    assert _calls_with_no_kind(planted) == (1, [2])
+# ── the sync, with no database ──────────────────────────────────────────────
 
 
 def test_the_sync_never_names_the_column() -> None:
