@@ -60,7 +60,8 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -684,6 +685,36 @@ def _refuse(message: str) -> HTTPException:
     })
 
 
+#: CRM-Q34-8: the codes of "a field's refusal" (``crm_platform.md`` §18.17.3):
+#: a 422 on a field that resolved to a real key. ``unknown_field`` is none.
+FIELD_REFUSALS = frozenset({"unfit_field", "ambiguous_value"})
+_REFUSED_ATTR = "refused_fields"
+
+
+@contextmanager
+def naming(scope: FieldScope, *refs: FieldRef) -> Iterator[None]:
+    """CRM-Q34-8: mark a field's refusal that is raised inside with the entity
+    and the real keys of *refs*, so the route can show the rules of that field
+    (:func:`refused_fields`). The mark is on the exception object, never in
+    its detail, so the answer stays the same to the byte."""
+    try:
+        yield
+    except HTTPException as exc:
+        detail = exc.detail
+        if (isinstance(detail, dict) and detail.get("code") in FIELD_REFUSALS
+                and refused_fields(exc) is None):
+            keys = tuple(p.key for ref in refs for p in (ref.parts or (ref,)))
+            setattr(exc, _REFUSED_ATTR, (scope.owner, keys))
+        raise
+
+
+def refused_fields(exc: BaseException) -> tuple[str, tuple[str, ...]] | None:
+    """The entity and the real keys that :func:`naming` marked on *exc*, or
+    None for each other refusal."""
+    found: tuple[str, tuple[str, ...]] | None = getattr(exc, _REFUSED_ATTR, None)
+    return found
+
+
 def _quoted(name: Any) -> str:
     """Org text for a 422 (task 3690): one line, at most :data:`HINT_CHARS`
     characters, between quotes. A quote inside it is dropped, so the text
@@ -856,11 +887,12 @@ def check_measure(scope: FieldScope, key: str | None) -> FieldRef:
     ref = scope.ref(key, by_label=True)
     # CRM-Q34-11: a text field that holds numbers (`admit_text_numbers`).
     if ref.type not in MEASURE_TYPES and not ref.text_number:
-        raise _refuse(
-            f"'{ref.key}' is a {ref.type} field. A measure takes a field of "
-            f"type {_type_words(MEASURE_TYPES)}. The number fields of "
-            f"{scope.owner} are: {scope.choices(MEASURE_TYPES)}.",
-        )
+        with naming(scope, ref):
+            raise _refuse(
+                f"'{ref.key}' is a {ref.type} field. A measure takes a field of "
+                f"type {_type_words(MEASURE_TYPES)}. The number fields of "
+                f"{scope.owner} are: {scope.choices(MEASURE_TYPES)}.",
+            )
     return ref
 
 
@@ -868,6 +900,13 @@ def check_group(scope: FieldScope, key: str | None, bucket: str | None) -> Field
     """The field of ``group_field``, or a 422. A date needs a bucket, and a
     value group takes none."""
     ref = scope.ref(key, by_label=True)
+    with naming(scope, ref):
+        return _fit_group(scope, ref, key, bucket)
+
+
+def _fit_group(scope: FieldScope, ref: FieldRef, key: str | None,
+               bucket: str | None) -> FieldRef:
+    """*ref* when it can group, or the 422 of :func:`check_group`."""
     if ref.parts:
         # CRM-Q32-9: a sum has no single value to group by.
         raise HTTPException(status_code=422, detail={
@@ -906,10 +945,11 @@ def check_groups(scope: FieldScope, key: str | None, key2: str | None,
         raise _refuse("Give two different fields as group_field and group_field2.")
     dated = (first.type in DATE_TYPES, second.type in DATE_TYPES)
     if all(dated):
-        raise _refuse(
-            f"'{first.key}' and '{second.key}' are both dates. Give one date field, "
-            "and one picklist, boolean or lookup field.",
-        )
+        with naming(scope, first, second):
+            raise _refuse(
+                f"'{first.key}' and '{second.key}' are both dates. Give one date field, "
+                "and one picklist, boolean or lookup field.",
+            )
     to_first = dated[0] or not dated[1]
     return (check_group(scope, key, bucket if to_first else None),
             check_group(scope, key2, None if to_first else bucket))
@@ -1489,8 +1529,9 @@ async def admit_text_numbers(
             shapes=tuple((str(r[4]), int(r[5])) for r in mine if r[4] is not None))
     for key in texts:
         if not text_number_fits(counts[key]):
-            raise _text_refusal(scope, key, counts[key],
-                                measured is None or key in measured, key in queried)
+            with naming(scope, scope.fields[key]):
+                raise _text_refusal(scope, key, counts[key],
+                                    measured is None or key in measured, key in queried)
     fields = {**scope.fields, **{
         k: replace(scope.fields[k], text_number=True) for k in texts}}
     return replace(scope, fields=fields), counts
@@ -2173,7 +2214,8 @@ def core_word_clause(scope: FieldScope, key: str, end: str, value: str,
             status_code=422,
             detail=f"'{key}{end}' is not a custom field of {scope.owner}.",
         )
-    return core_word_filter(scope, ref, end, value, index)
+    with naming(scope, ref):
+        return core_word_filter(scope, ref, end, value, index)
 
 
 def core_word_zone(ref: FieldRef, end: str) -> bool:
@@ -2404,7 +2446,8 @@ def module_where(
         found = [ids[j] for j in mine if ids and j in ids]
         ext = (f"agf_x{index}", found if end == ".in" else found[0]) if found else None
         also = [m for j in mine for m in (matches or {}).get(j, ())]
-        clause, bound, keys, source = _filter(scope, ref, end, k, v, value, also, ext)
+        with naming(scope, ref):
+            clause, bound, keys, source = _filter(scope, ref, end, k, v, value, also, ext)
         clauses.append(clause)
         params.update(keys)
         params[v] = bound
@@ -3000,9 +3043,10 @@ def query_sql(
             ands: list[str] = []
             for e, end in enumerate(_leaf_ends(ref, leaf)):
                 ve = v if e == 0 else f"{v}_{e}"
-                clause, bound, keys, source = _filter(
-                    scope, ref, end, k, ve, value, (matches or {}).get(index, ()), ext,
-                    _leaf_said(leaf))
+                with naming(scope, ref):
+                    clause, bound, keys, source = _filter(
+                        scope, ref, end, k, ve, value, (matches or {}).get(index, ()), ext,
+                        _leaf_said(leaf))
                 ands.append(clause)
                 params.update(keys)
                 params[ve] = bound
@@ -3541,7 +3585,8 @@ async def lookup_names(db: Any, org: str, scope: FieldScope, module: str,
             if found.bound:
                 out[index] = list(found.bound)
             elif found.fit or not found.complete:
-                raise _ambiguous_value(ref, said, found.fit, found.complete)
+                with naming(scope, ref):
+                    raise _ambiguous_value(ref, said, found.fit, found.complete)
     return out
 
 

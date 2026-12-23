@@ -1249,6 +1249,18 @@ Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete an
 each route asks it. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_RULE_FIELDS_ORGS` lets a business rule of the CRM name one field
+(`crm_platform.md` §18.17.3, CRM-Q34-8, task 3702). For each listed org, the chat
+proposes a rule with a module and a field. It then shows the rule in the field
+list, the total and the refusal of that field. `*` lists every org, and the default
+is empty. Empty answers as before the slice, and the stored rules stay. The org
+also needs `CRM_ANSWER_FIRST_ORGS`.
+
+Its one gateway reader is `gateway.routes.crm.flags.rule_fields_allowed`. The chat
+tools ask `acb_skills.crm_tools.rule_fields_org_on`. Each request and each tool call
+asks one, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
 `CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
 CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
 the entity `funnel`, and `GET /crm/mode` says `saved_funnels`. `*` lists every org,

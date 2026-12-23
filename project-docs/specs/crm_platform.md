@@ -179,6 +179,11 @@
 > (empty). Built on `crm-q34-7-mt-66a5c0f2`, not merged. No migration.
 > §18.17.2 holds the slice.
 
+> **Built dark, not merged: CRM-Q34-8 (task 3702, 2026-12-22).** A business rule can
+> name one field, and the chat shows the rule in the field list, the total and
+> the refusal of that field. It is behind `CRM_RULE_FIELDS_ORGS` (empty), with
+> one migration. §18.17.3 holds the slice.
+
 > **Supersedes for new work:** `crm_app.md` (WS-26). That file stays the as-built
 > record of the CRM that exists. It keeps the data model (§3), the API (§4) and
 > the sync design (§7.1) that this plan reuses. Do not re-derive them here.
@@ -9133,6 +9138,92 @@ Dark behind `CRM_MODULE_FIND_ORGS`. No migration.
   Through the tool, it checks a split, the near pass of `q`, and a date
   group in time order. It walks 122 tied groups whose names sort the other
   way from their ids.
+
+#### 18.17.3 Rung 2
+
+A rule can name the field that it is about, and the chat then sees the rule
+where it reads that field.
+
+**CRM-Q34-8 · A rule that names a field.**
+Status: built dark 2026-12-22 (task 3702) on `crm-field-rule-3702`, not merged.
+Dark behind `CRM_RULE_FIELDS_ORGS`, empty. A flip is `enforcement-flip`. Tier
+HIGH: a migration, a member write and a privacy line. Fences:
+`test_crm_rule_fields.py` and `test_crm_rule_fields_r8.py` (R8).
+
+- **Demo.** A member says "Rent Basic Amount is per month" in the chat. The
+  card names the field by its label, and the member saves the rule. Then the
+  member asks for a total of that field, and the answer shows the rule. A field
+  list and a refusal of that field show it too.
+- **The problem.** A business rule (CRM-Q33, §18.15) is free text for the whole
+  CRM. The chat reads it in the facts, far from the field that it is about. So
+  a total of the field can go out without it.
+- **The store.** `crm_business_rules` gets two nullable columns:
+  `about_entity` and `about_field`. One CHECK holds both or neither. The entity
+  is `leads`, `deals`, `contacts`, `organizations` or `module:<ApiName>`. The
+  field is the real key, never a label. No foreign key joins them, so a field
+  that goes breaks no read.
+- **The proposal.** `POST /crm/rules/propose` takes `module` and `field`, both
+  or neither. `modules.resolve_module` and `FieldScope.ref` with `by_label`
+  find the real names. A core record type reads its custom fields through
+  `core_scope`. An unknown name is the 404 or the 422 of today, and the route
+  holds nothing. The hold in tenant Redis carries the pair. The confirm reads
+  the pair from the hold only, never from the request.
+- **The three places.** One reader, `rules.rules_for_fields`, serves each one.
+  1. The field list. `GET /crm/fields/{entity}?rules=1` adds `rules` to a field
+     that has one. Only the tool asks for it.
+  2. The total. `GET /crm/aggregate?rules=1` adds `field_rules` for each field
+     that the call names: the measure, a split, a group and a filter. Only the
+     tool `crm_aggregate` asks for it. The run of a verified question in the
+     chat reads the same route and never asks. The weekly digest calls
+     `compute`, which adds no rule. A sandbox script gets none.
+  3. A field's refusal, defined below. With `rules=1`, the detail of the 422
+     gets the key `field_rules`, outside `message`.
+- **A field's refusal.** It is a 422 on a field that resolved to a real key.
+  Three refusals are of this kind: `unfit_field`, the refusal of a text field
+  that holds no numbers, and `ambiguous_value`. `unknown_field` names no real
+  key, so it shows no rule.
+- **The text.** Each rule goes through the data fence
+  (`tool_refusals.data`), because a member wrote it. One answer shows at most
+  10 rules and counts the rest. The rules come after the working step of a
+  refusal. A rule never changes a total, and the answer says so.
+- **Privacy.** A member reads the org's rules and their own rules, never the
+  rule of another member. An admin is no exception. Other people can read a
+  chat that is not solo, so there the tool shows the org's rules only
+  (`executor.run_is_solo`).
+- **The writers.** The admin check of an org rule runs at the proposal and at
+  the confirm. The check of the member's own words does not change. `PATCH`
+  keeps the pair. The Change history holds the pair, and Undo works for a new
+  rule and for a rule of before the migration.
+- **Flag off.** Each route answer and each tool answer is byte for byte the
+  one of before. The tool sends no `module` and no `field`.
+- **Not in this slice.** The settings screen, new arguments of
+  `crm_edit_rule` or `crm_list_rules`, the mapping prompts, a new tool, SEM-9
+  and a rule that changes a total by itself. The field search does not show a
+  rule.
+- **Done when.**
+  1. With the flag off, each answer is the one of before.
+  2. A label stores the real module and key. A call with one of the two, or
+     with an unknown field, holds nothing.
+  3. After the confirm, the rule shows on that field in the field list, the
+     total and the `unfit_field` refusal. It shows on no other field, and not
+     on the same key of another module.
+  4. The own rule of member A never shows to member B or to an admin. Org B
+     never reads a rule of org A.
+  5. A member who is no admin gets 403 `rule_admin_only` for an org rule, at
+     the proposal and at the confirm.
+  6. A hostile rule shows only inside the data fence. A long refusal keeps its
+     working step.
+  7. The digest, a verified question and a sandbox script carry no rule.
+  8. Undo works for a new rule and for an old one.
+  9. The migration runs twice, and the INSERT of before still works.
+  10. A field that is gone breaks no read.
+- **Verify.** Run `bash scripts/dev_db.sh` first.
+
+      uv run pytest tests/unit/test_crm_rule_fields.py
+      uv run pytest tests/unit/test_crm_rule_fields_r8.py
+      uv run pytest tests/unit/test_tool_schema_diet.py tests/unit/test_flag_reload.py
+
+**CRM-Q34-8a · Not chosen.** The audit of task 3702 named it, and no builder takes it.
 
 ## 19. The daily-use UX (2026-10-12)
 

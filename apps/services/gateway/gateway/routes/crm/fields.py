@@ -70,7 +70,7 @@ from gateway.routes.crm.core import (
 )
 from gateway.routes.crm.fill_rank import annotate, empty_columns, fills_for, fills_of
 from gateway.routes.crm.flags import field_studio_allowed, module_find_allowed
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: The API slug of each entity → the value that ``crm_field_defs.entity`` holds.
@@ -106,6 +106,17 @@ _SECTIONS_SQL = (
 )
 
 
+class FieldRule(BaseModel):
+    """CRM-Q34-8: one business rule about one field, as each of the three
+    places shows it (``rules.rules_for_fields``). It names no member."""
+
+    #: The real key of the field.
+    field: str
+    #: ``org`` (for everyone) or ``me`` (the caller's own).
+    scope: str
+    body: str
+
+
 class FieldDef(BaseModel):
     key: str
     label: str
@@ -131,6 +142,9 @@ class FieldDef(BaseModel):
     fill: float | None = None
     #: CRM-Q17a-1: the count of different filled values. ``None`` as ``fill``.
     distinct: int | None = None
+    #: CRM-Q34-8: the business rules about this field, for ``?rules=1`` on
+    #: ``CRM_RULE_FIELDS_ORGS``. Absent with none.
+    rules: list[FieldRule] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class FieldSection(BaseModel):
@@ -277,7 +291,9 @@ async def custom_defs(db: Any, slug: str) -> list[FieldDef]:
 MODULE_PREFIX = "module:"
 
 
-async def module_field_defs(module: str, org: str | None = None) -> list[FieldDef]:
+async def module_field_defs(
+    module: str, org: str | None = None, rules_of: UserContext | None = None,
+) -> list[FieldDef]:
     """The field definitions of a mirrored module, or 404 ``unknown_module``.
 
     The one resolver of ``modules.py`` (``resolve_module``) runs first. A
@@ -286,12 +302,31 @@ async def module_field_defs(module: str, org: str | None = None) -> list[FieldDe
     ``modules.py`` imports :class:`FieldDef` from here. With *org* on
     ``CRM_FILL_RANK_ORGS``, each definition carries ``fill`` and ``distinct``
     (CRM-Q34-6). *org* is the caller's organization, never request input.
+    With *rules_of*, each definition carries the rules that this caller reads
+    (CRM-Q34-8).
     """
     from gateway.routes.crm import modules
 
     async with _tenant_session() as db:
         module = modules.resolve_module(await modules.mirrored_modules(db), module)
-        return list(await modules._field_defs(db, module, org))
+        defs = list(await modules._field_defs(db, module, org))
+        return await _with_rules(db, rules_of, f"{MODULE_PREFIX}{module}", defs)
+
+
+async def _with_rules(db: Any, user: UserContext | None, entity: str,
+                      defs: list[FieldDef]) -> list[FieldDef]:
+    """*defs*, each with its business rules (CRM-Q34-8). The same list with no
+    *user*, off ``CRM_RULE_FIELDS_ORGS``, and for a sandbox script."""
+    from gateway.routes.crm.rules import rules_for_fields, rules_reader
+
+    who = rules_reader(user)
+    if who is None:
+        return defs
+    found: dict[str, list[FieldRule]] = {}
+    for rule in await rules_for_fields(db, *who, entity, [d.key for d in defs]):
+        found.setdefault(rule.field, []).append(rule)
+    return [d.model_copy(update={"rules": found[d.key]}) if d.key in found else d
+            for d in defs]
 
 
 @router.get("/fields/{entity}", response_model=list[FieldDef] | FieldLayout)
@@ -299,6 +334,7 @@ async def list_fields(
     entity: str,
     layout: bool = Query(False),
     groups: bool = Query(False),
+    rules: bool = Query(False),
     user: UserContext = Depends(get_current_user),
 ) -> list[FieldDef] | FieldLayout:
     """The custom fields of one entity, ordered by position.
@@ -307,6 +343,10 @@ async def list_fields(
     (CRX 2b, task 6056), first, with the names of its groups as the options.
     The chat asks for it, because such a field is a fixed column. Off
     ``CRM_VALUE_GROUPS_ORGS``, it changes nothing.
+
+    With ``?rules=1``, each field of the plain read also carries the business
+    rules about it that the caller reads (CRM-Q34-8). Only the chat asks for
+    it. Off ``CRM_RULE_FIELDS_ORGS``, it changes nothing.
 
     With ``?layout=1``, the whole layout of :func:`read_layout`. The entity
     ``module:<ApiName>`` names a mirrored module (CRM-Q25). It has no layout.
@@ -317,7 +357,7 @@ async def list_fields(
                 status_code=422, detail="A module has no layout. Drop '?layout'.",
             )
         return await module_field_defs(
-            entity[len(MODULE_PREFIX):], user.organization_id,
+            entity[len(MODULE_PREFIX):], user.organization_id, user if rules else None,
         )
     stored = checked_slug(entity)
     async with _tenant_session() as db:
@@ -347,6 +387,7 @@ async def list_fields(
 
             tag = await chat_field(db, entity)
             defs = [*([tag] if tag is not None else []), *defs]
+        defs = await _with_rules(db, user if rules else None, entity, defs)
     return annotate(defs, fills)
 
 

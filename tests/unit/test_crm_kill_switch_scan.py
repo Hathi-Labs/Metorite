@@ -76,6 +76,8 @@ _SWITCHES = frozenset({
     "crm_stage_rules_orgs",
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
+    # CRM-Q34-8: the list of the rules that name a field.
+    "crm_rule_fields_orgs",
     "crm_tags_orgs",
     # CRX rung 11a: the list of the places on the records.
     "crm_places_orgs",
