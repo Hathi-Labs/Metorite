@@ -1,7 +1,7 @@
 """Who pays for the AI work of one team chat (D-TCH-11, D-TCH-11a, D-TCH-14).
 
 Spec: ``project-docs/specs/team_chats.md`` §6.2 and §7.11 item 5. The insights
-(``insight_batch.py``) and the voice notes (``voice.py``) read the one rule here.
+(``insight_batch.py``) and the voice notes (``routes/team_chats/voice.py``) read the one rule here.
 
 The payer is the member of the newest import whose member is active. Else it is
 the active member who made the open link of Connect WhatsApp. A group with

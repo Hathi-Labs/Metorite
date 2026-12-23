@@ -7,7 +7,7 @@ Spec: ``project-docs/specs/team_chats.md`` §7.10 and §7.12.2. The wire is
   device.
 * ``POST /internal/team-chats/wa-event``: a change of a device.
 * ``POST /internal/team-chats/voice``: the audio of one voice note that the
-  answer of an ingest asked for (TC-8b, §7.11). ``team_channels/voice.py`` does
+  answer of an ingest asked for (TC-8b, §7.11). ``voice.py`` does
   the work.
 
 Each request passes these steps in this order. A step that fails ends it.
@@ -65,8 +65,9 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
+from gateway.routes.team_chats import voice
 from gateway.routes.team_chats.upload import read_capped
-from gateway.team_channels import ingest, voice, wa_link, wa_wire
+from gateway.team_channels import ingest, wa_link, wa_wire
 from gateway.team_channels.flags import team_chats_connect_allowed, team_chats_voice_allowed
 from gateway.team_channels.ingest import IngestError, SourceMessage
 from gateway.team_channels.store import TeamChannelError, TeamStoreError

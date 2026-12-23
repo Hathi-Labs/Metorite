@@ -1,7 +1,7 @@
 """TC-8b (task 6464): a voice note of a linked WhatsApp group becomes text.
 
 Spec: ``project-docs/specs/team_chats.md`` §7.11. Code:
-``gateway/team_channels/voice.py``, ``payer.py``, ``ingest.py`` and
+``gateway/routes/team_chats/voice.py``, ``payer.py``, ``ingest.py`` and
 ``gateway/routes/team_chats/wa_door.py``. Migration 798.
 
 Each request goes through the REAL gateway app and a REAL Postgres, sealed and
@@ -48,8 +48,8 @@ from acb_auth import console_resolve
 from acb_common import get_settings
 from acb_skills import voice_note
 from gateway.jobs import daily_cap
-from gateway.routes.team_chats import reads, wa_door
-from gateway.team_channels import chat_messages, chat_read, ingest, voice, wa_link
+from gateway.routes.team_chats import reads, voice, wa_door
+from gateway.team_channels import chat_messages, chat_read, ingest, wa_link
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import _wa_door_kit as kit

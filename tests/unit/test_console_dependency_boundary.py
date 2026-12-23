@@ -505,7 +505,7 @@ _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 #: ⚠️ **The EIGHTEENTH entry — the voice notes of a WhatsApp group, TC-8b,
 #: task 6464, 2026-12-22 — and the argument.**
 #:
-#: ``gateway/team_channels/voice.py`` sends the audio of ONE voice note to the
+#: ``gateway/routes/team_chats/voice.py`` sends the audio of ONE voice note to the
 #: Console's metered transcribe door and stores the text (``team_chats.md``
 #: §7.11). It **allocates no seat** and never touches ``resolve_for_signin``.
 #:
@@ -515,7 +515,7 @@ _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 #: 📌 The member is the payer of the group, read from the import or the link
 #: row (``team_channels/payer.py``), never from the signed body (R11). The
 #: entry is NARROWED by ``test_the_group_voice_notes_touch_only_the_transcribe_client``.
-_THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/team_channels/voice.py"
+_THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -704,7 +704,7 @@ def test_the_voice_route_touches_only_the_transcribe_client() -> None:
 
 
 def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
-    """``team_channels/voice.py`` is on the list for TWO names (TC-8b): the
+    """``routes/team_chats/voice.py`` is on the list for TWO names (TC-8b): the
     transcribe client and the wiring question that it asks before it wants any
     audio."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_GROUP_VOICE_CALLER))

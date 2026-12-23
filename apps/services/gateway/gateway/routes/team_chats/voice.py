@@ -1,7 +1,8 @@
 """The words of a voice note of a linked WhatsApp group (TC-8b, task 6464).
 
 Spec: ``project-docs/specs/team_chats.md`` §7.11. The door
-(``routes/team_chats/wa_door.py``) calls the two functions here.
+(``wa_door.py``) calls the two functions here. The module is not in ``team_channels``,
+because :func:`take` opens its own sessions, and that package opens none (R5).
 
 * :func:`asked` names the notes of one ingest whose audio the gateway wants.
 * :func:`take` turns the audio of ONE note into text and stores it.
@@ -39,13 +40,12 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_skills import voice_note
-
 from gateway.db import tenant_session
 from gateway.jobs import daily_cap
 from gateway.team_channels import ingest, payer, wa_link
 from gateway.team_channels.flags import team_chats_voice_allowed
 
-_log = get_logger("gateway.team_channels.voice")
+_log = get_logger("gateway.team_chats.voice")
 
 SOURCE = "trial"
 #: The voice notes of one org in one UTC day (§7.11 item 10).

@@ -1046,6 +1046,9 @@ _ENV_WRITE_SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("packages/acb_skills/acb_skills/attachment_ocr_worker.py", "_preload"): (
         1, "turns the telemetry of onnxruntime off in the OCR child process "
            "(task 6040)."),
+    ("packages/acb_skills/acb_skills/voice_note_worker.py", "main"): (
+        1, "thread-count limits of numpy in the child process that decodes a "
+           "voice note (task 6464)."),
     ("packages/acb_skills/acb_skills/web_reader_worker.py", "_limit_self"): (
         1, "thread-count limits of the reader worker process."),
     ("scripts/check_whatsapp_calling.py", "load_env"): (
