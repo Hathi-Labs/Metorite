@@ -590,6 +590,10 @@ async def _validate(req: AuthorizeRequest) -> _Validated:
         )
     except ValueError:
         raise fail("invalid_scope", "scope is malformed.") from None
+    # STU-MCP S1: an opt-in scope whose flag names no organization is dropped, so
+    # no grant from before a flip holds it.
+    offered = agent_oauth.advertised_resource_scopes()
+    scopes = tuple(s for s in scopes if s not in agent_oauth.OPT_IN_SCOPES or s in offered)
     if not scopes:
         raise fail("invalid_scope", "scope names no scope this server supports.")
     return _Validated(metadata=metadata, scopes=scopes)

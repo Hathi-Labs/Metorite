@@ -421,7 +421,20 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
   const read = f.scopes.includes("projects:read");
   const write = f.scopes.includes("projects:write");
   const context = f.scopes.includes("context:read");
+  // STU-ONE-5 and STU-MCP S1: a publish reaches other people, so the line names it.
+  const release = f.scopes.includes("studio:release");
+  const studio: SummaryPart[] = release || f.scopes.includes("studio:write")
+    ? [
+        { text: release ? "build and publish" : "build", strong: true },
+        { text: release ? " your Studio apps" : " your Studio apps, and not publish them" },
+      ]
+    : [];
   const parts: SummaryPart[] = [{ text: `${f.who} will ` }];
+  if (!read && !write && !context && studio.length) {
+    parts.push(...studio, { text: "." });
+    if (f.offline) parts.push({ text: " It stays connected until you remove it." });
+    return parts;
+  }
   if (!read && !write && !context) {
     parts.push({ text: "do nothing", strong: true }, { text: " yet. Choose one permission." });
     return parts;
@@ -443,15 +456,7 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
     }
     if (context) parts.push({ text: ". It can also read company context" });
   }
-  // STU-ONE-5 and STU-MCP S1: a publish reaches other people, so the line names it.
-  const release = f.scopes.includes("studio:release");
-  if (release || f.scopes.includes("studio:write")) {
-    parts.push(
-      { text: ". It can " },
-      { text: release ? "build and publish" : "build", strong: true },
-      { text: release ? " your Studio apps" : " your Studio apps, and not publish them" },
-    );
-  }
+  if (studio.length) parts.push({ text: ". It can " }, ...studio);
   parts.push({ text: "." });
   if (f.offline) parts.push({ text: " It stays connected until you remove it." });
   return parts;

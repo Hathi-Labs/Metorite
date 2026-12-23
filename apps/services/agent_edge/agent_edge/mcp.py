@@ -612,6 +612,17 @@ def challenge_401(*, sent: bool) -> JSONResponse:
                       {"WWW-Authenticate": value})
 
 
+def _step_up(caller: bearer.Caller, required: str) -> str:
+    """The scopes of the step-up. STU-MCP S1 (``ai_studio.md`` §6.9): a publish
+    names a draft that the agent read, so ``studio:release`` alone is of no use.
+    The step-up then names ``studio:write`` and each scope that the caller holds
+    too, so the new sign-in loses nothing. Every other tool names its one scope."""
+    if required != agent_oauth.STUDIO_RELEASE or caller.read_only_door:
+        return required
+    return agent_oauth.scope_string(
+        {*caller.scopes, agent_oauth.STUDIO_WRITE, required})
+
+
 def challenge_403(scope: str) -> JSONResponse:
     """The ``insufficient_scope`` 403 of §9.6. Only check 8 sends it."""
     value = (f'Bearer error="insufficient_scope", scope="{scope}", '
@@ -1207,7 +1218,7 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
                 and not bearer.covers(caller.scopes, required)):
             _log.info("agent_edge.insufficient_scope", tool=tool.name,
                       connection_id=caller.lookup.connection_id)
-            return challenge_403(required or "")
+            return challenge_403(_step_up(caller, required or ""))
 
     if kind != "request":
         return Response(status_code=202)
