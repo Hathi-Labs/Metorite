@@ -37,7 +37,7 @@ Rung: 1 of the group. It ends in the demo of the group.
 8. **The package list.** `GET /studio/packages?scope=seen` adds a second key, `installed`, to the list of today. The owned rows do not change, and they keep the drafts. `studio_package_get` with no id then also gives the installed apps, paged and in a frame. With the flag off, the answer is the one of today.
 9. **The flag.** `STUDIO_APP_INDEX_ORGS`, empty by default. The read also needs `STUDIO_ORGS`, the pack `studio-more` in the allow list, and a member with `feature:studio`. `_apply_tool_packs` passes the allow list. The installed half also needs `PACKAGE_HOST_ORGS`.
 10. **A fault** of the read gives no block, and one log line with the class of the error only.
-11. **The hold of the chat (task 4399).** A read that shows a record, a change, a run or an app answer holds the chat, as `_tool_gaps` does. Each later write of the chat then shows its card. The hold needs `STUDIO_APP_INDEX_ORGS` or `STUDIO_APP_SKILLS_ORGS`. With both flags off, a builder turn does not change.
+11. **The writes of `studio-more`.** A record can hold text that another person wrote. So with the flag on, three writes always show their card: a skill save, a skill pause, and a keep or restore of an app. The chat is not marked, so its memory and its delegated runs do not change. Task 4399 holds the full mark, which also covers `STUDIO_APP_SKILLS_ORGS`.
 
 ## Not in scope
 

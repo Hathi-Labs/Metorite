@@ -284,6 +284,17 @@ def test_r8_a_slow_or_failed_read_gives_no_block_and_keeps_the_session(iworld, m
     monkeypatch.setattr(_app_index, "STATEMENT_MS", 50)
     held, after = f10._go(w, read)
     assert held == [] and after == before != "50ms"
+
+    async def slow_installs(db: Any, **_k: Any) -> Any:
+        await db.execute(text("SELECT pg_sleep(5)"))
+
+    async def twice() -> Any:
+        async with tenant_session(w.a) as db:
+            with _app_index.scope():
+                return await _app_index.read(db, vr.ANA_LOW, w.a)
+
+    monkeypatch.setattr(resolve, "visible_installs", slow_installs)
+    assert f10._go(w, twice) == []  # F10b-3 runs no second slow read
     monkeypatch.undo()
 
     async def broken(db: Any, **_k: Any) -> Any:

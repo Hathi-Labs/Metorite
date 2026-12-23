@@ -183,11 +183,14 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
     with the class of the error.
 
     Returns the rows of ``resolve.visible_installs`` that it read, so the read
-    of F10b-3 in the same turn runs no second one, or None when it read none."""
+    of F10b-3 in the same turn runs no second one, or None when it read none.
+    When that read itself fails or times out, it returns ``[]``: a second read
+    with no limit would hold the turn for the same slow statement."""
     holder = _HOLDER.get()
     if holder is None:
         return None
     installs: list[Any] | None = None
+    asked = False
     try:
         from gateway.package_host import resolve
         from gateway.package_host.flags import package_host_allowed
@@ -198,6 +201,7 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
         async with db.begin_nested():
             old = await _capped(db, str(STATEMENT_MS))
             if host:
+                asked = True
                 installs = list(await resolve.visible_installs(db, viewer=member))
             owned, seen = await app_index.index_rows(
                 db, member, host=host, installs=installs)
@@ -209,4 +213,6 @@ async def read(db: Any, member: str, org: str) -> list[Any] | None:
                   chars=len(text), ms=int((time.monotonic() - began) * 1000))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("executor.app_index_unread", error_type=type(exc).__name__)
+        if asked and installs is None:
+            return []
     return installs
