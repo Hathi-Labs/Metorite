@@ -18134,7 +18134,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}`, `undated` and `unread: {waiting, more, gave_up, off}` |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}`, `undated` and `unread: {waiting, more, gave_up, off}`, or `unread: null` for a slow count |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with

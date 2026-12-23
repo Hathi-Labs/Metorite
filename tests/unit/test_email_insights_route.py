@@ -446,8 +446,9 @@ class TestTheTool:
         waits = ("Imported inbox and archive mail of this period that Insights has not read "
                  "yet: {}. It can be from any sender or customer, so a total can be too low, "
                  "and an empty answer does not prove none. Say so, with the number.")
-        failed = ("Mail of this period that Insights could not read: 2. Its facts can be "
-                  "missing, so a total can be too low. Say so.")
+        failed = ("Mail of this period that Insights could not read: 2. It can include mail "
+                  "that is in the trash now. Its facts can be missing, so a total can be too "
+                  "low. Say so.")
         off = ("Mailboxes here with Insights off: 1. Insights does not read their mail, so a "
                "total can be too low. Say so.")
         assert await says({**none, "waiting": 12}) == [waits.format("12")]
@@ -460,13 +461,16 @@ class TestTheTool:
             waits.format("3"), failed, off]
         clean = await says(none)
         assert clean == [
-            "Insights has read the imported inbox and archive mail of this period, except "
-            "newsletters and other mail that it skips. Some files, such as a scan or a "
-            "spreadsheet, give no facts."]
+            "No imported inbox or archive mail of this period waits for Insights. A total can "
+            "still miss facts, for example of mail that it skips, of mail whose text or files "
+            "were not loaded when it ran, or of mail that it read only in part. Some files, "
+            "such as a scan or a spreadsheet, give no facts."]
+        assert "has read" not in clean[0]
         empty = {"rows": [], "totals": [], "total_count": 0}
         assert await says(none, **empty) == clean
         assert await says({**none, "waiting": 12}, **empty) == [waits.format("12")]
-        # No count is not a zero, and a member with no mailbox read nothing.
+        # No count is not a zero, and neither is a slow count (None). A member
+        # with no mailbox read nothing.
         for bad in (None, {}, 0, {"waiting": 0}, {**none, "waiting": None}, {**none, "off": "0"}):
             assert await says(bad) == [fixed], bad
         assert await says(none, enabled=False, **empty) == [fixed]
@@ -1235,6 +1239,9 @@ class TestThePeriod:
                         ran.append((str(sql), set(binds)))
                         return await db.execute(sql, binds)
 
+                    def begin_nested(self) -> Any:
+                        return db.begin_nested()
+
                 yield Db()
 
         monkeypatch.setattr(route, "_tenant_session", _spy)
@@ -1251,13 +1258,15 @@ class TestThePeriod:
         ran.clear()
         dated = await m.read(**Y26)
         assert list(dated) == [*body, "period", "undated", "unread"]
-        # MIQ-9d: no JIT, the mailboxes and one count, before the facts.
-        assert len(ran) == 9 and "user_settings" in ran[0][0]
+        # MIQ-9d: no JIT, then the mailboxes and one count, each with a time
+        # limit, and the old limit back. All of it before the facts.
+        assert len(ran) == 12 and "user_settings" in ran[0][0]
+        limit = "set_config('statement_timeout', :ms, true)"
         assert all(w in ran[i][0] for i, w in enumerate(
-            ("set_config('jit', 'off', true)", "AS is_on", "AS waiting"), 2))
-        assert ran[4][1] == {"aid", "max_tries", "cap", "skip_labels", "suffixes",
+            ("set_config('jit', 'off', true)", limit, "AS is_on", limit, "AS waiting", limit), 2))
+        assert ran[6][1] == {"aid", "max_tries", "cap", "skip_labels", "suffixes",
                              "start", "end"}
-        del ran[2:5]
+        del ran[2:8]
         fold = plain[1][0].removeprefix("WITH folded AS (").removesuffix(
             ") SELECT count(*) FROM folded")
         assert [f"FROM ({fold}) f0 JOIN" in sql for sql, _b in ran[1:]] == [
@@ -1299,9 +1308,10 @@ class TestTheMailThatWaits:
                                    "WHERE id = CAST(:m AS uuid)"), {"v": value, "m": mid})
             return mid
 
-        async def read(who: str = owner, *, org: str = "", **over: Any) -> dict[str, Any]:
+        async def read(who: Any = owner, *, org: str = "", **over: Any) -> dict[str, Any]:
+            user = SimpleNamespace(email=who) if isinstance(who, str) else who
             async with _as_member(p, org or p.org_a):
-                return await _list(SimpleNamespace(email=who), **{
+                return await _list(user, **{
                     "window": "all", "state": "all", **Y25, **over})
 
         async def tool(monkeypatch: Any, **over: Any) -> list[str]:
@@ -1342,9 +1352,10 @@ class TestTheMailThatWaits:
             got = await u.read(**over)
             assert (got["total_count"], got["unread"]["waiting"]) == (0, 3), over
 
-    async def test_a_read_mail_ends_the_warning(self, u, monkeypatch):
-        """The real job reads the mail, and the number and the warning go."""
-        from tests.unit.test_email_insights_job import _INVOICE, Model
+    @staticmethod
+    async def _run_job(u, monkeypatch) -> None:
+        """One batch of the real job. Only the model is a fake."""
+        from tests.unit.test_email_insights_job import Model
 
         settings = get_settings()
         monkeypatch.setattr(settings, "email_llm_daily_calls", 100, raising=False)
@@ -1355,15 +1366,43 @@ class TestTheMailThatWaits:
             return 0
         monkeypatch.setattr(llm_cap, "calls_today", _zero)
         Model(monkeypatch)
+        async with _as_member(u.p, u.org):
+            await job.extract_insights(_aid(u.box))
+
+    async def test_a_mail_whose_text_came_late_is_no_complete_read(self, u, monkeypatch):
+        """An Outlook mail comes with no text. The job marks it for good, and
+        then its text comes with an order. No mail waits, and the total lacks
+        it. So the answer must not say that Insights read each mail."""
+        from tests.unit.test_email_insights_job import _INVOICE
+
+        mid = u.mail(body_text="")
+        await self._run_job(u, monkeypatch)
+        with u.admin.begin() as c:
+            c.execute(text("UPDATE email_messages SET body_text = :b WHERE id = "
+                           "CAST(:m AS uuid) AND insights_at IS NOT NULL"),
+                      {"b": _INVOICE, "m": mid})
+            assert c.execute(text("SELECT body_text FROM email_messages WHERE id = "
+                                  "CAST(:m AS uuid)"), {"m": mid}).scalar() == _INVOICE
+        await self._run_job(u, monkeypatch)
+        body = await u.read()
+        assert body["unread"] == NONE and body["totals"] == []
+        out = "\n".join(await u.tool(monkeypatch))
+        assert "waits for Insights. A total can still miss facts, for example" in out
+        assert "whose text or files were not loaded when it ran" in out
+        assert "has read" not in out
+
+    async def test_a_read_mail_ends_the_warning(self, u, monkeypatch):
+        """The real job reads the mail, and the number and the warning go."""
+        from tests.unit.test_email_insights_job import _INVOICE
+
         u.mail(body_text=_INVOICE)
         before = await u.tool(monkeypatch)
         assert "has not read yet: 1." in before[2] and before[0].startswith("No facts match")
-        async with _as_member(u.p, u.org):
-            await job.extract_insights(_aid(u.box))
+        await self._run_job(u, monkeypatch)
         assert (await u.read())["unread"] == NONE
         after = await u.tool(monkeypatch)
         assert "• INR payable: 5000.00 (1 facts)" in after
-        assert after[2].startswith("Insights has read the imported inbox and archive mail")
+        assert after[2].startswith("No imported inbox or archive mail of this period waits")
         assert "too low" not in "\n".join(after)
 
     async def test_a_mail_in_the_grace_time_waits(self, u):
@@ -1385,8 +1424,12 @@ class TestTheMailThatWaits:
         u.mail(insights_tries=job.MAX_TRIES - 1, insights_at=datetime.now(UTC))
         u.mail(at=datetime(2024, 6, 1, tzinfo=UTC), insights_tries=job.MAX_TRIES)
         assert (await u.read())["unread"] == {**NONE, "gave_up": 2}
+        # Failed mail counts also when a filter skips it now.
+        u.mail(insights_tries=job.MAX_TRIES, folder="trash")
+        u.mail(insights_tries=job.MAX_TRIES, categories=["Newsletter"])
+        assert (await u.read())["unread"] == {**NONE, "gave_up": 4}
         out = await u.tool(monkeypatch)
-        assert out[2].startswith("Mail of this period that Insights could not read: 2.")
+        assert out[2].startswith("Mail of this period that Insights could not read: 4.")
         assert "too low" in out[2]
 
     async def test_a_mailbox_with_insights_off_is_named(self, u, monkeypatch):
@@ -1445,6 +1488,33 @@ class TestTheMailThatWaits:
                            "CAST(:a AS uuid)"), {"a": _aid(hers)})
         assert (await u.read(c))["unread"] == NONE
 
+    async def test_an_org_admin_gets_no_number_of_a_mailbox_it_cannot_read(
+        self, u, monkeypatch,
+    ):
+        """An admin role opens no mailbox. Only a grant does (D-SM-3)."""
+        from acb_auth.access import build_access
+        from acb_auth.roles import UserContext, UserRole
+
+        chief = f"chief-{u.tag}{_SUFFIX}"
+        with u.admin.begin() as c:
+            c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, 'C', 'executive', 'active', CAST(:o AS uuid))"),
+                {"e": chief, "o": u.org})
+        shut = _mailbox(u.admin, org=u.org, owner=u.owner, label="off", opted_in=False)
+        u.mail()
+        u.mail(insights_tries=job.MAX_TRIES)
+        me = UserContext(email=chief, role=UserRole.EXECUTIVE, organization_id=u.org,
+                         access=build_access(["feature:email", "admin:members:read"], roles=("admin",)))
+        for shared in (False, True):
+            monkeypatch.setattr(get_settings(), "email_shared_mailbox", shared, raising=False)
+            if shared:
+                with u.admin.begin() as c:
+                    c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                                   "WHERE user_id = :u"), {"u": u.owner})
+            for over in ({}, {"account_id": _aid(u.box)}, {"account_id": _aid(shut)}):
+                assert (await u.read(me, **over))["unread"] == NONE, (shared, over)
+
     async def test_the_count_uses_the_days_of_the_facts(self, u):
         """The last second of 2025 and the first of 2026, in Kolkata."""
         start = NEW_YEAR["Asia/Kolkata"]
@@ -1494,6 +1564,61 @@ class TestTheMailThatWaits:
         with pytest.raises(RuntimeError, match="no count"):
             await u.read()
         assert "unread" not in await u.read(since=None, until=None)
+
+    @pytest.fixture
+    def limits(self, monkeypatch) -> list[str]:
+        """The time limit of the read session: 17 s before the reads, then its
+        value after them, then its value after the end of the transaction."""
+        seen: list[str] = []
+        real = route._tenant_session
+
+        @asynccontextmanager
+        async def _with_a_limit():
+            show = text("SELECT current_setting('statement_timeout')")
+            async with real() as db:
+                await db.execute(text("SELECT set_config('statement_timeout', '17s', true)"))
+                yield db
+                seen.append((await db.execute(show)).scalar())
+                await db.commit()
+                seen.append((await db.execute(show)).scalar())
+        monkeypatch.setattr(route, "_tenant_session", _with_a_limit)
+        return seen
+
+    @staticmethod
+    def _slow(monkeypatch, seconds: float) -> None:
+        monkeypatch.setattr(
+            job, "_NOT_READ",
+            f"(SELECT true FROM pg_sleep({seconds})) AND {job._NOT_READ}")
+
+    async def test_a_slow_count_keeps_the_facts(self, u, monkeypatch, limits):
+        mid = u.mail()
+        fact = _fact(u.admin, f"{_aid(u.box)}|{mid}", org=u.org, key="k", amount="7.00")
+        assert (await u.read())["unread"] == {**NONE, "waiting": 1}
+        quick = list(limits)
+        self._slow(monkeypatch, 20)
+        monkeypatch.setattr(route, "UNREAD_BUDGET_MS", 300)
+        limits.clear()
+        body = await u.read()
+        assert body["unread"] is None and "unread" in body
+        assert (_ids(body), _inr(body), body["undated"]) == ({fact}, "7.00", 0)
+        # The old limit is back after both, and it was LOCAL.
+        for seen in (quick, limits):
+            assert seen[-2] == "17s" and "17s" not in seen[1::2], seen
+        out = await u.tool(monkeypatch)
+        assert out[2] == agents._INSIGHT_COVER[0] and "• INR payable: 7.00 (1 facts)" in out
+
+    async def test_the_time_is_for_all_the_mailboxes_together(self, u, monkeypatch):
+        second = _mailbox(u.admin, org=u.org, owner=u.owner, label="two")
+        u.mail()
+        u.mail(second)
+        self._slow(monkeypatch, 1)
+        monkeypatch.setattr(route, "UNREAD_BUDGET_MS", 1900)
+        for box in (u.box, second):
+            assert (await u.read(account_id=_aid(box)))["unread"] == {**NONE, "waiting": 1}
+        assert (await u.read())["unread"] is None
+
+    def test_the_budget_is_far_under_the_wait_of_the_tool(self):
+        assert 1 <= route.UNREAD_BUDGET_MS <= 2000
 
     async def test_a_mail_that_ends_during_the_read_never_reads_as_zero(self, u, monkeypatch):
         """The job finishes the mail right after the count. The number is then

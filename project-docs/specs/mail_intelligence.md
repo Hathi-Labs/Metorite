@@ -527,35 +527,45 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 | Key | What it counts |
 |---|---|
 | `waiting` | The mail that the job has not finished and that no free filter skips. It stops at 1,000, and `more` is then true |
-| `gave_up` | The mail that failed 3 times, so the job does not read it again. Its facts can be missing |
+| `gave_up` | The mail that failed 3 times, so the job does not read it again. Its facts can be missing. It holds failed mail that is in the trash or from a newsletter now, too |
 | `off` | The mailboxes with Insights off. Their mail is in no other number |
 
 - The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules to it. The count does not, because a mail of the last hour can hold a fact too.
 - ⚠️ The count reads only the mailboxes that the total reads. A mailbox of another member gives no number, and no sign that it exists.
 - No filter changes the number. A mail that nobody read has no customer, no type and no amount yet. So the text says that the mail can be from any sender or customer.
-- The count runs before the totals. When the job finishes a mail between the two, the number is one too high. It is never 0 beside a total that lacks that mail.
-- A fault of the count gives an error, and never 0.
-- When all three numbers are 0, `query_insights` gives no warning. It says which mail Insights read. An answer with no `unread` keeps the fixed warning.
+- The count runs before the totals, so a mail that the job finishes between the two still counts.
+- ⚠️ One short gap stays. The first write of a mail marks it as read, and its other files come after it. For that moment the mail is in no count while the total lacks a part of its facts.
+- The count gets 2 seconds for all the mailboxes together. After that time `unread` is null, and the facts and the totals still come. `query_insights` then gives the fixed warning. The time limit of the session comes back after the count.
+- Each other fault of the count gives an error. A count that is not known is never 0.
+- When all three numbers are 0, `query_insights` says that no mail waits. It never says that Insights read each mail, because the list below holds mail that a total can still miss.
 
 **What the number does not hold:**
 
 - Mail that was never imported, and mail with no date.
+- A mail with no text and no file row when the job read it. An Outlook mail arrives with no text, and the job marks it as `empty` for good. Its text can come later.
+- A mail with a file row and no text yet. The job reads the file alone, and the text that comes later is lost.
+- A mail whose files had no row when the job read it. Outlook gives no row for a normal PDF until a member opens the mail, so the job reads the text alone.
+- A mail that the job skipped in Junk, and that somebody moved to the inbox later.
+- The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
+- The fourth file of a mail and each file after it. The job reads at most 3 files of a mail.
 - A mail that the job marked as read while one of its files gave no words.
 - A mail that the job marked as read before the write of another part of it failed.
 
 **Acceptance of MIQ-9d.**
 
 1. One unread mail for each skip reason and one real unread mail give `waiting` 1.
-2. After the job reads that mail, `waiting` is 0, and the text of the tool does not say "too low".
+2. After the job reads that mail, `waiting` is 0, and the tool says that no mail waits. A mail whose text came after the job is in no number. The tool does not claim a complete read.
 3. A mail of 5 minutes ago with no rules stamp counts.
 4. A mail with 3 failed tries is in `gave_up` and not in `waiting`. The warning stays.
 5. Two pooled mailboxes with one off: `off` is 1, and its mail is not in `waiting`.
-6. A separate mailbox counts by its name only. Another member and another organization never change a number. A read grant of a shared mailbox gives its number.
-7. The bounds and the zone are the ones of the facts.
+6. A separate mailbox counts by its name only. Another member and another organization never change a number. A read grant of a shared mailbox gives its number. An org admin with no grant gets no number.
+7. The bounds and the zone are the ones of the facts. A mail in the last hour of the year counts in the year of the member's zone.
 8. 1,001 mails give `waiting` 1,000 and `more` true.
-9. A mailbox of 56,000 mails, in a table of three such mailboxes: each count takes less than 500 ms, with no sequential scan of `email_messages`.
+9. **Advisory: measured on 2026-12-23, with no fence.** The test data was one mailbox of 56,000 mails in a table of three, with JIT off. The count took 34 to 51 ms when each mail waits. It took 95 to 169 ms when a filter skips each mail. It took 26 to 60 ms when the job had read each mail. A count on rows with no statistics took 0.4 seconds.
+
+   The plan had no sequential scan of `email_messages`. It can use another index than `idx_email_messages_insights_pending`. When one mailbox is the whole table, Postgres can read the table in sequence.
 10. With no dates, the statements, the binds and the keys are the ones of before.
-11. A fault of the count raises.
+11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it. Each other fault of the count raises.
 12. The SQL text of the batch and of the estimate did not change.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
@@ -668,7 +678,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
 | MIQ-9c | 2 | `since` and `until` on `GET /email/insights` and `query_insights`: the facts of a period, by the date of the mail (§6.2) | HIGH (a money total over private mail) | **Built dark 2026-12-23.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_mail_counterpart_link_r8.py` | The total of one year holds that year only, by currency. The last hour of the year counts in the zone of the member. A fact counts in one period at most. With no dates, the route answer is the one of today | MIQ-9b | 6479 |
-| MIQ-9d | 2 | The mail of a period that the facts job has not read: `GET /email/insights` and `query_insights` give the number (§6.2) | HIGH (a money total over private mail) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py` | The number counts only mail that can hold a fact, in the scope and the days of the total. At 0 the warning goes away. A mail that failed for good, and a mailbox with Insights off, are named. With no dates, the route answer is the one of today | MIQ-9c | 6517 |
+| MIQ-9d | 2 | The mail of a period that the facts job has not read: `GET /email/insights` and `query_insights` give the number (§6.2) | HIGH (a money total over private mail) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py` | The number counts only mail that can hold a fact, in the scope and the days of the total. At 0 the text says that no mail waits, and claims no complete read. A slow count keeps the facts. A mail that failed for good, and a mailbox with Insights off, are named. With no dates, the route answer is the one of today | MIQ-9c | 6517 |
 | MIQ-9e | 2 | Two equal facts with no number: ordered again, or sent again (§6.2, D-EM-77). One group for one mail, one thread, or 21 days | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_route.py` | Equal orders 30 days apart are two facts, and a reminder counts once. A second read makes no second row. Two mailboxes with the same two mails count two. A body and a file of one mail count once. A chase with no number joins the number of its thread | MIQ-9c | 6500 |
 | MIQ-9f | 2 | The facts job reads the stored text of a file first (§5.1). A text from OCR or a cut text says "check this" | HIGH (a money total over private file text) | **Built dark 2026-12-23.** The flip is the one of MIQ-2, OWNER-GATE. It waits for Q-MIQ-1, the MIQ-1 gain, task 6595 and the RELEASE of task 6500 | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_job.py` | A file with a `done` row costs no fetch. With the flag off, the job sends no new SQL and gives the facts of today. A fact from OCR shows "check this" | MIQ-2 | 6481 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |

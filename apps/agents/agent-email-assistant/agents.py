@@ -3497,8 +3497,9 @@ _INSIGHT_COVER = (
 def _insight_unread(data: dict[str, Any]) -> list[str]:
     """What the totals of a period miss, from ``unread`` of the route (MIQ-9d).
 
-    ⚠️ No count is not a count of 0. An answer with no ``unread`` gets the fixed
-    warning. The numbers are for all mail of the period, because a mail that
+    ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
+    a slow count, gets the fixed warning. And 0 is not "each mail was read": the
+    job can finish a mail whose text or files came later. The numbers are for all mail of the period, because a mail that
     nobody read has no customer and no type yet. The text says so."""
     unread = data.get("unread")
     unread = unread if isinstance(unread, dict) else {}
@@ -3514,8 +3515,9 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
             "low, and an empty answer does not prove none. Say so, with the number.")
     if gave_up:
         lines.append(
-            f"Mail of this period that Insights could not read: {gave_up:,}. Its facts "
-            "can be missing, so a total can be too low. Say so.")
+            f"Mail of this period that Insights could not read: {gave_up:,}. It can "
+            "include mail that is in the trash now. Its facts can be missing, so a total can "
+            "be too low. Say so.")
     if off:
         lines.append(
             f"Mailboxes here with Insights off: {off}. Insights does not read their mail, "
@@ -3524,9 +3526,10 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
         return lines
     if not data.get("enabled"):  # No mailbox at all, so nothing was read.
         return [_INSIGHT_COVER[0]]
-    return ["Insights has read the imported inbox and archive mail of this period, except "
-            "newsletters and other mail that it skips. Some files, such as a scan or a "
-            "spreadsheet, give no facts."]
+    return ["No imported inbox or archive mail of this period waits for Insights. A total can "
+            "still miss facts, for example of mail that it skips, of mail whose text or files "
+            "were not loaded when it ran, or of mail that it read only in part. Some files, "
+            "such as a scan or a spreadsheet, give no facts."]
 
 
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:

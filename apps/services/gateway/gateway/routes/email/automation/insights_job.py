@@ -795,7 +795,8 @@ async def count_unread(
 
     ``waiting``: the job has not finished it, and no free filter skips it. It
     holds the mail in the grace time of the rules, because that mail can hold
-    a fact too. ``gave_up``: the job stopped after :data:`MAX_TRIES` tries.
+    a fact too. ``gave_up``: the job stopped after :data:`MAX_TRIES` tries. No
+    skip filter runs there, so it holds failed mail that is in the trash now.
 
     ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
     the member may read. A fault raises, and never reads as 0."""
