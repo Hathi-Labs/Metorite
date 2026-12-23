@@ -2453,6 +2453,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
 
+    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
+    # drafts find their "how I write" Sent examples with the vector read of
+    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
+    # the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fence:
+    # tests/unit/test_email_sent_vector_read_r8.py.
+    mail_sent_vector_orgs: str = ""
+
     # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
     # whose Studio screens and chat may draw a map, with a comma between ids,
     # or `*`. Default empty means NO organization. With it and with

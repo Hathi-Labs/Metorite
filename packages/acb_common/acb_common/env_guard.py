@@ -428,6 +428,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.
     "MAIL_SEARCH_WINDOWS_ORGS",
+    # Task 6178: the orgs whose drafts find their Sent examples with the
+    # vector read of company search. It moves a tenant read, so only the operator writes it.
+    "MAIL_SENT_VECTOR_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
