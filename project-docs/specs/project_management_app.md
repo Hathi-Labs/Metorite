@@ -10432,7 +10432,9 @@ Each mask has one recorded mutation, as M1 to M13 of `test_hidden_parent_flag_r8
 * Each read ANDs the team clause beside its own visibility clause, so the clause only narrows (rule 5). The count of a team comes from `tasks._task_scope`, the scope of the list and of the count read, so the three agree.
 * While `TEAMS_ORGS` does not hold the org, `GET /projects/teams` is 404, and so is each read that sends a `team` value.
 
-**One pass for every team (task 2886, item 3).** `GET /projects/teams` sent three statements for each team. Now `team_scope.teams_reach` reads the reach of every team in one statement. It uses the one template `_TEAM_PROJECTS_SQL`, with the subject as a parameter. The nodes, the task counts and the readable ids then take one read each, over the union of the teams. Python splits the rows for each team. No visibility clause changes.
+**One pass for every team (task 2886, item 3).** `GET /projects/teams` sent three statements for each team. Now `team_scope.teams_reach` reads the reach of every team in one statement. It uses the one template `_TEAM_PROJECTS_SQL`, with the subject as a parameter. No visibility clause changes.
+
+The nodes, the task counts and the readable ids then take one read each, over the union of the teams. Python splits the rows for each team.
 
 ⚠️ Each fact of a team comes from the reach of that team, and never from the union. This binds the tops, the ids outside the view and the task counts. A task count comes from the reach, and not from the nodes that the caller reads.
 
