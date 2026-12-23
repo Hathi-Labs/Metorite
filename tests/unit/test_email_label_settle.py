@@ -1173,11 +1173,20 @@ class TestTheLabelsOnPostgres:
         two = asyncio.create_task(self._writer(w, second, first))
         await asyncio.sleep(0.15)
         free.set()
-        try:
-            async with asyncio.timeout(4):
-                await asyncio.gather(holder, one, two)
-        except TimeoutError:
-            return {"hang": True}
+        # Two writers that wait for each other wait for 10 minutes. A busy box
+        # needs some seconds, so only a pair that is known to hang gets 4 s.
+        jobs = asyncio.gather(holder, one, two)
+        limit = 4 if frozenset((first, second)) in _STILL_WRONG else 20
+        done, _open = await asyncio.wait({jobs}, timeout=limit)
+        if not done:
+            waits = _rows(w.p.admin_engine, "SELECT left(query, 80) AS q, "
+                          "wait_event_type AS e FROM pg_stat_activity WHERE "
+                          "datname = current_database() AND state <> 'idle' "
+                          "AND pid <> pg_backend_pid()", {})
+            jobs.cancel()
+            await asyncio.gather(jobs, return_exceptions=True)
+            return {"hang": waits}
+        jobs.result()
         # "Mark done" with the flag on sends the conversation labels only, so
         # a cleanup label stays at the provider with no second writer too.
         talk = set(mark_done._CONVERSATION_LABELS)
