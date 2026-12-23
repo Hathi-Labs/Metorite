@@ -21,7 +21,7 @@
  * @typedef {{args:Item[],stdin:boolean}} Launch
  * @typedef {{id:string,label:string,programs:string[],versionArgs:string[],
  *   status:null|{args:string[],loggedIn:(out:string,code:number)=>boolean|null},
- *   start:Launch|null,resume:Launch|null,newSessionId:boolean,
+ *   start:Launch|null,resume:Launch|null,bg?:Launch,newSessionId:boolean,
  *   parse:(line:string)=>Event|null,
  *   proof:{start:string,resume:string,parse:string},
  *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean,mcp?:boolean,
@@ -161,6 +161,8 @@ const claudeModes = [
   { if: 'edits', args: ['--permission-mode', 'acceptEdits', '--disallowedTools', ...CLAUDE_SHELLS] },
 ];
 
+const claudeName = { if: 'name', args: ['{rc}', '-n', '{name}'] };
+
 /** @type {Adapter[]} */
 export const ADAPTERS = [
   {
@@ -169,6 +171,9 @@ export const ADAPTERS = [
     start: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', { if: 'session', args: ['--session-id', '{session}'] }, claudeMcp, model('--model')] },
     resume: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', '--resume', '{session}', claudeMcp, model('--model')] },
     newSessionId: true, parse: parseClaude, mcp: true, commandsMode: 'auto',
+    // FORGE-STEER: the start of a session that a person can open. `-p` has no Remote Control.
+    // `{rc}` is one whole argument, `--remote-control=<name>`, and it comes before each list flag.
+    bg: { stdin: true, args: ['--bg', claudeName, ...claudeModes, claudeMcp, model('--model')] },
     proof: { start: 'live', resume: 'docs', parse: 'live' },
     source: { url: 'https://code.claude.com/docs/en/headless', date: '2026-12-10' },
     notes: 'acceptEdits lets it edit files and refuses other asks. auto lets it run the commands that Claude Code judges safe. The line shapes were seen in one live call. The --session-id flag is in `claude --help` (2.1.333), and it is not on the cited page.',
@@ -267,16 +272,16 @@ export function getAdapter(id) {
  * Fill a template. Each placeholder is a whole argument.
  * An item with `if` is dropped when its value is missing.
  * @param {Item[]} template
- * @param {{job?:string,folder?:string,model?:string,session?:string,mcp?:string,edits?:boolean,commands?:boolean}} v
+ * @param {{job?:string,folder?:string,model?:string,session?:string,mcp?:string,name?:string,edits?:boolean,commands?:boolean}} v
  * @returns {string[]}
  */
 export function expand(template, v) {
   if (v.session !== undefined && !validSessionId(v.session)) throw new Error('The session id is not a valid session id. Start a new job instead.');
   const out = [];
   const put = (s) => {
-    const m = /^\{(job|folder|model|session|mcp)\}$/.exec(s);
+    const m = /^\{(job|folder|model|session|mcp|name|rc)\}$/.exec(s);
     // The job text always starts with a fixed line, so no CLI reads it as an option.
-    out.push(m ? (m[1] === 'job' ? `Task:\n${v.job}` : String(v[m[1]])) : s);
+    out.push(m ? (m[1] === 'job' ? `Task:\n${v.job}` : m[1] === 'rc' ? `--remote-control=${v.name}` : String(v[m[1]])) : s);
   };
   for (const item of template) {
     if (typeof item === 'string') {
@@ -291,6 +296,6 @@ export function expand(template, v) {
 /** Fence helper: the start and resume argv of every built-in, with sample values. */
 export function sampleArgv(a) {
   const v = { job: 'job', folder: 'folder', model: 'm', session: 's', mcp: 'mcp.json', edits: true, commands: true };
-  return [a.start, a.resume].filter(Boolean).map((l) => expand(l.args, v));
+  return [a.start, a.resume, a.bg].filter(Boolean).map((l) => expand(l.args, v));
 }
 

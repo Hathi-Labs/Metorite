@@ -2875,6 +2875,25 @@ def _skill_reconnect_block(agent_name: str) -> str:
         return ""
 
 
+def _app_index_block(agent_name: str) -> str:
+    """WS-STU BRAIN-1: the index of the Studio apps that the member can open
+    (``_app_index.render``), or "".
+
+    It reads the run binding, never the payload (R5). A delegated run drops
+    the key, so it gets no block. After the cache break, as
+    :func:`_skill_reconnect_block`. Never raises."""
+    if agent_name != _PACK_AGENT:
+        return ""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        from orchestrator import _app_index
+
+        return _app_index.block(artifact_context())
+    except Exception:
+        return ""
+
+
 def _connected_systems_block() -> str:
     """CSY-1 (``chat_connected_systems.md`` §3.2): the "Connected systems" block of
     the servers that THIS run attached, or "". Only for an org in
@@ -3205,10 +3224,12 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
     WS-STU F10b-3: it drops the mark of a viewer turn too
     (``_tool_injection._APP_VIEWER_KEY``). WS-STU I10c-1: it drops the
     skills to reconnect of the parent too
-    (``_tool_injection.SKILL_RECONNECT_KEY``)."""
+    (``_tool_injection.SKILL_RECONNECT_KEY``). WS-STU BRAIN-1: it drops the
+    index of the apps of the parent too (``_app_index.KEY``)."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
+        from orchestrator import _app_index
         from orchestrator._tool_injection import (
             _APP_RECORDS_KEY,
             _APP_VIEWER_KEY,
@@ -3219,6 +3240,7 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
         return {}
     return {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
             _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None,
+            _app_index.KEY: None,
             **_job_pack_keys(agent_name)}
 
 
@@ -9098,9 +9120,11 @@ async def run_agent_stream(
             # WS-STU I10c-1: the skills that a broken connection of the
             # member kept out of this turn go in a holder, also when no pack
             # loads. The bind below puts them in the run binding.
+            # WS-STU BRAIN-1: the index of the member's apps, in the same way.
+            from orchestrator import _app_index
             from orchestrator._tool_injection import skill_reconnect_scope
 
-            with skill_reconnect_scope() as _skill_reconnect:
+            with skill_reconnect_scope() as _skill_reconnect, _app_index.scope() as _apps:
                 _pack_apply = await _apply_pack_turn(
                     _pack_task, agents, _pack_ctx,
                     agent_name=agent_name,
@@ -9320,7 +9344,7 @@ async def run_agent_stream(
             # apply. No entry adds no key (``_skill_reconnect_block``).
             from orchestrator._tool_injection import skill_reconnect_binding
 
-            _derive_ctx(**skill_reconnect_binding(_skill_reconnect))
+            _derive_ctx(**skill_reconnect_binding(_skill_reconnect), **_app_index.binding(_apps))
             # Task 5843: the decision of the label event above, bound with
             # this run's id. The bind above replaced the context, so it goes
             # in now. `_step_narration_block` reads it. Off: no key.
@@ -14104,6 +14128,9 @@ def _context_preamble_parts(
     # WS-STU I10c-1: the skills that a broken connection of the member kept
     # out of this turn. From the run binding, never the payload (R5).
     parts.extend(filter(None, [_skill_reconnect_block(agent_name)]))
+    # WS-STU BRAIN-1: the Studio apps that the member can open. From the run
+    # binding, never the payload (R5).
+    parts.extend(filter(None, [_app_index_block(agent_name)]))
     # Task 3594 (chat_organization.md §16.3): the mails that the member
     # approved and the system sent in this chat, then one rule line. From the
     # run binding that `_prime_sent_acts` set, never the payload (R5). Last,
