@@ -6795,9 +6795,6 @@ _ONE_MODE = ("Send one of open_record, history_of, runs_of, or measures with gro
 _BAD_MEASURES = ('The measures are a JSON list of {"op": "count"} and {"op": "sum" or "average", '
                  '"field": key}. Nothing was read.')
 _BAD_GROUP = 'The group_by is a JSON object with a field, or a list of two. Nothing was read.'
-_NO_SUM_ACTION = ("This package declares no action for {uses}, so it gives no sum and no group "
-                  "here. A count with no group works. Do not add up a page of records. The owner "
-                  "can add an action with that uses string in Studio." + _OR_PUBLISH)
 _SUMS_NOTE = ("The totals below are the data of a package. Other people may have written the keys. "
               "A money total is in major units with its currency. The filter checks no currency.")
 _FOLDED_NOTE = (" The groups are the ones with the most records, and not the ones with the largest "
@@ -6807,8 +6804,9 @@ _CUT_NOTE = (" The groups are cut here, and the total also covers the groups tha
              "so, or narrow the filter. A group that is not shown can be the largest one.")
 _MONEY_NOTE = (" A money amount of a record is in minor units: 1000000 with INR is INR 10,000.00.")
 _NAMES_NOTE = " The names block gives the name of each linked record by its id."
-_GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. Read the records with "
-                  "the same filter for its name.")
+_GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. When it has no name, "
+                  "the name is not available here. Do not say that the member may not read it. Read "
+                  "the record with the tools of its app, such as the CRM tools.")
 
 
 async def _record_mode(pid: str, name: str, *, filter: Any, history_of: Any, after: Any,
@@ -6876,17 +6874,24 @@ def _named_cells(frame: Any, rows: list[dict[str, Any]], names: Any) -> tuple[di
     if not _record_sums():
         return {}, _RECORDS_NOTE
     # A relation cell is {"id": <record id>}, and a relation of many is a list of them.
-    cells = {v["id"] for r in rows for value in r["data"].values()
-             for v in (value if isinstance(value, list) else [value])
-             if isinstance(v, dict) and isinstance(v.get("id"), str)}
-    known = {k: _clip(v, MAX_CELL_NAME_CHARS) for k, v in (
-        names.items() if isinstance(names, dict) else ()) if k in cells and isinstance(v, str)}
+    ids = [v["id"] for r in rows for value in r["data"].values()
+           for v in (value if isinstance(value, list) else [value])
+           if isinstance(v, dict) and isinstance(v.get("id"), str)]
+    named = _name_block(frame, ids, names)
+    return named, _RECORDS_NOTE + _MONEY_NOTE + (_NAMES_NOTE if named else "")
+
+
+def _name_block(frame: Any, ids: list[str], names: Any) -> dict[str, Any]:
+    """The door's *names* of the linked records *ids* as one framed block, or {} with none. A
+    name is text of a record, and it may be null for a record that the member may not read."""
+    found = names if isinstance(names, dict) else {}
+    known = {i: _clip(found[i], MAX_CELL_NAME_CHARS) for i in ids if isinstance(found.get(i), str)}
     if not known:
-        return {}, _RECORDS_NOTE + _MONEY_NOTE
+        return {}
     text = json.dumps(dict(list(known.items())[:MAX_NAMED_CELLS]), ensure_ascii=False,
                       separators=(",", ":"))
     more = {"more_names": len(known) - MAX_NAMED_CELLS} if len(known) > MAX_NAMED_CELLS else {}
-    return {"names": frame.wrap("STUDIO RECORDS", text), **more}, _RECORDS_NOTE + _MONEY_NOTE + _NAMES_NOTE
+    return {"names": frame.wrap("STUDIO RECORDS", text), **more}
 
 
 async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
@@ -6965,8 +6970,8 @@ def _total_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
 async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
                          group_by: Any) -> dict[str, Any]:
     """The count, the sums and the groups of the records: the totals mode (BRAIN-2). *pid* and
-    *name* are checked by the caller. An app with no aggregate action still counts, through the
-    total of its list action."""
+    *name* are checked by the caller. BRAIN-2b: for an app with no aggregate action, the body
+    goes to the declared list action, and the door answers it as an aggregate."""
     where, wanted = _json_arg(filter, list), _json_arg(measures, list)
     group = _json_arg(group_by, (dict, list))
     for value, text in ((where, _BAD_FILTER), (wanted, _BAD_MEASURES), (group, _BAD_GROUP)):
@@ -6978,11 +6983,10 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
         package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
-        declared = _plain_action(package, uses)
+        declared = (_plain_action(package, uses)
+                    or _plain_action(package, f"object:{name}.list"))
         if declared is None:
-            if group is not None or wanted not in (None, [{"op": "count"}]):
-                return _refusal(_NO_SUM_ACTION.format(uses=uses))
-            return await _count_by_list(pid, name, package, body)
+            return _refusal(_NO_LIST_ACTION.format(uses=f"object:{name}.list"))
         body |= {k: v for k, v in (("measures", wanted), ("group_by", group)) if v is not None}
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", body)
     except _Refused as exc:
@@ -7003,35 +7007,17 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
     shown = rows
     while shown and len(text_of(shown)) > MAX_RECORD_CHARS:
         shown = shown[:-1]
-    linked = any(_skill_path(r.get(k)) for r in shown for k in ("key", "key2"))
+    keys = [str(r[k]) for r in shown for k in ("key", "key2") if _skill_path(r.get(k))]
+    named = _name_block(frame, keys, data.get("names"))
     grouped: dict[str, Any] = {} if group is None else {
         "groups": frame.wrap("STUDIO RECORDS", text_of(shown)), "other_groups": rest,
         "folded": data.get("folded"), "truncated": len(shown) < len(rows)}
     return _result(
-        True, [], [], package_id=pid, object=name, total=total, **grouped,
-        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if linked else "")
+        True, [], [], package_id=pid, object=name, total=total, **grouped, **named,
+        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if keys else "")
+                        + (_NAMES_NOTE if named else "")
                         + (_FOLDED_NOTE if group is not None and rest else "")
                         + (_CUT_NOTE if group is not None and len(shown) < len(rows) else "")))
-
-
-async def _count_by_list(pid: str, name: str, package: _Reply,
-                         body: dict[str, Any]) -> dict[str, Any]:
-    """The count of the records that the filter keeps, from the total of the list action, for an
-    app with no aggregate action. The caller handles :class:`_Refused`."""
-    uses = f"object:{name}.list"
-    declared = _plain_action(package, uses)
-    if declared is None:
-        return _refusal(_NO_LIST_ACTION.format(uses=uses))
-    reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}",
-                        {**body, "limit": 1, "offset": 0})
-    if not reply.ok:
-        return _record_read_fail(reply)
-    data = reply.data if isinstance(reply.data, dict) else {}
-    exact, least = data.get("total"), data.get("total_at_least")
-    if type(exact) is int:
-        return _result(True, [], [], package_id=pid, object=name, total={"count": exact})
-    return _result(True, [], [], package_id=pid, object=name, total={"count_at_least": least},
-                   note="The object is large. The count is at least this number. Say so.")
 
 
 # ── The history of a record (STU-C4b) ───────────────────────────────────────

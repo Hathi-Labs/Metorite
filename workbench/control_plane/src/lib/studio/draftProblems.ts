@@ -494,8 +494,13 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
     });
     const known = new Set(fields.map((f) => text(f.key)));
     grants.forEach((g, k) => {
-      const bad = (Array.isArray(g.reveal) ? g.reveal : []).map(text).find((r) => !known.has(r));
-      if (bad !== undefined) err(`$.objects[${i}].access[${k}].reveal`, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
+      if (g.reveal == null) return;
+      const at = `$.objects[${i}].access[${k}].reveal`;
+      if (!Array.isArray(g.reveal)) return err(at, "The reveal of a grant is a list of field keys of this object.");
+      const keys = g.reveal.map(text);
+      const bad = keys.find((r) => !known.has(r));
+      if (bad !== undefined) err(at, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
+      else if (new Set(keys).size !== keys.length) err(at, "The reveal of a grant names each field once.");
     });
   });
 }

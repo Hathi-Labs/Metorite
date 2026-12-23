@@ -21,6 +21,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
 from acb_skills import studio_tools as st
@@ -171,12 +172,15 @@ def test_r8_a_row_rule_and_a_hidden_field_bind_a_total(world, monkeypatch) -> No
     assert gone["ok"] is False and gone["errors"][0]["message"] == st._NO_SUCH_RECORD
 
 
-def test_r8_an_app_with_only_a_list_counts_and_refuses_a_sum(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_an_app_with_only_a_list_sums_by_customer_with_the_names(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-2b: one call answers "how many open claims over 10,000, and for which customers"."""
+    monkeypatch.setattr(get_settings(), "studio_record_sums_orgs", world.a, raising=False)
     s = vr._run(world, lambda: _seed(world, "list"))
-    out = _ask(world, monkeypatch, vr.OWEN, s.pid, filter=OPEN_10K, measures='[{"op":"count"}]')
-    assert out["total"] == {"count": 3}
-    out = _ask(world, monkeypatch, vr.OWEN, s.pid, filter=OPEN_10K, measures=SUMS)
-    assert out["ok"] is False and "object:claim.aggregate" in out["errors"][0]["message"]
+    for member in (vr.OWEN, vr.ANA):
+        out = _ask(world, monkeypatch, member, s.pid, filter=OPEN_10K, measures=SUMS,
+                   group_by=BY_CUSTOMER)
+        assert out["total"] == {"count": 3, "sum_amount": "INR 42,500.51"}
+        assert _framed(out["names"]) == {s.acme: "Acme", s.bolt: "Bolt"}
 
 
 def test_r8_one_record_opens_with_the_name_of_its_customer(world, monkeypatch) -> None:  # noqa: F811

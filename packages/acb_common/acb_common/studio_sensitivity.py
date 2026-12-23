@@ -19,8 +19,9 @@ a copy. A2 sees the manifest only. The store adds the stored levels, so a level
 that the manifest leaves out still binds.
 
 ⚠️ One reader of a value asks this module: the read of an export of another app
-(``gateway/studio/app_exports.py``). SHARE-2b and SHARE-2c hide the value from the
-other readers. Pure: no gateway import, no SQL and no I/O.
+(``gateway/studio/app_exports.py``, BRAIN-9a). For each other reader, ``_View`` of
+the store hides the value, from the stored levels (SHARE-2b,
+``studio_access.scope_for``). Pure: no gateway import, no SQL and no I/O.
 Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_r8.py``.
 """
 
