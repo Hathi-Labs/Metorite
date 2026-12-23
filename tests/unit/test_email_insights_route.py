@@ -378,7 +378,27 @@ class TestTheTool:
         out = await agents.query_insights("finance", since=since or "", until=until or "")
         sent = {k: v for k, v in gw.calls[0][1].items() if k in ("since", "until")}
         assert sent == {k: v for k, v in (("since", since), ("until", until)) if v}
-        assert want in out.splitlines()
+        lines = out.splitlines()
+        self._says_what_it_covers(lines, lines.index(want) + 1)
+
+    async def test_one_undated_fact_is_named(self, gw):
+        gw.answer = _answer(period={"since": "2026-01-01", "until": "2026-12-31",
+                                    "zone": "UTC"}, undated=1)
+        out = await agents.query_insights("finance", since="2026-01-01", until="2026-12-31")
+        assert "Facts whose mail has no date: 1. No period holds them" in out
+
+    @pytest.mark.parametrize("window", ["overdue", "next_7_days", "next_30_days", "open"])
+    async def test_each_window_but_all_says_only_open_facts(self, gw, window):
+        """The tool sends ``state=open`` with each of them."""
+        gw.answer = _answer(period={"since": "2026-01-01", "until": None, "zone": "UTC"})
+        out = await agents.query_insights("finance", window=window, since="2026-01-01")
+        assert gw.calls[0][1]["state"] == "open"
+        assert [x for x in out.splitlines() if x.startswith("Only open facts count here.")]
+
+    async def test_one_fact_type_with_no_dates_says_what_it_covers(self, gw):
+        out = (await agents.query_insights(
+            "finance", fact_type="purchase_order", window="all")).splitlines()
+        self._says_what_it_covers(out, out.index("Period: mail of all dates.") + 1)
 
     @pytest.mark.parametrize("over", [
         {}, {"rows": [], "totals": [], "total_count": 0},
@@ -1061,6 +1081,35 @@ class TestThePeriod:
                            ({"state": "dismissed"}, "gone")):
             assert _ids(await m.read(**over, **Y26)) == {made[f"26-{name}"]}
             assert _ids(await m.read(**over, **Y25)) == {made[f"25-{name}"]}
+
+    async def test_the_dates_bind_with_a_counterpart_and_no_customer_link(
+        self, m, monkeypatch,
+    ):
+        """With MIQ-9b off for the org, the filter reads the text of the fact.
+        The dates still filter the rows and the total. The address of each fact
+        holds "acme", so the third fact is the one that "Globex" leaves out."""
+        monkeypatch.setattr(get_settings(), "email_thread_counterparts_orgs", "",
+                            raising=False)
+        m.fact(datetime(2025, 5, 1, tzinfo=UTC), "a", "100.00", counterpart="Globex")
+        new = m.fact(datetime(2026, 5, 1, tzinfo=UTC), "b", "7.00", counterpart="Globex")
+        m.fact(datetime(2026, 5, 1, tzinfo=UTC), "c", "30.00")
+        year = await m.read(counterpart="Globex", **Y26)
+        assert _ids(year) == {new} and year["total_count"] == 1
+        assert year["totals"] == [{"currency": "INR", "direction": "payable",
+                                   "amount": "7.00", "count": 1}]
+
+    async def test_a_day_in_summer_time_uses_the_offset_of_that_day(self, m):
+        """Los Angeles is 8 hours behind UTC in January and 7 in summer. So 1
+        April starts at 07:00Z, and 31 July ends at 07:00Z of 1 August."""
+        _zones(m.admin, org=m.org, owner=m.owner, settings="America/Los_Angeles")
+        made = {at: m.fact(datetime(2026, *at, tzinfo=UTC), str(at), "1.00")
+                for at in ((4, 1, 6, 30), (4, 1, 7, 30), (8, 1, 6, 30), (8, 1, 7, 30))}
+        assert _ids(await m.read(since="2026-04-01")) == {
+            made[4, 1, 7, 30], made[8, 1, 6, 30], made[8, 1, 7, 30]}
+        assert _ids(await m.read(until="2026-07-31")) == {
+            made[4, 1, 6, 30], made[4, 1, 7, 30], made[8, 1, 6, 30]}
+        assert _ids(await m.read(since="2026-04-01", until="2026-07-31")) == {
+            made[4, 1, 7, 30], made[8, 1, 6, 30]}
 
     async def test_no_dates_is_the_answer_of_before(self, m, monkeypatch):
         """No other statement, no zone read, no new bind and no new key."""
