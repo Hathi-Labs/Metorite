@@ -16,6 +16,9 @@ from fastapi.testclient import TestClient
 
 from tests import _route_cache
 
+#: This module, for an annotation with a dotted name.
+here = sys.modules[__name__]
+
 
 def _who() -> str:
     return "nobody"
@@ -112,11 +115,37 @@ def _guarded(gate: Annotated[None, Depends(_gate)]) -> str:
     return "in"
 
 
+def _guarded_by_a_dotted_name(gate: Annotated[None, Depends(here._gate)]) -> str:
+    return "in"
+
+
+def _guarded_by_a_quoted_name(gate: "Annotated[None, Depends(_gate)]") -> str:  # noqa: UP037
+    return "in"
+
+
+class _GuardedInNew:
+    def __new__(cls, gate: Annotated[None, Depends(_gate)]) -> _GuardedInNew:
+        return super().__new__(cls)
+
+
+def _behind_a_class(inner: Annotated[object, Depends(_GuardedInNew)]) -> str:
+    return "in"
+
+
 def _behind_a_guard(inner: Annotated[str, Depends(_guarded)]) -> str:
     return inner
 
 
-@pytest.mark.parametrize("endpoint", [_guarded, _behind_a_guard])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        _guarded,
+        _behind_a_guard,
+        _guarded_by_a_dotted_name,
+        _guarded_by_a_quoted_name,
+        _behind_a_class,
+    ],
+)
 @pytest.mark.parametrize("patched_first", [True, False])
 def test_a_patch_of_a_name_in_the_route_module_counts_and_ends(
     monkeypatch, endpoint, patched_first
@@ -128,7 +157,7 @@ def test_a_patch_of_a_name_in_the_route_module_counts_and_ends(
     if not patched_first:
         assert _app(router).get("/x").status_code == 403
     with monkeypatch.context() as patch:
-        patch.setattr(sys.modules[__name__], "_gate", lambda: None)
+        patch.setattr(here, "_gate", lambda: None)
         assert _app(router).get("/x").status_code == 200
     assert _app(router).get("/x").status_code == 403
 

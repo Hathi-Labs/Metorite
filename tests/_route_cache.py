@@ -15,6 +15,7 @@ makes one app, so nothing there builds a route twice.
 
 from __future__ import annotations
 
+import ast
 import copy
 import dataclasses
 import inspect
@@ -70,7 +71,7 @@ class _Built(NamedTuple):
             self.how.included_router is how.included_router
             and self.how == how
             and self.fields == tuple(getattr(route, name) for name in _FIELDS)
-            and all(space.get(name, _ABSENT) is value for space, name, value in self.names)
+            and all(_value(space, path) is value for space, path, value in self.names)
         )
 
 
@@ -82,24 +83,48 @@ def _calls(dependant: Any) -> Iterator[Callable[..., Any]]:
         yield from _calls(child)
 
 
+def _dotted(text: str) -> Iterator[str]:
+    """Each name of an annotation in full: ``Depends`` and ``deps.gate``. A quoted
+    text inside the text counts too."""
+    try:
+        tree = ast.parse(text.strip(), mode="eval")
+    except SyntaxError:  # a plain string, such as a value of Literal["in progress"]
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield from _dotted(node.value)
+        elif isinstance(node, ast.Name | ast.Attribute):
+            path = ast.unparse(node)
+            if path.replace(".", "").isidentifier():
+                yield path
+
+
+def _value(space: dict[str, Any], path: str) -> Any:
+    first, *rest = path.split(".")
+    value = space.get(first, _ABSENT)
+    for name in rest:
+        value = getattr(value, name, _ABSENT)
+    return value
+
+
 def _names(call: Any) -> Iterator[tuple[dict[str, Any], str, Any]]:
     """Each module name in the text annotations of ``call``, and its object now.
 
     FastAPI resolves such a text again for each build.
     """
     call = getattr(call, "func", call)  # functools.partial
-    if inspect.isclass(call):
-        call = call.__init__
-    elif not inspect.isroutine(call):
-        call = type(call).__call__
-    call = inspect.unwrap(call)
-    space = getattr(call, "__globals__", None)
-    if space is None:
-        return
-    for note in getattr(call, "__annotations__", {}).values():
-        if isinstance(note, str):
-            for name in compile(note, "<annotation>", "eval").co_names:
-                yield space, name, space.get(name, _ABSENT)
+    calls = [call.__init__, call.__new__] if inspect.isclass(call) else [call]
+    for one in calls:
+        if not inspect.isroutine(one):
+            one = type(one).__call__
+        one = inspect.unwrap(one)
+        space = getattr(one, "__globals__", None)
+        if space is None:
+            continue
+        for note in getattr(one, "__annotations__", {}).values():
+            if isinstance(note, str):
+                for path in _dotted(note):
+                    yield space, path, _value(space, path)
 
 
 def install() -> bool:
@@ -119,7 +144,13 @@ def install() -> bool:
         if first is None:
             first = build(original_route=original_route, include_context=how)
             fields = tuple(copy.copy(getattr(original_route, name)) for name in _FIELDS)
-            names = tuple(n for call in _calls(first.dependant) for n in _names(call))
+            # Many calls of one route share a module, so keep each name once.
+            seen = {
+                (id(space), path): (space, path, value)
+                for call in _calls(first.dependant)
+                for space, path, value in _names(call)
+            }
+            names = tuple(seen.values())
             built.append(_Built(how, fields, names, first))
             del built[:-_KEEP]
         context = copy.copy(first)
