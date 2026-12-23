@@ -48,11 +48,11 @@ describe("inboxEmptyCopy", () => {
   it("inbox zero keeps its words and counts the session", () => {
     expect(inboxEmptyCopy({ empty: true, processed: 0 })).toMatchObject({
       message: "All sorted.",
-      hint: "Nothing left to process. Capture the next thing above.",
+      hint: "Nothing left to sort. Write down the next thing above.",
       tone: "success",
     });
-    expect(inboxEmptyCopy({ empty: true, processed: 2 }).hint).toMatch(/processed 2 items/);
-    expect(inboxEmptyCopy({ empty: true, processed: 1 }).hint).toMatch(/processed 1 item /);
+    expect(inboxEmptyCopy({ empty: true, processed: 2 }).hint).toMatch(/sorted 2 items/);
+    expect(inboxEmptyCopy({ empty: true, processed: 1 }).hint).toMatch(/sorted 1 item /);
   });
 
   it("a filter that hid everything says so", () => {

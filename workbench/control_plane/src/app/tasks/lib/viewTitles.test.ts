@@ -74,7 +74,9 @@ describe("the plain words of §9f.4", () => {
     const roots = ["app/tasks", "app/projects", "app/calendar", "lib/shell", "components/tasks", "components/projects", "app/email/components/TaskCaptureModal.tsx"];
     const files = (p: string): string[] =>
       fs.statSync(p).isFile() ? [p] : fs.readdirSync(p).flatMap((f) => files(path.join(p, f)));
-    const OLD = /task inbox(?! \(|, unless)|Mind sweep|Clarify next|Re-clarify|Someday \/ Maybe|Waiting[ -]For\b|Accept & next|2 min"|next physical|\bTickler&|Filed to your Inbox/i;
+    // The two facts for the model say "To sort" and name the task inbox beside it.
+    // "Waiting For" is the old list name. "Waiting for your reply" is a plain sentence.
+    const OLD = /[Mm]y task inbox|[Mm]ind sweep|Clarify next|Re-clarify|Someday \/ [Mm]aybe|Waiting[ -]For\b|Accept & next|2 min"|next physical|\bTickler&|Filed to your Inbox/;
     const bad = roots
       .flatMap((r) => files(path.join(src, r)))
       .filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f))

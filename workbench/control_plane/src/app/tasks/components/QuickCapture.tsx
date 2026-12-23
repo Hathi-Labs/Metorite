@@ -298,10 +298,11 @@ function QuickCapturePanel() {
               {TASK_WORDS.addMany}
             </ModeTab>
           </div>
-          <span className="ml-auto text-[11px] text-muted-foreground">
+          {/* Under `sm` the two tabs fill the row, so the line stays off. */}
+          <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">
             {TASK_WORDS.captureLine}
           </span>
-          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="rounded-md">
+          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="ml-auto sm:ml-0 rounded-md">
             <AppIcon name="X" className="h-4 w-4" />
           </Button>
         </div>

@@ -1,7 +1,7 @@
 /**
  * THEME-1h (task 5440): under the design refresh, the buttons of the Tasks
  * capture row keep the 12 px floor. The THEME-1f rule skips an element with a
- * `:text-` class, and the list chip and the "Add many at once" button both carry
+ * `:text-` class, and the list chip and the Add many at once button both carry
  * `hover:text-foreground`. R7 fence of the rule in `globals.css`.
  *
  * 1. The rule exists, starts with `html[data-refresh]`, and reaches only a
@@ -29,7 +29,7 @@ describe("THEME-1h: the Tasks capture row under the refresh", () => {
     expect(RULE).toContain("font-size: max(12px, var(--text-caption));");
   });
 
-  it("the row carries the mark, and the "Add many at once" button and the chip are text-xs buttons in it", () => {
+  it("the row carries the mark, and the Add many at once button and the chip are text-xs buttons in it", () => {
     expect(INBOX).toMatch(/hover:text-foreground"\s+data-capture-btn/);
     expect(CHIP).toMatch(/\]\.join\(" "\)\}\s+data-capture-btn/);
     expect(INBOX).toMatch(/title=\{`\$\{TASK_WORDS\.addMany\}[^`]*`\}\s+className="[^"]*\btext-xs\b/);
