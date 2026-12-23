@@ -2691,38 +2691,25 @@ async def _model_server(name: str) -> tuple[str, Any]:
     return str(org), found
 
 
-@router.get(
-    "/mcp/{name}/model", summary="The draft and the approved model of one MCP server",
-    dependencies=[_REQUIRE_MANAGE],
-)
-async def read_mcp_model(
-    name: str,
-    user: UserContext = Depends(get_current_user),
-) -> dict[str, Any]:
-    """SEM-16a (task 3746, ``semantic_model.md`` §10.14): the model panel's read.
+async def _model_read(org: str, connection_id: Any, kind: str) -> dict[str, Any]:
+    """The answer of the panel's read of the connection *connection_id* of
+    *org*, with the flag on. The MCP and the API read share it (SEM-18b-2).
 
     The highest version, when it is a draft, as a diff against the approved
-    version, by section and part, and the two join lists of §10.12. With the
-    flag off it answers ``state: off`` and reads no row. No item holds a key
-    of :func:`_hidden_keys`.
-    """
+    version, by section and part, and the two join lists of §10.12. No item
+    holds a key of :func:`_hidden_keys`. *kind* names the log event only."""
     from gateway.connections import semantic_model
 
-    org = current_tenant()
-    if org and not semantic_model.connection_model_allowed(str(org)):
-        return {"server": name, "state": "off"}
-    org, server = await _model_server(name)
     try:
         async with tenant_session(org) as db:
-            top = await semantic_model.read_model_row(db, server.connection_id)
-            approved = await semantic_model.read_approved(db, server.connection_id)
+            top = await semantic_model.read_model_row(db, connection_id)
+            approved = await semantic_model.read_approved(db, connection_id)
     except Exception as exc:  # the class only, as above
-        _log.warning("mcp.model_read_failed", error=type(exc).__name__)
+        _log.warning(f"{kind}.model_read_failed", error=type(exc).__name__)
         raise HTTPException(500, "The model could not be read.") from exc
     draft = top if top is not None and top.state == semantic_model.STATE_DRAFT else None
     body = draft.body if draft is not None else {}
     return {
-        "server": name,
         "state": "draft" if draft else "approved" if approved else "none",
         "draft": {"version": draft.version, "made_by": draft.made_by,
                   "untrusted_origin": bool(getattr(draft, "untrusted_origin", False))}
@@ -2736,6 +2723,33 @@ async def read_mcp_model(
         "links": _join_rows(body, "confirmed"),
         "questions": _join_rows(body, "question"),
     }
+
+
+def _model_off(org: Any) -> bool:
+    """True when the session has an org and the flag does not hold it. The
+    read then answers ``state: off`` and reads no row."""
+    from gateway.connections import semantic_model
+
+    return bool(org) and not semantic_model.connection_model_allowed(str(org))
+
+
+@router.get(
+    "/mcp/{name}/model", summary="The draft and the approved model of one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_model(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14): the model panel's read.
+
+    The answer of :func:`_model_read`, with the server name. With the flag
+    off it answers ``state: off`` and reads no row.
+    """
+    if _model_off(current_tenant()):
+        return {"server": name, "state": "off"}
+    org, server = await _model_server(name)
+    return {"server": name, **await _model_read(org, server.connection_id, "mcp")}
 
 
 class McpModelVerdict(BaseModel):
@@ -2809,6 +2823,55 @@ async def _apply_verdict(db: Any, cid: str, version: int, req: McpModelVerdict) 
     await sm.accept_part(db, cid, version, req.section, req.key, items, expected=items)
 
 
+async def _model_part(user: UserContext, org: str, connection_id: Any, target: str,
+                      kind: str, version: int, req: McpModelVerdict) -> dict[str, Any]:
+    """Accept or reject one item of the draft *version* of the connection
+    *connection_id* of *org*, and write the audit line on *target*. The MCP
+    and the API route share it (SEM-18b-2)."""
+    from gateway.connections import semantic_model
+
+    try:
+        async with tenant_session(org) as db:
+            await _apply_verdict(db, str(connection_id), version, req)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, target, action=f"integrations.{kind}_model.part",
+                      version=version, section=req.section, key=req.key,
+                      verdict=req.verdict)
+    return {"ok": True, "version": version}
+
+
+async def _model_approve(user: UserContext, org: str, connection_id: Any, target: str,
+                         kind: str, version: int) -> dict[str, Any]:
+    """Approve the draft *version* of the connection *connection_id* of
+    *org* with the role of the session, and write the audit line on
+    *target*. The MCP and the API route share it (SEM-18b-2)."""
+    from gateway.connections import semantic_model
+
+    role = str(getattr(user.role, "value", user.role))
+    try:
+        async with tenant_session(org) as db:
+            await semantic_model.approve(db, connection_id, version, role)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, target, action=f"integrations.{kind}_model.approve",
+                      version=version)
+    return {"ok": True, "version": version}
+
+
+async def _model_again(org: str, connection_id: Any) -> dict[str, Any]:
+    """The admin's "Read it again" of the connection *connection_id* of
+    *org*: one job with the key ``profile:<id>:admin``, due now, through
+    ``profile_trigger.request_profile``. The job runs the profile with
+    ``again`` true. The MCP and the API route share it (SEM-18b-2)."""
+    outcome = await profile_trigger.request_profile(org, connection_id)
+    if outcome == profile_trigger.FAILED:
+        raise HTTPException(503, "The read could not start. Try again later.")
+    if outcome == profile_trigger.OFF:
+        raise HTTPException(409, "off")
+    return {"state": outcome}
+
+
 @router.post(
     "/mcp/{name}/model/{version}/part", summary="Accept or reject one item of a draft",
     dependencies=[_REQUIRE_MANAGE],
@@ -2822,18 +2885,9 @@ async def set_mcp_model_part(
     """SEM-16a: accept or reject one item of the draft *version*. A reject
     removes exactly that item. An accept keeps it. An id that the stored
     draft does not hold is 422. A version that is not a draft is 409."""
-    from gateway.connections import semantic_model
-
     org, server = await _model_server(name)
-    try:
-        async with tenant_session(org) as db:
-            await _apply_verdict(db, str(server.connection_id), version, req)
-    except semantic_model.ModelRefused as exc:
-        raise _model_refusal(exc) from None
-    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.part",
-                      version=version, section=req.section, key=req.key,
-                      verdict=req.verdict)
-    return {"ok": True, "version": version}
+    return await _model_part(user, org, server.connection_id, f"mcp:{name}", "mcp",
+                             version, req)
 
 
 @router.post(
@@ -2848,18 +2902,9 @@ async def approve_mcp_model(
     """SEM-16a: approve the draft *version*. The old approved row becomes
     archived in the same savepoint. The role comes from the session. A
     version that is not a draft is 409."""
-    from gateway.connections import semantic_model
-
     org, server = await _model_server(name)
-    role = str(getattr(user.role, "value", user.role))
-    try:
-        async with tenant_session(org) as db:
-            await semantic_model.approve(db, server.connection_id, version, role)
-    except semantic_model.ModelRefused as exc:
-        raise _model_refusal(exc) from None
-    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.approve",
-                      version=version)
-    return {"ok": True, "version": version}
+    return await _model_approve(user, org, server.connection_id, f"mcp:{name}", "mcp",
+                                version)
 
 
 @router.post(
@@ -2875,12 +2920,107 @@ async def read_mcp_model_again(
     adds no job and answers ``live``. 409 when the worker is off, 503 on a
     fault of the queue."""
     org, server = await _model_server(name)
-    outcome = await profile_trigger.request_profile(org, server.connection_id)
-    if outcome == profile_trigger.FAILED:
-        raise HTTPException(503, "The read could not start. Try again later.")
-    if outcome == profile_trigger.OFF:
-        raise HTTPException(409, "off")
-    return {"state": outcome}
+    return await _model_again(org, server.connection_id)
+
+
+# ── SEM-18b-2: the model panel of an API connection (semantic_model.md §10.15)
+#
+# 🔒 The same rules as the MCP routes above, and the same helpers. The path
+# takes the id of the registry row. The org comes from the session, and
+# ``profiler_api.api_row_of`` reads the row in that org: the provider
+# ``api:``, the org scope and a served status, the one rule of the profile
+# too. An id of another org, or of any other row, is 404. Fences:
+# ``test_connection_model_panel.py`` and ``test_data_fetch_r8.py`` case 6 (R8).
+
+
+async def _model_api_row(connection_id: str) -> tuple[str, Any]:
+    """The org of the session and its served ``api:`` row *connection_id*,
+    with the flag on. 404 with no org, with the flag off, or for an id that
+    is not a served API org row of the org."""
+    from gateway.connections import semantic_model
+
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, "API connection not found.")
+    if not semantic_model.connection_model_allowed(str(org)):
+        raise HTTPException(404, "off")
+    try:
+        from gateway.connections import profiler_api
+
+        async with tenant_session(str(org)) as db:
+            found = await profiler_api.api_row_of(db, str(org), connection_id)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.model_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The API connection could not be read.") from exc
+    if found is None:
+        raise HTTPException(404, "API connection not found.")
+    return str(org), found
+
+
+@router.get(
+    "/api/{connection_id}/model",
+    summary="The draft and the approved model of one API connection",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_api_model(
+    connection_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-18b-2 (task 6385): the model panel's read of an API connection.
+    The answer of :func:`_model_read`, with the connection id. With the flag
+    off it answers ``state: off`` and reads no row."""
+    if _model_off(current_tenant()):
+        return {"connection_id": connection_id, "state": "off"}
+    org, row = await _model_api_row(connection_id)
+    return {"connection_id": str(row.id), **await _model_read(org, row.id, "api")}
+
+
+@router.post(
+    "/api/{connection_id}/model/{version}/part",
+    summary="Accept or reject one item of a draft of an API connection",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def set_api_model_part(
+    connection_id: str,
+    version: int,
+    req: McpModelVerdict,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-18b-2: the verdict of :func:`set_mcp_model_part`, on an API row."""
+    org, row = await _model_api_row(connection_id)
+    return await _model_part(user, org, row.id, row.provider, "api", version, req)
+
+
+@router.post(
+    "/api/{connection_id}/model/{version}/approve",
+    summary="Approve a draft of the model of an API connection",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def approve_api_model(
+    connection_id: str,
+    version: int,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-18b-2: the approve of :func:`approve_mcp_model`, on an API row."""
+    org, row = await _model_api_row(connection_id)
+    return await _model_approve(user, org, row.id, row.provider, "api", version)
+
+
+@router.post(
+    "/api/{connection_id}/model/read-again",
+    summary="Read the template of an API connection again for its model",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_api_model_again(
+    connection_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-18b-2: "Read it again" of an API row. The same door as the MCP
+    route, so the job runs ``profile_api`` with ``again`` true. A template
+    that went from A to B and back to A then saves a new draft, and so does
+    a rejected item (``profiler_api._builds_again``)."""
+    org, row = await _model_api_row(connection_id)
+    return await _model_again(org, row.id)
 
 
 #: D85: an MCP server over stdio starts a process on the host.

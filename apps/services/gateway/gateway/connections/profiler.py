@@ -1600,7 +1600,7 @@ async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | No
         # template, with no request out. Each other row is refused there.
         from gateway.connections import profiler_api
 
-        return await profiler_api.profile_api(org, connection_id)
+        return await profiler_api.profile_api(org, connection_id, again=again)
     server, connected_by = found
     try:
         async with mcp_tools.org_read_run(org, server, lister=lister, caller=caller) as run:

@@ -26,7 +26,11 @@ import {
   approvedMessage,
   parseMcpModel,
   readAgainConfirmCopy,
+  apiModelTarget,
+  modelBase,
+  modelKey,
   type McpModel,
+  type ModelTarget,
   type VerdictBody,
 } from "../lib/mcpModel";
 import { SheetBody } from "./ConnectionSheet";
@@ -41,6 +45,7 @@ const dialogs = (view: ReactNode) =>
     .map((el) => el.props as unknown as DialogProps);
 
 const ID = (n: number) => n.toString(16).padStart(16, "0");
+const TALLY: ModelTarget = { kind: "mcp", name: "tally" };
 
 const RAW = {
   server: "tally",
@@ -167,7 +172,7 @@ describe("Accept and Reject send only the ids", () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }),
     );
-    const out = await setMcpModelPart("tally", 2, {
+    const out = await setMcpModelPart(TALLY, 2, {
       section: "admin",
       key: "instructions",
       item_id: ID(3),
@@ -311,20 +316,20 @@ describe("Approve and Read it again", () => {
         return new Response(JSON.stringify(body), { status });
       }),
     );
-    expect(await approveMcpModel("tally", 2)).toBe("approved");
+    expect(await approveMcpModel(TALLY, 2)).toBe("approved");
     expect(calls[0].url).toBe("/api/integrations/mcp/tally/model/2/approve");
     expect(calls[0].init?.body).toBeUndefined();
     status = 409;
     body = { detail: "not_draft" };
-    expect(await approveMcpModel("tally", 2)).toBe("refused");
+    expect(await approveMcpModel(TALLY, 2)).toBe("refused");
     status = 200;
     body = { state: "queued" };
-    expect(await readMcpModelAgain("tally")).toBe("queued");
+    expect(await readMcpModelAgain(TALLY)).toBe("queued");
     body = { state: "live" };
-    expect(await readMcpModelAgain("tally")).toBe("live");
+    expect(await readMcpModelAgain(TALLY)).toBe("live");
     status = 409;
     body = { detail: "off" };
-    expect(await readMcpModelAgain("tally")).toBe("off");
+    expect(await readMcpModelAgain(TALLY)).toBe("off");
     expect(calls.at(-1)?.url).toBe("/api/integrations/mcp/tally/model/read-again");
   });
 
@@ -356,7 +361,7 @@ describe("Approve and Read it again", () => {
 describe("the section draws nothing when it must not", () => {
   it("draws nothing with the flag off: the read answers off, and the model is null", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ server: "tally", state: "off" }))));
-    const model = await getMcpModel("tally");
+    const model = await getMcpModel(TALLY);
     expect(model).toBeNull();
     expect(html(props({ model }))).toBe("");
   });
@@ -367,7 +372,7 @@ describe("the section draws nothing when it must not", () => {
 
   it("draws one failed line when the read failed", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
-    await expect(getMcpModel("tally")).rejects.toThrow(MODEL_FAILED);
+    await expect(getMcpModel(TALLY)).rejects.toThrow(MODEL_FAILED);
     expect(html(props({ model: null, failed: true }))).toContain(MODEL_FAILED);
   });
 
@@ -400,5 +405,98 @@ describe("the section draws nothing when it must not", () => {
       elements(sheet(canManage)).map((el) => (typeof el.type === "function" ? el.type.name : ""));
     expect(names(false)).not.toContain("McpModelSection");
     expect(names(true)).toContain("McpModelSection");
+  });
+});
+
+
+// SEM-18b-2 (task 6385, semantic_model.md §10.15): the same section on an API
+// connection. The target picks the proxy path, and the view stays the same.
+describe("the section of an API connection", () => {
+  const UUID = "3f2a91c4-0b1d-4e2a-9c3f-5a6b7c8d9e0f";
+  const API: ModelTarget = { kind: "api", id: UUID };
+  const apiRow: Connection = {
+    id: `api:zoho_books:${UUID}`,
+    kind: "oauth",
+    provider: "api:zoho_books",
+    label: "Zoho Books",
+    owning_app: "integrations",
+    scope: "org",
+    owner: null,
+    status: "connected",
+    last_sync_at: null,
+    last_error: null,
+    setup_href: "/integrations",
+    can_disconnect: true,
+    detail: {},
+  };
+
+  it("the path of each kind: MCP by its name, API under api-model by its uuid", () => {
+    expect(modelBase(TALLY)).toBe("/api/integrations/mcp/tally/model");
+    expect(modelBase(API)).toBe(`/api/integrations/api-model/${UUID}/model`);
+    expect(modelKey(API)).not.toBe(modelKey({ kind: "mcp", name: UUID }));
+  });
+
+  it("the target of a served api: org row is its uuid, and each other row has none", () => {
+    expect(apiModelTarget(apiRow)).toEqual(API);
+    expect(apiModelTarget({ ...apiRow, status: "needs_reconnect" })).toEqual(API);
+    for (const change of [
+      { status: "disconnected" as const },
+      { scope: "member" as const },
+      { kind: "mcp" as const },
+      { provider: "zoho_crm", id: `zoho_crm:${UUID}` },
+      { id: "api:zoho_books:not-a-uuid" },
+      { id: `api:salesforce:${UUID}` },
+    ]) {
+      expect(apiModelTarget({ ...apiRow, ...change }), JSON.stringify(change)).toBeNull();
+    }
+  });
+
+  it("each act of an API row goes to its own proxy path", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return new Response(JSON.stringify(url.endsWith("/model") ? RAW : { state: "queued" }), { status: 200 });
+      }),
+    );
+    const model = await getMcpModel(API);
+    expect(model?.draft?.version).toBe(2);
+    await setMcpModelPart(API, 2, { section: "code", key: "entities", item_id: ID(2), verdict: "reject" });
+    await approveMcpModel(API, 2);
+    expect(await readMcpModelAgain(API)).toBe("queued");
+    const base = `/api/integrations/api-model/${UUID}/model`;
+    expect(calls.map((c) => c.url)).toEqual([base, `${base}/2/part`, `${base}/2/approve`, `${base}/read-again`]);
+  });
+
+  it("with the flag off the API read answers off, and the section draws nothing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ connection_id: UUID, state: "off" }))));
+    const model = await getMcpModel(API);
+    expect(model).toBeNull();
+    expect(html(props({ model }))).toBe("");
+  });
+
+  it("an API draft renders the same view: the diff, Approve and Read it again", () => {
+    const out = html(props({ label: "Zoho Books" }));
+    expect(out).toContain('data-mcp-model="draft"');
+    expect(out).toContain('data-model-approve="2"');
+    expect(out).toContain("data-model-again");
+    const [, again] = dialogs(ModelView(props({ label: "Zoho Books", confirming: "again" })));
+    expect(again.title).toBe(readAgainConfirmCopy("Zoho Books", 2).title);
+  });
+
+  it("the sheet of an admin mounts the section for a served API row, and a member's sheet does not", () => {
+    const sheet = (row: Connection, canManage: boolean) =>
+      SheetBody({ row, canManage, onNavigate: () => {}, onDisconnect: () => {}, onTest: () => {} });
+    const sections = (row: Connection, canManage: boolean) =>
+      elements(sheet(row, canManage)).filter(
+        (el) => typeof el.type === "function" && el.type.name === "McpModelSection",
+      );
+    const [one] = sections(apiRow, true);
+    expect(one.props.target).toEqual(API);
+    expect(one.props.label).toBe("Zoho Books");
+    expect(sections(apiRow, false)).toEqual([]);
+    expect(sections({ ...apiRow, status: "disconnected" }, true)).toEqual([]);
+    expect(sections({ ...apiRow, scope: "member" }, true)).toEqual([]);
   });
 });

@@ -19,6 +19,10 @@
  * off, and nothing until the first read answers. After each act it reads the
  * draft again. `../lib/mcpModel.ts` holds every rule and every word. Fence:
  * `McpModelSection.test.tsx`.
+ *
+ * SEM-18b-2 (task 6385): the same section shows the model of an API
+ * connection. Its `target` names the connection (`ModelTarget`), and each
+ * request goes to the proxy path of that kind. The view is the same.
  */
 
 import { useRef, useState } from "react";
@@ -50,10 +54,11 @@ import {
   readAgainConfirmCopy,
   joinLine,
   joinVerdict,
-  mcpModelKey,
+  modelKey,
   type ActMessage,
   type McpModel,
   type ModelJoin,
+  type ModelTarget,
   type VerdictBody,
 } from "../lib/mcpModel";
 
@@ -326,15 +331,16 @@ export function ModelView({
 
 /** The section with its read and its acts. */
 export default function McpModelSection({
-  name,
+  target,
   label,
   canManage,
 }: {
-  name: string;
+  target: ModelTarget;
   label?: string;
   canManage: boolean;
 }) {
-  const read = useCachedResource(canManage && name ? mcpModelKey(name) : null, () => getMcpModel(name));
+  const named = target.kind === "mcp" ? Boolean(target.name) : Boolean(target.id);
+  const read = useCachedResource(canManage && named ? modelKey(target) : null, () => getMcpModel(target));
   const [busy, setBusy] = useState<ModelBusy>(null);
   const [message, setMessage] = useState<ActMessage | null>(null);
   const [confirming, setConfirming] = useState<ModelConfirm>(null);
@@ -362,17 +368,17 @@ export default function McpModelSection({
       failed={read.data === undefined && Boolean(read.error)}
       busy={busy}
       message={message}
-      label={label || name}
+      label={label || (target.kind === "mcp" ? target.name : "")}
       confirming={confirming}
       onConfirming={setConfirming}
       onVerdict={(body) => void act(`${body.item_id}:${body.verdict}`, () => {
         const version = model?.draft?.version;
-        return version ? setMcpModelPart(name, version, body) : Promise.resolve<ActMessage>("refused");
+        return version ? setMcpModelPart(target, version, body) : Promise.resolve<ActMessage>("refused");
       })}
       onApprove={(version) =>
-        void act("approve", async () => approvedMessage(model, await approveMcpModel(name, version)))
+        void act("approve", async () => approvedMessage(model, await approveMcpModel(target, version)))
       }
-      onReadAgain={() => void act("again", () => readMcpModelAgain(name))}
+      onReadAgain={() => void act("again", () => readMcpModelAgain(target))}
     />
   );
 }

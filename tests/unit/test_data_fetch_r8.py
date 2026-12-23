@@ -29,6 +29,12 @@ the credential and the Redis of the limiter are fakes
    out. A second run ends ``same``. After ``approve``, a fetch of
    ``list_bills`` gives each projected column its ref. A set of org B gets
    none, and the same model marked ``untrusted_origin`` gives none.
+6. (SEM-18b-2, task 6385) the model panel of the API row, through the real
+   routes of ``routes/integrations.py``. Org B gets 404 for the id of org A,
+   and a member with no ``integrations:manage`` gets 403. An admin of org A
+   rejects ``total``, presses "Read it again" (the real job brings ``total``
+   back in draft 2) and approves draft 2. Then the fetch of ``list_bills``
+   gives each column the ref of version 2.
 
 Without the database the suite SKIPS, and the run reads green. A skip is not
 a pass.
@@ -38,6 +44,8 @@ Mutations, each red here: drop the ``on_rows`` call of ``fetch_for`` (case 1,
 ``fetching`` and reads None). Make ``_holds_mail`` of the store and the ask of
 ``fetch.py`` return False (case 4). Drop the grant check of ``_source_consent``
 (case 3, the revoked read).
+Case 6: drop the org of the row read of ``profiler_api.api_row_of``, or the
+``again`` of the job (red: org B reads the draft, or no draft 2).
 Case 5: make ``_READ_SQL`` of ``semantic_model`` take a draft (red). A drop
 of only the org filter of ``_READ_SQL`` stays green here, because FORCE RLS
 hides the planted row of org B. That mutation turns
@@ -524,3 +532,79 @@ async def test_5_the_api_draft_gives_each_column_of_list_bills_its_ref(db, monke
     got = await _fetch_bills(db, _Caller(db.org_a, "alice@fetch.test"))
     assert got.body is not None
     assert _refs(db, got.body["dataset"]) == {}
+
+
+# ── 6. SEM-18b-2: the panel routes of the API row, then the ref ─────────────
+
+
+async def test_6_the_api_model_panel_approves_and_the_fetch_gives_the_ref(
+        db, monkeypatch) -> None:
+    """Done when of row SEM-18b-2, against the real table, the real queue and
+    the real routes. Mutations: drop the org of ``api_row_of`` (org B reads
+    the draft), drop ``again`` in ``profile_api`` (no draft 2), drop the
+    approve of the route (no ref)."""
+    from datetime import UTC, datetime, timedelta
+
+    from acb_common import get_settings
+    from gateway.connections import profile_job, profiler
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+    from gateway.jobs import worker
+    from gateway.routes import integrations
+
+    from tests.unit.test_connection_model_panel_r8 import _call, _user
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "connection_model_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "job_queue", True, raising=False)
+    monkeypatch.setattr(worker, "_HANDLERS", {})
+    monkeypatch.setattr(worker, "seed_hooks", [])
+    profile_job.register_jobs()
+    audits: list[tuple[str, str]] = []
+    monkeypatch.setattr(integrations, "audit_integration",
+                        lambda user, org, target, **kw: audits.append((target, kw["action"])))
+    row_a = await _connect(db, db.org_a)
+    wire = f.use_wire(monkeypatch, f.Wire(answer=AssertionError("a request left the box")))
+    assert (await _in(db, profiler.profile, db.org_a, row_a.id)).version == 1
+    base = f"/integrations/api/{row_a.id}/model"
+    try:
+        # Org B and a member: the refusals of the MCP routes, and no change.
+        b, member, a = _user(db.org_b), _user(db.org_a, ["feature:integrations"]), _user(db.org_a)
+        for method, path in (("GET", ""), ("POST", "/1/approve"), ("POST", "/read-again")):
+            res = await _call(db, b, method, base + path)
+            assert res.status_code == 404, (path, res.text)
+            assert "bills" not in res.text
+            assert (await _call(db, member, method, base + path)).status_code == 403
+        assert _count(db, "SELECT count(*) FROM jobs WHERE kind = :k", k=profile_job.KIND) == 0
+
+        # Org A: the read, the reject of ``total``, then "Read it again".
+        read = (await _call(db, a, "GET", base)).json()
+        assert read["state"] == "draft" and read["draft"]["version"] == 1
+        [code] = [x for x in read["sections"] if x["section"] == "code"]
+        [fields] = [p["items"] for p in code["parts"] if p["key"] == "fields"]
+        [total] = [i for i in fields if i["item"] == {"entity": "bills", "key": "total",
+                                                      "type": "money"}]
+        res = await _call(db, a, "POST", base + "/1/part",
+                          {"section": "code", "key": "fields", "item_id": total["id"],
+                           "verdict": "reject"})
+        assert res.status_code == 200, res.text
+        res = await _call(db, a, "POST", base + "/read-again")
+        assert res.json() == {"state": "queued"}, res.text
+        async with tenant_engine_scope(_dsn(db)):
+            await worker.run_one(db.org_a, datetime.now(UTC) + timedelta(seconds=5))
+        read = (await _call(db, a, "GET", base)).json()
+        assert read["draft"]["version"] == 2, read["state"]
+        res = await _call(db, a, "POST", base + "/2/approve")
+        assert res.status_code == 200, res.text
+        assert wire.sent == []
+        assert audits == [("api:zoho_books", "integrations.api_model.part"),
+                          ("api:zoho_books", "integrations.api_model.approve")]
+
+        names = ZOHO_BOOKS.op("list_bills").projection.fields
+        f.use_wire(monkeypatch, f.Wire(answer=_bill_pages()))
+        got = await _fetch_bills(db, _Caller(db.org_a, "alice@fetch.test"))
+        assert got.body is not None, (got.refusal, got.code, got.http)
+        assert _refs(db, got.body["dataset"]) == {
+            name: {"entity": "bills", "key": name, "version": 2} for name in names}
+    finally:
+        with db.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM jobs WHERE kind = :k"), {"k": profile_job.KIND})

@@ -42,9 +42,11 @@ import { accessStateOf, linkDownloadMacosOf, linkDownloadOf, linkFlagOf, type Ac
 import {
   MODEL_FAILED,
   actMessage,
+  modelBase,
   parseMcpModel,
   type ActMessage,
   type McpModel,
+  type ModelTarget,
   type VerdictBody,
 } from "./mcpModel";
 import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
@@ -197,11 +199,12 @@ export async function getMcpUse(name: string): Promise<McpUse> {
 }
 
 /**
- * SEM-16a: the model of one MCP server, as a diff of its draft. `null` with the
- * flag off. A failed read throws, and the panel says so.
+ * SEM-16a: the model of one connection, as a diff of its draft. `null` with the
+ * flag off. A failed read throws, and the panel says so. SEM-18b-2: *target*
+ * is an MCP server or an API row (`modelBase`).
  */
-export async function getMcpModel(name: string): Promise<McpModel | null> {
-  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model`);
+export async function getMcpModel(target: ModelTarget): Promise<McpModel | null> {
+  const res = await fetch(modelBase(target));
   if (!res.ok) throw new Error(MODEL_FAILED);
   const body = await res.json().catch(() => null);
   if (body && typeof body === "object" && (body as { state?: unknown }).state === "off") return null;
@@ -221,9 +224,9 @@ async function modelAct(res: Promise<Response>, ok: ActMessage): Promise<ActMess
 }
 
 /** SEM-16a: Accept or Reject one item of a draft. Ids only. It never throws. */
-export function setMcpModelPart(name: string, version: number, body: VerdictBody): Promise<ActMessage> {
+export function setMcpModelPart(target: ModelTarget, version: number, body: VerdictBody): Promise<ActMessage> {
   return modelAct(
-    fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/${encodeURIComponent(String(version))}/part`, {
+    fetch(`${modelBase(target)}/${encodeURIComponent(String(version))}/part`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ section: body.section, key: body.key, item_id: body.item_id, verdict: body.verdict }),
@@ -233,9 +236,9 @@ export function setMcpModelPart(name: string, version: number, body: VerdictBody
 }
 
 /** SEM-16a: approve a draft. The gateway takes the role from the session. It never throws. */
-export function approveMcpModel(name: string, version: number): Promise<ActMessage> {
+export function approveMcpModel(target: ModelTarget, version: number): Promise<ActMessage> {
   return modelAct(
-    fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/${encodeURIComponent(String(version))}/approve`, {
+    fetch(`${modelBase(target)}/${encodeURIComponent(String(version))}/approve`, {
       method: "POST",
     }),
     "approved",
@@ -243,9 +246,9 @@ export function approveMcpModel(name: string, version: number): Promise<ActMessa
 }
 
 /** SEM-16a: "Read it again". It never throws. */
-export async function readMcpModelAgain(name: string): Promise<ActMessage> {
+export async function readMcpModelAgain(target: ModelTarget): Promise<ActMessage> {
   try {
-    const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/read-again`, { method: "POST" });
+    const res = await fetch(`${modelBase(target)}/read-again`, { method: "POST" });
     const body = (await res.json().catch(() => ({}))) as { state?: unknown; detail?: unknown };
     if (res.ok) return body.state === "live" ? "live" : "queued";
     return actMessage(res.status, body.detail, "queued");

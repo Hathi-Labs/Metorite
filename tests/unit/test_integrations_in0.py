@@ -520,9 +520,13 @@ def test_the_walk_sees_every_writer() -> None:
         ("POST", "/integrations/mcp/{name}/model/{version}/part"),
         ("POST", "/integrations/mcp/{name}/model/{version}/approve"),
         ("POST", "/integrations/mcp/{name}/model/read-again"),
+        # SEM-18b-2 (task 6385): the same three writes on an API connection.
+        ("POST", "/integrations/api/{connection_id}/model/{version}/part"),
+        ("POST", "/integrations/api/{connection_id}/model/{version}/approve"),
+        ("POST", "/integrations/api/{connection_id}/model/read-again"),
     ]:
         assert expected in paths, expected
-    assert len(WRITERS) == 21, WRITERS
+    assert len(WRITERS) == 24, WRITERS
 
 
 def _client(permissions: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:

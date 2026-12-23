@@ -214,6 +214,11 @@ const SHAPED: Record<string, { param: string; regex: string }> = {
 
 /** The routes that guard their one param with `refuseBadSegment` (`^[\w.:@-]+$`). */
 const SEGMENT = new Set([
+  // SEM-18b-2 (task 6385): the model panel of an API connection.
+  "/integrations/api-model/[id]/model/[version]/approve/route.ts",
+  "/integrations/api-model/[id]/model/[version]/part/route.ts",
+  "/integrations/api-model/[id]/model/read-again/route.ts",
+  "/integrations/api-model/[id]/model/route.ts",
   "/integrations/connections/[id]/disconnect/route.ts",
   "/integrations/mcp/[name]/brief/route.ts",
   // SEM-16a (task 3746): the model panel. A [version] route guards each param

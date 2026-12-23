@@ -25,6 +25,12 @@ ref of ``list_bills``) is case 5 of ``test_data_fetch_r8.py``.
 * Drop the trust mark check of ``datasets/fetch.with_refs``:
   ``test_data_fetch.py::test_9_an_untrusted_model_gives_no_ref`` and case 5
   of ``test_data_fetch_r8.py`` go red.
+
+SEM-18b-2 (task 6385), each ran on 2026-12-21 and was restored:
+
+* Ignore ``again`` in ``profile_api``: both "Read it again" cases go red.
+* Drop the version check of ``_builds_again``: the A to B to A case goes red.
+* Count the names of a refused entity for each op: the count case goes red.
 """
 
 from __future__ import annotations
@@ -169,16 +175,22 @@ def aw(monkeypatch: pytest.MonkeyPatch, no_egress: list[str]) -> SimpleNamespace
         version = max((r.version for r in w.rows), default=0) + 1
         w.saved.append({"cid": connection_id, "body": body, "hash": shape_hash,
                         "untrusted": untrusted_origin, "version": version})
-        w.rows.append(SimpleNamespace(version=version, state="draft", shape_hash=shape_hash))
+        w.rows.append(SimpleNamespace(version=version, state="draft", shape_hash=shape_hash,
+                                      body=body))
         return version
+
+    async def _read_model_row(db: Any, connection_id: Any, version: Any = None) -> Any:
+        rows = [r for r in w.rows if version is None or r.version == version]
+        return max(rows, key=lambda r: r.version) if rows else None
 
     monkeypatch.setattr(semantic_model, "read_shape", _read_shape)
     monkeypatch.setattr(semantic_model, "save_draft", _save_draft)
+    monkeypatch.setattr(semantic_model, "read_model_row", _read_model_row)
     return w
 
 
-def _profile(org: str = ORG, cid: str = CID) -> profiler.Profile:
-    return asyncio.run(profiler.profile(org, cid))
+def _profile(org: str = ORG, cid: str = CID, *, again: bool = False) -> profiler.Profile:
+    return asyncio.run(profiler.profile(org, cid, again=again))
 
 
 # ── Done when 1: the body of Zoho Books, with no network ───────────────────
@@ -445,3 +457,86 @@ def test_the_served_statuses_equal_those_of_the_org_read() -> None:
 
     assert profiler_api.SERVED_STATUSES == api_org_read.SERVED_STATUSES
 
+
+
+# ── SEM-18b-2: the count of a refused entity, and "Read it again" ──────────
+
+
+def test_a_refused_entity_of_two_ops_counts_each_name_once() -> None:
+    """The P3 of SEM-18b-1: two ops share a refused ``items``. Each field
+    name counts once for the entity, so ``left_out`` is the entity plus its
+    names. Mutation: count the columns of each op -> the count is too high
+    -> red."""
+    bills = ZOHO_BOOKS.op("list_bills")
+    credits = ZOHO_BOOKS.op("list_vendor_credits")
+    template = _with_projection(ZOHO_BOOKS, "list_bills", dataclasses.replace(
+        bills.projection, items="bills-2", fields=("bill_id", "total")))
+    template = _with_projection(template, credits.name, dataclasses.replace(
+        credits.projection, items="bills-2", fields=("bill_id", "total", "balance")))
+    body, left_out = profiler_api.api_body(template)
+    assert "bills-2" not in {e["key"] for e in body["code"]["entities"]}
+    assert all(f["entity"] != "bills-2" for f in body["code"]["fields"])
+    # The entity, then bill_id, total and balance: four, not six.
+    assert left_out == 4
+
+
+def _org_row(aw: Any, template: Any) -> None:
+    aw.org_template = template
+    aw.row = _row(f"api:{ORG_TEMPLATE}",
+                  meta={connect.META_OPS_HASH: connect.ops_hash(template)})
+
+
+def _a_and_b() -> tuple[Any, Any]:
+    """Two org templates with the same ops and another projection of
+    ``list_bills``. So ``ops_hash`` is the same, and the shape hash is not.
+    B changes only the types, so A and B hold the same ``code`` keys. So
+    only the version check of ``_builds_again`` can build the draft again."""
+    a = dataclasses.replace(ZOHO_BOOKS, id=ORG_TEMPLATE)
+    op = a.op("list_bills")
+    b = _with_projection(a, "list_bills", dataclasses.replace(op.projection, types=()))
+    assert connect.ops_hash(a) == connect.ops_hash(b)
+    assert profiler_api.api_body(a)[0] != profiler_api.api_body(b)[0]
+    return a, b
+
+
+def test_read_again_after_a_to_b_to_a_builds_a_new_draft(aw) -> None:
+    """The note of D-18b-5. A template goes from A to B and back to A. The
+    row of hash A exists, so a connect run ends ``same`` and the approved
+    model stays B. The admin's "Read it again" saves a new draft of A.
+    Mutation: drop the version check of ``_builds_again`` -> ``same`` -> red."""
+    a, b = _a_and_b()
+    _org_row(aw, a)
+    assert _profile().version == 1
+    aw.rows[0].state = "archived"
+    _org_row(aw, b)
+    assert _profile().version == 2
+    aw.rows[1].state = "approved"
+    _org_row(aw, a)
+    assert _profile().outcome == profiler.SAME
+    out = _profile(again=True)
+    assert (out.outcome, out.version) == (profiler.SAVED, 3), out
+    assert aw.saved[-1]["body"] == profiler_api.api_body(a)[0]
+    # The new draft is the highest version now, so a second press ends same.
+    assert _profile(again=True).outcome == profiler.SAME
+    assert aw.sent == []
+
+
+def test_read_again_brings_back_a_rejected_item(aw) -> None:
+    """The restore of SEM-16a (§10.14 fix 1), on an API row. Mutation: drop
+    the ``code`` item check of ``_builds_again`` -> ``same`` -> red."""
+    assert _profile().version == 1
+    code = aw.rows[0].body["code"]
+    code["fields"] = [f for f in code["fields"]
+                      if (f["entity"], f["key"]) != ("bills", "total")]
+    assert _profile().outcome == profiler.SAME
+    out = _profile(again=True)
+    assert (out.outcome, out.version) == (profiler.SAVED, 2), out
+    assert {"entity": "bills", "key": "total", "type": "money"} in (
+        aw.saved[-1]["body"]["code"]["fields"])
+
+
+def test_read_again_of_the_newest_full_row_ends_same(aw) -> None:
+    """With no change and no rejected item, "Read it again" writes no row."""
+    assert _profile().version == 1
+    assert _profile(again=True).outcome == profiler.SAME
+    assert len(aw.saved) == 1
