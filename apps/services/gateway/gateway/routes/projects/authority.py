@@ -697,10 +697,11 @@ WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)
 RETURNING id
 """
 
-#: Each project that :func:`end_person_roles` writes. A revoke and a delete of
-#: the project hold the project row before the grant row, so a removal does too,
-#: with the flag on or off. The other order is a deadlock. A delete of a whole
-#: subtree locks the parent first, so it can still meet one, and one act rolls back.
+#: Each project that :func:`end_person_roles` writes. A delete of the project
+#: holds the project row before the grant row, so a removal does too, with the
+#: flag on or off. The other order is a deadlock. A revoke in Share takes this
+#: order only with the flag on. A delete of a whole subtree locks the parent
+#: first, so it can still meet a deadlock, and then one act rolls back.
 LOCK_PERSON_PROJECTS_SQL = f"""
 SELECT id FROM pm_projects
 WHERE organization_id = CAST(:org AS uuid) AND id NOT IN ({PERSONAL_TREE_SQL})

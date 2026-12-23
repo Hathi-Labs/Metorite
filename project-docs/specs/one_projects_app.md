@@ -2083,7 +2083,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
 - The two deletes run in each organization, with the flag on or off.
 - **The record.** The timeline of each project gets the line "Revoked" with the subject, as for a normal revoke. The purge also counts the grants.
-- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A revoke and a delete of one project use the same order, so they cannot deadlock. A delete of a project with sub-projects locks the parent first, so it can still meet one. Then the database stops one act, that act changes nothing, and a retry works.
+- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A delete of one project uses the same order, so it cannot deadlock with them. A revoke in Share uses it only with the flag on. A delete of a project with sub-projects locks the parent first, so it can still meet a deadlock. Then the database stops one act, that act changes nothing, and a retry works.
 - **Old rows.** This rule cleans nothing that ended before it shipped. The switch-over (§9g.4) clears a lead or a grant of a removed person, and a grant of a group that is gone.
 
 ### 9g.4 The switch-over (PJM-5)
