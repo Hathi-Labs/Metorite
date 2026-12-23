@@ -1227,8 +1227,8 @@ batches in the week to 2026-12-23. The `Lint` job now runs
 `scripts/no_db_tests.py` on the database tests that the PR adds or changes. A
 missing `_DB_GATE` blocks the PR there.
 
-Limit: a changed helper or fixture file does not select the tests that import
-it. Fence: `tests/unit/test_no_db_tests.py`.
+Limits: a changed helper or fixture file does not select the tests that import
+it. A file with no gate, no R8 name and no `_r8` import is not selected. Fence: `tests/unit/test_no_db_tests.py`.
 
 ### CIV-9 · A faster full suite
 

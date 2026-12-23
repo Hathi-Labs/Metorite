@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -46,10 +47,15 @@ def test_it_takes_the_added_and_changed_database_tests_only(repo: Path) -> None:
     (unit / "test_fence_r8.py").write_text(HEAD + "X = 1\n", encoding="utf-8")
     (unit / "test_new_r8.py").write_text(HEAD, encoding="utf-8")
     (unit / "test_plain.py").write_text("X = 1\n", encoding="utf-8")
+    (unit / "test_no_gate_r8.py").write_text("def test_a(promoted): ...\n", encoding="utf-8")
+    (unit / "test_reader.py").write_text("from tests.unit.test_old_r8 import X\n", encoding="utf-8")
+    (unit / "_kit_r8.py").write_text(HEAD, encoding="utf-8")
     (unit / "test_gone_r8.py").unlink()
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "change")
-    assert no_db_tests.changed_r8_files("HEAD^1", repo) == ["tests/unit/test_new_r8.py", "tests/unit/test_old_r8.py"]
+    assert no_db_tests.changed_r8_files("HEAD^1", repo) == [
+        "tests/unit/test_new_r8.py", "tests/unit/test_no_gate_r8.py", "tests/unit/test_old_r8.py",
+        "tests/unit/test_reader.py"]
 
 
 @pytest.mark.parametrize(("body", "rc"), [
@@ -66,10 +72,27 @@ def test_a_missing_gate_fails_even_when_the_caller_has_a_database(
     assert no_db_tests.run(["test_x_r8.py"], tmp_path) == rc
 
 
-def test_a_slow_run_gives_a_warning_and_no_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "test_x_r8.py").write_text("import time\ndef test_a():\n    time.sleep(60)\n", encoding="utf-8")
-    assert no_db_tests.run(["test_x_r8.py"], tmp_path, timeout=0.5) == 0
+def test_a_slow_run_gives_a_warning_and_leaves_no_child(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pid = tmp_path / "pid"
+    (tmp_path / "test_x_r8.py").write_text(
+        "import subprocess\ndef test_a():\n"
+        f"    p = subprocess.Popen(['sleep', '120'])\n    open({str(pid)!r}, 'w').write(str(p.pid))\n    p.wait()\n",
+        encoding="utf-8")
+    assert no_db_tests.run(["test_x_r8.py"], tmp_path, timeout=12, workers=0) == 0
     assert "::warning" in capsys.readouterr().out
+    child = int(pid.read_text())
+    for _ in range(50):
+        if not _alive(child):
+            break
+        time.sleep(0.1)
+    assert not _alive(child)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
 
 
 def test_every_database_variable_of_the_shards_is_dropped() -> None:
@@ -84,6 +107,8 @@ def test_every_database_variable_of_the_shards_is_dropped() -> None:
 def test_the_lint_job_runs_it_and_it_blocks() -> None:
     lint = yaml.safe_load((ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))["jobs"]["lint"]
     step = next(s for s in lint["steps"] if "no_db_tests.py" in s.get("run", ""))
-    assert "continue-on-error" not in step and "|| true" not in step["run"]
+    assert set(step) == {"name", "run"}  # no `if`, no continue-on-error
+    assert "|| true" not in step["run"]
+    assert 'pull_request ]; then\n  uv run python scripts/no_db_tests.py --base "$(git rev-parse HEAD^1)"\n' in step["run"]
     assert "services" not in lint  # the point: this job has no database
     assert lint["steps"][0]["with"]["fetch-depth"] == 2  # HEAD^1 is main
