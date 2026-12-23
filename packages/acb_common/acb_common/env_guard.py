@@ -936,8 +936,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
     # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
-    # tool may point it elsewhere.
+    # tool may point it elsewhere. Task 6522: DEV_MODEL_SPEND_LOG names the spend
+    # log of the router, and DEV_MODEL_MAX_BUDGET_USD caps its spend.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    "DEV_MODEL_SPEND_LOG", "DEV_MODEL_MAX_BUDGET_USD",
     # Task 6404: the Go image that builds the WhatsApp link service. Root runs
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",

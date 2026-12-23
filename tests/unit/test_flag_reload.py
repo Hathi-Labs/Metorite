@@ -387,6 +387,7 @@ _READERS = {
     "STUDIO_APP_INDEX_ORGS": ("acb_common.studio_flags", "app_index_on"),
     "STUDIO_APP_ROLES_ORGS": ("acb_common.studio_flags", "app_roles_on"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_ART_ORGS": ("gateway.routes.studio.flags", "art_allowed"),
     "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),

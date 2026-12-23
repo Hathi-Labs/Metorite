@@ -1,9 +1,10 @@
 """Automation · the labels of a thread after a status write, with no session
 open across a provider call (WS-17 EM-T4a-3 PR 3).
 
-Spec: ``email_app_master_plan.md`` §10.4.6, item 3. Two status writers use
-this: ``replyzero._mark_thread_replied`` and
-``replyzero.apply_thread_status_correction``. Each one commits its status row
+Spec: ``email_app_master_plan.md`` §10.4.6, item 3. Three status writers use
+this: ``replyzero._mark_thread_replied``,
+``replyzero.apply_thread_status_correction`` and, since task 6520, the close of
+a task (``replyzero.settle_closed_task``). Each one commits its status row
 first. Then :func:`settle_thread` works in rounds:
 
 1. One short block locks the message rows, reads the status row, and sets the
@@ -181,10 +182,10 @@ async def _apply(
     - The row is still the one of this job, or there is no row: *label* goes
       on the thread, as before the split. The same for a newer automated write
       of the same status.
-    - A closed task wrote it later (``tasks/email_link.py``). Its label job
-      commits before its status does, so this job can put its label over that
-      "Done". This puts "Done" back. ⚠️ It works when the status is committed
-      at the last look. Task 6520 owns the order of the two commits.
+    - A closed task wrote it later (``tasks/email_link.py``). This sets "Done".
+      The label step of the tick does the same after its commit (task 6520).
+      But it is best effort: a restart of the gateway or a refused sign-in
+      loses it. "Done" is right in each case, so this job does not wait for it.
     - The member wrote it later. A write of the member starts a label job of
       its own, so this changes nothing. One exception: a held thread gets
       "Done", because the job of the click leaves the rows to the writer that

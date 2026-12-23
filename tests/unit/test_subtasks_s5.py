@@ -24,7 +24,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import agent_review, bulk, cascade, core, move, personal, tasks
 
 
@@ -257,7 +257,7 @@ def complete_door(monkeypatch):
         return PARENT
 
     async def complete_for_member(db, task, email):
-        return {"row": task}
+        return {"row": task}, None
 
     async def complete_subtree(db, vis, task_id, *, by):
         seen["cascade"].append(task_id)
@@ -281,7 +281,7 @@ def complete_door(monkeypatch):
 
 
 async def test_complete_without_the_flag_leaves_the_children_open(complete_door):
-    got = await personal.complete_task("parent", user=_user())
+    got = await personal.complete_task("parent", BackgroundTasks(), user=_user())
     assert complete_door["cascade"] == []
     assert "subtasks_completed" not in got
 
@@ -307,18 +307,19 @@ async def test_a_refused_cascade_never_completes_the_parent(
 
     async def complete_for_member(db, task, email):
         completed.append(task.id)
-        return {"row": task}
+        return {"row": task}, None
 
     monkeypatch.setattr(personal, "complete_subtree", refuse)
     monkeypatch.setattr(personal, "complete_for_member", complete_for_member)
     with pytest.raises(HTTPException):
-        await personal.complete_task("parent", user=_user(), include_subtasks=True)
+        await personal.complete_task(
+            "parent", BackgroundTasks(), user=_user(), include_subtasks=True)
     assert completed == []
 
 
 async def test_complete_with_the_flag_cascades_and_reports(complete_door):
     got = await personal.complete_task(
-        "parent", user=_user(), include_subtasks=True)
+        "parent", BackgroundTasks(), user=_user(), include_subtasks=True)
     assert complete_door["cascade"] == ["parent"]
     assert got["subtasks_completed"] == 2
     assert got["subtask_changes"] == [{"task_id": "child-1"}, {"task_id": "grand-1"}]
