@@ -1298,10 +1298,11 @@ class TestTheStoredText:
 
     @staticmethod
     def _reads_each_line(monkeypatch, model: Model) -> None:
-        """A model that gives one invoice for the one "Invoice" line of a text."""
+        """A model that gives one invoice for the one "Invoice" line of a text.
+        The number of the line is optional."""
         async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
             model.calls.append(messages)
-            line = re.search(r"^Invoice (INV-\d+) .*?(INR [\d,]+)(?: is due on (.+)\.)?$",
+            line = re.search(r"^Invoice (?:(INV-\d+) )?.*?(INR [\d,]+)(?: is due on (.+)\.)?$",
                              messages[-1]["content"], re.M)
             facts = [] if line is None else [{
                 "type": "invoice", "quote": line[0], "ref": line[1], "amount": line[2],
@@ -1314,6 +1315,21 @@ class TestTheStoredText:
         w.sql.clear()
         async with _as_app(w.p, w.p.org_a):
             return await job.extract_insights((box or w.box).aid)
+
+    @staticmethod
+    async def _answer(w, monkeypatch) -> str:
+        """The answer of the chat tool, through the real route."""
+        from tests.unit.test_email_insights_route import agents
+
+        async def _route(_path, params=None):
+            # Each filter that the tool does not send is None, as over HTTP.
+            args = dict.fromkeys(inspect.signature(insights_route.list_insights).parameters)
+            args |= {**(params or {}), "limit": 20, "offset": 0,
+                     "user": SimpleNamespace(email=w.box.owner)}
+            return await insights_route.list_insights(**args)
+        monkeypatch.setattr(agents, "_get", _route)
+        async with _as_app(w.p, w.p.org_a):
+            return await agents.query_insights("finance", window="all")
 
     @staticmethod
     def _asked_the_table(w) -> bool:
@@ -1402,23 +1418,12 @@ class TestTheStoredText:
         ({"ocr": True}, True), ({"truncated": True}, True), ({}, False),
     ], ids=["ocr", "cut", "whole"])
     async def test_an_ocr_or_cut_text_says_check_this(self, w, monkeypatch, row, check):
-        from tests.unit.test_email_insights_route import agents
-
         Model(monkeypatch)
         self._mail(w, name="scan.pdf", text=_INVOICE, **row)
         await self._run(w)
         facts = _facts(w.p.admin_engine, w.box.aid)
         assert [float(f["confidence"]) for f in facts] == [pytest.approx(0.3 if check else 0.9)]
-
-        async def _route(_path, params=None):
-            # Each filter that the tool does not send is None, as over HTTP.
-            args = dict.fromkeys(inspect.signature(insights_route.list_insights).parameters)
-            args |= {**(params or {}), "limit": 20, "offset": 0,
-                     "user": SimpleNamespace(email=w.box.owner)}
-            return await insights_route.list_insights(**args)
-        monkeypatch.setattr(agents, "_get", _route)
-        async with _as_app(w.p, w.p.org_a):
-            out = await agents.query_insights("finance", window="all")
+        out = await self._answer(w, monkeypatch)
         assert "INV-204" in out and ("check this" in out) is check
 
     async def test_a_scan_gives_facts_only_from_its_stored_text(self, w, monkeypatch):
@@ -1485,8 +1490,9 @@ class TestTheStoredText:
         "Invoice INV-204 Total INR 5,000",
         "Invoice INV-204 for INR 5,000 is due on 15 Jan 2021.",
     ], ids=["no-date", "wrong-date"])
-    async def test_the_body_wins_over_an_equal_fact_of_a_scan(self, w, monkeypatch, scan):
-        """Review of 40e6179058, P1: the first write of a key keeps it."""
+    async def test_the_body_wins_over_a_scan_with_the_same_number(self, w, monkeypatch, scan):
+        """Review of 40e6179058, P1: the first write of a key keeps it. The
+        body and the scan both give INV-204, so they have one key."""
         self._reads_each_line(monkeypatch, Model(monkeypatch))
         self._mail(w, body=_INVOICE, name="scan.pdf", text=scan, ocr=True)
         stats = await self._run(w)
@@ -1494,6 +1500,27 @@ class TestTheStoredText:
         assert [(f["attachment_id"], str(f["due_on"]), round(float(f["confidence"]), 2))
                 for f in facts] == [(None, "2027-01-15", 0.9)]
         assert stats.stored_files == 1 and stats.kept == 1
+
+    async def test_a_scan_with_a_number_takes_the_body_fact_with_none(self, w, monkeypatch):
+        """MIQ-9e and MIQ-9f together. The number stays, and the answer says
+        "check this". A second read of the mail changes nothing."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, fid = self._mail(w, body="Invoice for INR 5,000 is due on 15 Jan 2027.",
+                              name="scan.pdf", text="Invoice INV-204 Total INR 5,000", ocr=True)
+        rows = []
+        for counts in ((2, 0), (1, 1)):
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE id = CAST(:m AS uuid)"), {"m": mid})
+            stats = await self._run(w)
+            assert (stats.read, stats.facts, stats.kept) == (1, *counts)
+            (fact,) = _facts(w.p.admin_engine, w.box.aid)
+            assert (fact["ref"], str(fact["attachment_id"])) == ("INV-204", fid)
+            assert float(fact["confidence"]) == pytest.approx(0.3)
+            rows.append({k: v for k, v in fact.items() if k != "updated_at"})
+        assert rows[0] == rows[1]
+        out = await self._answer(w, monkeypatch)
+        assert "INV-204" in out and "check this" in out
 
     async def test_a_scan_with_no_equal_body_fact_gives_its_own(self, w, monkeypatch):
         self._reads_each_line(monkeypatch, Model(monkeypatch))
