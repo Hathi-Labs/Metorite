@@ -58,7 +58,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     (AUTHORITY, "LED_SUBTREE_SQL"): "The public walk SQL of the seam: each project that the member leads, and each project below one.",
     (AUTHORITY, "OWN_APPS_SQL"): "The public walk SQL of the seam (SW-45): the own apps, with the nearest app of each project.",
     (AUTHORITY, "APP_LEADS_SQL"): "The public walk SQL of the seam (SW-45): the leads of a project and its ancestors, nearest first.",
-    (AUTHORITY, "PROJECT_ADMINS_SQL"): "WS-64 PJM-1 (D-OP-18 rule 3), in the seam: the project admins of one project, and a lead is one.",
+    (AUTHORITY, "MEMBERS_UP_SQL"): "WS-64 PJM-2 (D-OP-18 rule 3), in the seam: the walk up from one project, for its members, its admins and its leads.",
     (PERSONAL, "led_projects_for"): (
         "WS-39 S6e `/projects/my/led`, older than SW-45. It lists the projects that the member leads"
         " directly, with no walk, for My Tasks. It decides no authority and no app ownership."),

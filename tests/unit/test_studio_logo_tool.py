@@ -84,7 +84,7 @@ def test_the_tool_is_a_write_in_the_dark_studio_logo_pack_only() -> None:
     assert tp.PACKS["studio-logo"].surface_slugs == ()
     order = list(tp.PACKS)
     at = order.index("studio-logo")
-    assert order[at - 1:at + 2] == ["studio-look", "studio-logo", "studio-history"]
+    assert order[at - 1:at + 2] == ["studio-look", "studio-logo", "studio-art"]
 
 
 @pytest.mark.parametrize("words", [

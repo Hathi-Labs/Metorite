@@ -394,6 +394,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-LOGO (task 5588): the logo of an app, in the dark pack studio-logo.
     "studio_logo": ("make a logo for my studio app",
                     "make a new logo for my studio app"),
+    # STU-ART (task 6546): a graphic of an app, in the dark pack studio-art.
+    "studio_image": ("make icons for my studio app",
+                     "make a banner for my app"),
     # BRAIN-4a (task 6662): the saved versions of a draft, in the dark pack studio-history.
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",

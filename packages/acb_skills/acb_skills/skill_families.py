@@ -1426,8 +1426,30 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU STU-ART (task 6546): the tool that makes a graphic of an app with the same picture
+    # tier. A dark pack as studio-logo: no surface and NOT in tool_packs.FOLLOWS.
+    # Fence: test_studio_art_tool.py.
+    "studio-art": {
+        "label": "AI Studio app graphics",
+        "summary": (
+            "Make a graphic of a Studio app with the picture service."
+        ),
+        "description": (
+            "A tool pack: the one tool that makes a graphic of an app of the member, such as "
+            "an icon or a banner, with the picture tier of the Console. Each picture is "
+            "charged. A run loads a pack only where tool packs are on, so until then this "
+            "switch has no effect."
+        ),
+        "tools": (
+            "studio_image",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU BRAIN-4a (task 6662): the tool that lists the saved versions of the draft of an
-    # app and restores one. A pack of the same owner, after studio-logo and before studio-share.
+    # app and restores one. A pack of the same owner, after studio-art and before studio-share.
     # It has no surface, and it is NOT in tool_packs.FOLLOWS, because a Studio turn is at its
     # tool cap. Only the owner's pack list turns it on. Fence: test_studio_revision_tool.py.
     "studio-history": {
