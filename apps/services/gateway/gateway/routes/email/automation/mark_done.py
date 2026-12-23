@@ -53,6 +53,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException
+from gateway.routes.email.automation import stale_labels
 from gateway.routes.email.core import (
     _instantiate_provider,
     _log,
@@ -444,14 +445,19 @@ async def _mirror_state(
         for r in rows}
 
 
-async def _push_state(provider: Any, state: dict[str, frozenset[str]]) -> None:
+async def _push_state(provider: Any, state: dict[str, frozenset[str]]) -> int:
     """Send each message its whole set of conversation labels: the ones it
-    has, and the removal of the rest. Best effort for each message."""
+    has, and the removal of the rest. Best effort for each message. Returns
+    how many messages refused."""
+    refused = 0
     for pmid, labels in sorted(state.items()):
-        with contextlib.suppress(Exception):
+        try:
             await provider.set_labels(
                 pmid, add=sorted(labels),
                 remove=[lab for lab in _CONVERSATION_LABELS if lab not in labels])
+        except Exception:
+            refused += 1
+    return refused
 
 
 async def converge(provider: Any, account_id: str, thread_id: str) -> None:
@@ -463,15 +469,33 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     labels committed before it sent them, so the last read sees each such
     change. So an older job never leaves its labels at the provider over the
     labels of a newer write, of the member or of a writer (D2a, F3).
+
+    A push that no message refused is stored on the status row that it read
+    BEFORE the labels (``stale_labels.mark_pushed``, task 6501). Each label
+    that no message wears is gone, because the push names every one.
     """
     sent: dict[str, frozenset[str]] | None = None
+    stamp, refused = None, 0
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
+            stamp = await _stamp(db, account_id, thread_id)
             state = await _mirror_state(db, account_id, thread_id)
         if state == sent:
-            return
-        await _push_state(provider, state)
+            break
+        refused = await _push_state(provider, state)
         sent = state
+    if not refused:
+        await stale_labels.mark_pushed(
+            account_id, thread_id, stamp,
+            set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
+
+
+async def _stamp(db: Any, account_id: str, thread_id: str) -> Any:
+    """``classified_at`` of the status row, or None."""
+    return (await db.execute(text(
+        "SELECT classified_at FROM email_thread_status "
+        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid"
+    ), {"aid": account_id, "tid": thread_id})).scalar()
 
 
 # ── The writers: ask the hold again after the I/O ────────────────────────────
@@ -948,6 +972,7 @@ async def resolve_marked(
         previous = await _previous_state(db, account_id, thread_id)
         await db.execute(text(_done_upsert_sql()), {
             **params, "reason": MANUAL_DONE_REASON})
+        await stale_labels.remember_act(db, account_id, thread_id, "DONE")
         await _settle_in_request(db, account_id, thread_id, "Done")
         # Done closes each open task of the thread, as before. It runs last and
         # in a savepoint, so its failure cannot undo the writes above.
@@ -967,6 +992,8 @@ async def resolve_marked(
         **params, "st": restore.status, "reason": reason})).scalar()
     if written is None:
         raise HTTPException(status_code=409, detail=MOVED_ON_DETAIL)
+    await stale_labels.remember_act(
+        db, account_id, thread_id, restore.status, follow_up=restore.follow_up)
     await _settle_in_request(
         db, account_id, thread_id, _RESTORE_LABELS[restore.status],
         follow_up=restore.follow_up)
@@ -1001,6 +1028,7 @@ async def _reopen(
         background.add_task(
             _reconcile_labels_bg, account_id, thread_id, _RESTORE_LABELS[status])
         return {"ok": True, "thread_id": thread_id, "done": False}
+    await stale_labels.remember_act(db, account_id, thread_id, status)
     await _settle_in_request(db, account_id, thread_id, _RESTORE_LABELS[status])
     background.add_task(push_labels, account_id, thread_id)
     return {"ok": True, "thread_id": thread_id, "done": False}

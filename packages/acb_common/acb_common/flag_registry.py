@@ -2042,6 +2042,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
+    # ── A label that a sync brings back late (task 6501) ────────────────────
+    #
+    # `email_stale_label_orgs` lists the organization ids whose label learner
+    # leaves alone an old label that a sync read before the label push of the
+    # member's own act ended, or `*` for each one. Empty means off, the
+    # default: the learner acts as before. The status row stores the labels
+    # before the act, and the end of the push, with the flag on and off. The
+    # one reader is
+    # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
+    # no restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    email_stale_label_orgs: str = ""
+
     # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
     #
     # `email_save_attachment_orgs` lists the organization ids whose

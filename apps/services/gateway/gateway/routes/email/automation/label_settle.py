@@ -41,14 +41,13 @@ module reaches it through ``mark_done.settle_labels``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common.db import BackgroundSlotTimeout
-from gateway.routes.email.automation import mark_done
+from gateway.routes.email.automation import mark_done, stale_labels
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     _log,
@@ -114,6 +113,10 @@ class Mailbox:
     store: Any
     #: The credentials that :meth:`keep` wrote last.
     _written: str | None = field(default=None, repr=False)
+    #: What :func:`settle_thread` told the provider. ``push.gone()`` is None
+    #: when a message refused a label (task 6501).
+    push: stale_labels.PushReport = field(
+        default_factory=stale_labels.PushReport)
 
     async def sign_in(self) -> bool:
         """Authenticate with no session open. A rotated token is stored at
@@ -276,7 +279,8 @@ async def settle_thread(
     (:data:`_MEMBER_FIRST_DELAYS`), for a request that a member waits for.
 
     A message that the provider refuses is skipped, and the others go on. Its
-    local label stays, as before the split. A block that gets no connection
+    local label stays, as before the split. ``mailbox.push`` counts it, and one
+    ``email.label_push_refused`` line names the mailbox and the thread. A block that gets no connection
     passes its error up: the first one after one retry. The status row is
     committed by then, so the caller must not report it as lost. A look that
     fails raises nothing, because the local labels are set by then.
@@ -301,29 +305,50 @@ async def settle_thread(
         _log.warning("email.label_rows_busy", account_id=account_id,
                      thread_id=thread_id)
         return False
+    try:
+        await _push_rounds(mailbox, thread_id, first, _step, look_delays)
+    finally:
+        if mailbox.push.refused:
+            _log.warning("email.label_push_refused", account_id=account_id,
+                         thread_id=thread_id, count=mailbox.push.refused)
+    return True
+
+
+async def _push_rounds(
+    mailbox: Mailbox, thread_id: str, first: tuple[_State, _State],
+    step: Callable[[], Awaitable[tuple[_State, _State] | None]],
+    look_delays: tuple[float, ...],
+) -> None:
+    """The pushes and the looks of :func:`settle_thread`, after its first
+    block. ``mailbox.push`` holds what the provider took."""
+    account_id, report = mailbox.account_id, mailbox.push
     before, here = first
     told: _State | None = None
     for turn in range(1, _ROUNDS + 1):
         push = _difference(before, here, told)
+        report.worn = set().union(
+            *(labels for pmid, labels in here.values() if pmid))
         if not push:
-            return True
+            return
         for pmid, add, remove in push:
-            with contextlib.suppress(Exception):  # best effort, each message
+            try:  # best effort, each message
                 await mailbox.provider.set_labels(pmid, add=add, remove=remove)
+                report.removed.update(remove)
+            except Exception:
+                report.refused += 1
         await mailbox.keep()
         told = here
         if turn == _ROUNDS:
             _log.info("email.label_rounds_spent", account_id=account_id,
                       thread_id=thread_id)
-            return True
+            return
         why = "rows_busy"
         try:
-            looked = await _when_free(_step, look_delays)
+            looked = await _when_free(step, look_delays)
         except Exception as exc:
             looked, why = None, type(exc).__name__
         if looked is None:
             _log.warning("email.label_look_gave_up", account_id=account_id,
                          thread_id=thread_id, why=why)
-            return True
+            return
         before, here = looked
-    return True

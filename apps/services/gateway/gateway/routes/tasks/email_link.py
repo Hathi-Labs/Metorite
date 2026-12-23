@@ -211,7 +211,10 @@ async def propagate_task_done_to_thread(
             "lmat": lm.received_at if lm else None})
 
     # Lazy: the email package must not load with the tasks package (cycle).
+    from gateway.routes.email.automation import stale_labels
     from gateway.routes.email.automation.label_settle import status_stamp
+    # Task 6501: it reads the labels of the thread and takes no message row.
+    await stale_labels.remember_act(db, account_id, thread_id, "DONE")
     return ThreadMarkedDone(
         account_id, thread_id, await status_stamp(db, account_id, thread_id))
 

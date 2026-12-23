@@ -17,7 +17,7 @@ from fastapi import BackgroundTasks, Depends, Query
 from gateway import decide_features
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation import approval_ask, mark_done
+from gateway.routes.email.automation import approval_ask, mark_done, stale_labels
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
@@ -84,6 +84,7 @@ async def _upsert_thread_status(
     guard: bool = False, seen_at: Any = None, keep_held: bool = False,
     member_guard: bool = False, member_seen: Any = None,
     member_wins: bool = False, approval: Any = approval_ask.NO_MARK,
+    member_act: bool = False,
 ) -> bool:
     """Write a thread's Reply Zero status. Returns True when it wrote the row.
 
@@ -126,7 +127,12 @@ async def _upsert_thread_status(
     automated write keeps the mark of a HELD row
     (``mark_done.keep_held_expression``). With no ``approval`` the
     statement and its parameters are the old ones. This is the ONE writer
-    of the column."""
+    of the column.
+
+    ``member_act`` (task 6501) is for the Fix of the member. It keeps
+    ``labels_before`` and ``labels_pushed_at`` for ``stale_labels.remember_act``,
+    which the Fix calls next. Each other write clears both, because the labels
+    of the member's act are no longer the right ones. A HELD row keeps them."""
     automated = preserve_done or guard or keep_held
     marked = approval is not approval_ask.NO_MARK
     mark_col = ", approval_ask" if marked else ""
@@ -150,6 +156,10 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
+    forget = "" if member_act else "".join(
+        f",\n             {col} = "
+        f"{mark_done.keep_held_expression(automated, col, 'NULL')}"
+        for col in ("labels_before", "labels_pushed_at"))
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -185,7 +195,7 @@ async def _upsert_thread_status(
              last_message_at = {at_expr},
              reason = {reason_expr}, classified_at = {classified_expr},{mark_set}
              -- Re-arm the follow-up reminder whenever the thread changes hands.
-             follow_up_reminded_at = {reminder_expr}{where}{returning}"""
+             follow_up_reminded_at = {reminder_expr}{forget}{where}{returning}"""
     ), params)
     if not (guard or member_guard):
         return True
@@ -2592,6 +2602,7 @@ async def _mark_thread_replied(
 
 async def _reconcile_labels_bg(
     account_id: str, thread_id: str, keep_label: str | None,
+    written_at: Any = None,
 ) -> None:
     """Background: instantiate the provider and collapse a thread's Reply Zero
     labels to ``keep_label`` (None clears all conversation + Follow-up labels).
@@ -2609,7 +2620,10 @@ async def _reconcile_labels_bg(
     10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
     the block raises ``TenantUnbound``, and the handler below logs it. The
     provider calls stay inside the block, as they did before, and EM-T4a-4
-    owns that I/O."""
+    owns that I/O.
+
+    *written_at* is the stamp of the act (``stale_labels.remember_act``). With
+    it, a whole push is stored on that act after the block (task 6501)."""
     if not thread_id:
         return
     try:
@@ -2626,10 +2640,13 @@ async def _reconcile_labels_bg(
             provider = _instantiate_provider(acc.provider, creds)
             if not await provider.authenticate():
                 return
+            watched = stale_labels.WatchedProvider(provider)
             await _reconcile_thread_labels(
-                db, provider, account_id, thread_id, keep_label)
+                db, watched, account_id, thread_id, keep_label)
             if provider.credentials_dirty():
                 await _persist_rotated_creds(db, store, account_id, provider)
+        await stale_labels.mark_pushed(
+            account_id, thread_id, written_at, watched.report.gone())
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.reconcile_labels_bg_failed",
                      account_id=account_id, error=str(exc)[:160])
@@ -2692,9 +2709,13 @@ async def apply_thread_status_correction(
                 latest.id if latest else None,
                 latest.received_at if latest else None, "Fix correction",
                 keep_held=automated, member_guard=seen is not None,
-                member_seen=(seen or {}).get(thread_id))
+                member_seen=(seen or {}).get(thread_id),
+                member_act=not automated)
             if not wrote:
                 return {"ok": False, "member": True}
+            if not automated:
+                await stale_labels.remember_act(
+                    db, account_id, thread_id, rz_status)
             # The upsert holds the row lock, so this read stays true until
             # the block commits. No read with the flag off.
             held = automated and await mark_done.thread_is_held(
@@ -2766,7 +2787,10 @@ async def _swap_labels(
     block across I/O. *member_waits* defaults to "not automated". When
     the provider refuses the sign-in, no label changes, as before. Returns None
     when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
-    that did not answer the sign-in raises, and that names no cause."""
+    that did not answer the sign-in raises, and that names no cause.
+
+    The act of a member then stores that its push is whole, when no message
+    refused a label (task 6501). The learner is no act, so it stores nothing."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -2783,6 +2807,9 @@ async def _swap_labels(
         await mark_done.recheck_in_own_block(
             mailbox.provider, account_id, [thread_id])
         await mailbox.keep()
+    elif changed:
+        await stale_labels.mark_pushed(
+            account_id, thread_id, written_at, mailbox.push.gone())
     return None if changed else "busy"
 
 
@@ -3429,12 +3456,12 @@ async def resolve_thread(
                 db, background, account_id=req.account_id,
                 thread_id=req.thread_id, done=req.done, restore=req.restore,
                 user_email=user.email or "anonymous")
-        keep_label = "Done"
+        keep_label, status = "Done", "DONE"
         if req.dismiss:
             # A dead loop the user will never answer: file it as FYI. DONE
             # would lie (nothing was completed — and it would close captured
             # tasks); leaving it NEEDS_REPLY keeps a zombie in the ledger.
-            keep_label = "FYI"
+            keep_label = status = "FYI"
             await db.execute(text(
                 "UPDATE email_thread_status SET status = 'FYI', "
                 "reason = 'Dismissed by the user', classified_at = now() "
@@ -3497,10 +3524,15 @@ async def resolve_thread(
                 "UPDATE email_thread_status SET status = :st, classified_at = now() "
                 "WHERE account_id = :aid AND thread_id = :tid"
             ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id})
+            status = new_status
+        # Task 6501: no label has changed yet, so this still sees each one.
+        written_at = await stale_labels.remember_act(
+            db, req.account_id, req.thread_id, status)
         # Collapse the provider/local labels to match the new status (clears the
         # stale Reply / Awaiting / Follow-up that the status update alone left).
         background.add_task(
-            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label)
+            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label,
+            written_at)
         return {"ok": True, "thread_id": req.thread_id, "done": req.done}
 
 

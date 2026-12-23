@@ -139,9 +139,9 @@ async def test_with_the_flag_on_only_an_automated_upsert_holds(monkeypatch) -> N
     assert "held_m" not in await _upsert()
     for kwargs in ({"preserve_done": True}, {"guard": True}):
         sql = await _upsert(**kwargs)
-        # Five kept values: the status, the anchor, the reason, the time and
-        # the reminder (F6).
-        assert sql.count("held_m.received_at >") == 5, kwargs
+        # Seven kept values: the status, the anchor, the reason, the time, the
+        # reminder (F6), and the two columns of a label push (task 6501).
+        assert sql.count("held_m.received_at >") == 7, kwargs
         assert "follow_up_reminded_at = CASE WHEN (" in sql, kwargs
         # The message id still moves, so the backfill does not ask again.
         assert "last_message_id = EXCLUDED.last_message_id," in sql

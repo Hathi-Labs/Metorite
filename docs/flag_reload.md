@@ -1509,6 +1509,22 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
+sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
+For each listed org, such a label teaches the label learner nothing. That holds
+when the sync started before the label push of the act ended. `*` lists every
+org, and the default is empty. Empty keeps the learner as before.
+The status row stores the two columns of the rule in both cases, so a
+switch-off loses nothing.
+
+⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+a label again that the mail server refused.
+
+Its one reader is
+`gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
 (`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
 for each mailbox and night writes `email_thread_counterparts`. `*` lists every

@@ -9,6 +9,7 @@ once from the gateway lifespan, before background sync starts.
 from __future__ import annotations
 
 import functools
+from datetime import datetime
 from typing import Any
 
 from acb_common.db import mark_background, release_background
@@ -311,7 +312,9 @@ async def bump_my_day_owner(account_id: str) -> None:
     await cache.bump_member(org, await mailbox_owner(account_id))
 
 
-async def learn_label_changes(account_id: str, changes: list) -> None:
+async def learn_label_changes(
+    account_id: str, changes: list, started_at: datetime | None = None,
+) -> None:
     """Post-sync hook: learn FROM-classification patterns from the manual label
     changes the scheduler captured during persist (``(message, old_categories)``
     pairs). Runs the SAME orchestration the manual-sync route uses, so the
@@ -320,13 +323,14 @@ async def learn_label_changes(account_id: str, changes: list) -> None:
 
     EM-T1b-1: the orchestration opens its own ``tenant_session()`` for the
     pattern writes, so it reads the organization the sync loop bound.
+    *started_at* is the start of the sync, by the database clock (task 6501).
     """
     from gateway.routes.email.transport.sync import (
         learn_from_label_change_events,
     )
 
     try:
-        await learn_from_label_change_events(account_id, changes)
+        await learn_from_label_change_events(account_id, changes, started_at)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.label_learn_hook_failed", account_id=account_id,
                      error=str(exc)[:200])
