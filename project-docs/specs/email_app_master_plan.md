@@ -4,7 +4,7 @@
 
 > 1. **A label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. An id that stays unknown makes `categories_authoritative` False, and `persist` keeps the stored labels. A system id is never unknown.
 > 2. **OPEN: a label that Metorite wrote.** A sync that read the mail before our push, or after a failed push, sees no label. The learner still takes that as a removal.
-> 3. **A label that the member deleted or renamed.** After a sync in which a mail lost a label, the scheduler reads the label list once (`label_names_now`, `_teaching_changes`). A mail teaches nothing when one of its lost labels is not in that list, or when there is no list. An Outlook mailbox that refuses its category list (403) therefore teaches no removal.
+> 3. **A label that the member deleted or renamed.** After a sync in which a mail lost a label, the scheduler reads the label list once (`label_names_now`, `_teaching_changes`). A mail teaches nothing when one of its lost labels is not in that list, or when there is no list. So an Outlook mailbox that refuses its category list (403) teaches no removal.
 > 4. **An empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
 
 > The stored copy of a mail follows the next honest read of that mail. So a deleted label leaves our copy when the sync reads the mail again. For Gmail, that is when its history names the mail, or at a resync. A deleted Outlook category stays on a mail for as long as Graph still sends it. Fences: section 6c of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_gmail_parse.py`.

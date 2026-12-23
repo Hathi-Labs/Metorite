@@ -364,7 +364,8 @@ async def test_a_refused_shell_never_feeds_the_label_learner():
     # Gmail answered its label list, so only the refusal keeps the shell out
     # (task 6635 keeps out a mail with no honest label list).
     gmail = _gmail()
-    gmail._label_ids_by_name = {}
+    gmail._label_ids_by_name = {"inbox": "INBOX"}
+    gmail._listed_label_ids = {"INBOX"}
     shell = gmail._parse_gmail_message({"id": _GMAIL_ID})
     real = gmail._parse_gmail_message({
         "id": "18c0draft", "labelIds": ["DRAFT"],
