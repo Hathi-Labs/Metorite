@@ -4,6 +4,8 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. After BRAIN-9a. The flip is the one of BRAIN-9a
 
+Task: 6660
+
 ## What
 
 **A code screen reads an export of another app.** BRAIN-9a opened the read on the action door. The page still refuses each `app:` action, in `lib/studio/doorVet.ts` and `realDoor.ts`. This slice opens the list and the get there, as BRAIN-8b did for the core reads.

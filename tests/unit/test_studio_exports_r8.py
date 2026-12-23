@@ -39,6 +39,10 @@ Without the database every test SKIPS. A skip is not a pass.
 * M9, the app of each object. ``objects_store.list_objects_of``: give each object to the
   first package. M10, a field with no stored row: ``app_exports._normal`` reads it as normal.
   ``test_r8_the_catalog_reads_the_levels_of_each_app_in_two_statements`` goes red for each.
+* M11, the export of the first check. ``invoke._run_executor``: ``export_of = org``. Each case
+  of ``test_r8_an_export_that_appears_or_changes_during_the_body_read_never_runs`` goes red.
+* M12, the connection need of A. ``invoke._run_export``: drop the call of ``_needs_connection``.
+  ``test_r8_an_app_that_waits_for_a_connection_of_the_member_gives_nothing`` goes red.
 """
 
 from __future__ import annotations
@@ -472,6 +476,75 @@ def test_r8_a_member_who_leaves_the_group_reads_nothing_at_the_next_call(apps) -
     before, during, after = _run(w, go)
     assert _titles(before) == ["Bolt", "Nut"]
     assert during == after == MISS
+
+
+@pytest.mark.parametrize("first", ["object", "export"])
+def test_r8_an_export_that_appears_or_changes_during_the_body_read_never_runs(apps, first) -> None:
+    """The first check names a read of an object of B, or the export of another app. The
+    manifest changes while the door reads the body, and the second check then names an export
+    that Ana can read. The call gets the refusal and no record. Mutation M11."""
+    w = apps
+    out: dict[str, Any] = {}
+
+    async def go() -> None:
+        mid = _mid()
+        other = await _app(w, OWEN, _stock(mid, w.exports))
+        await _roles(w, other, {"clerk": [ANA]})
+        await _item(w, other, title="Screw", qty=1)
+        old, new = _report(w.report_id, w.stock), _report(w.report_id, other)
+        if first == "object":
+            old["actions"][0]["uses"] = "object:note.list"
+        _swap(w, w.report, old)
+
+        async def on_read() -> None:
+            _swap(w, w.report, new)
+
+        out["first"] = await _list(w, ANA)
+        out["changed"] = await _list(w, ANA, on_read=on_read)
+        out["next"] = await _list(w, ANA)
+
+    _run(w, go)
+    assert out["first"][0] == 200, out["first"]
+    assert _codes([out["changed"]]) == [(403, invoke.SOURCE_NOT_OPEN)]
+    assert "Screw" not in json.dumps(out["changed"], default=str)
+    assert _titles(out["next"]) == ["Screw"]  # the export itself is readable
+
+
+#: A provider of the registry that no other suite names.
+TALLY = f"mcp:tally-{uuid.uuid4().hex[:8]}"
+
+
+def test_r8_an_app_that_waits_for_a_connection_of_the_member_gives_nothing(
+        apps, monkeypatch) -> None:
+    """App A needs a connection of the member. Ana and the owner of A have none, so B gets the
+    one 404. The connection of Ana opens the read for Ana only. Mutation M12."""
+    w = apps
+    out: dict[str, Any] = {}
+
+    async def reads(tag: str) -> None:
+        out[tag] = [await _list(w, ANA),
+                    await _door(w.a, ANA, w.report, "one", {"id": w.mine}), await _list(w, OWEN)]
+
+    async def go() -> None:
+        _swap(w, w.stock, {**_stock(w.stock_id, w.exports),
+                           "connections": [{"name": TALLY, "as": "member"}]})
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", w.b)
+        await reads("gate off")
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", w.a)
+        await reads("unmet")
+        _admin(w, "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+                  "scope_kind, member_email, status) VALUES (CAST(:o AS uuid), :p, "
+                  "'integrations', 'member', :m, 'connected')", o=w.a, p=TALLY, m=ANA_LOW)
+        await reads("met")
+
+    try:
+        _run(w, go)
+    finally:
+        _admin(w, "DELETE FROM integration_connections WHERE provider = :p", p=TALLY)
+    assert [a[0] for a in out["gate off"]] == [200] * 3, out["gate off"]
+    assert out["unmet"] == [MISS] * 3
+    assert _titles(out["met"][0]) == ["Bolt", "Nut"] and out["met"][1][0] == 200
+    assert out["met"][2] == MISS
 
 
 SUM = {"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
