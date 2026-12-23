@@ -37,6 +37,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -980,6 +981,66 @@ async def test_r8_a_second_member_gets_nothing_of_the_link(f, monkeypatch) -> No
     got = await f.read(name)
     assert _ids(got) == {mine} and _sums(got) == {"INR": ("7.00", 1)}
     assert asked == [f"company:{company}"], "the filter opened it, so the row asks no more"
+
+
+@pytest.mark.parametrize("second", ["own", "shared"])
+async def test_r8_one_thread_key_in_two_mailboxes_of_the_reader(f, second, monkeypatch) -> None:
+    """Mia reads both mailboxes. The thread key is one, and only one mailbox
+    links it. The link of a mailbox never answers for a fact of the other."""
+    w = f.w
+    company = w.company("client")
+    owner = f"mia-{w.tag}" if second == "own" else f"rita-{w.tag}"
+    other = w.box(f"info@our-{w.tag}.test", owner=owner)
+    if second == "shared":
+        monkeypatch.setattr(get_settings(), "email_shared_mailbox", True, raising=False)
+        h.seed(w.p, "UPDATE email_accounts SET shared_since = now() WHERE id = "
+               "CAST(:a AS uuid)", a=other)
+        h.seed(w.p, "INSERT INTO email_mailbox_grants (organization_id, account_id, subject, "
+               "level, created_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :s, 'read', "
+               "'admin@miq9.test')", o=w.org, a=other, s=f.mia.lower())
+    linked = f.add(w.mail("root", w.at("client"), w.me), "7.00")
+    bare = f.add(w.mail("root", w.at("stranger"), w.me, aid=other), "9.00", aid=other)
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, other))
+    assert w.rows()["root"][0] == company and w.rows(other)["root"][0] is None
+    name = f.name(company)
+    every = await f.read()
+    assert {r["id"]: r["customer"] for r in every["rows"]} == {
+        linked: {"id": company, "name": name}, bare: None}, "Mia reads both facts"
+    got = await f.read(name)
+    assert _ids(got) == {linked} and _sums(got) == {"INR": ("7.00", 1)}
+    assert _ids(await f.read(name, account_id=other)) == set()
+
+
+@pytest.mark.parametrize("why", ["refused", "failed"])
+async def test_r8_a_row_that_matches_by_its_text_names_no_shut_company(
+        f, monkeypatch, why) -> None:
+    """One row matches by the company that opened, and one by its mail text. The
+    second is of a company that does not open, or whose check failed."""
+    w = f.w
+    seen, shut = w.company("seen"), w.company("shut")
+    a = f.add(w.mail("a", w.at("seen"), w.me), "1.00")
+    b = f.add(w.mail("b", w.at("shut"), w.me), "2.00")
+    await w.go()
+    name = f.name(seen)
+    h.seed(w.p, "UPDATE email_insights SET counterpart = :n WHERE id = CAST(:i AS uuid)",
+           i=b, n=name)
+    real = visibility.open_refs
+
+    async def _one(user: Any, refs: Any, **k: Any) -> set[str]:
+        if f"company:{shut}" in refs and why == "failed":
+            raise RuntimeError(shut)
+        return await real(user, refs, **k) - {f"company:{shut}"}
+
+    monkeypatch.setattr(visibility, "open_refs", _one)
+    said: list[Any] = []
+    monkeypatch.setattr(facts, "_log", SimpleNamespace(
+        warning=lambda *a, **k: said.append((a, k))))
+    got = await f.read(name)
+    assert _sums(got) == {"INR": ("3.00", 2)}
+    assert len(said) == (why == "failed") and shut not in str(said), "no id in the log"
+    assert {r["id"]: r["customer"] for r in got["rows"]} == {
+        a: {"id": seen, "name": name}, b: None}
 
 
 async def test_r8_one_invoice_in_two_mailboxes_counts_once(f) -> None:

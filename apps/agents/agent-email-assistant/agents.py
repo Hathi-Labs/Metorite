@@ -3558,13 +3558,11 @@ async def query_insights(
     account_id: str | None = None,
     offset: int = 0,
 ) -> str:
-    """Read the stored FACTS from mail: invoices, payment requests, purchase
-    orders, payments and credit notes, and later deadlines and deals.
-
-    When it has data, use it first for a question about invoices, payments,
-    deadlines or deals. If it says that it has no data, use query_inbox, and
-    do not call it again.
-      domain: finance | projects | sales | company
+    """Read the stored FACTS from mail. When it has data, use it first for a
+    question about invoices, purchase orders or payments. If it says that it
+    has no data, use query_inbox, and do not call it again.
+      domain: finance | projects | sales | company. Only finance holds facts
+        today. Another domain is empty, which is not "none": use query_inbox.
       fact_type: a type of the domain, for example invoice, payment_request,
         purchase_order, payment_confirmation or credit_note
       window, by due date: overdue | next_7_days | next_30_days | open |

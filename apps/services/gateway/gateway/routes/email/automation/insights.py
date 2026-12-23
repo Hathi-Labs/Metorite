@@ -173,14 +173,12 @@ async def _customers_of(
 ) -> dict[Any, dict[str, str]]:
     """``fact id -> {id, name}`` for the page. *facts* are rows of
     :data:`_FACT_CUSTOMER_SQL`, and *known* the companies that *user* opened
-    already. A check that failed gives no name: the totals do not read it."""
-    linked = list(facts)
+    already. A check that failed names only those: the totals do not read it."""
+    linked, opened = list(facts), set(known)
     try:
-        opened = known | await _opened(
-            user, {str(f.company) for f in linked} - known)
+        opened |= await _opened(user, {str(f.company) for f in linked} - known)
     except Exception as exc:  # a label only. The error can hold an id.
         _log.warning("email.insights.customer_check_failed", error=type(exc).__name__)
-        return {}
     return {f.id: {"id": str(f.company), "name": f.name}
             for f in linked if str(f.company) in opened}
 
