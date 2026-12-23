@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import personal as pm_personal
 from gateway.routes.projects import tasks as pm_tasks
@@ -118,7 +118,7 @@ async def test_completing_from_the_inbox_completes_it_for_the_project(
     task = db.seed_task(project.id, todo.id)
     _assign(db, task.id, "alice@fracktal.in")
 
-    result = await pm_personal.complete_task(str(task.id), user=ALICE)
+    result = await pm_personal.complete_task(str(task.id), BackgroundTasks(), user=ALICE)
 
     assert result["status_id"] == str(done.id)
     assert result["completed_at"] is not None

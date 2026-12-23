@@ -29,6 +29,26 @@ gave, so a round 5 score compares with them.
 | 4 to 6 | At least one P1: a main screen is wrong or empty, or a main write fails. | expense-claims, round 4 |
 | 1 to 3 | A P0: no screen, the app does not open, or the main flow is dead. | purchase-requests, round 3 |
 
+### What the score looks at
+
+Each score weighs these six parts. Name the evidence of each part (a capture
+or file:line) in the report.
+
+1. **The brief.** Each view, record and rule that the brief asks for exists
+   and works.
+2. **The data.** The figures agree with the samples. A save writes what the
+   screen shows.
+3. **The states.** The empty state, the error state and the loading state
+   each read well.
+4. **The look.** The app uses the one look of the kit, in light and dark, at
+   1600 and at 390. No text is cut with no cue.
+5. **The graphics.** Icons fit their meaning. A chart is readable and its
+   colours follow the meaning of a status. An empty state has a clear graphic
+   or clear words. ⚠️ Task 6523 adds app images later. Until it lands, an app
+   with no image is not marked down.
+6. **The access.** Each control has a label. The keyboard reaches each
+   control, and the focus ring shows (see §4, the walk with `@key:Tab`).
+
 ## 2. Severity
 
 - **P0.** The app does not open, shows no screen, or the main flow of the brief
@@ -75,21 +95,39 @@ loop rebuilds the app, so a fix that only Mira's code holds is lost.
    - `<round>-ide-phone.png`, the IDE with its Phone toggle on.
    - `<round>-phone.png`, the IDE at 390 x 844.
    - `<round>-page-desktop.png` and `<round>-page-phone.png`, the app page.
-   - `<round>-dark-desktop.png`, the IDE in the dark look.
+     A published app reads the live store there, which is empty until a
+     member adds rows. Judge the content on the IDE Draft view.
+   - `<round>-dark-desktop.png` and `<round>-dark-phone.png`, the IDE in the
+     dark look.
    - `<round>-walk-*.png` and `<round>-phone-walk-*.png`, one capture for each
-     nav item and tab, at 1600 and at 390.
+     nav item and tab of the IDE Draft view, at 1600 and at 390. A line with
+     "MISS:" in the walk log is a click that did not land: do not trust its
+     capture.
    - `<round>-notes.txt`, `<round>-walk.txt` and `<round>-samples.txt`: the
      frame text, the console errors and the preview rows.
-2. **Walk more where the captures stop.** Open one record of each object, and
-   close it with Escape and with its Close button. Use `walk.cjs` with named
-   steps for that.
+2. **Walk more where the captures stop** (owner, 2026-12-23: "review them
+   properly"). Use `walk.cjs` with named steps:
+   - every view, tab and dialog, and one record of each object. Close each
+     record with Escape and with its Close button.
+   - the keyboard: `@key:Tab` several times from the top of the app. Each
+     step logs the focused control and its outline. A control that takes the
+     focus with no visible ring is a finding.
+   - the dark look: the last argument `ide:dark` or `page:dark`.
+   - 390 px: the size `390x844`.
+   - the empty state: a search with no match, or a filter with no row.
+   - **one real save through the approval card**: open the form of the main
+     object, fill it (`@fill:Label:value`), press its Save, then `@approve`.
+     Then show that the new row is there. Use the Live view of the IDE when
+     the app is published. The Draft view keeps nothing ("Draft · test data.
+     Try anything, nothing is saved."), so a save there proves the form only.
+     Say which view the save used.
 3. **Read the code** in `files.json` for each finding that a capture cannot
    show, such as a write shape or a role check.
 4. **Check the figures by hand** against the samples of the manifest
    (`package-record.json`). Say which totals you checked.
-5. **Stay read only.** Click nav items, tabs, rows, filter chips, Escape and
-   Close. Never press Approve, Save, Send or Move, never change a Select, and
-   never drag a card.
+5. **Make no other write.** Apart from the one save of step 2, click only nav
+   items, tabs, rows, filter chips, Escape and Close. Never press Send or
+   Move, and never drag a card.
 6. **Mark each finding** as "seen live" or "from code".
 7. **Under load,** give a page up to 100 s, and take a blank capture again once.
    No finding may rest on a page that did not paint.

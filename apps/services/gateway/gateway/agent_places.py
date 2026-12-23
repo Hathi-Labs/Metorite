@@ -166,6 +166,16 @@ def _hosts_of(uses: Sequence[RunUse]) -> tuple[set[str], str | None]:
     return set(hosts.values()), kind
 
 
+def _claimed_kind(uses: Sequence[RunUse]) -> str | None:
+    """The kind of the newest run that claims one, with or without a host.
+
+    CLD-1 takes the group from it (§19.1). ``host`` and ``host_kind`` are
+    separate fields of a claim, so a run can name a kind alone.
+    """
+    claimed = [(_utc(u.newest), u.kind) for u in uses if u.kind in _KINDS]
+    return max(claimed)[1] if claimed else None
+
+
 def _detail(kind: str | None, agent: str | None) -> str | None:
     parts = [p for p in (_KINDS.get(kind or ""), agent) if p]
     return ", ".join(parts) or None
@@ -221,7 +231,7 @@ def make_places(
             name = _cut(_plain(row.client_name), NAME_MAX) or "Box"
             offer = writes and stamped is not None
             # A box says `server` on each run (`agent_runs._box_place`).
-            kind = "server"
+            kind = group_kind = "server"
             detail = _detail(kind, None)
         else:
             # The stamp of an editor is its last token refresh, so its
@@ -233,10 +243,11 @@ def make_places(
             name = _editor_name(agent, hosts, created)
             offer = writes and now - last_use <= EDITOR_IDLE
             detail = _detail(kind, agent)
+            group_kind = _claimed_kind(runs)
         drafts.append({
             "id": row.id, "name": name, "detail": detail, "starts": starts,
             "starts_text": _starts_text(starts, last_use, grouped=grouped),
-            "offer": offer, "_kind": kind,
+            "offer": offer, "_kind": group_kind,
             "_use": last_use or created, "_created": created,
             "anonymous": (not is_box) and len(hosts) != 1,
         })

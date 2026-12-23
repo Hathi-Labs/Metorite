@@ -428,6 +428,7 @@ _NONE_FIELDS = {
     "Skill.description", "Skill.instructions", "Skill.cards",
     "SkillExample.prompt", "SkillExample.args",
     "Shell.jobs", "ShellJob.verb", "ShellJob.view",
+    "Manifest.assets", "AssetRef.stamp", "AssetRef.kind",
 }
 
 
