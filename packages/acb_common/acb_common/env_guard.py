@@ -592,6 +592,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
     # group for an org. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_ORGS",
+    # TC-L8 (task 6174): TEAM_CHATS_OFF_ORGS closes Team chats for one company. A
+    # tenant must not take itself off it, so only the owner writes it.
+    "TEAM_CHATS_OFF_ORGS",
     # D272 TC-WA-1 (task 4485): TEAM_CHATS_CONNECT_ORGS opens Connect WhatsApp
     # and the door of the link service for an org. WA_GROUP_TRIAL_SECRET is
     # the key of the wire, and WA_GROUP_TRIAL_CONTROL is the address of the

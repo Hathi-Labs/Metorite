@@ -74,6 +74,7 @@ import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, val
 import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
 import { ROUTE_WORDS, routeRequestOf, type RouteDoor } from "@/lib/maps/route";
+import { PAGE_HOST_MOVE, type PageHostMoveDetail } from "@/lib/shell/pageHost";
 import type { RouteRequest } from "@/lib/maps/types";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
@@ -2227,6 +2228,14 @@ export interface AppFrame {
  *
  * `remountKey`: change it when the page moves the frame to another place in the
  * tree. React then makes a new `<iframe>`, so the frame needs a new nonce too.
+ *
+ * Task 6475: the shell moves the page with `moveBefore`, which keeps the frame
+ * (`lib/shell/pageHost.ts`). A browser with no `moveBefore` reloads the frame on
+ * the move, and the shell first sends `PAGE_HOST_MOVE`. The hook then marks the
+ * moved frame, makes a new document with a new nonce, and ignores the `load`,
+ * `left` and beat of the moved frame. The page draws a fresh frame, not "This
+ * app left its page". A late `left` of the moved frame names the old nonce,
+ * which the bridge refuses. `CustomScreen` does the same (task 5566).
  */
 export function useAppFrame(
   slug: string,
@@ -2241,36 +2250,56 @@ export function useAppFrame(
   const { mode } = opts;
   const remountKey = opts.remountKey ?? "";
   const [reloads, setReloads] = useState(0);
+  // Task 6475: each plain move of the page host that reloaded the frame.
+  const [moves, setMoves] = useState(0);
   const doc = useMemo(() => {
     if (!bundle) return null;
     // A new nonce for each document: a new bundle, a reload or a move of the frame.
     void reloads;
     void remountKey;
+    void moves;
     const nonce = newBridgeNonce();
     return { nonce, srcDoc: buildAppSrcDoc(bundle, { slug, mode, nonce }) };
-  }, [bundle, slug, mode, reloads, remountKey]);
+  }, [bundle, slug, mode, reloads, remountKey, moves]);
   const nonce = doc?.nonce ?? "";
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [gate] = useState(() => createAppFrameGate());
   const [deadNonce, setDeadNonce] = useState<string | null>(null);
+  // Task 6475: the frame that the shell moved with a plain move. Its events are the move, not an escape.
+  const movedRef = useRef<HTMLIFrameElement | null>(null);
   // A layout effect: the gate knows the new document before any message of the old frame is read.
   useLayoutEffect(() => {
     gate.show(nonce || null);
   }, [gate, nonce]);
-  const getFrame = useCallback(() => gate.frame(nonce, frameRef.current), [gate, nonce]);
+  useEffect(() => {
+    const onMove = (e: Event) => {
+      const frame = frameRef.current;
+      const host = (e as CustomEvent<PageHostMoveDetail>).detail?.host;
+      if (!frame || !host || !host.contains(frame) || !gate.frame(gate.live() ?? "", frame)) return;
+      movedRef.current = frame;
+      setMoves((n) => n + 1);
+    };
+    window.addEventListener(PAGE_HOST_MOVE, onMove);
+    return () => window.removeEventListener(PAGE_HOST_MOVE, onMove);
+  }, [gate]);
+  const getFrame = useCallback(() => {
+    const frame = frameRef.current;
+    return frame === movedRef.current ? null : gate.frame(nonce, frame);
+  }, [gate, nonce]);
   const onFrameLoad = useCallback(
     (frame: HTMLIFrameElement) => {
+      if (frame === movedRef.current) return;
       if (gate.load(frame)) setDeadNonce(gate.live());
     },
     [gate],
   );
   const onFrameLeft = useCallback(() => {
     const frame = frameRef.current;
-    if (frame && gate.left(frame)) setDeadNonce(gate.live());
+    if (frame && frame !== movedRef.current && gate.left(frame)) setDeadNonce(gate.live());
   }, [gate]);
   const onFrameBeat = useCallback(() => {
     const frame = frameRef.current;
-    if (frame) gate.beat(frame, Date.now());
+    if (frame && frame !== movedRef.current) gate.beat(frame, Date.now());
   }, [gate]);
   // Task 5805: a frame that stops its beat dies. The clock starts at the mount, so
   // a frame that moves before its first load still goes.
@@ -2279,7 +2308,7 @@ export function useAppFrame(
     if (!liveNonce) return;
     const tick = () => {
       const frame = frameRef.current;
-      if (!frame || gate.live() !== liveNonce) return;
+      if (!frame || frame === movedRef.current || gate.live() !== liveNonce) return;
       const hidden = typeof document !== "undefined" && document.hidden;
       if (gate.check(frame, Date.now(), hidden)) setDeadNonce(liveNonce);
     };

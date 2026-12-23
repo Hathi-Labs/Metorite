@@ -474,6 +474,20 @@ def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) 
     assert sandbox_door_api_on()
 
 
+def test_team_chats_off_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """TC-L8. This list closes, so it is not in the table above."""
+    from gateway.team_channels.flags import team_chats_allowed
+
+    monkeypatch.setenv("TEAM_CHATS_ORGS", "*")
+    monkeypatch.setenv("TEAM_CHATS_OFF_ORGS", "")
+    get_settings.cache_clear()
+    assert team_chats_allowed("acme")
+    env(**{**_START, "TEAM_CHATS_ORGS": "*", "TEAM_CHATS_OFF_ORGS": "acme"})
+    assert "TEAM_CHATS_OFF_ORGS" in fr.reload_flags().applied
+    assert not team_chats_allowed("acme")
+    assert team_chats_allowed("globex")
+
+
 def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
     """CRX 5e. The flag needs CRM_FUNNEL_ORGS too, so it is not in the table above."""
     from gateway.routes.crm.flags import saved_funnels_allowed

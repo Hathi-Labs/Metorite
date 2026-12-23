@@ -86,7 +86,7 @@ describe("runs and days", () => {
 
 describe("pages", () => {
   const page = (ids: string[], older: boolean, newer: boolean) => ({
-    messages: ids.map((id) => msg({ id })), has_older: older, has_newer: newer,
+    messages: ids.map((id) => msg({ id })), has_older: older, has_newer: newer, holes: [],
   });
   const ids = (t: { messages: ChatMessage[] }) => t.messages.map((m) => m.id);
 
@@ -129,5 +129,56 @@ describe("the part of a long message that a search shows", () => {
     expect(cut).toContain("KAVERI order");
     expect(cut.startsWith("…")).toBe(true);
     expect(cut.length).toBeLessThan(240);
+  });
+});
+
+describe("where messages may be missing (TC-8a)", () => {
+  const hole = (d: number, h: number, min: number, toH = h, toMin = min) => ({
+    from: local(d, h, min), to: local(d, toH, toMin),
+  });
+  const kinds = (items: ReturnType<typeof threadItems>) => items.map((i) => i.kind);
+
+  it("a hole stands between the message before it and the one after it, and ends a run", () => {
+    const a = msg({ sent_at: local(9, 10) });
+    const b = msg({ sent_at: local(9, 14) });
+    const items = threadItems([a, b], NOW, [hole(9, 11, 0, 12)]);
+    expect(kinds(items)).toEqual(["day", "run", "hole", "run"]);
+    expect(items[2]).toMatchObject({ hole: hole(9, 11, 0, 12) });
+  });
+
+  it("holes with no message between them show as one line that counts them", () => {
+    const items = threadItems([msg({ sent_at: local(9, 10) }), msg({ sent_at: local(9, 20) })], NOW, [
+      hole(9, 15, 0), hole(9, 11, 0, 13), hole(9, 12, 0),
+    ]);
+    expect(kinds(items)).toEqual(["day", "run", "hole", "run"]);
+    expect(items[2]).toMatchObject({ hole: { from: local(9, 11), to: local(9, 15) }, times: 2 });
+  });
+
+  it("holes that touch are one hole", () => {
+    const items = threadItems([], NOW, [hole(9, 11, 0, 12), hole(9, 12, 0, 13), hole(9, 11, 30)]);
+    expect(items).toMatchObject([{ hole: { from: local(9, 11), to: local(9, 13) }, times: 1 }]);
+  });
+
+  it("a hole after the newest message, and one in a group with no message, still show", () => {
+    expect(kinds(threadItems([msg()], NOW, [hole(9, 11, 0)]))).toEqual(["day", "run", "hole"]);
+    expect(kinds(threadItems([], NOW, [hole(9, 11, 0)]))).toEqual(["hole"]);
+    expect(kinds(threadItems([msg()], NOW))).toEqual(["day", "run"]);
+  });
+
+  it("a hole before the next day stands above the line of that day", () => {
+    const items = threadItems([msg({ sent_at: local(8, 10) }), msg({ sent_at: local(9, 10) })], NOW, [
+      hole(8, 23, 0),
+    ]);
+    expect(kinds(items)).toEqual(["day", "run", "hole", "day", "run"]);
+  });
+
+  it("two pages that hold one hole show it once", () => {
+    const one = hole(9, 11, 0);
+    const first = threadOf({ messages: [msg()], has_older: true, has_newer: false, holes: [one] });
+    const joined = addOlder(first, {
+      messages: [msg()], has_older: false, has_newer: true, holes: [one, hole(8, 9, 0)],
+    });
+    expect(joined.holes).toHaveLength(2);
+    expect(addNewer(first, { messages: [], has_older: true, has_newer: false, holes: [one] }).holes).toEqual([one]);
   });
 });
