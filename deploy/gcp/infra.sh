@@ -119,6 +119,12 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 # org with no request of a member, so an org goes here only after a named
 # approver on task 6305.
 AROH_CHAT_SUMMARY_ORGS="${AROH_CHAT_SUMMARY_ORGS:-}"
+# The organizations that support took off Team chats (task 6472), as org ids
+# separated by ";". The list closes, so a missing entry opens an org again.
+AROH_TEAM_CHATS_OFF_ORGS="${AROH_TEAM_CHATS_OFF_ORGS:-}"
+# The organizations that may pair a Business Central connector (task 6632), as
+# tenant org ids separated by ";". Never "*": each org needs its own yes.
+AROH_BC_CONNECTOR_ORGS="${AROH_BC_CONNECTOR_ORGS:-}"
 # The Console slug of an org whose tenant slug differs, as slug=orgid entries
 # separated by ";" (task 6417). The operator member doors find the tenant org
 # by it. Empty: each Console slug must equal its tenant slug, as on Metorite.
@@ -156,7 +162,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
-         "$AROH_OPERATOR_ORG_ALIASES"; do
+         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -172,6 +178,12 @@ for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ }; do
 done
 for e in ${AROH_CHAT_SUMMARY_ORGS//;/ }; do
   [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CHAT_SUMMARY_ORGS holds '$e', which is not an org id"
+done
+for e in ${AROH_TEAM_CHATS_OFF_ORGS//;/ }; do
+  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_TEAM_CHATS_OFF_ORGS holds '$e', which is not an org id"
+done
+for e in ${AROH_BC_CONNECTOR_ORGS//;/ }; do
+  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_BC_CONNECTOR_ORGS holds '$e', which is not an org id"
 done
 # Each alias is slug=orgid, with the regex of lib.sh org_aliases (task 6417).
 for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
@@ -305,6 +317,12 @@ vm_metadata() {  # SQL_IP [REF]
   # The chat summary orgs (task 6439). Always written: `none` clears an old
   # list, and the render then turns the summaries off.
   m="$m,aroh-chat-summary-orgs=${AROH_CHAT_SUMMARY_ORGS:-none}"
+  # The orgs with Team chats off (task 6472). Always written: `none` clears
+  # an old list, and Team chats then opens for those orgs again.
+  m="$m,aroh-team-chats-off-orgs=${AROH_TEAM_CHATS_OFF_ORGS:-none}"
+  # The Business Central connector orgs (task 6632). Always written: `none`
+  # clears an old list, and the render then closes the kind for every org.
+  m="$m,aroh-bc-connector-orgs=${AROH_BC_CONNECTOR_ORGS:-none}"
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"

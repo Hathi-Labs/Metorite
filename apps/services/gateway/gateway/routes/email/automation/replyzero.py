@@ -28,6 +28,12 @@ from gateway.routes.email.automation.identity import (
     sender_scope,
 )
 from gateway.routes.email.automation.jobs import JobTracker
+from gateway.routes.email.automation.label_settle import (
+    Mailbox,
+    once_more,
+    settle_thread,
+    status_stamp,
+)
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     _assert_account_owner,
@@ -77,7 +83,7 @@ async def _upsert_thread_status(
     msg_id: Any, msg_at: Any, reason: str, *, preserve_done: bool = False,
     guard: bool = False, seen_at: Any = None, keep_held: bool = False,
     member_guard: bool = False, member_seen: Any = None,
-    approval: Any = approval_ask.NO_MARK,
+    member_wins: bool = False, approval: Any = approval_ask.NO_MARK,
 ) -> bool:
     """Write a thread's Reply Zero status. Returns True when it wrote the row.
 
@@ -109,6 +115,10 @@ async def _upsert_thread_status(
     (``mark_done.member_wrote_since_sql``), and this returns False. With the
     flag off the statement is the old one.
 
+    ``member_wins`` (EM-T4a-3 PR 3) is the same test for the reply job of
+    ``_mark_thread_replied``, with the flag on and off. That job holds no
+    session across its model call, so a write of the member can land there.
+
     ``approval`` (APR-2, §26.3) is the approval mark of a status write:
     True, False or None. Only ``approval_ask.write_mark`` gives it, and that
     step reads ``EMAIL_APPROVAL_ASK_ORGS``, so this reads no flag. With an
@@ -126,7 +136,7 @@ async def _upsert_thread_status(
         mark_expr = mark_done.keep_held_expression(
             automated, "approval_ask", "EXCLUDED.approval_ask")
         mark_set = f"\n             approval_ask = {mark_expr},"
-    member_guard = member_guard and mark_done.mark_done_on()
+    member_guard = member_wins or (member_guard and mark_done.mark_done_on())
     status_expr = "EXCLUDED.status"
     if preserve_done:
         status_expr = (
@@ -140,7 +150,8 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    if automated:
+    if preserve_done or guard:
+        # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
     params = {"aid": account_id, "tid": thread_id, "st": status, "mid": msg_id,
               "mat": msg_at, "reason": reason}
@@ -2221,7 +2232,7 @@ async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
 
 
 async def write_thread_status(
-    db: Any, read: StatusRead, verdict: tuple[str, bool] | None,
+    db: Any, read: StatusRead, verdict: tuple[str, bool] | None, **member: Any,
 ) -> tuple[str, str] | None:
     """The WRITE step of the thread status (WS-17 EM-T4a-2). It takes ``db``
     and opens no block. After an ask, the caller opens a NEW short block.
@@ -2233,6 +2244,10 @@ async def write_thread_status(
     when the row was written. Returns None when a newer message voided the
     write: the row stays as it was, the caller reconciles no labels, and the
     next cycle decides the thread again.
+
+    ``member`` holds ``member_wins`` and ``member_seen`` of
+    :func:`_upsert_thread_status`. Only ``_mark_thread_replied`` gives them. A
+    later write of the member then voids the write too.
 
     APR-2: a verdict that asked the approval mark (an
     :class:`approval_ask.Verdict`) takes its mark to the writer. With the
@@ -2271,7 +2286,7 @@ async def write_thread_status(
         db, read.account_id, read.thread_id, rz_status, ctx.last_message_id,
         ctx.last_message_at, reason,
         preserve_done=(read.trigger in ("inbound", "backfill")),
-        guard=True, seen_at=read.seen_at,
+        guard=True, seen_at=read.seen_at, **member,
         **approval_ask.write_mark(
             {} if read.self_only else approval_ask.carry(verdict)))
     if not written:
@@ -2485,9 +2500,12 @@ async def _mark_thread_replied(
     - Block W is a new short block. It writes the status through the guard
       (:func:`write_thread_status`). A newer stored inbound message voids
       the write, and the job then ends: it reconciles no labels.
-    - The provider authenticates with no session open. Block B reconciles
-      the labels and persists rotated credentials. EM-T4a-3 owns the
-      ``set_labels`` I/O of Block B.
+      EM-T4a-3 PR 3: a write of the member that is newer than the start of
+      Block A voids it too, with ``EMAIL_MARK_DONE_ORGS`` on and off.
+    - The provider authenticates with no session open, and a rotated token is
+      stored at once. Block B sets the local labels. Then ``set_labels`` runs
+      with no session open, and a short block looks again
+      (``label_settle.settle_thread``).
 
     The steps after Block A take the account, the member and the self
     addresses from the read, and never read them again.
@@ -2507,7 +2525,10 @@ async def _mark_thread_replied(
     try:
         read: StatusRead | None = None
         result: tuple[str, str] | None = None
+        written_at: Any = None
         async with _tenant_session() as db:
+            # The first read, so each later write of the member counts.
+            member_seen = await status_stamp(db, account_id, thread_id)
             # Thread-status classification only decides whether a thread needs
             # a reply — the knowledge base is drafting facts, pure noise +
             # token cost in this prompt. Drop it (3.5).
@@ -2527,7 +2548,9 @@ async def _mark_thread_replied(
                 about=about, acc_email=acc_email,
                 pending_reply=(sent_body, sent_subject or "") if sent_body else None)
             if read is not None and read.self_only:
-                result = await write_thread_status(db, read, None)
+                result = await write_thread_status(
+                    db, read, None, member_wins=True, member_seen=member_seen)
+                written_at = await status_stamp(db, account_id, thread_id)
         if read is None:
             return
         if not read.self_only:
@@ -2535,11 +2558,18 @@ async def _mark_thread_replied(
             verdict = await ask_thread_status(read)
             if verdict is None:
                 return UNDECIDED  # D-EM-8: no row, and the labels stay
-            async with _tenant_session() as db:
-                result = await write_thread_status(db, read, verdict)
+
+            async def _write() -> tuple[tuple[str, str] | None, Any]:
+                async with _tenant_session() as db:
+                    wrote = await write_thread_status(
+                        db, read, verdict, member_wins=True,
+                        member_seen=member_seen)
+                    return wrote, await status_stamp(db, account_id, thread_id)
+
+            result, written_at = await once_more(_write)
         if result is None:
             return
-        _rz_status, new_cat = result
+        rz_status, new_cat = result
 
         # Reconcile the thread to a SINGLE conversation label (mutually
         # exclusive, inbox-zero parity): clear any stale Reply / Awaiting / FYI /
@@ -2550,14 +2580,12 @@ async def _mark_thread_replied(
         from acb_llm.key_store import get_key_store  # noqa: PLC0415
         store = get_key_store()
         creds = json.loads(store.decrypt(acc.credentials_encrypted))
-        provider = _instantiate_provider(acc.provider, creds)
-        if not await provider.authenticate():
+        mailbox = Mailbox(
+            account_id, _instantiate_provider(acc.provider, creds), store)
+        if not await mailbox.sign_in():
             return
-        async with _tenant_session() as db:
-            await _reconcile_thread_labels(
-                db, provider, account_id, thread_id, new_cat)
-            if provider.credentials_dirty():
-                await _persist_rotated_creds(db, store, account_id, provider)
+        await settle_thread(mailbox, thread_id, status=rz_status,
+                            label=new_cat, written_at=written_at)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 
@@ -2574,13 +2602,14 @@ async def _reconcile_labels_bg(
     Best-effort.
 
     EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the resolve route starts
-    this as a BackgroundTask, and the task-close hop of
-    ``routes/tasks/email_link.py`` awaits it inside its own request. Both run
-    inside the tenant scope of a request, so this opens one
-    ``_tenant_session()`` block with that ambient tenant, and the seam commits
-    it. With no tenant bound the block raises ``TenantUnbound``, and the
-    handler below logs it. The provider calls stay inside the block, as they
-    did before, and EM-T4a-4 owns that I/O."""
+    this as a BackgroundTask, inside the tenant scope of its request. So this
+    opens one ``_tenant_session()`` block with that ambient tenant, and the
+    seam commits it. ⚠️ Never await it inside an open transaction. The close of
+    a task did that until task 6520, and the two connections could wait for
+    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
+    the block raises ``TenantUnbound``, and the handler below logs it. The
+    provider calls stay inside the block, as they did before, and EM-T4a-4
+    owns that I/O."""
     if not thread_id:
         return
     try:
@@ -2619,18 +2648,27 @@ async def apply_thread_status_correction(
     (legacy TO_REPLY / ACTIONED still accepted).
     Best-effort; returns ``{ok, status, label}``.
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): three ``_tenant_session()``
+    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ``_tenant_session()``
     blocks with the ambient tenant, and no ``commit()``. The Fix route calls
-    this inside its request, and the label learner calls it after its own
-    block closes, inside the sync loop's binding. Block A writes the status.
-    Block B reads the account. The provider authenticates with no session
-    open. Block C swaps the labels and persists rotated credentials.
+    this inside its request with no session open, and the label learner calls
+    it after its own block closes, inside the sync loop's binding. Block A
+    writes the status. Block B reads the account.
+
+    EM-T4a-3 PR 3: the sign-in and each ``set_labels`` run with no session
+    open (:func:`_swap_labels`). After block A the answer is ``ok: True``,
+    also when the labels fail: the status is saved, and ``ok: False`` would
+    tell the member that it is not. ``label_changed: False`` then says that the
+    label of the thread is still the old one. The key is absent when the label
+    step ran. ``label_problem`` names the cause when it is known: ``sign_in``
+    when the provider refused the sign-in, and ``busy`` when another writer held
+    the messages. The Fix of the member takes the short waits for such a writer
+    (``label_settle._MEMBER_FIRST_DELAYS``), and the learner takes the long ones.
 
     Task 3995: ``automated`` is for the label learner of the sync, a write
     that no member asked for. Its block A keeps a held row, and when the row
     is held after the write, nothing else runs and the answer is
-    ``{ok: False, held: True}``. Its block C asks the hold again after the
-    provider I/O and puts "Done" back (``mark_done.recheck_after_io``). The
+    ``{ok: False, held: True}``. It asks the hold again after the provider
+    I/O and puts "Done" back (``mark_done.recheck_in_own_block``). The
     Fix of the member leaves it False, so the Fix still ends the hold.
 
     Fix round 5 (F2): ``seen`` is the map of ``mark_done.owned_and_seen``,
@@ -2661,35 +2699,91 @@ async def apply_thread_status_correction(
             # the block commits. No read with the flag off.
             held = automated and await mark_done.thread_is_held(
                 db, account_id, thread_id)
-        if held:
-            return {"ok": False, "held": True}
-        # Best-effort: swap the provider/local labels to the corrected status.
-        async with _tenant_session() as db:
-            acc = (await db.execute(text(
-                "SELECT provider, credentials_encrypted FROM email_accounts "
-                "WHERE id = :id"
-            ), {"id": account_id})).fetchone()
-        if acc:
-            from acb_llm.key_store import get_key_store  # noqa: PLC0415
-            store = get_key_store()
-            creds = json.loads(store.decrypt(acc.credentials_encrypted))
-            provider = _instantiate_provider(acc.provider, creds)
-            if await provider.authenticate():
-                async with _tenant_session() as db:
-                    await _reconcile_thread_labels(
-                        db, provider, account_id, thread_id, label)
-                    if automated:
-                        # A click during the provider I/O ends Done.
-                        await mark_done.recheck_after_io(
-                            db, provider, account_id, [thread_id])
-                    if provider.credentials_dirty():
-                        await _persist_rotated_creds(
-                            db, store, account_id, provider)
-        return {"ok": True, "status": rz_status, "label": label}
-    except Exception as exc:  # noqa: BLE001
+            written_at = await status_stamp(db, account_id, thread_id)
+    except Exception as exc:
         _log.warning("email.apply_status_correction_failed",
                      account_id=account_id, error=str(exc)[:160])
         return {"ok": False}
+    if held:
+        return {"ok": False, "held": True}
+    # Best-effort: swap the provider/local labels to the corrected status.
+    changed, problem = False, None
+    try:
+        acc = await _account_row(account_id)
+        if acc:
+            problem = await _swap_labels(
+                account_id, thread_id, acc, status=rz_status, label=label,
+                written_at=written_at, automated=automated)
+            changed = problem is None
+    except Exception as exc:
+        _log.warning("email.apply_status_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+    return {"ok": True, "status": rz_status, "label": label,
+            **({} if changed else {"label_changed": False}),
+            **({"label_problem": problem} if problem else {})}
+
+
+async def settle_closed_task(
+    account_id: str, thread_id: str, written_at: Any,
+) -> None:
+    """Background, after the tick of a task that came from an email: the label
+    "Done" on its thread, here and at the provider (task 6520).
+
+    The status is committed by then (``email_link.propagate_task_done_to_thread``),
+    and *written_at* is its stamp. So a rules job that waited for the status row
+    goes on, and a newer status wins over this step. No member waits for it, so
+    it takes the long waits for a busy row. It never raises, because the tick
+    is done. It reads the ambient tenant of the request."""
+    try:
+        acc = await once_more(lambda: _account_row(account_id))
+        if acc is None:
+            return
+        problem = await _swap_labels(
+            account_id, thread_id, acc, status="DONE", label="Done",
+            written_at=written_at, automated=False, member_waits=False)
+        if problem:
+            _log.warning("email.closed_task_labels_skipped",
+                         account_id=account_id, problem=problem)
+    except Exception as exc:
+        _log.warning("email.closed_task_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+
+
+async def _account_row(account_id: str) -> Any:
+    """The provider and the credentials of the mailbox, in a block of its own."""
+    async with _tenant_session() as db:
+        return (await db.execute(text(
+            "SELECT provider, credentials_encrypted FROM email_accounts "
+            "WHERE id = :id"
+        ), {"id": account_id})).fetchone()
+
+
+async def _swap_labels(
+    account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
+    written_at: Any, automated: bool, member_waits: bool | None = None,
+) -> str | None:
+    """The labels of a status correction, and of a closed task. It opens no
+    block across I/O. *member_waits* defaults to "not automated". When
+    the provider refuses the sign-in, no label changes, as before. Returns None
+    when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
+    that did not answer the sign-in raises, and that names no cause."""
+    from acb_llm.key_store import get_key_store
+
+    store = get_key_store()
+    creds = json.loads(store.decrypt(acc.credentials_encrypted))
+    mailbox = Mailbox(
+        account_id, _instantiate_provider(acc.provider, creds), store)
+    if not await mailbox.sign_in():
+        return "sign_in"
+    changed = await settle_thread(
+        mailbox, thread_id, status=status, label=label, written_at=written_at,
+        member_waits=not automated if member_waits is None else member_waits)
+    if automated:
+        # A click during the provider I/O ends Done.
+        await mark_done.recheck_in_own_block(
+            mailbox.provider, account_id, [thread_id])
+        await mailbox.keep()
+    return None if changed else "busy"
 
 
 # How many newly-detected outbound replies (sent threads) get the full AI status

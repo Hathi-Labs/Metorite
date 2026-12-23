@@ -244,9 +244,10 @@ def test_a_purge_clear_with_nothing_to_clear_still_takes_the_org_lock() -> None:
     sqls = [s for s, _ in db.calls]
     assert sqls[0].startswith("SELECT CAST(CAST(NULLIF")
     assert db.calls[1] == (host_store._LOCK_SQL, {"key": f"package_install:{ORG}"})
-    assert db.calls[2:] == [(host_store._RUN_AS_OF_SQL, {"member": MIA})]
-    assert host_store._BOUND_ORG in host_store._RUN_AS_OF_SQL
-    assert "FOR UPDATE" not in host_store._RUN_AS_OF_SQL
+    assert db.calls[2:] == [
+        (host_store._HOLDS_SUBJECT_SQL, {"subject": MIA, "install": None, "leaver": True})]
+    assert host_store._BOUND_ORG in host_store._HOLDS_SUBJECT_SQL
+    assert "FOR UPDATE" not in host_store._HOLDS_SUBJECT_SQL
     nothing = _NoRunAs()
     assert _run(host_store.clear_run_as_of(nothing, member="no-at-sign", set_by=OWEN)) == []
     assert nothing.calls == []
@@ -409,6 +410,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(host_store, "set_run_as", set_run_as)
     monkeypatch.setattr(resolve, "install_seen_by", install_seen_by)
     monkeypatch.setattr(packages, "resolve_organization_id", org_of)
+
+    async def holds(db: Any, member: str) -> bool:
+        return True
+
+    # SHARE-4: the right again, under the lock. The R8 half is
+    # ``test_studio_run_as_access_r8.py``.
+    monkeypatch.setattr(packages, "holds_studio", holds)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
     return w

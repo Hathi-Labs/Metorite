@@ -337,6 +337,23 @@ def install_scope(raw: object) -> tuple[str, str]:
     return kind, subject
 
 
+#: SHARE-1a. The refusal of a scope that the roles route does not take.
+BAD_ROLES_SCOPE = "The scope is org, group:<slug> or private."
+
+
+def roles_scope(raw: object, owner: str) -> tuple[str, str]:
+    """SHARE-1a. The kind and the subject of the ``scope`` of the roles route:
+    :func:`install_scope`, and ``private`` for the private install of *owner*,
+    the session member. An address raises ``ScopeRefused``, so no text names the
+    private install of another member."""
+    if isinstance(raw, str) and raw.strip().lower() == "private":
+        return "private", owner.strip().lower()
+    try:
+        return install_scope(raw)
+    except store.ScopeRefused:
+        raise store.ScopeRefused("bad_scope", BAD_ROLES_SCOPE) from None
+
+
 async def keep_scope_install(
     db: Any,
     *,

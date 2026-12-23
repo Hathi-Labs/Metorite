@@ -188,9 +188,6 @@ export function McpFormFields({
           />
         </Field>
       </div>
-      <Field label="Agent scope" hint="Agent names, separated by commas. Use * for all agents.">
-        <Input value={form.agentScope} onChange={set("agentScope")} />
-      </Field>
       {/* A tick of one switch clears the other (MCP-C2). */}
       <AlwaysConfirmField
         checked={form.alwaysConfirm}
@@ -262,7 +259,7 @@ export default function AddMcpModal({
       open
       onClose={onClose}
       title="Add an MCP server"
-      description="Agents can use its tools after you add it."
+      description="The assistant can use its tools after you add it."
       size="md"
       closeLabel="Close"
     >

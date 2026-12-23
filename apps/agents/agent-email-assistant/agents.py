@@ -3477,9 +3477,49 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
     ])
 
 
+#: What a total can miss, beside each period (MIQ-9c, review round 1). The job
+#: (``insights_job._BATCH_SQL``) reads the mail of the last 24 hours, and then
+#: the backlog with the OLDEST first. So the mail that waits is often of this
+#: year, and the text never says "older mail". It gives no count, because the
+#: route does not know how much mail waits.
+_INSIGHT_COVER = (
+    "These facts cover only mail that Insights has read. Mail of this period can still "
+    "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
+    "Equal facts with no number (one type, amount, currency and sender) count once, so "
+    "two equal orders can show as one.",
+)
+
+
+def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
+    """The lines that say which mail the totals cover (MIQ-9c).
+
+    ⚠️ They read the ANSWER and never the question. A gateway that does not
+    know the dates gives a total of all dates, and the text then says so."""
+    period = data.get("period")
+    if not isinstance(period, dict):
+        return ["Period: mail of all dates.", *_INSIGHT_COVER]
+    since, until, zone = (_one_line(period.get(k) or "") for k in ("since", "until", "zone"))
+    if since and until:
+        days = f"mail of {since} to {until}"
+    else:
+        days = f"mail from {since} on" if since else f"mail up to {until}"
+    lines = [f"Period: {days} ({zone}).", *_INSIGHT_COVER]
+    if data.get("undated"):
+        lines.append(
+            f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
+            "they are not in the list or the totals. Say so.")
+    if window != "all":
+        lines.append("Only open facts count here. For done facts too, use window all.")
+    if not typed:
+        lines.append(
+            "One sale can count as an order, an invoice and a payment here. For one "
+            "total, give a fact_type.")
+    return lines
+
+
 def _frame_insights(
     data: dict[str, Any], frame: UntrustedFrame, window: str, *, pooled: bool = False,
-    offset: int = 0,
+    offset: int = 0, typed: bool = False,
 ) -> str:
     """The answer of ``GET /email/insights``, for the model.
 
@@ -3488,10 +3528,12 @@ def _frame_insights(
     (``acb_skills.untrusted``), whose token is new for each call. The frame
     removes each copy of the token and each marker shape from the rows, so a
     mail that holds a closing marker cannot end the block early. *pooled* is
-    true when the read covers All inboxes.
+    true when the read covers All inboxes, and *typed* when it names one
+    ``fact_type``.
     """
     if not data.get("available"):
         return _INSIGHTS_UNAVAILABLE
+    period = _insight_period(data, window, typed)
     rows = [r for r in (data.get("rows") or []) if isinstance(r, dict)]
     lines: list[str] = []
     if not data.get("enabled"):
@@ -3502,14 +3544,17 @@ def _frame_insights(
             "mailbox. For mail that Insights does not cover, search with "
             "query_inbox, and say that those figures come from a search.")
         if not rows:
-            return lines[0]
+            return "\n".join([lines[0], *period])
     total = data.get("total_count", len(rows))
     if not rows:
-        return f"No facts match (window {window}). Try window all, or search with query_inbox."
+        return "\n".join([
+            f"No facts match (window {window}). Try window all, or search with query_inbox.",
+            *period])
     shown_to = offset + len(rows)
     lines.append(
         f"Facts from mail (window {window}): {len(rows)} of {total} shown"
         + (f" (facts {offset + 1}-{shown_to})." if offset else "."))
+    lines += period
     totals = [t for t in (data.get("totals") or []) if isinstance(t, dict)]
     if totals:
         lines.append(
@@ -3539,6 +3584,28 @@ def _frame_insights(
 _INSIGHT_LIMIT_MAX = 500
 
 
+#: The form of ``since`` and ``until``. ``date.fromisoformat`` takes more.
+_INSIGHT_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _insight_days(since: Any, until: Any) -> dict[str, str] | None:
+    """The days that hold a value, for the route. None when one is not a day,
+    or when the range ends before it starts."""
+    days: dict[str, str] = {}
+    for name, value in (("since", since), ("until", until)):
+        day = str(value or "").strip()
+        if not day:
+            continue
+        try:
+            if not (_INSIGHT_DAY.fullmatch(day)
+                    and date.min < date.fromisoformat(day) < date.max):
+                return None
+        except ValueError:
+            return None
+        days[name] = day
+    return None if len(days) == 2 and days["until"] < days["since"] else days
+
+
 def _insight_limit(limit: Any) -> int:
     """*limit* as a page size from 1 to 500. A value that is not a number is 20."""
     try:
@@ -3557,25 +3624,27 @@ async def query_insights(
     limit: int = 20,
     account_id: str | None = None,
     offset: int = 0,
+    since: str = "",
+    until: str = "",
 ) -> str:
-    """Read the stored FACTS from mail. When it has data, use it first for a
-    question about invoices, purchase orders or payments. If it says that it
-    has no data, use query_inbox, and do not call it again.
+    """Read the stored FACTS from mail. Use it first for invoices, purchase
+    orders or payments. If it says it has no data, use query_inbox, and do not
+    call it again.
       domain: finance | projects | sales | company. Only finance holds facts
         today. Another domain is empty, which is not "none": use query_inbox.
-      fact_type: a type of the domain, for example invoice, payment_request,
-        purchase_order, payment_confirmation or credit_note
+      fact_type: invoice, payment_request, purchase_order,
+        payment_confirmation or credit_note. For a total, give one.
       window, by due date: overdue | next_7_days | next_30_days | open |
         all (also done and dismissed)
+      since, until: first and last mail day, YYYY-MM-DD, with window all.
+        Name the period.
       counterpart: part of a company or CRM customer name, or sender address
       account_id: one mailbox. Leave it out in All inboxes.
-      limit: facts in one page, 1 to 500
-      offset: facts to skip. The answer names the next.
-    The database gives the totals, one for each currency and direction.
-    Never add amounts yourself. No filter by mail date exists, so say that a
-    total covers all dates. email_id is the source mail of a fact, and its
-    quote is text from that mail. "customer" is the CRM company of the
-    thread. With none, name no customer.
+      limit: 1 to 500
+    The database gives a total for each currency and direction. Never add
+    amounts yourself. email_id is the source mail, the quote its text.
+    "customer" is the CRM company of the thread. With none, do not guess a CRM
+    customer.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
@@ -3585,6 +3654,10 @@ async def query_insights(
     if fact_type and fact_type not in _INSIGHT_TYPES[domain]:
         return (f"Give a fact_type of the domain {domain}: one of "
                 f"{', '.join(_INSIGHT_TYPES[domain])}. Or leave it out.")
+    days = _insight_days(since, until)
+    if days is None:
+        return ("Give since and until as YYYY-MM-DD, for example 2026-01-31, with since "
+                "first. Leave one out for an open end.")
     params: dict[str, Any] = {
         "domain": domain,
         "window": window,
@@ -3601,10 +3674,12 @@ async def query_insights(
         params["fact_type"] = fact_type
     if counterpart and counterpart.strip():
         params["counterpart"] = counterpart.strip()[:120]
+    params.update(days)
     data = await _get("/email/insights", params)
     return _frame_insights(data if isinstance(data, dict) else {},
                            UntrustedFrame.new(), window,
-                           pooled="account_id" not in params, offset=start)
+                           pooled="account_id" not in params, offset=start,
+                           typed=bool(fact_type))
 
 
 @_annotate_risk(open_world=False)

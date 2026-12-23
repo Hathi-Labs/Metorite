@@ -1648,12 +1648,27 @@ reads it. A reload applies a change. The flip stays OWNER-GATE
 as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
+`FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
+(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
+as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
 `PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
 reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
+
+`FORGE_STEER_ORGS` turns on the reach of a live session for each org
+(`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
+started a session reports how to reach it with `report_session_reach`. A member
+then sees "Open session" on their own run. The gateway and the edge both read
+it, so set it in both env files. The one reader is
+`acb_auth.agent_oauth.forge_steer_allowed`, and the default is empty. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
@@ -2281,6 +2296,33 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
+(`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
+owns and the apps installed for them. `GET /studio/packages?scope=seen` then
+lists the installed apps too. `*` lists every org, and the default is empty, so
+no turn runs the read. Its one reader is `acb_common.studio_flags.app_index_on`.
+
+The read of `STUDIO_APP_INDEX_ORGS` also needs `STUDIO_ORGS` and the pack
+`studio-more`. The installed half also needs `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
+(`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
+app maps members and groups to roles with
+`PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
+then create, change and delete records of the app. `*` lists every org, and the
+default is empty. Empty means that each member who does not own the app only
+reads it, and that both roles routes answer 404.
+
+The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
+`acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
+the flag, the stored maps stay and give no role. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-1b is on production** (task 6551). SHARE-1b
+takes a leaver and an unshared person out of each map. It also keeps the address
+of a writer from the workflow of another member.
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
@@ -2308,6 +2350,15 @@ member with Studio asks it once.
 The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
 `PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
 a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_ART_ORGS` opens the graphics of a Studio app (`ai_studio.md` §14,
+Group ART, task 6523). For each listed org, the owner makes, uploads and deletes
+icons, illustrations, banners and covers. Each new picture costs one picture,
+and counts against the daily cap of the logo. `*` lists every org, and the
+default is empty. Empty means that each asset route answers 404.
+Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
+`STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
@@ -2971,6 +3022,18 @@ closes there, and each other change needs the answer id. Each refusal comes befo
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
 parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
+`TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
+or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
+brings back the old flags, because it does no render.
+
+`BC_CONNECTOR_ORGS` has its own key too, `aroh-bc-connector-orgs` (task 6632).
+`AROH_BC_CONNECTOR_ORGS` in `gcp.prod.conf` holds the list of tenant org ids, and
+it refuses `*`. Add an org only after a named yes for that org.
+
+⚠️ A merge and a release do not change this list. Run `infra.sh configure
+<live SHA>` before the release, as in `docs/team_chats_runbook.md` §4. Else the
+old list stays, and an org that you took out stays open. After the release,
+`infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

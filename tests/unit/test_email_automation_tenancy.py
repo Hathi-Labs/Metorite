@@ -119,6 +119,7 @@ from gateway.routes.email.automation import replyzero as replyzero_mod
 from gateway.routes.email.automation import rules as rules_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as senders_mod
+from gateway.routes.email.automation.drafting import _NO_FORMS
 from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
@@ -1323,8 +1324,10 @@ async def test_the_status_ask_runs_with_no_session_open(
     assert mocks["_upsert_thread_status"].await_args.kwargs["guard"] is True
     mocks["_reconcile_thread_labels"].assert_awaited_once()
     assert provider.calls[0] == "authenticate"
-    # Block A, the write block W and the label block B.
-    assert state["opens"] == 3 and state["open"] == 0
+    # Block A, the write block W, the token block and the label block B. The
+    # token has a block of its own since EM-T4a-3 PR 3: the fake rotates it at
+    # the sign-in, and it is stored before the labels, not after them.
+    assert state["opens"] == 4 and state["open"] == 0
 
 
 async def test_the_ask_fence_can_fail(monkeypatch, decide_env):
@@ -1369,8 +1372,9 @@ async def test_a_self_only_thread_writes_in_the_read_block_and_asks_nothing(
     assert upsert.await_args.args[3] == "FYI"
     assert upsert.await_args.args[6] == replyzero_mod.SELF_ONLY_REASON
     mocks["_reconcile_thread_labels"].assert_awaited_once()
-    # Block A writes the FYI row, and block B reconciles the labels.
-    assert state["opens"] == 2
+    # Block A writes the FYI row, the token has a block of its own (EM-T4a-3
+    # PR 3), and block B reconciles the labels.
+    assert state["opens"] == 3
 
 
 async def test_the_guard_compares_with_the_newest_stored_row(
@@ -3602,7 +3606,7 @@ def _fu_env(monkeypatch, *, held_on: bool = True, db: _FuDb | None = None,
 
     monkeypatch.setattr(email_core, "_store_hydrated_body", _store_body)
     monkeypatch.setattr(followups_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", _NO_FORMS)))
     monkeypatch.setattr(followups_mod, "resolve_self", AsyncMock(
         return_value=followups_mod.SelfIdentity(address="me@contoso.test")))
     drafts: list[dict] = []

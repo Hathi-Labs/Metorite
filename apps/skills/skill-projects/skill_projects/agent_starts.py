@@ -237,6 +237,10 @@ def _sent(instruction: str) -> str:
 # ── The places (§11.4) ──────────────────────────────────────────────────────
 
 
+#: CLD-1: the words of each group (``metorite_forge.md`` §19.1).
+_GROUPS = {"computers": "Your computers", "machines": "Company machines", "cloud": "Cloud"}
+
+
 class _Place(NamedTuple):
     """One sign-in of the member where an agent can start. The server makes each
     word of it (``gateway.agent_places.make_places``, FORGE-W3)."""
@@ -249,6 +253,8 @@ class _Place(NamedTuple):
     starts_text: str
     order: int
     row: dict[str, Any]
+    #: CLD-1: the group of the picker, or empty (``FORGE_PLACES_ORGS`` off).
+    group: str = ""
 
 
 def _place_of(row: dict[str, Any]) -> _Place | None:
@@ -260,7 +266,8 @@ def _place_of(row: dict[str, Any]) -> _Place | None:
         return None
     return _Place(str(row.get("id") or ""), str(place.get("name") or ""),
                   str(place.get("detail") or ""), str(place.get("starts") or ""),
-                  str(place.get("starts_text") or ""), int(place.get("order") or 0), row)
+                  str(place.get("starts_text") or ""), int(place.get("order") or 0), row,
+                  str(place.get("group") or ""))
 
 
 async def _places() -> tuple[list[_Place], str]:
@@ -288,7 +295,8 @@ async def _last_place() -> str:
 
 def _place_line(place: _Place) -> str:
     detail = f" · {data(place.detail)}" if place.detail else ""
-    return f"- {data(place.name)}{detail} · {data(place.starts_text)}"
+    group = f" · {_GROUPS[place.group]}" if place.group in _GROUPS else ""
+    return f"- {data(place.name)}{detail} · {data(place.starts_text)}{group}"
 
 
 def _place_list(places: list[_Place]) -> str:

@@ -41,6 +41,21 @@ from gateway.routes.admin.groups import (
     update_group,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_run_as_consent(monkeypatch):
+    """SHARE-4: the fake database here holds no package install. The end of a
+    run-as consent has its own suite (``test_studio_run_as_access_r8.py``)."""
+    from gateway.routes.admin import _run_as
+
+    async def none(_db, **_kw):
+        return 0
+
+    monkeypatch.setattr(_run_as, "end_lost_run_as", none)
+    # SHARE-1d: the same for the app roles of a subject that goes.
+    monkeypatch.setattr(_run_as, "drop_app_roles", none)
+    monkeypatch.setattr(_run_as, "end_removed_member", none)
+
 ORG = "00000000-0000-0000-0000-00000000000a"
 
 FULL_ADMIN = UserContext(

@@ -1488,6 +1488,15 @@ async def _refuse_foreign_pair(
         await _assert_thread_in_mailbox(db, req.account_id, thread_id)
 
 
+def _conv_key(rules_of_mailbox: dict[str, Any], rid: str | None) -> str:
+    """The conversation status that the rule *rid* sets, or an empty string."""
+    r = rules_of_mailbox.get(str(rid)) or {}
+    k = ((r.get("system_type") or "").upper().strip()
+         or (r.get("name") or "").upper().strip().replace(" ", "_"))
+    return k if k in {"REPLY", "AWAITING_REPLY", "FYI", "DONE",
+                      "TO_REPLY", "ACTIONED"} else ""
+
+
 @router.post("/rules/feedback")
 async def rule_feedback(
     req: RuleFeedbackRequest,
@@ -1500,12 +1509,21 @@ async def rule_feedback(
     is handled by creating a rule (returns created=False, action="new").
 
     A correction can be taught on the sender (FROM), a subject keyword
-    (SUBJECT), or both — whichever signals the request carries."""
+    (SUBJECT), or both — whichever signals the request carries.
+
+    WS-17 EM-T4a-3 PR 3 (``email_app_master_plan.md`` §10.4.6): a Fix to a
+    conversation status runs in three steps, so no session is open while it
+    talks to the provider. Block 1 checks the owner and the pair. Then the
+    correction runs with no session open here. Block 2 checks the owner and
+    the pair AGAIN, because a rule or the thread can be gone by then, and
+    stores the lesson. A Fix with no conversation status stays in block 1.
+
+    When block 2 fails after the status was saved, the answer is a success
+    with ``lesson_saved: false``, and ``learned`` names the status only. An
+    error there would tell the member that the status was not saved."""
+    who = user.email or "anonymous"
     async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous")
-        sender = (req.sender or "").strip()
-        subject_kw = (req.subject_keyword or "").strip()
-        reason = (req.explanation or "").strip() or "Taught via Fix"
+        await _assert_account_owner(db, req.account_id, who)
         if req.expected == "new":
             return {"created": False, "action": "new"}
 
@@ -1528,129 +1546,179 @@ async def rule_feedback(
             ), {"mid": req.message_id, "aid": req.account_id})).fetchone()
             thread_id = (trow.thread_id if trow else "") or ""
 
-        def _conv_key(rid: str | None) -> str:
-            r = meta.get(str(rid)) or {}
-            k = ((r.get("system_type") or "").upper().strip()
-                 or (r.get("name") or "").upper().strip().replace(" ", "_"))
-            return k if k in {"REPLY", "AWAITING_REPLY", "FYI", "DONE",
-                              "TO_REPLY", "ACTIONED"} else ""
+        # Conversation status → set it directly on the thread. Conversation
+        # rules never get learned patterns, so with no resolvable thread
+        # there's nothing to persist.
+        status_key = _conv_key(meta, req.expected)
+        if not (status_key and thread_id):
+            return await _store_lesson(db, req, meta, who, None)
 
-        # Pattern signals (only meaningful for cleanup rules).
-        signals: list[tuple[str, str]] = []
-        if sender:
-            signals.append(("FROM", sender))
-        if subject_kw:
-            signals.append(("SUBJECT", subject_kw))
+    from gateway.routes.email.automation.label_settle import NO_CONNECTION, once_more
+    from gateway.routes.email.automation.replyzero import (
+        apply_thread_status_correction,
+    )
+    corrected = await apply_thread_status_correction(
+        req.account_id, thread_id, status_key)
 
-        async def _teach(rule_id: str, exclude: bool) -> bool:
-            """Store the signals for a rule; True if anything was actually saved.
+    async def _again() -> dict[str, Any]:
+        async with _tenant_session() as db:
+            await _assert_account_owner(db, req.account_id, who)
+            now = {r["id"]: r for r in await _load_rules(db, req.account_id)}
+            await _refuse_foreign_pair(db, req, now)
+            return await _store_lesson(db, req, now, who, corrected)
 
-            _upsert_rule_pattern refuses some writes on purpose (conversation
-            rules can't be sender-pinned; the mailbox's own address is never
-            pinned). Reporting those as "learned" is worse than reporting
-            nothing — the user sees a success toast, changes nothing, and repeats
-            the same correction forever.
-            """
-            # Pattern writes are OPT-IN now. A pattern skips the classifier for
-            # one sender; correcting a mistake should instead change how the
-            # model reasons, or the same misunderstanding survives untouched for
-            # every other sender. Gated here because this is the single choke
-            # point for both include and exclude writes in the Fix flow.
-            if not req.pin_sender:
-                return False
-            saved = False
-            for ptype, val in signals:
-                if await _upsert_rule_pattern(
-                    db, req.account_id, rule_id, val, exclude, "FIX", reason,
-                    req.message_id, req.thread_id, pattern_type=ptype,
-                ):
-                    saved = True
-            return saved
+    if not _has_lesson(req, meta):
+        return _feedback_answer(req, _status_learned(req, meta, corrected),
+                                corrected, None, False)
+    try:
+        return await once_more(_again)
+    except Exception as exc:
+        if not (corrected or {}).get("ok"):
+            raise  # nothing was saved, so the error is the true answer
+        _log.warning("email.fix_lesson_failed", account_id=req.account_id,
+                     no_connection=isinstance(exc, NO_CONNECTION),
+                     error_type=type(exc).__name__)
+        return {**_feedback_answer(
+            req, _status_learned(req, meta, corrected), corrected, None, False),
+            "lesson_saved": False}
 
-        learned: list[dict[str, Any]] = []
-        status_correction: dict[str, Any] | None = None
 
-        if req.expected == "none":
-            # Stop the wrong CLEANUP rules from matching this sender (conversation
-            # rules can't be pattern-excluded — they're thread-state).
-            for rid in req.matched_rule_ids:
-                if rid and not _conv_key(rid) and signals:
-                    if await _teach(rid, True):
-                        learned.append({"rule_id": rid, "exclude": True})
-        else:
-            ck = _conv_key(req.expected)
-            if ck:
-                # Conversation status → set it directly on the thread. Conversation
-                # rules never get learned patterns, so with no resolvable thread
-                # there's nothing to persist — only report "learned" when the
-                # status correction actually landed (otherwise the UI would show a
-                # false "Learned — will now match …" toast).
-                if thread_id:
-                    from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                        apply_thread_status_correction,
-                    )
-                    status_correction = await apply_thread_status_correction(
-                        req.account_id, thread_id, ck)
-                    if status_correction and status_correction.get("ok"):
-                        learned.append({"rule_id": req.expected, "status_set": ck})
-            elif signals:
-                if await _teach(req.expected, False):
-                    learned.append({"rule_id": req.expected, "exclude": False})
-            # Stop the wrong CLEANUP rules from matching this sender too.
-            for rid in req.matched_rule_ids:
-                if (rid and rid != req.expected and not _conv_key(rid)
-                        and signals):
-                    if await _teach(rid, True):
-                        learned.append({"rule_id": rid, "exclude": True})
+def _signals(req: RuleFeedbackRequest) -> list[tuple[str, str]]:
+    """The pattern signals of a Fix. They mean something for cleanup rules
+    only."""
+    signals: list[tuple[str, str]] = []
+    if (req.sender or "").strip():
+        signals.append(("FROM", req.sender.strip()))
+    if (req.subject_keyword or "").strip():
+        signals.append(("SUBJECT", (req.subject_keyword or "").strip()))
+    return signals
 
-        # Make the correction VISIBLE on the message it came from (H6): strip the
-        # label(s) the wrongly-matched cleanup rules put on, and apply the correct
-        # rule's label when the fix names one. Teaching alone fixed only FUTURE
-        # mail; the offending message kept its wrong chip. Conversation-status
-        # corrections set thread state (above), not a category, so they're
-        # excluded here. Best-effort — a provider hiccup never unwinds the teach.
-        label_correction: dict[str, list[str]] | None = None
-        if req.message_id:
-            wrong_rids = [
-                rid for rid in req.matched_rule_ids
-                if rid and rid != req.expected and not _conv_key(rid)]
-            add_rid = (req.expected
-                       if (req.expected not in ("none", "new")
-                           and not _conv_key(req.expected))
-                       else None)
-            if wrong_rids or add_rid:
-                from gateway.routes.email.automation.runner import (  # noqa: PLC0415
-                    correct_applied_labels,
-                )
-                try:
-                    label_correction = await correct_applied_labels(
-                        db, req.account_id, req.message_id,
-                        user.email or "anonymous",
-                        remove_rule_ids=wrong_rids, add_rule_id=add_rid)
-                except Exception:  # noqa: BLE001
-                    label_correction = None
 
-        # The half that teaches rather than bypasses. Attached to the rule the
-        # user says is correct; account-wide when they are only saying what this
-        # ISN'T, since there is no one rule to hang it on.
-        taught = (req.guidance or "").strip()
-        if taught:
-            target = None if req.expected in ("none", "new") else req.expected
-            await _upsert_rule_guidance(
-                db, req.account_id, target, taught, "FIX",
-                req.message_id, req.thread_id)
+def _wrong_rules(req: RuleFeedbackRequest, meta: dict[str, Any]) -> list[str]:
+    """The cleanup rules that matched and are not the right one."""
+    return [rid for rid in req.matched_rule_ids
+            if rid and rid != req.expected and not _conv_key(meta, rid)]
 
-        changed_label = bool(
-            label_correction
-            and (label_correction["removed"] or label_correction["added"]))
-        created = bool(
-            learned or taught or changed_label
-            or (status_correction and status_correction.get("ok")))
-        return {"created": created, "learned": learned, "sender": sender,
-                "subject_keyword": subject_kw or None,
-                "signals": [t for t, _ in signals],
-                "status_correction": status_correction,
-                "label_correction": label_correction}
+
+def _has_lesson(req: RuleFeedbackRequest, meta: dict[str, Any]) -> bool:
+    """True when a Fix to a conversation status holds more than the status."""
+    return bool((req.guidance or "").strip() or _wrong_rules(req, meta))
+
+
+def _status_learned(
+    req: RuleFeedbackRequest, meta: dict[str, Any],
+    corrected: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Only report "learned" when the status correction actually landed
+    (otherwise the UI would show a false "Learned — will now match …" toast)."""
+    if not (corrected or {}).get("ok"):
+        return []
+    return [{"rule_id": req.expected,
+             "status_set": _conv_key(meta, req.expected)}]
+
+
+def _feedback_answer(
+    req: RuleFeedbackRequest, learned: list[dict[str, Any]],
+    status_correction: dict[str, Any] | None,
+    label_correction: dict[str, list[str]] | None, taught: bool,
+) -> dict[str, Any]:
+    changed_label = bool(
+        label_correction
+        and (label_correction["removed"] or label_correction["added"]))
+    created = bool(
+        learned or taught or changed_label
+        or (status_correction and status_correction.get("ok")))
+    return {"created": created, "learned": learned,
+            "sender": (req.sender or "").strip(),
+            "subject_keyword": (req.subject_keyword or "").strip() or None,
+            "signals": [t for t, _ in _signals(req)],
+            "status_correction": status_correction,
+            "label_correction": label_correction}
+
+
+async def _store_lesson(
+    db: Any, req: RuleFeedbackRequest, meta: dict[str, Any], who: str,
+    status_correction: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """What a Fix teaches, in the caller's block: the patterns, the labels of
+    the message that it came from, and the guidance. Returns the answer of the
+    route. *status_correction* is the answer of the correction that ran before,
+    or None when the Fix sets no conversation status.
+
+    ⚠️ ``correct_applied_labels`` still calls the provider inside this block.
+    EM-T4a-4 owns that I/O."""
+    signals = _signals(req)
+    reason = (req.explanation or "").strip() or "Taught via Fix"
+
+    async def _teach(rule_id: str, exclude: bool) -> bool:
+        """Store the signals for a rule; True if anything was actually saved.
+
+        _upsert_rule_pattern refuses some writes on purpose (conversation
+        rules can't be sender-pinned; the mailbox's own address is never
+        pinned). Reporting those as "learned" is worse than reporting
+        nothing — the user sees a success toast, changes nothing, and repeats
+        the same correction forever.
+        """
+        # Pattern writes are OPT-IN now. A pattern skips the classifier for
+        # one sender; correcting a mistake should instead change how the
+        # model reasons, or the same misunderstanding survives untouched for
+        # every other sender. Gated here because this is the single choke
+        # point for both include and exclude writes in the Fix flow.
+        if not req.pin_sender:
+            return False
+        saved = False
+        for ptype, val in signals:
+            if await _upsert_rule_pattern(
+                db, req.account_id, rule_id, val, exclude, "FIX", reason,
+                req.message_id, req.thread_id, pattern_type=ptype,
+            ):
+                saved = True
+        return saved
+
+    learned = _status_learned(req, meta, status_correction)
+    names_rule = req.expected not in _NO_RULE
+    is_status = bool(_conv_key(meta, req.expected))
+    wrong_rids = _wrong_rules(req, meta)
+    if names_rule and not is_status and signals:
+        if await _teach(req.expected, False):
+            learned.append({"rule_id": req.expected, "exclude": False})
+    # Stop the wrong CLEANUP rules from matching this sender (conversation
+    # rules can't be pattern-excluded — they're thread-state).
+    for rid in wrong_rids:
+        if signals and await _teach(rid, True):
+            learned.append({"rule_id": rid, "exclude": True})
+
+    # Make the correction VISIBLE on the message it came from (H6): strip the
+    # label(s) the wrongly-matched cleanup rules put on, and apply the correct
+    # rule's label when the fix names one. Teaching alone fixed only FUTURE
+    # mail; the offending message kept its wrong chip. Conversation-status
+    # corrections set thread state (above), not a category, so they're
+    # excluded here. Best-effort — a provider hiccup never unwinds the teach.
+    label_correction: dict[str, list[str]] | None = None
+    if req.message_id:
+        add_rid = req.expected if names_rule and not is_status else None
+        if wrong_rids or add_rid:
+            from gateway.routes.email.automation.runner import (
+                correct_applied_labels,
+            )
+            try:
+                label_correction = await correct_applied_labels(
+                    db, req.account_id, req.message_id, who,
+                    remove_rule_ids=wrong_rids, add_rule_id=add_rid)
+            except Exception:
+                label_correction = None
+
+    # The half that teaches rather than bypasses. Attached to the rule the
+    # user says is correct; account-wide when they are only saying what this
+    # ISN'T, since there is no one rule to hang it on.
+    taught = (req.guidance or "").strip()
+    if taught:
+        target = None if req.expected in ("none", "new") else req.expected
+        await _upsert_rule_guidance(
+            db, req.account_id, target, taught, "FIX",
+            req.message_id, req.thread_id)
+    return _feedback_answer(
+        req, learned, status_correction, label_correction, bool(taught))
 
 
 @router.get("/rules/patterns")

@@ -20,7 +20,9 @@ REAL sweep (``graph.sweep_org``) and the real writer of KG-20.
 11. org B and another member's mailbox (the purges: ``test_mail_intel_privacy_r8``);
 12. the flag off: no session and no row. The seed, the job and the share script;
 13. MIQ-9b, ``GET /email/insights`` by customer: the totals, the CRM gate, the
-    mailbox of the reader, the fold, and the flag off.
+    mailbox of the reader, the fold, and the flag off;
+14. MIQ-9c, the facts of a period: one year of a customer, a fact counts once,
+    and the demo question through the real tool.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass::
 
@@ -34,7 +36,7 @@ import json
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,7 +107,8 @@ class World:
 
     def mail(self, thread: str | None, sender: str, to: str | list[str], *, cc: tuple = (),
              folder: str = "inbox", aid: str = "", mid: str = "",
-             refs: list[str] | None = None, same_time: bool = False) -> str:
+             refs: list[str] | None = None, same_time: bool = False,
+             at: datetime | None = None) -> str:
         self.clock += not same_time
 
         def many(found: Any) -> str:
@@ -120,7 +123,7 @@ class World:
             a=aid or self.aid, pm=uuid.uuid4().hex, th=thread, fo=folder, o=self.org,
             f=json.dumps({"name": "x", "email": sender}),
             t=many([to] if isinstance(to, str) else to), c=many(cc), im=mid or None, refs=refs,
-            r=START + timedelta(minutes=self.clock)))
+            r=at or START + timedelta(minutes=self.clock)))
 
     def company(self, host: str = "", *, website: str = "") -> str:
         site = website or (f"https://www.{host}-{self.tag}.test/about" if host else None)
@@ -781,7 +784,8 @@ async def test_r8_the_share_script_prints_counts_and_writes_nothing(w, monkeypat
 ROW_KEYS = {"id", "account_id", "message_id", "attachment_id", "domain", "fact_type",
             "direction", "title", "counterpart", "counterpart_email", "ref", "amount",
             "currency", "due_on", "quote", "confidence", "state"}
-KINDS = {"quote": "sales", "order": "sales", "invoice": "finance"}
+KINDS = {"quote": "sales", "order": "sales", "invoice": "finance",
+         "purchase_order": "finance"}
 
 
 class Facts:
@@ -810,7 +814,7 @@ class Facts:
     async def read(self, who: str | None = None, *, member: str = "",
                    perms: tuple[str, ...] = (CRM,), **over: Any) -> dict[str, Any]:
         args = {"account_id": None, "domain": None, "fact_type": None, "window": "all",
-                "state": "all", "limit": 500, "offset": 0, **over}
+                "state": "all", "limit": 500, "offset": 0, "since": None, "until": None, **over}
         user = _principal(member or self.mia, self.w.org, "feature:email", *perms)
         async with h.as_app(self.w.p, self.w.org):
             return await facts.list_insights(counterpart=who, user=user, **args)
@@ -1147,7 +1151,12 @@ async def test_r8_only_a_company_with_a_fact_of_the_request_is_checked(f, monkey
 
 
 async def _http(f: Facts, who: str) -> Any:
-    """``GET /email/insights`` through the router and the 503 of ``main.py``."""
+    return await _route(f, "/email/insights", {
+        "counterpart": who, "window": "all", "state": "all", "limit": 500})
+
+
+async def _route(f: Facts, path: str, params: dict[str, Any]) -> Any:
+    """A GET through the router and the 503 of ``main.py``."""
     import httpx
     from acb_auth import get_current_user
     from fastapi import FastAPI
@@ -1162,8 +1171,7 @@ async def _http(f: Facts, who: str) -> Any:
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with h.as_app(f.w.p, f.w.org), httpx.AsyncClient(
             transport=transport, base_url="http://t.test") as client:
-        return await client.get("/email/insights", params={
-            "counterpart": who, "window": "all", "state": "all", "limit": 500})
+        return await client.get(path, params=params)
 
 
 @pytest.mark.parametrize("fails", ["first", "second", "gate"])
@@ -1263,3 +1271,197 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
     for row in on["rows"]:
         assert row.pop("customer", "absent") != "absent"
     assert json.dumps(on) == json.dumps(off), "byte for byte, but for the new key"
+
+
+# ── 14. The facts of a period (MIQ-9c) ──────────────────────────────────────
+
+Y25 = {"since": "2025-01-01", "until": "2025-12-31"}
+Y26 = {"since": "2026-01-01", "until": "2026-12-31"}
+MAY25, MAY26 = datetime(2025, 5, 1, tzinfo=UTC), datetime(2026, 5, 1, tzinfo=UTC)
+
+
+async def test_r8_one_year_of_a_customer_holds_that_year_only(f) -> None:
+    w = f.w
+    company, other = w.company("client"), w.company("other")
+    want: dict[str, set[str]] = {"25": set(), "26": set()}
+    n = 0
+    for year, at in (("25", MAY25), ("26", MAY26)):
+        for cur in ("INR", "INR", "USD"):
+            n += 1
+            want[year].add(f.add(
+                w.mail(f"t{n}", w.at("client"), w.me, at=at + timedelta(days=n)),
+                f"{10 ** n}.00", currency=cur, kind="purchase_order"))
+        f.add(w.mail(f"o{year}", w.at("other"), w.me, at=at), "5.00", kind="purchase_order")
+        # An invoice of the same sale never adds to the orders.
+        f.add(w.mail(f"i{year}", w.at("client"), w.me, at=at), "7.00")
+    await w.go()
+    assert other
+    name = f.name(company)
+    sums = {"25": {"INR": ("110.00", 2), "USD": ("1000.00", 1)},
+            "26": {"INR": ("110000.00", 2), "USD": ("1000000.00", 1)}}
+    for year, days in (("25", Y25), ("26", Y26)):
+        got = await f.read(name, fact_type="purchase_order", **days)
+        assert _ids(got) == want[year] and _sums(got) == sums[year]
+        assert {r["customer"]["id"] for r in got["rows"]} == {company}
+        # A page of one row, and each page: the count and the totals are whole.
+        for skip in range(3):
+            page = await f.read(name, fact_type="purchase_order", limit=1, offset=skip, **days)
+            assert [r["id"] for r in page["rows"]] == [got["rows"][skip]["id"]]
+            assert page["total_count"] == 3 and _sums(page) == sums[year]
+            assert page["truncated"] is (skip < 2)
+
+
+@pytest.mark.parametrize("first", [MAY25, MAY26], ids=["old-first", "new-first"])
+async def test_r8_the_periods_add_up_and_a_fact_counts_once(f, first) -> None:
+    """One key in two mailboxes, in two years. The survivor is the row that was
+    written first, and only the date of ITS mail counts."""
+    w = f.w
+    company = w.company("client")
+    second = w.box(f"info@our-{w.tag}.test")
+    later = MAY26 if first == MAY25 else MAY25
+    one = f.add(w.mail("t", w.at("client"), w.me, at=first), "50.00", key="invoice|inv-1")
+    f.add(w.mail("t", w.at("client"), w.me, aid=second, at=later), "50.00", aid=second,
+          key="invoice|inv-1")
+    alone = {MAY25: f.add(w.mail("a", w.at("client"), w.me, at=MAY25), "1.00"),
+             MAY26: f.add(w.mail("b", w.at("client"), w.me, at=MAY26), "2.00")}
+    lost = w.mail("c", w.at("client"), w.me)
+    f.add(lost, "4.00")
+    h.seed(w.p, "UPDATE email_messages SET received_at = NULL WHERE id = CAST(:i AS uuid)",
+           i=lost)
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    days = {MAY25: Y25, MAY26: Y26}
+    for who in (None, f.name(company)):
+        mine, twin = await f.read(who, **days[first]), await f.read(who, **days[later])
+        every = await f.read(who)
+        assert _ids(mine) == {one, alone[first]}
+        assert _ids(twin) == {alone[later]}
+        assert mine["undated"] == twin["undated"] == 1
+        assert mine["total_count"] + twin["total_count"] + 1 == every["total_count"] == 4
+        assert _sums(every) == {"INR": ("57.00", 4)}
+        assert sum(Decimal(_sums(b)["INR"][0]) for b in (mine, twin)) == Decimal("53.00")
+
+
+async def test_r8_a_customer_match_in_one_mailbox_never_moves_a_fact_to_two_years(f) -> None:
+    """The first row of the key matches by its LINK, and its twin by its TEXT.
+    With the dates in the search for the customers, the year of the twin finds
+    no company. The first row then leaves the fold, and the twin counts too."""
+    w = f.w
+    company = w.company("client")
+    second = w.box(f"info@our-{w.tag}.test")
+    name = f.name(company)
+    one = f.add(w.mail("t", w.at("client"), w.me, at=MAY25), "50.00", key="invoice|inv-1")
+    two = f.add(w.mail("t", w.at("stranger"), w.me, aid=second, at=MAY26), "50.00",
+                aid=second, key="invoice|inv-1")
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    assert w.rows()["t"][0] == company and w.rows(second)["t"][0] is None
+    for by_text in (False, True):
+        if by_text:
+            h.seed(w.p, "UPDATE email_insights SET counterpart = :n WHERE id = "
+                   "CAST(:i AS uuid)", i=two, n=name)
+        assert _ids(await f.read(name)) == {one}
+        assert _ids(await f.read(name, **Y25)) == {one}
+        year = await f.read(name, **Y26)
+        assert _ids(year) == set() and year["totals"] == [] and year["undated"] == 0
+    # The second mailbox alone holds its own fact, in its own year.
+    assert _ids(await f.read(name, account_id=second, **Y26)) == {two}
+
+
+async def test_r8_dates_open_no_fact_of_another_member(f) -> None:
+    w = f.w
+    company = w.company("client")
+    rita, name = f"rita-{w.tag}{h.SUFFIX}", f.name(company)
+    hers_box = w.box(f"rita@our-{w.tag}.test", owner=f"rita-{w.tag}")
+    apart = w.box(f"nda@our-{w.tag}.test")
+    h.seed(w.p, "UPDATE email_accounts SET in_all_inboxes = false WHERE id = "
+           "CAST(:a AS uuid)", a=apart)
+    mine = f.add(w.mail("t", w.at("client"), w.me, at=MAY26), "7.00")
+    hers = f.add(w.mail("t", w.at("client"), w.me, aid=hers_box, at=MAY26), "9.00",
+                 aid=hers_box)
+    nda = f.add(w.mail("t", w.at("client"), w.me, aid=apart, at=MAY26), "3.00", aid=apart)
+    # An undated mail of each one: a count tells about another mailbox too.
+    for box in (hers_box, apart):
+        lost = w.mail("u", w.at("client"), w.me, aid=box)
+        f.add(lost, aid=box)
+        h.seed(w.p, "UPDATE email_messages SET received_at = NULL WHERE id = "
+               "CAST(:i AS uuid)", i=lost)
+    await w.go()
+    for box in (hers_box, apart):
+        await w.run(lambda db, box=box: job.reconcile(db, w.org, box))
+    for who in (None, name):
+        got = await f.read(who, **Y26)
+        assert _ids(got) == {mine} and _sums(got) == {"INR": ("7.00", 1)}
+        assert got["undated"] == 0
+        theirs = await f.read(who, member=rita, **Y26)
+        assert _ids(theirs) == {hers} and theirs["undated"] == 1
+        shut = await f.read(who, account_id=hers_box, **Y26)
+        assert shut["rows"] == shut["totals"] == [] and shut["undated"] == 0
+        own = await f.read(who, account_id=apart, **Y26)
+        assert _ids(own) == {nda} and own["undated"] == 1
+    # A member with no CRM access: no name, and no match by it.
+    every = await f.read(perms=(), **Y26)
+    assert _ids(every) == {mine} and every["rows"][0]["customer"] is None
+    named = await f.read(name, perms=(), **Y26)
+    assert named == await f.read(f"{NAME}nobody", perms=(), **Y26)
+    assert named["total_count"] == named["undated"] == 0
+
+
+async def test_r8_the_demo_question_through_the_real_tool(f, monkeypatch) -> None:
+    """"What did customer Z order from us this year?" on the fixture of MIQ-1:
+    the REAL tool, its real ``_get``, the real route and the real SQL. Only the
+    network is a fake. It does not prove that a model picks these arguments."""
+    from zoneinfo import ZoneInfo
+
+    from tests.unit.test_email_insights_route import agents
+
+    fx, w = mi.build(), f.w
+    w.aid = w.box("sales@ourshop.example")
+    # The customer with orders in both years, and the most of them.
+    zed = max(fx.counterparts, key=lambda c: min(sum(
+        m.counterpart == c.key and m.kind == "order" and m.received_at.startswith(y)
+        for m in fx.mails) for y in ("2025", "2026")))
+    company = w.company()
+    w.contact(zed.person, company)
+    want: dict[int, list[Decimal]] = {}
+    for m in fx.mails:
+        at = datetime.fromisoformat(m.received_at)
+        mid = w.mail(m.thread, m.sender, m.recipient, folder=m.folder, at=at)
+        if m.kind not in ("order", "invoice"):
+            continue
+        # The extractor writes an order as ``finance`` and ``purchase_order``.
+        f.add(mid, f"{m.amount}.00",
+              kind="purchase_order" if m.kind == "order" else "invoice")
+        if m.kind == "order" and m.counterpart == zed.key:
+            want.setdefault(at.astimezone(ZoneInfo("Asia/Kolkata")).year, []).append(
+                Decimal(m.amount))
+    assert want[2026] and want[2025], "the fixture has orders in both years"
+    await w.go()
+
+    async def _request(method: str, path: str, *, params: dict[str, Any],
+                       **_kw: Any) -> Any:
+        resp = await _route(f, path, params)
+        agents._raise_if_error(resp, method, path)
+        return resp
+
+    monkeypatch.setattr(agents, "_request", _request)
+    name = f.name(company)
+
+    async def ask(**days: str) -> str:
+        return await agents.query_insights(
+            "finance", fact_type="purchase_order", window="all", counterpart=name,
+            limit=500, **days)
+
+    for year in (2025, 2026):
+        out = (await ask(since=date(year, 1, 1).isoformat(),
+                         until=date(year, 12, 31).isoformat())).splitlines()
+        n = len(want[year])
+        assert out[0] == f"Facts from mail (window all): {n} of {n} shown."
+        assert out[1] == f"Period: mail of {year}-01-01 to {year}-12-31 (Asia/Kolkata)."
+        assert [x for x in out if x.startswith("•")] == [
+            f"• INR receivable: {sum(want[year])}.00 ({n} facts)"]
+        assert sum(f"customer {name}" in x for x in out) == n
+    every = (await ask()).splitlines()
+    assert every[1] == "Period: mail of all dates."
+    amounts = [a for year in want.values() for a in year]
+    assert f"• INR receivable: {sum(amounts)}.00 ({len(amounts)} facts)" in every

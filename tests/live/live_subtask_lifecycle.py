@@ -51,7 +51,7 @@ sys.path.insert(0, os.environ.get("LIVE_GATEWAY_PATH", "apps/services/gateway"))
 
 from acb_auth import UserContext, UserRole, build_access  # noqa: E402
 from acb_common.db import bind_tenant  # noqa: E402
-from fastapi import HTTPException  # noqa: E402
+from fastapi import BackgroundTasks, HTTPException  # noqa: E402
 from gateway.db import get_db  # noqa: E402
 from gateway.routes.projects import bulk as pm_bulk  # noqa: E402
 from gateway.routes.projects import core as pm_core  # noqa: E402
@@ -376,7 +376,7 @@ async def main():  # noqa: C901
         done_at = await one("SELECT completed_at FROM pm_tasks "
                             "WHERE id = CAST(:i AS uuid)", i=t["c_done"])
         got = await pm_personal.complete_task(
-            t["c_parent"], user=owner(), include_subtasks=True)
+            t["c_parent"], BackgroundTasks(), user=owner(), include_subtasks=True)
         check("complete: subtasks_completed", got["subtasks_completed"], 4)
         check("complete: the parent is in A's Done",
               await status_of(t["c_parent"]), lane["a"]["Done"])
@@ -399,14 +399,15 @@ async def main():  # noqa: C901
         check("complete: the Undo record names the successor",
               bool(rec and rec[0]["recurred_to"]), True)
 
-        plain = await pm_personal.complete_task(t["n_parent"], user=owner())
+        plain = await pm_personal.complete_task(
+            t["n_parent"], BackgroundTasks(), user=owner())
         check("complete without the flag: no count", "subtasks_completed" in plain,
               False)
         check("complete without the flag: the child stays open",
               await status_of(t["n_child"]), lane["a"]["To do"])
 
         seen = await pm_personal.complete_task(
-            t["h_parent"], user=member(), include_subtasks=True)
+            t["h_parent"], BackgroundTasks(), user=member(), include_subtasks=True)
         check("member complete: only the child they can see",
               seen["subtasks_completed"], 1)
         check("member complete: the hidden child stays open",

@@ -10,10 +10,12 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
+import { BG_ID } from './bg.mjs';
 import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
 import { commandsAllowed, jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
 const SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
+const BG_SUPERVISOR = path.join(path.dirname(SUPERVISOR), 'bgsupervisor.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const FINAL = new Set(['done', 'failed', 'stopped']);
@@ -84,14 +86,18 @@ function launchTurn(id, job, adapter, launch, vars) {
   if (!program) throw new Error(`The program for "${adapter.id}" is not installed. Run: foreman agents`);
   const { command, prefix } = launchable(program);
   const args = [...prefix, ...expand(launch.args, vars)];
+  // FORGE-STEER: a background start, with the headless start as its fallback.
+  const bg = job.background && launch === adapter.start && adapter.bg;
   const cfg = settings();
-  writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify({
+  const spec = {
     agent: adapter.id, turn: job.turn, command, args, cwd: job.folder, stdin: launch.stdin ? vars.job : '', session: vars.session || null,
     mode: (commands && adapter.commandsMode) || null,
     politeMs: Number.isInteger(job.politeMs) && job.politeMs > 0 ? job.politeMs : null,
     limits: { maxLogBytes: cfg.maxLogBytes, maxLineBytes: cfg.maxLineBytes },
-  }));
-  const child = spawn(process.execPath, [SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir, env: withoutTokens(process.env) });
+  };
+  const bgArgs = bg ? [...prefix, ...expand(adapter.bg.args, { ...vars, name: job.title || job.id })] : null;
+  writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify(bg ? { ...spec, args: bgArgs, prefix, session: null, fallback: spec } : spec));
+  const child = spawn(process.execPath, [bg ? BG_SUPERVISOR : SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir, env: withoutTokens(process.env) });
   child.unref();
   return child.pid;
 }
@@ -109,13 +115,15 @@ function checkLimit() {
  * Start a job. Returns the job at once, with `supervisorPid`.
  * `politeMs` (the sync loop of FORGE-7 only): a stop asks the child to end,
  * and ends its whole tree after that many milliseconds.
- * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any,politeMs?:number}} o
+ * `background` (FORGE-STEER): start it so that a person can open it, under the session name `title`.
+ * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any,politeMs?:number,background?:boolean,title?:string}} o
  */
 export function startJob(o) {
   const adapter = getAdapter(o.agent);
   if (!adapter.start) throw new Error(`The agent "${o.agent}" cannot start a job. Run: foreman agents`);
   requirePlainValue('model', o.model);
   requirePlainValue('name', o.name);
+  requirePlainValue('session name', o.title);
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
   const real = jobFolder(o.folder);
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
@@ -126,8 +134,11 @@ export function startJob(o) {
     fs.mkdirSync(jobDir(id), { mode: 0o700 });
     const job = {
       id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
-      folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
+      folder: real, status: 'starting', turn: 1,
+      // A background session gets its id from Claude Code, so none is made up here.
+      sessionId: (o.background && adapter.bg ? null : session) || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
       ...(Number.isInteger(o.politeMs) && o.politeMs > 0 ? { politeMs: o.politeMs } : {}),
+      ...(o.background && adapter.bg ? { background: true, title: o.title || null } : {}),
     };
     if (o.mcp) writeJson(path.join(jobDir(id), 'mcp.json'), o.mcp);
     writeJson(path.join(jobDir(id), 'job.json'), job);
@@ -165,9 +176,33 @@ export function tellJob(idText, text) {
     writeJson(path.join(jobDir(id), 'job.json'), n);
     return n;
   });
+  stopSessionOf(next); // one conversation has one writer
   fs.appendFileSync(path.join(jobDir(id), 'out.log'), `\n--- turn ${next.turn} ---\n`, { mode: 0o600 });
   launchTurn(id, next, adapter, adapter.resume, { job: text, folder: next.folder, model: next.model || undefined, session: next.sessionId });
   return next;
+}
+
+/** After this many refusals of `claude stop`, Foreman stops asking. */
+const MAX_STOPS = 5;
+/** True when the session of this job is closed, or Foreman gave up on it. @param {string} id */
+export const sessionClosed = (id) => fs.existsSync(path.join(jobDir(id), 'closed'));
+
+/**
+ * Close the background session of a job (FORGE-STEER). A job of the watcher stays
+ * open after its turn, so that a person can write to it.
+ * @param {{id:string,agent:string|null,bgId?:string}} job
+ */
+export function stopSessionOf(job) {
+  if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent || sessionClosed(job.id)) return;
+  const program = getAdapter(job.agent).programs.map((p) => findProgram(p)).find(Boolean);
+  if (!program) return;
+  const tries = path.join(jobDir(job.id), 'stops');
+  const n = 1 + (Number(readJson(tries, 0)) || 0);
+  const ok = runShort(program, ['stop', job.bgId], 20000).code === 0;
+  try {
+    if (ok || n >= MAX_STOPS) fs.writeFileSync(path.join(jobDir(job.id), 'closed'), '', { mode: 0o600 });
+    else writeJson(tries, n);
+  } catch { /* disk */ }
 }
 
 /** @param {{all?:boolean}} [o] */
@@ -233,7 +268,7 @@ export async function stopJob(idText, opts = {}) {
   const id = resolveId(idText);
   const dir = jobDir(id);
   const job = loadJob(id);
-  if (FINAL.has(job.status)) return job;
+  if (FINAL.has(job.status)) { stopSessionOf(job); return job; } // a background session stays open after its turn
   const turn = job.turn || 1;
   if (opts.force && (job.status === 'running' || job.status === 'starting')) {
     throw new Error(`The job ${id} still answers, so --force is refused. Run: foreman stop ${id} without --force.`);
@@ -251,6 +286,7 @@ export async function stopJob(idText, opts = {}) {
     // The heartbeat stayed stale for the whole wait. The person ends the job: the slot is free.
     if (j.status === 'running' || j.status === 'starting') return { ...j, note: `The job ${id} woke while Foreman waited, and it ends by its stop request.` };
     fs.writeFileSync(path.join(dir, `gone.${turn}`), String(Date.now()), { mode: 0o600 });
+    stopSessionOf(j); // its supervisor cannot do it
     return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
   }
   return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
@@ -271,6 +307,7 @@ export function requestStop(id) {
 export async function stopAll() {
   const out = [];
   for (const j of listJobs()) out.push(await stopJob(j.id));
+  for (const j of listJobs({ all: true })) if (FINAL.has(j.status)) stopSessionOf(j);
   return out;
 }
 
