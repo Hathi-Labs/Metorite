@@ -737,6 +737,92 @@ async def end_person_roles(
     return await _record_revokes(db, rows, actor_email)
 
 
+# ── The switch-over (PJM-5, §9g.4) ─────────────────────────────────────────
+
+#: Who the switch-over adds to one open node, with the role and the reason. The
+#: walk goes down from the node, and never enters a personal or a sealed tree.
+#: Only an active person of the organization comes out. A lead of a project
+#: below gets a row on that project, and each other row is on the node itself.
+SWITCH_PEOPLE_SQL = """
+WITH RECURSIVE down AS (
+    SELECT id, name, lead, created_by FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+      AND personal_owner IS NULL AND sealed_at IS NULL
+    UNION
+    SELECT c.id, c.name, c.lead, c.created_by
+    FROM pm_projects c JOIN down d ON c.parent_project_id = d.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+      AND c.personal_owner IS NULL AND c.sealed_at IS NULL
+), work AS (
+    SELECT t.id, t.created_by, t.created_at, t.archived_at, s.category
+    FROM pm_tasks t JOIN down ON down.id = t.project_id
+    LEFT JOIN pm_task_statuses s ON s.id = t.status_id
+    WHERE t.organization_id = CAST(:org AS uuid)
+), who AS (
+    SELECT id AS project_id, lower(btrim(lead)) AS email, 'admin' AS role, 'leads it' AS why
+    FROM down WHERE nullif(btrim(lead), '') IS NOT NULL
+    UNION
+    SELECT id, lower(btrim(created_by)), 'admin', 'made the project'
+    FROM down WHERE id = CAST(:pid AS uuid)
+    UNION
+    SELECT CAST(:pid AS uuid), lower(created_by), 'member', 'made a task'
+    FROM work WHERE created_at >= now() - make_interval(days => :days)
+    UNION
+    SELECT CAST(:pid AS uuid), lower(a.assignee), 'member',
+           CASE WHEN w.archived_at IS NULL AND w.category NOT IN ('done', 'cancelled')
+                THEN 'holds an open task' ELSE 'got a task' END
+    FROM pm_task_assignees a JOIN work w ON w.id = a.task_id
+    WHERE a.assigned_at >= now() - make_interval(days => :days)
+       OR (w.archived_at IS NULL AND w.category NOT IN ('done', 'cancelled'))
+    UNION
+    SELECT CAST(:pid AS uuid), lower(c.created_by), 'member', 'commented'
+    FROM pm_activities c JOIN work w ON w.id = c.task_id
+    WHERE c.type = 'comment' AND c.deleted_at IS NULL
+      AND c.created_at >= now() - make_interval(days => :days)
+)
+SELECT who.project_id, p.name AS project_name, who.email, who.role, who.why
+FROM who JOIN pm_projects p ON p.id = who.project_id
+JOIN app_user au ON lower(au.email) = who.email
+WHERE au.status = 'active' AND au.organization_id = CAST(:org AS uuid)
+"""
+
+#: The company projects whose lead is a removed person. (Rule 13, old rows.)
+STALE_LEADS_SQL = """
+SELECT p.id, p.name, lower(btrim(p.lead)) AS email
+FROM pm_projects p JOIN app_user au ON lower(au.email) = lower(btrim(p.lead))
+WHERE p.organization_id = CAST(:org AS uuid) AND p.personal_owner IS NULL
+  AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
+ORDER BY p.name, p.id
+"""
+
+#: Every company project, in the lock order of :data:`LOCK_PERSON_PROJECTS_SQL`.
+LOCK_SWITCH_PROJECTS_SQL = """
+SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+  AND personal_owner IS NULL ORDER BY id FOR NO KEY UPDATE
+"""
+
+LOCK_PROJECTS_SQL = """
+SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+  AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id FOR NO KEY UPDATE
+"""
+
+
+async def grant_creator(db: Any, organization_id: Any, project_id: Any, who: str) -> None:
+    """The first project admin of a new node: the person who makes it. (Rule 11.)
+
+    Only while the flag holds the organization. The importer has no caller
+    context, so this takes the organization and not a user.
+    """
+    if not who or who == "anonymous" or not project_members_allowed(str(organization_id)):
+        return
+    await db.execute(
+        text("INSERT INTO pm_project_grants (project_id, subject, created_by, role)"
+             " VALUES (CAST(:pid AS uuid), :who, :who, 'admin')"
+             " ON CONFLICT (project_id, subject) DO UPDATE SET role = 'admin'"),
+        {"pid": str(project_id), "who": who.strip().lower()},
+    )
+
+
 async def _is_admin_of(
     db: Any, user: Any, project_id: Any, reach: ProjectReach | None,
 ) -> bool:

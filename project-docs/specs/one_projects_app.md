@@ -2089,7 +2089,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
 
-1. `--org <id>` with no other option is the dry run. It writes nothing. For each project with an `org` grant, it lists:
+1. `--org <id>` with no other option is the dry run. It does the work of the apply in one transaction and rolls it back, so its list is the list of the apply. It locks the projects of the company for that moment. It writes nothing. For each project with an `org` grant, it lists:
    - each person that it would add, with the role and the reason
    - each person who would lose sight of the project, with a mark for a person who changed a task there in the last 90 days
    - a warning when the project would have no project admin
@@ -2099,9 +2099,11 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
    - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
    - It never lowers a role that exists. It never touches a personal project or a sealed one.
    - It removes the `org` grant.
+   - It ends the old roles that rule 13 did not reach: a lead or a grant of a removed person, and a grant of a group that is gone. The dry run lists them. An undo does not put them back.
+   - It keeps a grant to an address with no account, because an admin may name a person before the invitation. The dry run lists those.
    - It writes an undo record before it commits.
-3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open.
-4. `--undo <run id>` puts each `org` grant back. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
+3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open. After an undo, the company can run it again.
+4. `--org <id> --undo <run id>` puts each `org` grant back. `--apply` and `--undo` need `--by <email>`, for the record and the timeline. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
 
 **Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space in most trees. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
 

@@ -52,6 +52,7 @@ from acb_common import get_logger, get_settings
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.routes.projects.flags import project_members_allowed
 
 # The shared seam (BO-10 → MT-1c/H2). `_tenant_session` IS
 # `acb_common.db.tenant_session`, aliased per-package for the same reason
@@ -1948,7 +1949,8 @@ async def run_scope(db: Any, user: Any, vis: Visibility) -> AgentScope | None:
     * the pin is the root of the task's tree, so the reach is that tree;
     * ``include_personal`` is false, so no personal project is in reach;
     * ``email_grants`` is false for a member without ``data:org:read``, so a
-      project that a grant to the member's address alone shows is out;
+      project that a grant to the member's address alone shows is out. With
+      ``PROJECT_MEMBERS_ORGS`` on for the org it is true (Q-PJM-1, WS-64 PJM-5);
     * ``run_task`` keeps the task itself in reach.
 
     *vis* is the member's own visibility. The task must be in it, or the
@@ -1980,7 +1982,10 @@ async def run_scope(db: Any, user: Any, vis: Visibility) -> AgentScope | None:
     return AgentScope(
         connection_id=f"{DISPATCH_VIA_PREFIX}{agent}",
         pinned_projects=(str(root),), include_personal=False,
-        run_task=task_id, email_grants=vis.unrestricted,
+        run_task=task_id,
+        # Q-PJM-1: with project members on, most grants name a person. So a
+        # grant to the member counts, and the personal space stays out.
+        email_grants=vis.unrestricted or project_members_allowed(vis.organization_id),
     )
 
 
