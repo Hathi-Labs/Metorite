@@ -253,8 +253,8 @@ describe("today of the tab past midnight (ORG-USAGE-2d fix round 1)", () => {
   it("the tab reads today at each use, and never keeps it in state (mutation b)", () => {
     const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
     expect(tab).not.toMatch(/useState\([^)]*(indiaToday|rangeToday)/);
-    expect(tab).toContain("const today = rangeToday(now(), report);");
+    expect(tab).toContain("const today = rangeToday(now(), serverToday);");
     // The edit check reads the clock at the edit, not at the last render.
-    expect(tab).toMatch(/const onEdit = [\s\S]{0,80}const at = rangeToday\(now\(\), report\);\s*const edit = editRange\(inputs, field, value, at\);/);
+    expect(tab).toMatch(/const onEdit = [\s\S]{0,80}const at = rangeToday\(now\(\), serverToday\);\s*const edit = editRange\(inputs, field, value, at\);/);
   });
 });

@@ -140,6 +140,18 @@ describe("proxy — the admin-consent return (EM-T3c)", () => {
     }
   });
 
+  it("passes the worker and the address of the share sheet, and nothing beside them (TC-L7)", async () => {
+    // A redirect of a POST to /signin would send the chat file there.
+    for (const path of ["/share-worker.js", "/team-chats/share"]) {
+      const res = await proxy(request(path));
+      expect(passed(res), path).toBe(true);
+      expect(res.headers.get("location"), path).toBeNull();
+    }
+    for (const path of ["/team-chats", "/team-chats/share/x", "/team-chats/shared", "/share-worker"]) {
+      expect(passed(await proxy(request(path))), path).toBe(false);
+    }
+  });
+
   it("passes a signed-out update fetch of the service worker, and no neighbour (WS-66 PN-1)", async () => {
     // A browser checks /sw.js for an update with no cookie. A redirect to
     // /signin would fail the update, so the script must pass signed out.

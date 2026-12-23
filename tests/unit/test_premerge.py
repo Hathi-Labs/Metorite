@@ -87,14 +87,22 @@ def _at(h: int, m: int) -> int:
     return calendar.timegm((2026, 11, 16, h, m, 0))
 
 
-def _run(repo: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _tmp(repo: Path) -> Path:
+    """The temp folder of the script under test, so a kept log never stays in /tmp."""
+    tmp = repo.parent / "script-tmp"
+    tmp.mkdir(exist_ok=True)
+    return tmp
+
+
+def _run(repo: Path, *args: str, merged: bool = False, **env: str) -> subprocess.CompletedProcess[str]:
     # The throwaway repo has no scripts/affected_tests.py: stub the test run unless a case sets it.
     # 10:00 UTC is outside every release freeze window, so the cases do not depend on the clock.
     # PREMERGE_MERGE_TEST=1 pins the default: a merger that exports auto must not run these in auto.
     env = {"PREMERGE_MERGE_TEST": "1", "PREMERGE_AFFECTED_CMD": "true", "PREMERGE_RERUN_CMD": "true",
-           "PREMERGE_NOW": str(_at(10, 0)), **env}
-    return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, capture_output=True,
-                          text=True, encoding="utf-8", env={**_ENV, **env}, timeout=120)
+           "PREMERGE_NOW": str(_at(10, 0)), "TMPDIR": _tmp(repo).as_posix(), **env}
+    # merged: one stream in the order of the lines, as merge_bot.sh reads it (2>&1).
+    return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT if merged else subprocess.PIPE, text=True, encoding="utf-8", env={**_ENV, **env}, timeout=120)
 
 
 def _both_sides_change_shared(repo: Path) -> None:
@@ -113,6 +121,54 @@ def test_a_test_that_fails_only_when_merged_blocks(repo):
     assert res.returncode == 1
     assert "tests/t.py::test_a" in res.stderr and "pass on the branch alone" in res.stderr
     assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+_FAILS_WITH_A_REASON = 'echo "E   assert 1 == 2"; ' + _FAILS
+
+
+@pytest.mark.parametrize(("affected", "rerun", "code", "reason"), [
+    (_FAILS_WITH_A_REASON, "true", 1, "assert 1 == 2"),               # the merge is blamed
+    (_FAILS_WITH_A_REASON, _FAILS, 0, "assert 1 == 2"),               # red on one side too
+    ('echo "E   ImportError: no x"; exit 2', "true", 1, "ImportError: no x"),  # no test named
+])
+def test_a_red_run_keeps_its_logs_and_shows_the_reason(repo, affected, rerun, code, reason):
+    """Task 6489: a blamed merge once left no trace of what failed."""
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=affected, PREMERGE_RERUN_CMD=rerun)
+    assert res.returncode == code, res.stderr
+    [kept] = _tmp(repo).iterdir()
+    assert reason in (kept / "affected.log").read_text(encoding="utf-8")
+    assert f"  E   {reason}" in res.stderr
+    [line] = [ln for ln in res.stderr.splitlines() if "logs of the test run stay in" in ln]
+    assert kept.name in line
+    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
+
+
+def test_the_last_lines_still_name_the_red_test(repo):
+    """merge_bot.sh sends `tail -n 3` of both streams to the lane as the reason."""
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS_WITH_A_REASON, PREMERGE_RERUN_CMD="true", merged=True)
+    last = res.stdout.splitlines()[-3:]
+    assert "tests/t.py::test_a" in last[0] and "premerge: FAIL." in last[2], last
+    res = _run(repo, PREMERGE_AFFECTED_CMD='echo "the real error"; exit 2', merged=True)
+    last = res.stdout.splitlines()[-3:]
+    assert "the real error" in last[1] and "premerge: FAIL." in last[2], last
+
+
+def test_the_shown_reasons_have_a_limit_and_no_control_characters(repo):
+    _both_sides_change_shared(repo)
+    many = f"for i in $(seq 1 50); do printf 'E   \\033[31mline-%s\\n' $i; done; {_FAILS}"
+    res = _run(repo, PREMERGE_AFFECTED_CMD=many, PREMERGE_RERUN_CMD="true")
+    assert res.stderr.count("line-") == 20
+    assert "\033" not in res.stderr
+
+
+def test_a_run_with_no_red_test_leaves_no_logs(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD='echo "E   not a red run"')
+    assert res.returncode == 0, res.stderr
+    assert list(_tmp(repo).iterdir()) == []
+    assert "logs of the test run stay" not in res.stdout + res.stderr
 
 
 def test_no_tests_flag_runs_no_affected_tests(repo):
@@ -808,7 +864,7 @@ _R8_LIST = ("import sys\n"
 def _run_auto(repo: Path, *args: str, db: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess[str]:
     base = {k: v for k, v in _ENV.items() if k.upper() not in _R8_VARS}
     env = {"PREMERGE_MERGE_TEST": "auto", "PREMERGE_AFFECTED_CMD": "", "PREMERGE_RERUN_CMD": "true",
-           "PREMERGE_PY": "python3", "PREMERGE_NOW": str(_at(10, 0)),
+           "PREMERGE_PY": "python3", "PREMERGE_NOW": str(_at(10, 0)), "TMPDIR": _tmp(repo).as_posix(),
            **{v: "postgresql://stub/r8" for v in db}, **env}
     return subprocess.run([_BASH, SCRIPT.as_posix(), *args], cwd=repo, capture_output=True,
                           text=True, encoding="utf-8", env={**base, **env}, timeout=170)

@@ -33,6 +33,7 @@ import { ProfilePanels } from "../components/ProfilePanels";
 import { WhatsAppLinkSection } from "../components/WhatsAppLinkSection";
 import { ReachSection } from "../components/ReachSection";
 import { NotificationsSection } from "../components/NotificationsSection";
+import { TeamStandupSection } from "../components/TeamStandupSection";
 import { type PersonDetail, type WorkRow, peopleApi } from "../lib/api";
 import { initials } from "../lib/directory";
 import { PAGE_FRAME } from "../lib/frame";
@@ -305,6 +306,8 @@ export default function MyProfilePage() {
       <ReachSection />
       {/* Notifications on this device (WS-66 PN-1). Draws nothing while web push is dark. */}
       <NotificationsSection />
+      {/* My line in team standups (CH-TEAM-3c-1). Draws nothing while team channels are off. */}
+      <TeamStandupSection />
     </main>
   );
 }

@@ -76,7 +76,7 @@ import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
-import { USAGE_CAPABILITY, usageRangeFromSearch } from "./lib/usageTable";
+import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
 import type {
@@ -302,7 +302,6 @@ export default function OrganizationAdmin() {
   const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
   // ORG-USAGE-4b: `?start=&end=` names the range that the tab reads.
   const usage = useUsageReport(canReadUsage, tab === "usage", search);
-  const linkedRange = usageRangeFromSearch(search);
   const shownTab =
     tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members") : tab;
   // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
@@ -745,8 +744,8 @@ export default function OrganizationAdmin() {
         ) : shownTab === "usage" ? (
           // Its own read, so it does not wait on the roster below.
           <UsageTab
-            // A new range in the link drops the typed dates of the old one.
-            key={`${linkedRange?.start}/${linkedRange?.end}`}
+            // A read of a link drops the dates that the admin typed.
+            key={usage.linkRead}
             report={usage.report}
             loading={usage.loading}
             error={usage.error}
@@ -754,6 +753,7 @@ export default function OrganizationAdmin() {
             range={usage.range}
             rangeError={usage.rangeError}
             onRange={usage.setRange}
+            serverToday={usage.serverToday}
           />
         ) : shownTab === "seats" ? (
           // The seat tab reads the ROSTER (`members`) this page already loaded,
