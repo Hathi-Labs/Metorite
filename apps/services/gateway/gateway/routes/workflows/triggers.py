@@ -39,10 +39,11 @@ from typing import Any
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
 from gateway.core_events import CRM_SOURCE
-from gateway.routes.workflows import unattended
+from gateway.routes.workflows import conversation, unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
 from gateway.routes.workflows.service import (
+    ConversationBusy,
     DuplicateDelivery,
     RunRejected,
     _change_link,
@@ -459,6 +460,13 @@ async def dispatch_event(
                     record_id=None if link is None else link[1],
                     change_id=None if link is None else link[2],
                     delivery_key=delivery_key,
+                    # WB-46b-1: only the WhatsApp consumer passes this source.
+                    conversation=(
+                        conversation.for_start(
+                            serialized, str(row.workflow_id), payload,
+                            parse_jsonb(row.config, {}),
+                        ) if source == CHANNEL_SOURCE else None
+                    ),
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
             except DuplicateDelivery as dup:
@@ -466,6 +474,11 @@ async def dispatch_event(
                 _log.info("workflows.event_run_duplicate", workflow_id=str(row.workflow_id))
                 started.append({"workflow_id": str(row.workflow_id), "run_id": dup.run_id,
                                 "duplicate": "true"})
+            except ConversationBusy as busy:
+                # A run of this chat is live. This is no start and no fault, so
+                # the history gets no skipped run. The caller decides.
+                _log.info("workflows.event_conversation_busy",
+                          workflow_id=str(row.workflow_id), run_id=busy.run_id)
             except RunRejected as exc:
                 _log.warning(
                     "workflows.event_run_rejected",

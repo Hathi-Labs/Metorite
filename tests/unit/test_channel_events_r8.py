@@ -30,6 +30,15 @@ R7 fences named here, one for each done-when of WB-46a:
 * ``wb46-stale``: a row that stays ``running`` with ``flow_due`` for 10
   minutes ends ``failed``, ``flow_stale``.
 
+WB-46b-1 (task 6518), the engine of a conversation:
+
+* ``wb46b-key``: one run of a key lives at a time. A second start raises
+  ``ConversationBusy`` and writes no row, and the door writes no skipped run.
+* ``wb46b-hold``: the pause and the status commit together, with no proposal.
+* ``wb46b-resume``: only a message with the pause id resumes the run, once.
+* ``wb46b-idle``: the scan ends an idle run and a lost run, also for an org
+  on no list, and it leaves a healthy run alone.
+
 Run (real Postgres)::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -46,6 +55,8 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+import itertools
 
 from acb_common import get_settings
 from sqlalchemy import text
@@ -107,12 +118,28 @@ def _graph(middle: tuple[str, dict] | None = None) -> dict:
     return compile_graph({"nodes": nodes, "edges": edges})
 
 
+def _talk() -> dict:
+    """trigger -> set -> wait for a message -> wait for a message -> output."""
+    from gateway.routes.workflows.engine.graph import compile_graph
+
+    nodes = [_node("start", "trigger", {"kind": "manual"}),
+             _node("keep", "set", {"assignments": {"step": "two"}}),
+             _node("ask", "wait_for_message"), _node("ask2", "wait_for_message"),
+             _node("done", "output", {"value": "{{vars.step}}"})]
+    ids = [n["id"] for n in nodes]
+    return compile_graph({"nodes": nodes, "edges": [
+        {"id": f"{a}->{b}", "source": a, "target": b}
+        for a, b in itertools.pairwise(ids)]})
+
+
 #: name -> (org tag, graph kind).
 _WORKFLOWS = {
     "Flow 1 in A": ("A", "trivial"),
     "Flow 2 in A": ("A", "trivial"),
     "Agent flow in A": ("A", "agent"),
     "Flow in B": ("B", "trivial"),
+    "Talk in A": ("A", "talk"),
+    "Talk in B": ("B", "talk"),
 }
 
 
@@ -123,7 +150,8 @@ def flows(granted) -> dict[str, str]:  # noqa: F811
     p = granted
     graphs = {"trivial": json.dumps(_graph()),
               "agent": json.dumps(_graph(("agent", {"agent": "ask_mira",
-                                                    "message": "hello"})))}
+                                                    "message": "hello"}))),
+              "talk": json.dumps(_talk())}
     out: dict[str, str] = {}
     for name, (tag, kind) in _WORKFLOWS.items():
         org = p.org_a if tag == "A" else p.org_b
@@ -483,3 +511,240 @@ def test_a_flow_row_that_stays_due_ends_flow_stale(world, flows, calls, meta):  
     assert _ledger(p, old) == ("failed", "flow_stale")
     assert _ledger(p, fresh) == ("running", "flow_due")
     assert calls == [] and _tasks(p, chat) == [] and meta["payloads"] == []
+
+
+# ── WB-46b-1: the conversation run ──────────────────────────────────────────
+
+
+def _payload(chat: str) -> dict[str, str]:
+    return {"wa_event_id": str(uuid.uuid4()), "account_id": str(uuid.uuid4()),
+            "chat_id": chat, "message_id": str(uuid.uuid4())}
+
+
+def _go(p: Any, org: str, work: Any) -> Any:
+    """Run *work()* as org *org*, and wait for each run that it starts."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    async def go() -> Any:
+        async with tenant_engine_scope(_url(p)):
+            token = bind_tenant(org)
+            try:
+                return await asyncio.wait_for(work(), timeout=60)
+            finally:
+                await _drain_runs()
+                release_tenant(token)
+
+    return asyncio.run(go())
+
+
+def _say(p: Any, org: str, chat: str, key: str | None = None) -> list:
+    from gateway.routes.workflows import triggers
+
+    return _go(p, org, lambda: triggers.dispatch_event(
+        _SOURCE, _EVENT, _payload(chat), delivery_key=key or f"wa_event:{uuid.uuid4()}"))
+
+
+def _state(p: Any, run_id: str) -> Any:
+    return _one(p, "SELECT status, error, conversation_key AS ck, variables, node_results, "
+                "output, finished_at FROM workflow_runs WHERE id = CAST(:i AS uuid)", i=run_id)
+
+
+def _pauses(p: Any, run_id: str) -> list[Any]:
+    return _all(p, "SELECT id::text AS id, node_id, reason, status, snapshot "
+                "FROM workflow_run_pauses WHERE run_id = CAST(:i AS uuid) ORDER BY created_at",
+                i=run_id)
+
+
+def _resume(p: Any, org: str, run_id: str, pause_id: str | None, message: Any) -> dict:
+    from gateway.routes.workflows import service
+
+    return _go(p, org, lambda: service.resume_run(
+        run_id, resumed_by="event:whatsapp", organization_id=org, pause_id=pause_id,
+        message=message))
+
+
+def _idle_scan(p: Any, org: str) -> int:
+    from gateway.routes.workflows import conversation
+
+    return _go(p, org, lambda: conversation.end_idle_runs(org))
+
+
+def _expire(p: Any, pause_id: str) -> None:
+    _exec(p, "UPDATE workflow_run_pauses SET snapshot = jsonb_set(snapshot, '{expires_at}', "
+          "'1'::jsonb) WHERE id = CAST(:i AS uuid)", i=pause_id)
+
+
+@pytest.fixture()
+def talk(world, flows) -> tuple[Any, str, str]:
+    """A run of the conversation of one chat of org A, at its first step."""
+    p = world.p
+    _only(p, flows, "Talk in A")
+    chat = str(uuid.uuid4())
+    [started] = _say(p, world.org, chat)
+    return p, chat, started["run_id"]
+
+
+def test_a_conversation_holds_at_the_step_in_one_write(talk, flows):
+    p, chat, run_id = talk
+    run = _state(p, run_id)
+    assert (run.status, run.error, run.finished_at) == ("paused", None, None)
+    assert run.ck == f"wa:{flows['Talk in A']}:{chat}"
+    [pause] = _pauses(p, run_id)
+    assert (pause.node_id, pause.reason, pause.status) == ("ask", "message", "pending")
+    assert pause.snapshot["idle_timeout_minutes"] == 30
+    assert pause.snapshot["expires_at"] > 0 and pause.snapshot["action_id"] is None
+    assert _one(p, "SELECT count(*) AS n FROM pending_actions "
+                "WHERE payload->>'run_id' = :r", r=run_id).n == 0
+
+
+def test_one_run_of_a_chat_lives_at_a_time(talk, world, flows):
+    p, chat, run_id = talk
+    assert _say(p, world.org, chat) == []
+    [only] = _runs(p, flows, "Talk in A")
+    assert only.id == run_id  # and no skipped run is in the history
+    # Another chat has its own run.
+    [other] = _say(p, world.org, str(uuid.uuid4()))
+    assert other["run_id"] != run_id
+
+
+def test_a_replayed_delivery_is_a_duplicate_and_not_a_busy_chat(world, flows):
+    p = world.p
+    _only(p, flows, "Talk in A")
+    chat, key = str(uuid.uuid4()), f"wa_event:{uuid.uuid4()}"
+    [first] = _say(p, world.org, chat, key)
+    [again] = _say(p, world.org, chat, key)
+    assert again["run_id"] == first["run_id"] and again["duplicate"] == "true"
+
+
+def test_the_message_resumes_the_run_to_its_next_step_and_its_end(talk, world, flows):
+    p, chat, run_id = talk
+    [pause] = _pauses(p, run_id)
+    ids = _payload(chat)
+    out = _resume(p, world.org, run_id, pause.id, {**ids, "text": _TEXT})
+    assert out["ok"] is True, out
+    run = _state(p, run_id)
+    assert run.status == "paused" and run.node_results["ask"]["output"] == ids
+    assert _TEXT not in json.dumps(run.node_results) + json.dumps(run.variables)
+    first, second = _pauses(p, run_id)
+    assert first.status == "resolved" and (second.node_id, second.status) == ("ask2", "pending")
+    assert second.snapshot["variables"]["channel_message"] == ids
+    # The same pause resumes nothing a second time.
+    assert _resume(p, world.org, run_id, pause.id, ids)["ok"] is False
+
+    assert _resume(p, world.org, run_id, second.id, _payload(chat))["ok"] is True
+    run = _state(p, run_id)
+    # wb46b-vars: the variable of the replayed `set` node is there at the end.
+    assert run.status == "succeeded" and run.output == ["two"], run.error
+    # The key is free: the next message starts a new run.
+    [new] = _say(p, world.org, chat)
+    assert new["run_id"] != run_id
+
+
+def test_two_messages_at_once_resume_the_run_one_time(talk, world):
+    from gateway.routes.workflows import service
+
+    p, chat, run_id = talk
+    [pause] = _pauses(p, run_id)
+
+    async def both() -> list[dict]:
+        return await asyncio.gather(*[service.resume_run(
+            run_id, organization_id=world.org, pause_id=pause.id,
+            message=_payload(chat)) for _ in range(2)])
+
+    assert sorted(r["ok"] for r in _go(p, world.org, both)) == [False, True]
+
+
+def test_no_other_door_resumes_a_message_pause(talk, world):
+    p, chat, run_id = talk
+    [pause] = _pauses(p, run_id)
+    ids = _payload(chat)
+    for pause_id, message in ((None, None), (pause.id, None), (None, ids),
+                              (pause.id, {"chat_id": chat})):
+        assert _resume(p, world.org, run_id, pause_id, message)["ok"] is False
+    assert _resume(p, p.org_b, run_id, pause.id, ids)["ok"] is False  # RLS
+    # A message never clears an approval.
+    _exec(p, "UPDATE workflow_run_pauses SET reason = 'approval' WHERE id = CAST(:i AS uuid)",
+          i=pause.id)
+    assert _resume(p, world.org, run_id, pause.id, ids)["ok"] is False
+    assert _state(p, run_id).status == "paused"
+
+
+def test_the_scan_ends_an_idle_run_and_only_that_one(talk, world, monkeypatch):
+    p, _chat, run_id = talk
+    [fresh] = _say(p, world.org, str(uuid.uuid4()))
+    [pause] = _pauses(p, run_id)
+    assert _idle_scan(p, world.org) == 0
+    _expire(p, pause.id)
+    assert _idle_scan(p, p.org_b) == 0  # RLS: the scan of org B sees nothing
+    # No list gates the end: a flag that goes off leaves no run behind.
+    _set_flags(monkeypatch, bots="", events="", unattended="")
+    assert _idle_scan(p, world.org) == 1
+    run = _state(p, run_id)
+    assert (run.status, run.error) == ("cancelled", "timed_out") and run.finished_at
+    assert [x.status for x in _pauses(p, run_id)] == ["rejected"]
+    assert _state(p, fresh["run_id"]).status == "paused"
+    assert _resume(p, world.org, run_id, pause.id, _payload(str(uuid.uuid4())))["ok"] is False
+
+
+@pytest.mark.parametrize("status", ["running", "paused"])
+def test_the_scan_frees_the_key_of_a_lost_run(talk, world, status):
+    """A crash left the run ``running``, or ``paused`` with no pending pause."""
+    p, chat, run_id = talk
+    _exec(p, "UPDATE workflow_runs SET status = :s, started_at = now() - interval '2 hours' "
+          "WHERE id = CAST(:i AS uuid)", i=run_id, s=status)
+    # The newest resume is the last start, so a run that just resumed is alive.
+    _exec(p, "UPDATE workflow_run_pauses SET status = 'resolved', resolved_at = now() "
+          "WHERE run_id = CAST(:i AS uuid)", i=run_id)
+    assert _idle_scan(p, world.org) == 0
+    assert _say(p, world.org, chat) == []
+    _exec(p, "UPDATE workflow_run_pauses SET resolved_at = now() - interval '17 minutes' "
+          "WHERE run_id = CAST(:i AS uuid)", i=run_id)
+    assert _idle_scan(p, world.org) == 1
+    assert _state(p, run_id).status == "failed"
+    assert len(_say(p, world.org, chat)) == 1
+
+
+def test_a_late_write_never_wakes_a_run_that_the_scan_ended(talk, world):
+    from types import SimpleNamespace
+
+    from gateway.routes.workflows import conversation, service
+
+    p, _chat, run_id = talk
+    _exec(p, "UPDATE workflow_runs SET status = 'failed' WHERE id = CAST(:i AS uuid)", i=run_id)
+    outcome = SimpleNamespace(state={}, node_results={}, outputs=[])
+
+    async def late() -> Any:
+        await service._finish_run(run_id, status="paused", error=None, variables={},
+                                  node_results={}, outputs=[], organization_id=world.org,
+                                  only_running=True)
+        return await conversation.hold(
+            organization_id=world.org, run_id=run_id, node_id="ask",
+            conversation=conversation.Conversation("k"), snapshot={}, outcome=outcome)
+
+    assert _go(p, world.org, late)[0] == "failed"
+    assert _state(p, run_id).status == "failed" and len(_pauses(p, run_id)) == 1
+
+
+def test_a_hold_that_cannot_write_its_pause_fails_the_run(world, flows, monkeypatch):
+    from gateway.routes.workflows import conversation
+
+    p = world.p
+    _only(p, flows, "Talk in A")
+    monkeypatch.setattr(conversation, "_HOLD_PAUSE_SQL",
+                        conversation._HOLD_PAUSE_SQL.replace("'message'", "'no_such_reason'"))
+    chat = str(uuid.uuid4())
+    [started] = _say(p, world.org, chat)
+    run = _state(p, started["run_id"])
+    assert (run.status, run.error) == ("failed", conversation.HOLD_FAILED_ERROR)
+    assert _pauses(p, started["run_id"]) == []
+
+
+def test_the_idle_time_of_the_trigger_reaches_the_pause(world, flows):
+    p = world.p
+    _only(p, flows, "Talk in B")
+    _exec(p, "UPDATE workflow_triggers SET config = config || "
+          "'{\"idle_timeout_minutes\": 5}'::jsonb WHERE workflow_id = CAST(:w AS uuid)",
+          w=flows["Talk in B"])
+    [started] = _say(p, p.org_b, str(uuid.uuid4()))
+    [pause] = _pauses(p, started["run_id"])
+    assert pause.snapshot["idle_timeout_minutes"] == 5
