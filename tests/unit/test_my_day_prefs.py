@@ -17,6 +17,7 @@ the seed and the tenant wall. This file holds what a fake can prove honestly:
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 from contextlib import asynccontextmanager
 from typing import Any
@@ -45,12 +46,16 @@ class _FakeDB:
         self.row = row
         self.fail = False
         self.sql: list[tuple[str, dict[str, Any]]] = []
+        self.spellings: list[tuple[str, Any]] = []
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
         if self.fail:
             raise RuntimeError("database away")
         sql, p = str(stmt), dict(params or {})
         self.sql.append((sql, p))
+        if sql.startswith("SELECT lower(user_id)"):
+            # The digest read of each spelling, in an org with team standups.
+            return _Rows(self.spellings)
         if sql.startswith("SELECT my_day_prefs"):
             return _Result(None if self.row is _NO_ROW else (self.row,))
         if sql.startswith("UPDATE user_settings"):
@@ -654,3 +659,92 @@ class TestTeamDigestLineOff:
         db = _PrefsRowsDB([])
         assert await prefs.digest_lines_off(db, ["", "  "]) == frozenset()
         assert db.sql == []
+
+
+#: The three lists that the gate of a team standup reads.
+_GATE_FLAGS = ("team_channels_orgs", "decisions_orgs", "workflow_unattended_orgs")
+_ORG_ON = "11111111-1111-1111-1111-111111111111"
+_ORG_OFF = "22222222-2222-2222-2222-222222222222"
+
+
+def _open_orgs(monkeypatch: pytest.MonkeyPatch, **lists: str) -> None:
+    from acb_common import get_settings
+
+    for name in _GATE_FLAGS:
+        monkeypatch.setattr(get_settings(), name, lists.get(name, _ORG_ON), raising=False)
+
+
+def _read_as(org: str | None, email: str = "ana@alpha.example", query: str = ""):
+    user = dataclasses.replace(_user(email), organization_id=org)
+    return _client(user).get(f"/shell/feed/prefs{query}")
+
+
+class TestTeamDigestOpen:
+    """CH-TEAM-3c-1: the GET says when My Profile may draw the switch."""
+
+    def test_an_open_org_reads_true_beside_the_stored_keys(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _open_orgs(monkeypatch)
+        fake.row = {"team_digest_line_off": False}
+        assert _read_as(_ORG_ON).json() == {
+            "team_digest_line_off": False, "team_digest_open": True}
+        assert _writes(fake) == []
+
+    def test_a_member_with_no_row_reads_true_too(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _open_orgs(monkeypatch)
+        fake.row = _NO_ROW
+        assert _read_as(_ORG_ON).json() == {"team_digest_open": True}
+
+    def test_another_spelling_that_hides_the_line_reads_as_off(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The digest takes each spelling, so the switch must not say "shown"."""
+        _open_orgs(monkeypatch)
+        fake.row = {}
+        fake.spellings = [("ana@alpha.example", {"team_digest_line_off": "true"})]
+        assert _read_as(_ORG_ON, "Ana@Alpha.example").json() == {
+            "team_digest_open": True, "team_digest_line_off": True}
+        [params] = [p for s, p in fake.sql if s.startswith("SELECT lower(user_id)")]
+        assert params == {"uids": ["ana@alpha.example"]}
+
+    def test_an_org_that_is_off_gets_no_key(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The answer of an off org does not change, and no more SQL runs. The
+        query names an open org, and the route does not read it (R5)."""
+        _open_orgs(monkeypatch)
+        fake.row = {"team_digest_line_off": True}
+        for org in (_ORG_OFF, None, ""):
+            fake.sql.clear()
+            res = _read_as(org, query=f"?organization_id={_ORG_ON}")
+            assert res.json() == {"team_digest_line_off": True}
+            assert [s for s, _ in fake.sql if s.startswith("SELECT lower(user_id)")] == []
+        assert prefs.team_digest_open(_ORG_OFF) is False
+
+    @pytest.mark.parametrize("flag", _GATE_FLAGS)
+    def test_each_of_the_three_lists_must_hold_the_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, flag: str,
+    ) -> None:
+        _open_orgs(monkeypatch, **{flag: ""})
+        assert prefs.team_digest_open(_ORG_ON) is False
+        assert "team_digest_open" not in _read_as(_ORG_ON).json()
+
+    def test_a_fault_of_the_gate_reads_as_off(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from gateway.routes.workflows import channel_post
+
+        def _broken(_org: Any) -> bool:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(channel_post, "org_allowed", _broken)
+        res = _read_as(_ORG_ON)
+        assert res.status_code == 200
+        assert "team_digest_open" not in res.json()
+
+    def test_the_put_never_takes_the_key(self, fake: _FakeDB) -> None:
+        assert _put({"key": "team_digest_open", "value": True}).status_code == 422
+        assert fake.sql == []

@@ -27,7 +27,11 @@
  *    with no good range reads nothing over a report that was asked for. "Last
  *    7 days" leaves the URL alone, and the same query does not read it again.
  *    A 422 of a link with no report on screen reads the default 7 days under
- *    the reason, so the tab does not wait for ever.
+ *    the reason, so the tab does not wait for ever. Try again after a failed
+ *    first read of a link does the same. Each start of a read of a link
+ *    gives a new `linkRead` number, which the page keys the tab on.
+ * 6. **The server's today** is the end day of the last default report. A
+ *    chosen range does not change it (`rangeToday`).
  *
  * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
  * other fault keeps the tab, and it says what happened, with Try again (fix
@@ -65,6 +69,10 @@ export interface UsageReportState {
   rangeError: string;
   /** Read a chosen range, or the default 7 days for null. */
   setRange: (range: UsageRange | null) => void;
+  /** A new number at each start of a read of a link. It keys the tab. */
+  linkRead: number;
+  /** The end day of the last default report, or "". */
+  serverToday: string;
 }
 
 /** The setters that a read of the report writes. */
@@ -75,12 +83,17 @@ export interface UsageReaderSink {
   setRangeError: (text: string) => void;
   setError: (text: string) => void;
   setClosed: (closed: boolean) => void;
+  setLinkRead: (count: number) => void;
+  setServerToday: (day: string) => void;
 }
 
 export interface UsageReader {
   /** Read one range, or the default 7 days for null. */
   load: (want: UsageRange | null) => Promise<void>;
-  /** Refresh and Try again: read the wanted range again. */
+  /**
+   * Refresh and Try again: read the wanted range again. With no report on
+   * screen, a 422 reads the default, as the first read of a link does.
+   */
   refresh: () => Promise<void>;
   /** A new range from the tab: an old 422 reason goes at once, then it reads. */
   setRange: (range: UsageRange | null) => Promise<void>;
@@ -143,6 +156,8 @@ export function createUsageReader(
         hasReport.current = true;
         sink.setReport(parsed);
         sink.setShownRange(want);
+        // Only a default report ends on the server's today.
+        if (want === null) sink.setServerToday(parsed.window.end);
         sink.setRangeError("");
         sink.setError("");
       } else if (next === "close") {
@@ -181,18 +196,30 @@ export function createUsageReader(
     if (seq.current === mine + 1) sink.setRangeError(reason);
   };
 
+  // A read of a link starts, so the tab drops the dates that the admin typed.
+  const linkReads = { current: 0 };
+  const startLinkRead = () => sink.setLinkRead(++linkReads.current);
+
   const link = async (next: UsageRange | null) => {
     const same = next?.start === linked.current?.start && next?.end === linked.current?.end;
     linked.current = next;
     if (same || !asked.current || next === null) return;
+    startLinkRead();
     await follow(next);
   };
 
   const open = async () => {
-    if (!asked.current) await follow(linked.current);
+    if (asked.current) return;
+    if (linked.current) startLinkRead();
+    await follow(linked.current);
   };
 
-  return { load, refresh: () => load(wanted.current), setRange, link, open, asked };
+  // With no report on screen, the wanted range is the range of a link. A range
+  // that the admin typed needs the inputs, and they draw with a report only.
+  const refresh = () =>
+    hasReport.current || wanted.current === null ? load(wanted.current) : follow(wanted.current);
+
+  return { load, refresh, setRange, link, open, asked };
 }
 
 /**
@@ -208,9 +235,20 @@ export function useUsageReport(enabled: boolean, open: boolean, search: string):
   const [error, setError] = useState("");
   const [range, setShownRange] = useState<UsageRange | null>(null);
   const [rangeError, setRangeError] = useState("");
+  const [linkRead, setLinkRead] = useState(0);
+  const [serverToday, setServerToday] = useState("");
   // The setters of useState do not change, so one reader serves the mount.
   const [reader] = useState(() =>
-    createUsageReader({ setLoading, setReport, setShownRange, setRangeError, setError, setClosed }),
+    createUsageReader({
+      setLoading,
+      setReport,
+      setShownRange,
+      setRangeError,
+      setError,
+      setClosed,
+      setLinkRead,
+      setServerToday,
+    }),
   );
 
   const check = useCallback(async () => {
@@ -262,5 +300,7 @@ export function useUsageReport(enabled: boolean, open: boolean, search: string):
     range: shown ? range : null,
     rangeError: shown ? rangeError : "",
     setRange: (next) => void reader.setRange(next),
+    linkRead,
+    serverToday,
   };
 }

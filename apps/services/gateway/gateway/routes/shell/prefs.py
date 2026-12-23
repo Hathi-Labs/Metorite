@@ -50,6 +50,14 @@ line_off``         §19.3 CH-TEAM-3, Q-CHT-5). True leaves the member's own
                    line. It never changes the feed.
 =================  ==========================================================
 
+**One key of the answer is not stored** (CH-TEAM-3c-1). The GET adds
+``team_digest_open: true`` when the team standup can post in the org of the
+session (:func:`team_digest_open`). My Profile draws the
+``team_digest_line_off`` switch only then. In any other org the key is absent,
+so the answer does not change. The PUT never takes it. In such an org the GET
+also gives ``team_digest_line_off: true`` when the digest reads the line as off
+under another spelling of the address.
+
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
 Each kind that a provider of ``needs.REGISTRY`` gives is in it, and so is
 each MD-3 kind whose provider is dark or not built yet (WS-58 MD-3c,
@@ -589,6 +597,22 @@ async def digest_lines_off(db: Any, members: list[str]) -> frozenset[str]:
     return frozenset(str(r[0]) for r in rows if digest_line_off(r[1])) & frozenset(wanted)
 
 
+def team_digest_open(organization_id: str | None) -> bool:
+    """True when a team standup can post in the org (CH-TEAM-3c-1).
+
+    The one reader is the gate of the step ``channel.post``
+    (``channel_post.org_allowed``), so the switch on My Profile and the digest
+    open together. The org comes from the session. A fault gives False.
+    """
+    try:
+        from gateway.routes.workflows.channel_post import org_allowed
+
+        return org_allowed(organization_id)
+    except Exception as exc:
+        logger.warning("shell.prefs.digest_gate_failed", extra={"error": type(exc).__name__})
+        return False
+
+
 async def _read(db: Any, uid: str) -> Any:
     from gateway.routes.tasks.settings import _BOUND_ORG
     from sqlalchemy import text
@@ -629,17 +653,28 @@ async def get_feed_prefs(user: UserContext = Depends(get_current_user)) -> dict[
 
     A failed read answers 503, never an empty object, so a database fault
     never reads as "no mutes".
+
+    ``team_digest_open`` is not a stored key. It is here, and true, only when
+    :func:`team_digest_open` opens the org of the session.
     """
     uid = _member(user)
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required")
+    standup = team_digest_open(getattr(user, "organization_id", None))
     try:
         async with _tenant_session() as db:
             row = await _read(db, uid)
+            # The digest takes each spelling of the address, so the switch does.
+            off = standup and uid.strip().lower() in await digest_lines_off(db, [uid])
     except Exception as exc:
         logger.warning("shell.prefs.read_failed", extra={"error": type(exc).__name__})
         raise HTTPException(status_code=503, detail="unavailable") from exc
-    return stored_prefs(row[0]) if row is not None else {}
+    out = stored_prefs(row[0]) if row is not None else {}
+    if standup:
+        out["team_digest_open"] = True
+    if off:
+        out["team_digest_line_off"] = True
+    return out
 
 
 @router.put("/feed/prefs", summary="Save one of My Day's feed preferences (MD-2d)")

@@ -83,6 +83,13 @@ const PUBLIC_PAGES = new Set([
   // not a script, so the update fails. It is a fixed file with no member data
   // and no fetch handler (`public/sw.js`).
   "/sw.js",
+  // TC-L7: the worker of the Android share sheet, for the same reason. It is a
+  // fixed file, and it answers the POST of `/team-chats/share` only.
+  "/share-worker.js",
+  // TC-L7: the share sheet sends a file here as a POST. A redirect to /signin
+  // keeps the method, so it would send the file there. The route reads no body
+  // and opens `/team-chats`, which asks for the session.
+  "/team-chats/share",
   // WS-17 EM-T3c: where an IT admin lands after approving Metorite in
   // Microsoft. That admin has no Metorite session. The page reads one token
   // from a fixed set, makes no fetch and renders fixed copy only.

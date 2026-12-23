@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import manifest from "./manifest";
 
@@ -18,5 +18,26 @@ describe("web manifest installability", () => {
     expect(sizes).toContain("192x192");
     expect(sizes).toContain("512x512");
     expect((m.icons ?? []).some((i) => i.purpose === "maskable")).toBe(true);
+  });
+});
+
+// TC-L7 (`team_chats.md` §7.14).
+describe("the Android share sheet", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("does not name the app while the flag is off", () => {
+    for (const value of ["", "0", "true"]) {
+      vi.stubEnv("NEXT_PUBLIC_TEAM_CHATS_SHARE", value);
+      expect(manifest(), value).not.toHaveProperty("share_target");
+    }
+  });
+  it("takes a .txt and a .zip on the path of the worker, and no picture", () => {
+    vi.stubEnv("NEXT_PUBLIC_TEAM_CHATS_SHARE", "1");
+    expect(manifest().share_target).toEqual({
+      action: "/team-chats/share",
+      method: "POST",
+      enctype: "multipart/form-data",
+      params: { files: [{ name: "file", accept: ["text/plain", ".txt", "application/zip", ".zip"] }] },
+    });
   });
 });
