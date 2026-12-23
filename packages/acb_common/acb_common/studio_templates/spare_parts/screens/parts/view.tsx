@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, FileView, Icon, Input, Select, SelectContent, SelectItem,
@@ -7,7 +7,7 @@ import {
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  orderLeft, orderProblems, stockProblems, type OrderDraft, type OrderEffect, type PartForm, type StockDraft,
+  lineCount, orderLeft, orderProblems, stockProblems, type OrderDraft, type OrderEffect, type PartForm, type StockDraft,
 } from "./data";
 import { Field, errorProps } from "./editor";
 import {
@@ -226,12 +226,23 @@ export function OrderForm(props: {
 }) {
   const { id, part, today, busy, canWrite, onDraft } = props;
   const open = isOnOrder(part);
-  const [first] = useState<OrderDraft>(() => ({ quantity: String(open ? part.orderedQty : orderQuantity(part)), expected: open ? part.expectedOn : "" }));
-  const [draft, setDraft] = useState<OrderDraft>(first);
+  // Each box holds what the member typed, or null. A box that nobody typed in follows the part, so a receipt or another
+  // member can never leave an old quantity in it. `seen` is the order that the member saw at the last key in the quantity box.
+  const [typedIn, setTypedIn] = useState<{ quantity: string | null; expected: string | null; seen: number | null }>({ quantity: null, expected: null, seen: null });
+  const now: OrderDraft = { quantity: String(open ? part.orderedQty : orderQuantity(part)), expected: open ? part.expectedOn : "" };
+  const draft: OrderDraft = { quantity: typedIn.quantity ?? now.quantity, expected: typedIn.expected ?? now.expected };
+  const moved = typedIn.quantity !== null && typedIn.seen !== part.orderedQty;
   const [tried, setTried] = useState(false);
+  // An order that closes takes its form with it. Without this, the next save would open a new order.
+  const wasOpen = useRef(open);
+  const { onClose } = props;
+  useEffect(() => {
+    if (wasOpen.current && !open) onClose();
+    wasOpen.current = open;
+  }, [open, onClose]);
   const found = orderProblems(part, draft, today);
   const problems = tried ? found : {};
-  const typed = draft.quantity !== first.quantity || draft.expected !== first.expected;
+  const typed = draft.quantity !== now.quantity || draft.expected !== now.expected;
   useEffect(() => {
     onDraft(typed);
   }, [typed, onDraft]);
@@ -245,14 +256,19 @@ export function OrderForm(props: {
       <p className="text-xs text-muted-foreground">{NO_SEND}</p>
       <div className="grid gap-3 @[32rem]:grid-cols-2">
         <Field id={q} label={["Quantity to order", ["(", unitOf(part.unit).many, ")"].join("")].join(" ")} error={problems.quantity} hint={cost === null ? undefined : ["It costs", [rupees(cost), "."].join("")].join(" ")}>
-          <Input id={q} inputMode="decimal" autoComplete="off" value={draft.quantity} onChange={(ev) => setDraft((d) => ({ ...d, quantity: ev.target.value }))} {...errorProps(q, problems.quantity)} />
+          <Input id={q} inputMode="decimal" autoComplete="off" value={draft.quantity} onChange={(ev) => setTypedIn((d) => ({ ...d, quantity: ev.target.value, seen: part.orderedQty }))} {...errorProps(q, problems.quantity)} />
         </Field>
         <Field id={e} label="Expected on" error={problems.expected}>
-          <Input id={e} type="date" min={today} value={draft.expected} onChange={(ev) => setDraft((d) => ({ ...d, expected: ev.target.value }))} {...errorProps(e, problems.expected)} />
+          <Input id={e} type="date" min={today} value={draft.expected} onChange={(ev) => setTypedIn((d) => ({ ...d, expected: ev.target.value }))} {...errorProps(e, problems.expected)} />
         </Field>
       </div>
+      {moved ? (
+        <p role="status" className="text-sm text-foreground">
+          {["The order changed after you typed the quantity.", open ? ["It is", quantityText(part.orderedQty ?? 0, part.unit), "now."].join(" ") : "Nothing is on order now.", "Check your quantity before you save."].join(" ")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={props.onClose}>Close without saving</Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>Close without saving</Button>
         <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={busy || !canWrite} onClick={() => { setTried(true); if (!Object.keys(found).length) props.onSave(draft); }}>
           {open ? "Save the order" : "Mark as ordered"}
         </Button>
@@ -312,13 +328,14 @@ function OrderCard(props: ViewProps) {
 /** Each change of the stock, the newest first. */
 function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
   const shown = form.moves.length;
-  const cut = form.moveCount > shown;
+  const count = lineCount(form);
+  const cut = count > shown;
   return (
     <Card>
       <CardHeader>
         <CardTitle>History</CardTitle>
         <CardDescription>
-          {!shown && !cut ? "No change of the stock yet." : cut ? ["The newest", numberText(shown), "of", numberText(form.moveCount), "changes show."].join(" ")
+          {!shown && !cut ? "No change of the stock yet." : cut ? ["The newest", numberText(shown), "of", numberText(count), "changes show."].join(" ")
             : [numberText(shown), shown === 1 ? "change," : "changes,", "the newest first."].join(" ")}
         </CardDescription>
       </CardHeader>

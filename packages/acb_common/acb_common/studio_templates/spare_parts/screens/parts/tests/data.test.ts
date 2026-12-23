@@ -3,8 +3,8 @@
  * stops them, and when a read is stale. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  afterPlan, cancelOrderPlan, changedSince, createdId, editFormOf, editProblems, movesOf, newPart, orderPlan, orderProblems, partFormOf, partRowOf,
-  partWithNumber, rowOf, savePlan, slotOf, stockDone, stockPlan, stockProblems,
+  afterPlan, cancelOrderPlan, changedSince, createdId, distinct, editFormOf, editProblems, lineCount, movesOf, newPart, orderPlan, orderProblems, partFormOf, partRowOf,
+  partWithNumber, rowOf, savePlan, slotOf, stockDone, stockPlan, stockProblems, whoseChange,
   type EditForm, type PartForm, type StockDraft,
 } from "../data";
 import { isLate, isLow, isOnOrder, isOut, toReorder, type MoveKind } from "../parts";
@@ -56,6 +56,42 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(slot(draft("count", "0"))).toBe(slotOf("p1", 4));
     const next = afterPlan(saved(), stockPlan(saved(), draft("out", "2"), BY)!);
     expect((dataOf(stockPlan(next, draft("out", "2"), BY)).moves as { data: { slot: string } }[])[0].data.slot).toBe("p1:5");
+  });
+
+  test("a count of lines that another door set too low does not stop the next change", () => {
+    const low = partFormOf(record({ move_count: 1 }), movesOf([{ id: "m3", kind: "in", quantity: 1, position: 3 }, { id: "m2", kind: "in", quantity: 1, position: 2 }]));
+    const data = dataOf(stockPlan(low, draft("out", "2"), BY));
+    const line = (data.moves as { data: { slot: string; position: number } }[])[0].data;
+    expect([data.move_count, line.position, line.slot]).toEqual([4, 4, "p1:4"]);
+    expect([lineCount(low), lineCount(saved()), lineCount(saved({ move_count: 0 }))]).toEqual([3, 3, 0]);
+    expect(lineCount(partFormOf(record({ move_count: 9 }), low.moves))).toBe(9);
+  });
+
+  test("after a lost answer, the line at the place of the change says whose change is stored", () => {
+    const sent = stockPlan(saved(), draft("out", "2"), BY)!;
+    const mine = afterPlan(saved(), sent);
+    const after = (extra: Record<string, unknown>) => partFormOf(record({ move_count: 4 }), movesOf([{ kind: "out", quantity: 3, position: 4, author_email: "ben@example.in", moved_at: "2026-12-23T10:00:00Z", ...extra }]));
+    expect(whoseChange(sent, mine)).toBe("mine");
+    // Another change can follow mine, and mine is still stored.
+    expect(whoseChange(sent, afterPlan(mine, stockPlan(mine, draft("in", "1"), { ...BY, email: "ben@example.in" })!))).toBe("mine");
+    expect(whoseChange(sent, after({}))).toBe("other");
+    expect(whoseChange(sent, after({ author_email: "asha@example.in", moved_at: "2026-12-23T09:59:00Z" }))).toBe("other");
+    // The part changed in another way, and no line stands at the place: the change is not stored.
+    expect(whoseChange(sent, saved({ name: "X" }))).toBe("other");
+    // An order has no line of the history, so nobody can tell.
+    expect(whoseChange(orderPlan(saved(), { quantity: "5", expected: TODAY }, TODAY, BY)!, saved())).toBe("unknown");
+    // More lines followed than one read takes, so the place is out of sight.
+    expect(whoseChange(sent, partFormOf(record({ move_count: 300 }), movesOf([{ position: 300, kind: "in", quantity: 1 }])))).toBe("unknown");
+  });
+
+  test("a row that a read gives twice counts once, and the last read of it wins", () => {
+    expect(distinct([{ id: "a", n: 1 }, { id: "b", n: 1 }, { id: "a", n: 2 }])).toEqual([{ id: "a", n: 2 }, { id: "b", n: 1 }]);
+  });
+
+  test("a unit that is whole needs a whole order too", () => {
+    const form = editFormOf(saved({ unit: "metre", on_hand: 2 }));
+    expect(editProblems({ ...form, unit: "piece", reorderAt: "", orderQty: "" }, 2, null, 2.5).unit).toBe("The order is 2.5, and a piece is whole. Change the order to a whole number first.");
+    expect(editProblems({ ...form, unit: "piece", reorderAt: "", orderQty: "" }, 2, null, 3)).toEqual({});
   });
 
   test("use of more than the stock is refused with words, and a use needs the job or the customer", () => {

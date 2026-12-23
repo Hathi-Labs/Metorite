@@ -105,7 +105,7 @@ export function sampleForms(now: number, me: Viewer | null): PartForm[] {
     const moves: Move[] = s.moves.map((m, i) => {
       const who = m.by === "me" ? { name: me?.name || mine || "You", email: mine } : PEOPLE[m.by];
       const line: Move = {
-        key: newKey(), id: ["sample-move", s.number, i].join("-"), kind: m.kind, change: m.change, after, reason: m.reason, author: who.name,
+        key: newKey(), id: ["sample-move", s.number, i].join("-"), position: s.moves.length - i, kind: m.kind, change: m.change, after, reason: m.reason, author: who.name,
         authorEmail: who.email, movedAt: isoTime(now - m.ago * DAY),
       };
       after = minus(after, m.change);

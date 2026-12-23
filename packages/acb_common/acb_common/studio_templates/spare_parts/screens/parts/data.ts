@@ -32,6 +32,8 @@ export interface Move {
   /** A key for React that stays the same between two renders. */
   key: string;
   id?: string;
+  /** The place of the line in the history, from 1. 0 when the store holds none. */
+  position: number;
   kind: MoveKind;
   /** The signed difference: +5, -2, and for a count what the shelf held more or less. */
   change: number;
@@ -145,6 +147,7 @@ export function movesOf(rows: readonly Record<string, unknown>[]): Move[] {
   return [...rows].sort((a, b) => (Number(b.position) || 0) - (Number(a.position) || 0)).map((row) => ({
     key: newKey(),
     id: str(row.id) || undefined,
+    position: Math.max(0, Math.floor(quantityOf(row.position) ?? 0)),
     kind: moveOf(row.kind).id,
     change: moveOf(row.kind).id === "out" ? -(quantityOf(row.quantity) ?? 0) : quantityOf(row.quantity) ?? 0,
     after: quantityOf(row.stock_after) ?? 0,
@@ -153,6 +156,19 @@ export function movesOf(rows: readonly Record<string, unknown>[]): Move[] {
     authorEmail: str(row.author_email),
     movedAt: sameTime(row.moved_at),
   }));
+}
+
+/** The rows of a read with each record once. A record that moves while a long read runs can come on two pages. */
+export function distinct<T extends { id?: unknown }>(rows: readonly T[]): T[] {
+  return [...new Map(rows.map((r) => [String(r.id), r])).values()];
+}
+
+/**
+ * How many lines the history holds: the stored count, or the place of the newest line when that is larger. Another door
+ * can store a count that is too low. The next place would then be a place that is taken, and no change could ever land.
+ */
+export function lineCount(part: Pick<PartForm, "moveCount" | "moves">): number {
+  return Math.max(part.moveCount, part.moves[0]?.position ?? 0);
 }
 
 export function partFormOf(row: Record<string, unknown>, moves: Move[]): PartForm {
@@ -223,8 +239,8 @@ export function partWithNumber<T extends { id: string; number: string }>(rows: r
   return key ? rows.find((r) => r.id !== except && partNumber(r.number) === key) ?? null : null;
 }
 
-/** What stops the part from being saved: a field key to its words. `onHand` is the stock of a saved part. */
-export function editProblems(form: EditForm, onHand = 0, taken: { name: string } | null = null): Record<string, string> {
+/** What stops the part from being saved: a field key to its words. `onHand` and `ordered` are the stock and the open order of a saved part. */
+export function editProblems(form: EditForm, onHand = 0, taken: { name: string } | null = null, ordered: number | null = null): Record<string, string> {
   const out: Record<string, string> = {};
   const number = partNumber(form.number);
   if (!number) out.number = "Enter the part number, as it stands on the part or on its label.";
@@ -244,6 +260,8 @@ export function editProblems(form: EditForm, onHand = 0, taken: { name: string }
   }
   if (form.id && unitOf(form.unit).whole && !isWhole(onHand)) {
     out.unit = ["The stock is", [numberText(onHand), ","].join(""), "and a", unitOf(form.unit).one, "is whole. Count the part to a whole number first."].join(" ");
+  } else if (form.id && unitOf(form.unit).whole && ordered !== null && !isWhole(ordered)) {
+    out.unit = ["The order is", [numberText(ordered), ","].join(""), "and a", unitOf(form.unit).one, "is whole. Change the order to a whole number first."].join(" ");
   }
   if (form.notes.length > MAX_LONG) out.notes = `Keep it under ${MAX_LONG} characters.`;
   return out;
@@ -347,7 +365,7 @@ export function stockPlan(part: PartForm, draft: StockDraft, by: Author): Plan |
   if (!part.id || !viewerEmail(by) || Object.keys(stockProblems(part, draft)).length) return null;
   const quantity = readQuantity(draft.quantity, part.unit, true).value ?? 0;
   const { after, change } = moveStock(draft.kind, part.onHand, quantity);
-  const position = part.moveCount + 1;
+  const position = lineCount(part) + 1;
   const data: Record<string, unknown> = {
     on_hand: after, move_count: position, last_move_at: isoTime(by.now),
     moves: [lineOf(draft.kind, change, after, draft.reason, position, by, slotOf(part.id, position))],
@@ -358,6 +376,21 @@ export function stockPlan(part: PartForm, draft: StockDraft, by: Author): Plan |
     Object.assign(data, rest === null ? emptyOrder() : { ordered_qty: rest });
   }
   return { action: "object:part.update", args: { id: part.id, data } };
+}
+
+/**
+ * Whose change stands at the place that a plan wrote, after an answer that was lost. `mine`: the line there is the line of
+ * the plan. `other`: another line stands there or none does, so the plan is not stored, because one write holds the
+ * stock and its line. `unknown`: the plan has no line, or the place is older than the lines that the page read.
+ */
+export function whoseChange(plan: Plan, fresh: PartForm): "mine" | "other" | "unknown" {
+  const line = ((plan.args.data as { moves?: { data: Record<string, unknown> }[] }).moves ?? [])[0]?.data;
+  if (!line) return "unknown";
+  const [sent] = movesOf([line]);
+  const there = fresh.moves.find((m) => m.position === sent.position);
+  if (there) return there.authorEmail === sent.authorEmail && there.movedAt === sent.movedAt ? "mine" : "other";
+  const oldest = fresh.moves[fresh.moves.length - 1]?.position ?? lineCount(fresh) + 1;
+  return lineCount(fresh) >= sent.position && oldest > sent.position ? "unknown" : "other";
 }
 
 /** The words after a change of the stock: what moved, and what the shelf holds now. */
@@ -444,4 +477,12 @@ export function createdId(answer: unknown): string | null {
   const a = answer as { id?: unknown; record?: { id?: unknown } } | null;
   const id = a?.id ?? a?.record?.id;
   return typeof id === "string" && id ? id : null;
+}
+
+/**
+ * True when the store refused a change because the part moved: the slot of the line is taken, or the card is out of
+ * date. The first words are the message of the rule `one_change_at_a_time` of the manifest, and a test holds the two equal.
+ */
+export function movedOn(message: string | undefined): boolean {
+  return /at the same time|changed after the card/i.test(message ?? "");
 }

@@ -42,6 +42,11 @@ export default function partsTests({ test, expect }: TestKit): void {
     expect(readQuantity("", "piece").problem).toBe("Enter a quantity.");
   });
 
+  test("a first group of 0 before a comma is refused, because 0,500 can mean half", () => {
+    for (const bad of ["0,500", "00,500", "0,500.5", "01,500"]) expect(readQuantity(bad, "litre").problem).toBe("Enter a number, such as 2 or 1.5.");
+    expect([readQuantity("1,500", "litre").value, readQuantity("0.500", "litre").value, readQuantity("007", "piece").value]).toEqual([1500, 0.5, 7]);
+  });
+
   test("a count takes 0, and its change is the difference", () => {
     expect(readQuantity("0", "piece", true).value).toBe(0);
     expect(moveStock("count", 7, 5)).toEqual({ after: 5, change: -2 });
@@ -99,6 +104,8 @@ export default function partsTests({ test, expect }: TestKit): void {
 
   test("money is in whole paise", () => {
     expect([paiseOf("1,250.50"), paiseOf("₹185"), paiseOf("0"), paiseOf("1.005"), paiseOf("-5"), paiseOf("abc")]).toEqual([125050, 18500, 0, null, null, null]);
+    // A comma stands where a group ends, as in a quantity. So "185,50" is no amount, and never ₹18,550.
+    expect([paiseOf("185,50"), paiseOf("0,500"), paiseOf("1,2"), paiseOf("1,25,000"), paiseOf(" ₹ 1,250 "), paiseOf("")]).toEqual([null, null, null, 12500000, 125000, null]);
     expect([costOf(1999, 3), costOf(333, 0.5), costOf(null, 3)]).toEqual([5997, 167, null]);
     expect([rupeesText(125050), rupeesText(null)]).toEqual(["1250.5", ""]);
   });

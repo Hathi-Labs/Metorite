@@ -91,8 +91,11 @@ export function signedText(n: number): string {
 /** What a typed quantity is: its value, or the words of its problem. */
 export type Typed = { value: number; problem?: undefined } | { value?: undefined; problem: string };
 
-/** Digits, with an optional dot. A comma must stand where a group of digits ends, so "1,5" is no number here. */
-const NUMBER = /^(?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.(\d*))?$|^\.(\d+)$/;
+/**
+ * Digits, with an optional dot. A comma must stand where a group of digits ends, so "1,5" is no number here. The first
+ * group before a comma starts with no 0, because "0,500" is a half to a person who writes a comma for the dot.
+ */
+const NUMBER = /^(?:\d+|[1-9]\d{0,2}(?:,\d{2,3})*,\d{3})(?:\.(\d*))?$|^\.(\d+)$/;
 
 /** Read a quantity that a member typed. `zero` allows 0, for a count. */
 export function readQuantity(text: string, unit: Unit, zero = false): Typed {
@@ -187,11 +190,11 @@ export function orderQuantity(p: { onHand: number; reorderAt: number | null; ord
 /** The highest cost of one unit that the app takes, in rupees. */
 export const MAX_RUPEES = 10_000_000;
 
-/** The paise of a rupee amount that a person typed, such as "1,250.50". Null when it is no amount. */
+/** The paise of a rupee amount that a person typed, such as "1,250.50". A comma follows the rule of a quantity, so "185,50" is no amount. Null when it is none. */
 export function paiseOf(text: string): number | null {
-  const clean = text.replace(/[,\s₹]/g, "");
-  if (!/^\d+(\.\d{1,2})?$/.test(clean)) return null;
-  const n = Number(clean);
+  const clean = text.replace(/[\s₹]/g, "");
+  if (!NUMBER.test(clean) || !/^[\d,]+(\.\d{1,2})?$/.test(clean)) return null;
+  const n = Number(clean.replace(/,/g, ""));
   return n <= MAX_RUPEES ? Math.round(n * 100) : null;
 }
 
