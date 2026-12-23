@@ -1179,6 +1179,44 @@ def test_a_row_held_for_ten_minutes_goes_to_a_person(asked, world, flows, meta):
     assert [r.id for r in _runs(p, flows, "Talk in A")] == [run_id]
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_an_old_message_never_overtakes_a_claimed_one(asked, world, flows, meta, live):  # noqa: F811
+    """Another gateway claimed the message before this one. After 10 minutes a
+    person gets this one, and no run gets it before the claimed one.
+
+    Mutation: let the row go on to the lines c and e."""
+    p, chat, run_id = asked
+    if not live:
+        chat, _ = world.chat()  # no run of this chat yet
+        _only(p, flows, "Talk in A")
+    before = len(_runs(p, flows, "Talk in A"))
+    first, _ = world.message(chat)
+    row, _ = world.message(chat)
+    _older(p, first, 700)
+    _older(p, row, 650)
+    _exec(p, "UPDATE wa_event SET state = 'running', error_code = 'flow_due', "
+          "updated_at = now() WHERE id = CAST(:i AS uuid)", i=first)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None)
+    assert len(_tasks(p, chat)) == 1
+    assert len(_runs(p, flows, "Talk in A")) == before
+    assert _state(p, run_id).status == "paused"
+
+
+def test_an_old_message_goes_to_a_person_while_one_of_two_runs_is_busy(
+    world, flows, meta,  # noqa: F811
+):
+    p = world.p
+    chat, ids = _two_runs(world, flows)
+    _force(p, ids[0], "running")
+    row, _ = world.message(chat)
+    _older(p, row, 650)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None)
+    assert len(_tasks(p, chat)) == 1
+    assert _state(p, ids[1]).status == "paused"
+
+
 def test_25_held_rows_of_one_chat_never_stop_another_chat(asked, world, flows):
     p, chat, run_id = asked
     _force(p, run_id, "running")

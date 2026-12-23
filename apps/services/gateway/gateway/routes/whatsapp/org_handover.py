@@ -719,7 +719,8 @@ async def _rule_5a_claim(
 
     The first item is True when the rule took the row. The second is the
     claimed :class:`FlowStart`, or None when another sweep took the row
-    first, or when the row is held. ``(False, None)``: the rule does not match, and rule 6 goes on.
+    first, or when the row is held. ``(False, None)``: the rule does not match,
+    and rule 6 goes on.
 
     The rule matches when the four facts of decision 5 hold, the org is on
     ``WHATSAPP_BOTS_ORGS`` (decision 8), and the number is under
@@ -732,7 +733,7 @@ async def _rule_5a_claim(
     * a: an older row of the chat still waits. This row waits behind it. The
       oldest row never waits for this line, so each row ends.
     * b: a claimed row of the chat, or a busy run. The row waits, for
-      :data:`HOLD_MAX` at most.
+      :data:`HOLD_MAX` at most. Then a person gets it, and no run does.
     * c: each run that waits for a message gets it, and no run starts. It
       needs no published workflow.
     * d: a run waits only at another gate, so a person gets the message.
@@ -761,6 +762,8 @@ async def _rule_5a_claim(
     if older or ((claimed or runs.busy) and _may_wait(row.received_at)):
         await org_events.hold_message_event(db, str(row.id))
         return True, None
+    if claimed or runs.busy:
+        return False, None  # it waited long enough, so a person gets it
     flow = FlowStart(organization_id=org, event_pk=str(row.id),
                      account_id=str(row.account_id), chat_id=str(chat.id),
                      message_id=str(msg.id), received_at=row.received_at,
