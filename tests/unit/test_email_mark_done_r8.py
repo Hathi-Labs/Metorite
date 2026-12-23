@@ -56,7 +56,12 @@ Mutations this file catches (R7):
   read it (fix round 5, F2) ->
   ``test_a_member_write_during_a_correction_beats_the_learner``. A guard
   that refuses each changed row ->
-  ``test_new_inbound_mail_during_a_correction_lets_the_learner_work``.
+  ``test_new_inbound_mail_during_a_correction_lets_the_learner_work``;
+* ``scheduler._write_kept`` gives the learner a mail whose categories are not
+  authoritative (task 6635) ->
+  ``test_an_imap_mail_that_is_read_again_teaches_nothing`` and
+  ``test_a_gmail_read_with_no_label_list_teaches_nothing``. The same test
+  turned around -> ``test_an_honest_label_list_still_teaches``.
 
 Section 9, a read that is older than the push (task 6501):
 
@@ -1734,6 +1739,280 @@ async def test_a_member_fix_during_a_hold_still_wins_over_the_learner(
     row = _row(db, box, a)
     assert (row.status, row.reason) == ("NEEDS_REPLY", "Fix correction")
     assert "Needs Reply" in _labels(db, a_new)
+
+
+# ── 6b. A mail with no honest label list teaches nothing (task 6635) ────────
+#
+# Real here: Postgres under RLS, ``scheduler._sync_account`` with its phases,
+# the parser of each provider, the persist upsert, the label learner hook and
+# the rule match. Fake: the mail servers, the key store and the label writes.
+
+_SENDER = "news@contoso.example"
+
+
+def _label_world(db, monkeypatch, kind: str, mail_provider: Any) -> Any:
+    """A mailbox of *kind* with the rule "Newsletter", and a real sync that
+    reads *mail_provider*. The rule matches :data:`_SENDER` with no model."""
+    import email_ingestion.scheduler as sched
+    from acb_common import get_settings
+    from email_ingestion.post_sync import hooks
+    from gateway.routes.email import scheduler_hooks
+    from gateway.routes.email.automation import engine
+
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", False)
+    monkeypatch.setattr(sched, "build_provider", lambda *_a: mail_provider)
+    monkeypatch.setattr(
+        hooks, "learn_label_changes", scheduler_hooks.learn_label_changes)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule = _rule(db, box, "Newsletter", "Newsletter", None)
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_accounts SET provider = :k, initial_sync_done = true, "
+            "import_phase = 'done', import_since = :s, last_synced_at = now() "
+            "WHERE id = CAST(:a AS uuid)"),
+            {"a": box, "k": kind, "s": NOW - timedelta(days=30)})
+        c.execute(text("UPDATE email_rules SET from_pattern = :f "
+                       "WHERE id = CAST(:r AS uuid)"), {"r": rule, "f": _SENDER})
+
+    async def sync(**kw: Any) -> None:
+        got = await sched._sync_account(box, organization_id=db.org_b, **kw)
+        assert "error" not in got, got
+
+    def patterns() -> set[tuple[str, str, bool]]:
+        with db.admin_engine.connect() as c:
+            return {(r.source, r.value, r.exclude) for r in c.execute(text(
+                "SELECT source, value, exclude FROM email_rule_patterns "
+                "WHERE account_id = CAST(:a AS uuid)"), {"a": box})}
+
+    def ids() -> list[str]:
+        with db.admin_engine.connect() as c:
+            return [str(r.id) for r in c.execute(text(
+                "SELECT id FROM email_messages WHERE account_id = "
+                "CAST(:a AS uuid) ORDER BY received_at"), {"a": box})]
+
+    async def next_mail_matches() -> bool:
+        """The rule engine, for the next mail of the sender."""
+        async with _session(db) as s:
+            got = await engine._match_email_to_rule(
+                s, box, {"from": _SENDER, "subject": "The next issue"})
+        return got is not None and str(got["rule"]["id"]) == rule
+
+    return SimpleNamespace(box=box, sync=sync, patterns=patterns, ids=ids,
+                           next_mail_matches=next_mail_matches)
+
+
+def _imap_mailbox(server: Any) -> Any:
+    """The real IMAP provider over the in-memory *server*."""
+    from email_ingestion.providers.imap import IMAPProvider
+
+    async def _yes() -> bool:
+        return True
+
+    async def _imap() -> Any:
+        return server
+
+    p = IMAPProvider({})
+    p.authenticate = _yes  # type: ignore[method-assign]
+    p._get_imap = _imap  # type: ignore[method-assign]
+    return p
+
+
+def _imap_server(*, late: bool) -> Any:
+    """An INBOX with one mail. With *late*, that mail lands after the first
+    STATUS and before the SEARCH, so the cursor stays below its UID."""
+    from tests.unit.test_email_imap_import import DatedImap
+
+    old, new = (NOW.replace(microsecond=0) - timedelta(days=d) for d in (2, 1))
+
+    class _Server(DatedImap):
+        def _fetch(self, wanted: str, items: str) -> Any:
+            status, data = super()._fetch(wanted, items)
+            return status, [
+                (d[0], d[1].replace(b"s@x.test", _SENDER.encode()))
+                if isinstance(d, tuple) else d for d in data]
+
+        def status(self, name: str, items: str) -> Any:
+            answer = super().status(name, items)
+            if late:
+                self.boxes["INBOX"].setdefault(2, new)
+            return answer
+
+    return _Server([old] if late else [old, new])
+
+
+@pytest.mark.parametrize("again", ["resync", "uidvalidity", "late_mail"])
+async def test_an_imap_mail_that_is_read_again_teaches_nothing(
+    db, monkeypatch, provider, again,
+):
+    """(6635) IMAP has no labels. A rule put its label on a stored mail, and
+    a sync reads the mail again. The member did nothing. So no pattern may
+    exist, the label stays, and the rule matches the next mail. *again* is
+    each way that a real sweep reads a stored mail again."""
+    server = _imap_server(late=again == "late_mail")
+    w = _label_world(db, monkeypatch, "imap", _imap_mailbox(server))
+    async with _as_member(db, db.org_b):
+        if again == "late_mail":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_accounts SET last_history_id = '1:7' "
+                               "WHERE id = CAST(:a AS uuid)"), {"a": w.box})
+        await w.sync()
+        latest = w.ids()[-1]
+        assert _labels(db, latest) == set() and await w.next_mail_matches()
+        _set_labels(db, latest, ["Newsletter"])
+        reads = len(server.fetched_full)
+        if again == "uidvalidity":
+            server.validity += 1
+        await w.sync(**({"deep": True, "reset_cursor": True}
+                        if again == "resync" else {}))
+        assert len(server.fetched_full) > reads, "the sweep read no mail again"
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert _labels(db, latest) == {"Newsletter"}
+
+
+async def test_an_imap_cycle_with_a_cursor_reads_no_mail_again(
+    db, monkeypatch, provider,
+):
+    """(6635) The bound of the fault: a flag change or a "Sync now" with a
+    full import reads a stored mail in no SWEEP, and only the sweep feeds the
+    learner."""
+    server = _imap_server(late=False)
+    w = _label_world(db, monkeypatch, "imap", _imap_mailbox(server))
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        _set_labels(db, w.ids()[-1], ["Newsletter"])
+        reads = len(server.fetched_full)
+        await w.sync()
+        assert len(server.fetched_full) == reads
+        await w.sync(deep=True)
+        assert len(server.fetched_full) == reads + 1, "only the import read"
+        assert w.patterns() == set()
+
+
+_GMAIL_LABELS = {"Label_1": "Newsletter", "Label_2": "Needs Reply"}
+
+
+def _labelled_mailbox(kind: str, mails: dict[str, dict], *,
+                      label_list: bool = True) -> Any:
+    """The real provider of *kind* with the read of a sync over *mails*:
+    ``{provider id: {"thread", "sender", "labels"}}``. The real parser makes
+    each message. With *label_list* False, Gmail answers 503 for its labels."""
+    import httpx
+
+    async def _yes() -> bool:
+        return True
+
+    async def _no_body(_pid: str) -> Any:
+        raise RuntimeError("no body backfill here")
+
+    if kind == "gmail":
+        from email_ingestion.providers.gmail import GmailProvider
+
+        def _answer(request: httpx.Request) -> httpx.Response:
+            assert request.url.path.endswith("/labels"), request.url
+            return httpx.Response(200, json={"labels": [
+                {"id": i, "name": n, "type": "user"}
+                for i, n in _GMAIL_LABELS.items()]}) if label_list \
+                else httpx.Response(503)
+
+        p: Any = GmailProvider({"access_token": "x", "refresh_token": "y"})
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(_answer), base_url="https://gmail.test")
+
+        async def _client() -> Any:
+            return client
+
+        p._get_client = _client
+
+        def _parse(pid: str, m: dict) -> Any:
+            ids = {n: i for i, n in _GMAIL_LABELS.items()}
+            return p._parse_gmail_message({
+                "id": pid, "threadId": m["thread"], "snippet": "b",
+                "labelIds": ["INBOX", *(ids[n] for n in m["labels"])],
+                "internalDate": str(int(m["at"].timestamp() * 1000)),
+                "payload": {"mimeType": "text/plain", "body": {"data": "Yg"},
+                            "headers": [{"name": "From", "value": m["sender"]},
+                                        {"name": "Subject", "value": "s"}]}})
+    else:
+        from email_ingestion.providers.outlook import OutlookProvider
+
+        p = OutlookProvider({"access_token": "x", "refresh_token": "y"})
+
+        def _parse(pid: str, m: dict) -> Any:
+            return p._parse_graph_message({
+                "id": pid, "conversationId": m["thread"], "subject": "s",
+                "parentFolderId": "inbox", "categories": list(m["labels"]),
+                "receivedDateTime": m["at"].isoformat(),
+                "from": {"emailAddress": {"address": m["sender"]}},
+                "body": {"contentType": "text", "content": "b"}})
+
+    async def _sync_messages(**_kw: Any) -> Any:
+        from email_ingestion.providers.base import SyncResult
+
+        if kind == "gmail":
+            await p._ensure_label_names()
+        read = [_parse(pid, m) for pid, m in mails.items()]
+        return SyncResult(messages=read, messages_synced=len(read))
+
+    p.authenticate, p.get_message = _yes, _no_body
+    p.sync_messages = _sync_messages
+    return p
+
+
+def _stored(db, box: str, *, sender: str, labels: list[str],
+            remote: list[str]) -> tuple[str, str, dict]:
+    """A stored mail with *labels*. Returns ``(message, provider id, the mail
+    as the server holds it with the labels *remote*)``."""
+    thread = f"lb-{uuid.uuid4().hex[:8]}"
+    mid = _mail(db, box, thread, days_ago=1, sender=sender, categories=labels)
+    return mid, _pmid(db, mid), {
+        "thread": thread, "sender": sender, "labels": remote,
+        "at": NOW - timedelta(days=1)}
+
+
+async def test_a_gmail_read_with_no_label_list_teaches_nothing(
+    db, monkeypatch, provider,
+):
+    """(6635) Gmail did not answer the label list. The mail still has its
+    label there, and the parse knows no name. The member did nothing."""
+    mails: dict[str, dict] = {}
+    w = _label_world(db, monkeypatch, "gmail",
+                     _labelled_mailbox("gmail", mails, label_list=False))
+    mid, pid, mails[pid] = _stored(
+        db, w.box, sender=_SENDER, labels=["Newsletter"], remote=["Newsletter"])
+    async with _as_member(db, db.org_b):
+        assert await w.next_mail_matches()
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert _labels(db, mid) == {"Newsletter"}
+
+
+@pytest.mark.parametrize("kind", ["gmail", "microsoft"])
+async def test_an_honest_label_list_still_teaches(
+    db, monkeypatch, provider, kind,
+):
+    """(6635) The member removed one label, added one label and added a
+    status label in the mail client. The learner still takes each act."""
+    mails: dict[str, dict] = {}
+    w = _label_world(db, monkeypatch, kind, _labelled_mailbox(kind, mails))
+    _rule(db, w.box, "Needs Reply", "Needs Reply", "REPLY")
+    removed, pid, mails[pid] = _stored(
+        db, w.box, sender=_SENDER, labels=["Newsletter"], remote=[])
+    added, pid, mails[pid] = _stored(
+        db, w.box, sender="tips@example.com", labels=[], remote=["Newsletter"])
+    asked, pid, mails[pid] = _stored(
+        db, w.box, sender="buyer@example.com", labels=["FYI"],
+        remote=["Needs Reply"])
+    _status_row(db, w.box, mails[pid]["thread"], "FYI", asked, reason="ai")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == {("LABEL_REMOVED", _SENDER, True),
+                                ("LABEL_ADDED", "tips@example.com", False)}
+        assert not await w.next_mail_matches()
+    assert (_labels(db, removed), _labels(db, added)) == (set(), {"Newsletter"})
+    row = _row(db, w.box, mails[pid]["thread"])
+    assert (row.status, row.reason) == ("NEEDS_REPLY", "Fix correction")
 
 
 # ── 7. The locks of the click and the sweep (N5, N4) ────────────────────────

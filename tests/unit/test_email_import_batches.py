@@ -789,7 +789,9 @@ def _msg(pid: str, at: datetime | None) -> EmailMessage:
     return EmailMessage(provider_message_id=pid, thread_id=f"t-{pid}",
                         folder="inbox", subject=f"s {pid}", body_text="body",
                         from_address=EmailAddress(name="S", email="s@x.test"),
-                        received_at=at)
+                        received_at=at,
+                        # The rows here are Outlook, which reports its labels.
+                        categories_authoritative=True)
 
 
 class _Batches:

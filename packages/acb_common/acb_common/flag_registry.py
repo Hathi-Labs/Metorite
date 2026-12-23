@@ -2303,6 +2303,17 @@ class FlagRegistry(BaseSettings):
     # change. A flip is gate `enforcement-flip`.
     # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
     graph_search_orgs: str = ""
+    # WS-STU BRAIN-7 (ai_studio.md §14, knowledge_graph.md §4.1). The
+    # organization ids whose nightly graph sweep writes a `studio_relation`
+    # edge from a relation field of a Studio record to the core record that it
+    # names, and whose company search opens such a record as the member. `*` is
+    # each org. Empty, the default, means no organization: no edge, no read. It
+    # needs `graph_sweep_orgs` to write, and `graph_search_orgs`, `studio_orgs`
+    # and `studio_search_orgs` to show. The one reader is
+    # `gateway.kb_entities.graph.studio_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE dark: the owner approves the flip (D218.5). Fences:
+    # tests/unit/test_kg_studio_records.py, test_kg_studio_records_r8.py.
+    graph_studio_orgs: str = ""
 
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
