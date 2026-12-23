@@ -24,7 +24,6 @@ from typing import Any
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
-    parse_jsonb,
     publish_workflow_activity,
 )
 from gateway.routes.workflows.engine.runner import RUN_TIMEOUT_SECS
@@ -214,6 +213,9 @@ async def live_runs(db: Any, chat_id: str) -> ChatRuns:
 
 # ── The scan ────────────────────────────────────────────────────────────────
 
+#: The end of a run whose approval was refused. ``runs.py`` writes the same.
+REFUSED_ERROR = "approval rejected"
+
 _LIVE = "r.conversation_key IS NOT NULL AND r.status IN ('running', 'paused')"
 #: The last start of a run: its first start, or its newest resume.
 _LAST_START = (
@@ -225,10 +227,21 @@ _IS_LOST = (
     "AND (r.status = 'running' OR NOT EXISTS (SELECT 1 FROM workflow_run_pauses q "
     "WHERE q.run_id = r.id AND q.status = 'pending'))"
 )
-_WAITING_SQL = f"""SELECT w.id AS pause_id, w.snapshot, r.id AS run_id, r.workflow_id,
-       r.workflow_name
+_WAITING_SQL = f"""SELECT w.id AS pause_id, w.snapshot ->> 'expires_at' AS expires_at,
+       r.id AS run_id, r.workflow_id, r.workflow_name
   FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
  WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'message'"""
+#: A gate that nobody can pass any more: its card was refused, or the card was
+#: never made. Only the approval of the card, or the answer of a decision
+#: (``park.py``), resumes an approval pause. Without this, the run would hold
+#: the key of its chat for ever.
+_REFUSED_SQL = f"""SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name
+  FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
+ WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'approval'
+   AND w.snapshot ->> 'decision_id' IS NULL
+   AND (w.snapshot ->> 'action_id' IS NULL OR EXISTS (
+        SELECT 1 FROM pending_actions a
+         WHERE a.id::text = w.snapshot ->> 'action_id' AND a.status = 'rejected'))"""
 _LOST_SQL = f"""SELECT r.id AS run_id, r.status, r.workflow_id, r.workflow_name
   FROM workflow_runs r WHERE {_LIVE} AND {_IS_LOST}"""
 _END_PAUSE_SQL = """UPDATE workflow_run_pauses SET status = 'rejected', resolved_at = now()
@@ -240,17 +253,17 @@ _END_LOST_SQL = f"""UPDATE workflow_runs r SET status = 'failed', error = :error
  WHERE r.id = CAST(:id AS uuid) AND r.status = :status AND {_IS_LOST} RETURNING r.id"""
 
 
-def _expired(snapshot: Any, now: float) -> bool:
+def _expired(expires_at: Any, now: float) -> bool:
     """True when the pause is past its end. A pause with no readable end is
     past it too, so no run waits for ever."""
     try:
-        return float((parse_jsonb(snapshot, {}) or {}).get("expires_at")) <= now
+        return float(expires_at) <= now
     except (TypeError, ValueError):
         return True
 
 
-async def _end_idle(org: str, row: Any) -> bool:
-    """End one idle run: the pause first and then the run, the order of
+async def _end_waiting(org: str, row: Any, error: str) -> bool:
+    """End one paused run: the pause first and then the run, the order of
     ``resume_run``, with the same compare-and-set. So a resume and this scan
     never both win."""
     async with _tenant_session(org) as db:
@@ -258,18 +271,18 @@ async def _end_idle(org: str, row: Any) -> bool:
         if won is None:
             return False
         moved = (await db.execute(text(_END_RUN_SQL), {
-            "id": str(row.run_id), "error": TIMED_OUT})).fetchone()
+            "id": str(row.run_id), "error": error})).fetchone()
         if moved is None:
             await db.rollback()
             return False
     return True
 
 
-async def _end_lost(org: str, row: Any) -> bool:
+async def _end_lost(org: str, row: Any, error: str) -> bool:
     async with _tenant_session(org) as db:
         return (await db.execute(text(_END_LOST_SQL), {
             "id": str(row.run_id), "status": str(row.status), "secs": LOST_AFTER_SECS,
-            "error": LOST_ERROR})).fetchone() is not None
+            "error": error})).fetchone() is not None
 
 
 async def end_idle_runs(org: str, now: float | None = None) -> int:
@@ -278,6 +291,8 @@ async def end_idle_runs(org: str, now: float | None = None) -> int:
 
     * A run that waits on a message past its idle time ends ``cancelled``
       with ``timed_out``.
+    * A run at an approval that a person refused, or that has no card, ends
+      ``cancelled`` with ``approval rejected``, the words of ``runs.py``.
     * A run that a crash left ``running``, or ``paused`` with no pending
       pause, ends ``failed`` after :data:`LOST_AFTER_SECS`. So its key is
       free, and the chat can start again.
@@ -287,13 +302,16 @@ async def end_idle_runs(org: str, now: float | None = None) -> int:
     now = time.time() if now is None else now
     async with _tenant_session(org) as db:
         waiting = (await db.execute(text(_WAITING_SQL))).fetchall()
+        refused = (await db.execute(text(_REFUSED_SQL))).fetchall()
         lost = (await db.execute(text(_LOST_SQL), {"secs": LOST_AFTER_SECS})).fetchall()
     ended = 0
-    work = [(r, _end_idle, "cancelled", TIMED_OUT) for r in waiting if _expired(r.snapshot, now)]
+    work = [(r, _end_waiting, "cancelled", TIMED_OUT) for r in waiting
+            if _expired(r.expires_at, now)]
+    work += [(r, _end_waiting, "cancelled", REFUSED_ERROR) for r in refused]
     work += [(r, _end_lost, "failed", LOST_ERROR) for r in lost]
     for row, end, status, reason in work:
         try:
-            done = await end(org, row)
+            done = await end(org, row, reason)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # one run must not stop the rest
