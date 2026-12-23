@@ -477,7 +477,7 @@ def asks_on(world: Any, flags_on: None, monkeypatch: pytest.MonkeyPatch) -> Any:
     requests of the members of this file are removed after each test."""
     monkeypatch.setattr(get_settings(), "app_requests_orgs", f"{world.a},{world.b}")
     monkeypatch.setattr(invoke, "_row_viewer",
-                        lambda member: Viewer(member, roles=frozenset({"staff"})))
+                        lambda member, *_: Viewer(member, roles=frozenset({"staff"})))
     invoke._IN_FLIGHT.clear()
     yield world
     invoke._IN_FLIGHT.clear()
@@ -664,7 +664,7 @@ def clicks_on(world: Any, flags_on: None, monkeypatch: pytest.MonkeyPatch) -> An
                         f"{world.a},{world.b}", raising=False)
     monkeypatch.setattr(get_settings(), "studio_direct_key", CLICK_KEY)
     monkeypatch.setattr(invoke, "_row_viewer",
-                        lambda member: Viewer(member, roles=frozenset({"staff"})))
+                        lambda member, *_: Viewer(member, roles=frozenset({"staff"})))
     raw = _Raw()
     monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(raw))
     invoke._IN_FLIGHT.clear()

@@ -442,7 +442,15 @@ def test_the_direct_path_is_the_only_door_write() -> None:
     wrote = preview.index("await _do_object_write(")
     assert nested < wrote < preview.index("raise _Undo")
     assert whole.count("await _run_preview_write(") == 1
-    assert whole.count("await _run_object_write(") == 1
+    # Two callers: the owner, and the direct write of a viewer (SHARE-1a), which
+    # runs only when the executor passes a proof, the mode and a writer slot.
+    assert whole.count("await _run_object_write(") == 2
+    of_viewer = inspect.getsource(invoke._run_viewer_write)
+    assert of_viewer.index("if open_:") < of_viewer.index("await _run_object_write(") \
+        < of_viewer.index("out.refusal = READ_ONLY")
+    assert whole.count("await _run_viewer_write(") == 1
+    assert 'open_=mode == "direct" and direct and admitted)' in inspect.getsource(
+        invoke._run_executor)
     run = inspect.getsource(invoke._run_executor)
     guard = run.index("if not (direct and admitted):")
     assert guard < run.index("await _run_object_write(")

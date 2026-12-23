@@ -6,9 +6,12 @@ through the real CRM routes.
 
 Mutations that turn a case red:
 
-* D1. ``invoke._run_executor``: sum a list with the flag off.
+* D1. ``invoke._run_read``: sum a list with the flag off.
 * D2. ``invoke._run_object_aggregate``: read the names as the owner.
 * D3. ``invoke._group_records``: give no cell -> no name of a CRM customer.
+* D4. ``invoke._run_read``: sum with ``_row_viewer(member)``, so the roles of
+  the install (SHARE-1a) do not bind the sum.
+* D5. ``invoke._run_read``: sum outside the ``try`` -> no ``app_changed``.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_studio_core_names_r8 import ns  # noqa: F401
 from tests.unit.test_studio_core_names_r8 import world as crm_world  # noqa: F401
-from tests.unit.test_studio_package_viewer_r8 import world  # noqa: F401
+from tests.unit.test_studio_package_viewer_r8 import rworld, world  # noqa: F401
 
 pytestmark = _DB_GATE
 
@@ -95,7 +98,7 @@ def test_r8_the_rules_of_the_list_bind_the_sum(sums, monkeypatch) -> None:
                 db, who.id, [{"role": "manager", "read": "all"}], package_id=s.pid)
 
     vr._run(sums, bind)
-    monkeypatch.setattr(invoke, "_row_viewer", lambda m: Viewer(m, frozenset({"employee"})))
+    monkeypatch.setattr(invoke, "_row_viewer", lambda m, *_a: Viewer(m, frozenset({"employee"})))
     status, got = _call(sums, vr.ANA, s.pid, BODY)
     assert status == 200 and got["total"]["values"] == [1, 1250000]
     assert got["names"] == {s.acme: None}
@@ -106,6 +109,55 @@ def test_r8_the_rules_of_the_list_bind_the_sum(sums, monkeypatch) -> None:
                 {**BODY, "limit": 5}, {**BODY, "sort": {"field": "amount", "dir": "asc"}}):
         status, got = _call(sums, vr.ANA, s.pid, bad)
         assert status == 422, bad
+
+
+@pytest.fixture
+def hot_salary(monkeypatch) -> None:
+    """The slips of ``rworld`` with a `salary` that a query can sum. Name it before ``rworld``."""
+    plain = vr._roles_manifest
+
+    def hot(mid: str) -> dict[str, Any]:
+        doc = plain(mid)
+        slip = next(o for o in doc["objects"] if o["name"] == "slip")
+        next(f for f in slip["fields"] if f["key"] == "salary")["hot"] = True
+        return doc
+
+    monkeypatch.setattr(vr, "_roles_manifest", hot)
+
+
+def test_r8_the_roles_of_the_install_bind_the_sum(hot_salary, rworld, monkeypatch) -> None:  # noqa: F811
+    """SHARE-1a and BRAIN-2b: a viewer sums what the list gives the viewer. The
+    slips hold 10 of Ana and 20 of Ben. Mutations D4 and D5 -> red."""
+    w = rworld
+    monkeypatch.setattr(get_settings(), "studio_record_sums_orgs", w.a, raising=False)
+    both = {"measures": [{"op": "count"}, {"op": "sum", "field": "salary"}]}
+
+    def ask(role_map: Any, body: Any) -> tuple[int, Any]:
+        vr._run(w, lambda: vr._map(w, w.app, role_map))
+        return _call(w, vr.ANA, w.app, body, "slip_list")
+
+    status, got = ask({"reader": [vr.OPS]}, both)
+    assert status == 200 and got["total"]["values"] == [2, "30"], got
+    # A worker reads the rows of the worker only, and another member's role gives none.
+    status, got = ask({"worker": [vr.OPS]}, both)
+    assert status == 200 and got["total"]["values"] == [1, "10"], got
+    status, got = ask({"reader": [vr.BEN]}, {"measures": [{"op": "count"}]})
+    assert status == 200 and got["total"]["values"] == [0], got
+    # A clerk may not read `salary`: no sum of it, and the count stays.
+    assert ask({"clerk": [vr.OPS]}, both)[0] == 422
+    status, got = ask({"clerk": [vr.OPS]}, {"measures": [{"op": "count"}]})
+    assert status == 200 and got["total"]["values"] == [2], got
+
+    # A newer publish with other grants: the list and the sum both say so.
+    def change(doc: dict[str, Any]) -> None:
+        slip = next(o for o in doc["objects"] if o["name"] == "slip")
+        slip["access"] = [{"role": "reader", "read": {"where": "who = $me"}}]
+
+    vr._run(w, lambda: vr._map(w, w.app, {"reader": [vr.OPS]}))
+    vr._run(w, lambda: vr._publish_v2(w, change))
+    page = _call(w, vr.ANA, w.app, {}, "slip_list")
+    status, got = _call(w, vr.ANA, w.app, both, "slip_list")
+    assert (status, got["code"]) == (page[0], page[1]["code"]) == (409, "app_changed")
 
 
 def test_r8_a_newer_field_a_second_org_a_pause_and_a_get_give_no_sum(sums) -> None:
