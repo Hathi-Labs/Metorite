@@ -10,7 +10,7 @@
 
 > **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration.
 
-> **Built dark, MIQ-9f** (task 6481, 2026-12-23): the facts job reads the stored text of a file first (§5.1), behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. Its flip is the one of MIQ-2, and it waits for task 6595 too.
+> **Built dark, MIQ-9f** (task 6481, 2026-12-23): the facts job reads the stored text of a file first (§5.1), behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. Its flip is the one of MIQ-2, and it waits for tasks 6595 and 6500 too.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -180,14 +180,17 @@ The migration takes the next free number at build time (R1). It is expand-only (
 - The text goes through the same frame, the same caps and the same quote check as a live text.
 - A fault of the stored read leaves the mail unread, with its tries.
 - The log line holds the count `stored_files`, and no text.
-- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So an equal fact of the body wins over a scan in the same mail, with its due date and its confidence. Each model call ends before the first write. When the write of a scan fails, that scan loses its facts, and nothing reads the mail again.
+- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So an equal fact of the body wins over a scan in the same mail, with its due date and its confidence. Each model call ends before the first write. Each scan writes by itself. When the write of one scan fails, only that scan loses its facts, and the mail gets a try. Nothing reads the mail again.
 - **The cost of one mail.** A mail with one PDF of words makes the same model calls, and 0 provider reads in place of 1. A mail with one scan makes 0 provider reads in place of 1, and up to 2 more model calls. The screen now sees the text of the scan. So a body such as "Please see attached" can pass, and 1 call becomes 3. A mail that passed before makes 1 more call for each scan. At most 3 files of a mail count, so a mail with 3 scans makes up to 4 more model calls.
-- ⚠️ **The limits of a scan.** Each one can give a wrong total:
+- **Files of 15 to 25 MB.** The live read refuses a file over 15 MB. The stored text gives its facts for the first time, with 1 or 2 more model calls.
+- ⚠️ **The limits of a scan.** Each one can give a wrong or a missing answer:
   - OCR can read a wrong amount or a wrong number. When the body holds the right one, the two facts do not fold, and the total holds both.
   - With a body such as "see attached", only the wrong figure exists. The total is then wrong, and no right figure is beside it.
   - The total line has no mark. The fact with the wrong figure can be outside the page of 20 rows, and then the member sees no "check this" at all.
   - The order of the writes holds inside ONE mail. A scan in an EARLIER mail keeps the key against a later mail with real words.
-- ⚠️ **Task 6595 owns these limits. It is a condition of the flip of `EMAIL_ATTACHMENT_TEXT_ORGS`** (§8).
+  - When the body wins and only the scan has the due date, that date is lost.
+  - Until task 6500 lands, a body fact with no number and an equal scan fact with a number count twice.
+- ⚠️ **Task 6595 owns these limits, except the last one. Tasks 6595 and 6500 are conditions of the flip of `EMAIL_ATTACHMENT_TEXT_ORGS`** (§8).
 - ⚠️ A scan gives facts only when its text is stored BEFORE the facts job reads the mail. The job reads a mail one time. A second read for a late text is not in this slice.
 
 **The acceptance of MIQ-9f:**
@@ -468,7 +471,7 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 
 | Flag | Default | Reload | It turns on | The flip |
 |---|---|---|---|---|
-| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2, MIQ-3 and MIQ-9f | owner, after Q-MIQ-1, the MIQ-1 gain and task 6595 (the limits of a scan, §5.1) |
+| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2, MIQ-3 and MIQ-9f | owner, after Q-MIQ-1, the MIQ-1 gain, task 6595 and task 6500 (the limits of a scan, §5.1) |
 | `EMAIL_PART_VECTORS_ORGS` | empty | yes | MIQ-4 and MIQ-5 | owner (D218.4, D247.3), after the MIQ-1 gain |
 | `COMPANY_RERANK_ORGS` | empty | yes | SEM-V7, and MIQ-6 for mail | owner (SEM-V7) |
 | `EMAIL_INDEX_JOB_ORGS` | empty | yes | MIQ-7 | owner (D218.4, D247.3), after the MIQ-1 gain |

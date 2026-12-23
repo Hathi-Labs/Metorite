@@ -16,7 +16,8 @@ task 6481) asks it for each file, with the bound tenant. The operator script
 start, for each org that it names. None takes the org from request input (R5).
 A fault reads as off. A value other than empty on a box is gate
 ``enforcement-flip`` (``work_plan.md`` §6), and it waits for Q-MIQ-1 and for the
-MIQ-1 gain.
+MIQ-1 gain. It also waits for task 6595 (a wrong total from a scan) and for task
+6500 (a body with no number and a scan with a number count twice).
 
 It is separate from ``EMAIL_LARGE_ATTACHMENT_READ_ORGS``, which lets the text
 route read a file of more than 15 MB. Fences:

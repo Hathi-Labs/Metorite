@@ -640,6 +640,31 @@ async def _write(account_id: str, message_id: str, attachment_id: str | None,
     stats.drops["write_dropped"] += result.dropped
 
 
+async def _write_scans(account_id: str, message_id: str,
+                       scans: list[tuple[str | None, list[Any]]],
+                       stats: BatchStats) -> None:
+    """The writes of the files that OCR read, after the body.
+
+    ⚠️ The body write marked the mail read, also with no fact. So a scan whose
+    write fails loses its facts for good, and no later batch reads the mail.
+    Each scan writes by itself, so one failure loses that scan only. Then the
+    first error goes to the caller, which adds a try. An opt-out ends the
+    batch at once."""
+    failed: Exception | None = None
+    for att_id, facts in scans:
+        try:
+            await _write(account_id, message_id, att_id, facts, stats)
+        except _OptedOut:
+            raise
+        except Exception as exc:
+            _log.warning("email.insights.scan_write_failed", account_id=account_id,
+                         message_id=message_id, error_type=type(exc).__name__)
+            if failed is None:
+                failed = exc
+    if failed is not None:
+        raise failed
+
+
 async def _one_message(account_id: str, row: Any, files: list[Any],
                        owner: str | None, stats: BatchStats) -> None:
     """Stage 1 and stage 2 of one message. Raises on a failure."""
@@ -703,12 +728,10 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     # scans (MIQ-9f). The FIRST write of a dedupe key keeps it, and an equal
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body.
-    # ⚠️ The body write marks the mail read, also when it gives no fact. A
-    # scan whose write then fails loses its facts for good. It adds a try, and
-    # no later batch reads the mail. The facts of the words and the body stay.
     found.append((None, body_facts))
-    for att_id, facts in found + scans:
+    for att_id, facts in found:
         await _write(account_id, mid, att_id, facts, stats)
+    await _write_scans(account_id, mid, scans, stats)
 
 
 @dataclass

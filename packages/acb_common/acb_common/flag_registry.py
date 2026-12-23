@@ -1939,7 +1939,9 @@ class FlagRegistry(BaseSettings):
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
     # with no restart. A value on a box is an `enforcement-flip`, and it
-    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). It also waits for
+    # task 6595 (a wrong total from a scan) and for task 6500 (a body with no
+    # number and a scan with a number count twice). Fence:
     # tests/unit/test_email_attachment_texts_r8.py.
     email_attachment_text_orgs: str = ""
 

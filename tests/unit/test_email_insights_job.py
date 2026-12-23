@@ -1560,3 +1560,75 @@ class TestTheStoredText:
         assert [(str(f["attachment_id"]), f["extractor_version"])
                 for f in _facts(w.p.admin_engine, w.box.aid)] == [(fid, "fin-99")]
         assert _row(w.p.admin_engine, mid).insights_tries == 0
+
+    @pytest.mark.parametrize("ocr", [True, False], ids=["scan", "words"])
+    async def test_the_screen_and_the_prompt_see_the_stored_file(self, w, monkeypatch, ocr):
+        """The screen decides from the text. The body says "See the file.", so
+        the mail passes only when the screen sees the text of the file."""
+        model = Model(monkeypatch)
+
+        async def _screen(_aid, message_id, state, _domains, *, member=None):
+            model.screens.append({"message_id": message_id, "state": state})
+            return frozenset({"finance"}) if "INR 5,000" in json.dumps(state) else frozenset()
+        monkeypatch.setattr(job.insights_screen, "screen", _screen)
+        _mid, fid = self._mail(w, name="acme-order.pdf", text=_INVOICE, ocr=ocr)
+        await self._run(w)
+        assert [str(f["attachment_id"]) for f in _facts(w.p.admin_engine, w.box.aid)] == [fid]
+        files = model.screens[0]["state"]["email"]["files"]
+        assert files == [{"name": "acme-order.pdf", "text": _INVOICE}]
+        assert "File name: acme-order.pdf" in model.calls[0][-1]["content"]
+
+    async def test_a_long_stored_text_reaches_the_extraction(self, w, monkeypatch):
+        """The amount sits after the 2,000 characters of the screen, and inside
+        the 20,000 of ``file_source``."""
+        Model(monkeypatch)
+        _mid, fid = self._mail(w, text="word " * 3_000 + "\n" + _INVOICE)
+        await self._run(w)
+        facts = _facts(w.p.admin_engine, w.box.aid)
+        assert [(str(f["attachment_id"]), f["quote"]) for f in facts] == [(fid, _INVOICE)]
+        assert float(facts[0]["confidence"]) == pytest.approx(0.9)
+
+    async def test_a_file_over_the_live_limit_gives_its_fact(self, w, monkeypatch):
+        """The live read refuses a file of more than 15 MB. The stored text of
+        a file of 15 to 25 MB answers."""
+        Model(monkeypatch)
+        _mid, fid = self._mail(w, text=_INVOICE)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_attachments SET size_bytes = :n "
+                           "WHERE id = CAST(:f AS uuid)"),
+                      {"f": fid, "n": att_mod.MAX_TEXT_INPUT_BYTES + 5 * 1024 * 1024})
+        w.live = b"the live bytes"
+        await self._run(w)
+        assert w.fetched == []
+        assert [str(f["attachment_id"]) for f in _facts(w.p.admin_engine, w.box.aid)] == [fid]
+
+    @pytest.mark.parametrize("fault", ["error", "opt-out"])
+    async def test_two_scans_write_apart(self, w, monkeypatch, fault):
+        """An error of the first scan keeps the facts of the second, and the
+        mail gets one try. An opt-out ends the batch at the first scan."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, one = self._mail(w, body=_INVOICE, name="one.pdf", ocr=True,
+                              text="Invoice INV-300 for INR 700 is due on 3 Feb 2027.")
+        two = self._add_file(w, mid, name="two.pdf", ocr=True,
+                             text="Invoice INV-400 for INR 800 is due on 4 Feb 2027.")
+        real, tried = job.write_facts, []
+
+        async def _fails(db, aid, m, att, version, facts):
+            tried.append(att)
+            if att == one and fault == "error":
+                await db.execute(text("SELECT 1/0"))
+            if att == one:
+                return store.WriteResult(refused="not_opted_in")
+            return await real(db, aid, m, att, version, facts)
+        monkeypatch.setattr(job, "write_facts", _fails)
+        stats = await self._run(w)
+        refs = {f["ref"] for f in _facts(w.p.admin_engine, w.box.aid)}
+        row = _row(w.p.admin_engine, mid)
+        if fault == "error":
+            assert tried == [None, one, two] and refs == {"INV-204", "INV-400"}
+            assert (stats.failed, row.insights_tries, stats.stopped) == (1, 1, None)
+            assert "INV-" not in repr(w.log)
+        else:
+            assert tried == [None, one] and refs == {"INV-204"}
+            assert (stats.failed, row.insights_tries, stats.stopped) == (0, 0, "opted_out")
+        assert row.insights_at is not None
