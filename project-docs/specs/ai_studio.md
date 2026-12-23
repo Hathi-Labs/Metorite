@@ -1193,6 +1193,19 @@ The slice also runs the real OAuth flow on the local stack. Each other fault tha
 12. **What goes stale.** The answer lists the saved views and the workflow triggers that name a removed table or field. They stay, and the member repairs them in Studio. A migration is 409 `batch_open` while a batch of the app is open. The history rows keep the old values of a removed field, because they are a record of what happened. The writer deletes the counter row and the file rows of a removed field. Each changed, added and removed record gets one history row, with the member and the connection.
 13. **A removed record that another record names.** A staged null on it is 409 `records_do_not_fit`, with both ids, unless the other record drops the relation in the same migration. The writer adds and changes records first, moves the files, and removes records last.
 
+**How the job of S3b-2 writes.** All steps are one transaction, after the locks of item 6.
+
+1. It compares the data mark. It also refuses a live file that the backup does not hold, because a render makes no history row. So the rows of the backup equal the live rows, and the job reads the old records from the backup.
+2. It works out each final record in memory, from the record of the backup and the staged row. A sensitive value and an auto-number come from the backup. A field that became sensitive after the import refuses its staged value.
+3. It takes each record of the app out of the live tables. An append-only table is the exception: its records stay in place, and a change of its shape or its records is refused.
+4. It removes the fields and the tables that go, and it changes a changed field in place. So a field keeps its order and its stored level, and the higher level wins.
+5. The sync of each publish then runs as it does today. The tables are empty, so its rules for records do not stop it.
+6. It puts each record back with its old id, author and times. A table that a roll-up or a lookup reads goes first. The store computes each formula and roll-up again. A lookup computes again only when its rule or its input changed.
+7. It checks each staged record, and each record under a new rule. It checks each relation to a record that goes. It names at most 50 problems, by table, id and field, and never a value.
+8. It puts each file back from the backup, at the record and the field that name it. It writes the history rows, the audit row and the result of the job.
+
+The limit is 200 MB of record text for one migration, because the job holds the records in memory. Past it the answer is 409 `too_large`, with both numbers.
+
 **The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
 
 - `studio_publish` with `backup_id` then stores a prepared version. It is not live, and it changes no table and no record.
