@@ -38,6 +38,11 @@ PLACEHOLDER = re.compile(r"\{\{(secret\??|var):([A-Za-z0-9_-]+)\}\}")
 NAME_LINE = re.compile(r"^\s*#?\s*([A-Z_][A-Z0-9_]*)=(.*)$")
 
 
+# A test that imports a script of deploy/gcp leaves a compiled copy beside it.
+def _gcp_files() -> list[Path]:
+    return sorted(p for p in GCP.rglob("*") if "__pycache__" not in p.parts)
+
+
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
 
@@ -356,7 +361,7 @@ FORBIDDEN = [
 ]
 
 
-@pytest.mark.parametrize("path", sorted(p for p in GCP.rglob("*") if p.is_file() and p.suffix != ".md"), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [p for p in _gcp_files() if p.is_file() and p.suffix != ".md"], ids=lambda p: p.name)
 def test_no_script_gives_a_role_or_touches_production(path: Path):
     text = _read(path)
     for pat in FORBIDDEN:
@@ -372,7 +377,7 @@ def test_the_vm_holds_no_sudo_for_acb():
     boot = _read(GCP / "bootstrap.sh")
     assert "rm -f /etc/sudoers.d/acb /etc/sudoers.d/acb-aroh" in boot
     assert "sudo|admin|wheel|docker|lxd|google-sudoers) fail" in boot
-    for p in sorted(GCP.rglob("*")):
+    for p in _gcp_files():
         if p.is_file():
             t = _read(p)
             assert "NOPASSWD" not in t, p.name
@@ -700,7 +705,7 @@ def test_the_brand_is_one_setting_in_gcp_conf():
     env = _gcp_env()
     assert env["AROH_BRAND"] == "aroh"
     # One setting: no template or script writes the value itself.
-    for p in sorted(GCP.rglob("*")):
+    for p in _gcp_files():
         if p.is_file() and p.name not in ("gcp.conf", "gcp.prod.conf") and p.suffix != ".md":
             assert not re.search(r"BRAND=['\"]?aroh\b", _read(p)), p.name
 
@@ -1096,7 +1101,7 @@ def test_the_dark_fence_catches_each_form():
 def test_no_deploy_gcp_file_turns_agent_access_on():
     # CONN-11d: the edge is on, and ONLY its own env template says so. Any other
     # file that turns agent access on is a second switch, and a defect.
-    files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
+    files = [p for p in _gcp_files() if p.is_file()]
     files.append(HOSTINGER / "acb-agent-edge.service")
     files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
     # A line that only READS the flag, as deploy.sh does to choose its probe, is no switch.
