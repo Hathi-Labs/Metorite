@@ -1243,7 +1243,7 @@ The done-whens of WB-46b-2:
 
 Fence of both: `tests/unit/test_channel_events_r8.py` (the same file, more tests). The commands: `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_channel_events_r8.py tests/unit/test_wa_handover_r8.py -rs`. A skip is not a pass. WB-46b-1 adds the fence files of its done-when, and `npx vitest run src/app/workflows`.
 
-The demos, each on the local stack. WB-46b-1: a run pauses on the node, goes on once with a message, and a second run ends `timed_out`. WB-46b-2: two test messages from one contact continue one run in the run list, and a second contact gets a second run.
+The demos. `dev_up.sh` keeps each `WHATSAPP` switch off, because such a switch can reach a person. So the demo of each slice runs in `test_channel_events_r8.py`, on a real database with a fake send, until the owner turns the flag on for the demo org. WB-46b-1: a run pauses on the node, goes on once with a message, and a second run ends `timed_out`. WB-46b-2: two test messages from one contact continue one run in the run list, and a second contact gets a second run.
 
 WB-46b-2 builds on the fallback of task 5515, which locks the chat first and runs rules 3 to 5 again.
 
