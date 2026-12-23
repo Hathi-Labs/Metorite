@@ -2160,6 +2160,14 @@ the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
 approves the captures (D218).
 
+`PLAIN_FLOW_ORGS` opens `POST /projects/my/guess`, the project that a typed
+line most likely belongs to (`one_projects_app.md` §9f.5, D274). `*` lists every
+org, and the default is empty. Empty means that the route answers 404 with no
+SQL, and the screens keep the controls of today. Its one reader is
+`gateway.routes.projects.flags.plain_flow_allowed`. The route makes no model
+call and needs no other flag. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`, task 6580).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the

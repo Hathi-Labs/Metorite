@@ -1,0 +1,266 @@
+"""Projects · the guess: which project does this line belong to? (WS-64 PF-2).
+
+Spec: ``project-docs/specs/one_projects_app.md`` §9f.5 · D274 · task 6577.
+
+    POST /projects/my/guess   {text}   → {strength, project, why, others}
+
+The capture line (PF-3) and the sort card (PF-4) show the answer before the
+member presses Enter. The route writes nothing, asks no model and makes no
+embed call.
+
+**Two signals.**
+
+1. **The name.** The text holds the name of a project, or a part of it
+   (:func:`name_scores`).
+2. **Like work.** Tasks that share words with the text, and the projects that
+   hold them (:func:`like_scores`, over ``similar.tasks_that_share_words``).
+
+:func:`rank` joins the two scores of a project, so two signals that agree
+count for more than one.
+
+**What can show.** Only the projects of ``core.company_task_homes``: visible
+to the member, with no archived project in the line, no space, no folder, no
+personal project and no Area. Both signals read that one rule. The words of
+``why`` come from the text of the member, so they say nothing about a task.
+
+**Strong.** The first project reaches :data:`STRONG_SCORE`, and it leads the
+second by :data:`STRONG_LEAD`. ``scripts/eval_project_guess.py`` measures both
+numbers, and §9f.5 item 4 states them.
+
+**Dark by org.** :func:`require_plain_flow` reads ``PLAIN_FLOW_ORGS`` before
+the body is checked and before a session opens. The log line holds the
+strength, the kind and the time, and no text (§9f.5 item 7).
+
+Fences: ``tests/unit/test_projects_guess_r8.py`` (R8) and
+``tests/unit/test_projects_guess.py``.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
+from typing import Any, NamedTuple
+
+from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
+from fastapi import Depends, HTTPException
+from gateway.routes.projects.core import (
+    Visibility,
+    _tenant_session,
+    company_task_homes,
+    resolve_visibility,
+    router,
+)
+from gateway.routes.projects.flags import plain_flow_allowed
+from gateway.routes.projects.similar import (
+    MIN_WORD,
+    SharedTask,
+    tasks_that_share_words,
+    telling_words,
+)
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import StatementError
+
+_log = get_logger("gateway.projects.guess")
+
+#: The most characters of a text. The route answers 422 for a longer one.
+TEXT_CHARS = 500
+
+#: The bar and the lead of a strong guess (§9f.5 item 4). ⚠️ Starting values:
+#: the eval has not run on real tasks yet.
+STRONG_SCORE = 0.75
+STRONG_LEAD = 0.25
+
+#: A project below this score does not show at all.
+WEAK_SCORE = 0.2
+
+#: What ONE shared word is worth, against two or more. A single word of a
+#: name says more than a single word of a task title.
+ONE_NAME_WORD = 0.8
+ONE_TASK_WORD = 0.5
+
+#: The most other projects in an answer.
+MAX_OTHERS = 2
+
+_WORD = re.compile(r"[^\W_]+")
+
+
+class Score(NamedTuple):
+    """The score of one project by one signal, from 0 to 1, and the words of
+    the text behind it, as the member typed them."""
+
+    value: float
+    words: tuple[str, ...]
+
+
+# ── The two signals ─────────────────────────────────────────────────────────
+
+
+def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
+    """The share of the name of each project that *text* holds.
+
+    A word counts whole, in any case. A word shorter than ``MIN_WORD`` letters
+    counts only as the name spells it, so "it" never finds the project IT. A
+    word that many names hold weighs less. A filler word ("the", "email")
+    never counts. A part of a name needs one word of ``MIN_WORD`` letters."""
+    exact: dict[str, str] = {}
+    typed: dict[str, str] = {}
+    for word in _WORD.findall(text):
+        exact.setdefault(word, word)
+        typed.setdefault(word.lower(), word)
+    # `telling_words` drops the filler words and each short word. A short word
+    # of the name comes back here, so "Phase 2" is not all of "Phase 3".
+    names: dict[str, list[str]] = {}
+    for home in homes:
+        said = _WORD.findall(str(home.name or ""))
+        long_words = {w.lower() for w in telling_words(" ".join(said))}
+        if not long_words and any(len(w) >= MIN_WORD for w in said):
+            continue  # filler words only, such as "Email"
+        kept = [w for w in said if w.lower() in long_words or len(w) < MIN_WORD]
+        names[str(home.id)] = list({w.lower(): w for w in kept}.values())
+    spread = Counter(w.lower() for words in names.values() for w in words)
+
+    out: dict[str, Score] = {}
+    for project_id, words in names.items():
+        held = [w for w in words
+                if (w.lower() in typed if len(w) >= MIN_WORD else w in exact)]
+        if not held or (len(held) < len(words) and all(len(w) < MIN_WORD for w in held)):
+            continue
+        weight = sum(1 / spread[w.lower()] for w in held)
+        share = weight / sum(1 / spread[w.lower()] for w in words)
+        out[project_id] = Score(
+            share * (ONE_NAME_WORD if len(held) == 1 else 1.0),
+            tuple(typed[w.lower()] for w in held),
+        )
+    return out
+
+
+def like_scores(words: Sequence[str], tasks: Sequence[SharedTask]) -> dict[str, Score]:
+    """How much the like tasks point at each project.
+
+    The share of the project in all the like tasks, times the share of *words*
+    that its best task holds."""
+    if not words or not tasks:
+        return {}
+    total = sum(len(task.held) for task in tasks)
+    pull: Counter[str] = Counter()
+    best: dict[str, tuple[int, ...]] = {}
+    for task in tasks:
+        pull[task.project_id] += len(task.held)
+        if len(task.held) > len(best.get(task.project_id, ())):
+            best[task.project_id] = task.held
+    return {
+        project_id: Score(
+            pull[project_id] / total * len(held) / len(words)
+            * (ONE_TASK_WORD if len(held) == 1 else 1.0),
+            tuple(words[i] for i in held),
+        )
+        for project_id, held in best.items()
+    }
+
+
+# ── The answer ──────────────────────────────────────────────────────────────
+
+
+def rank(homes: Sequence[Any], by_name: dict[str, Score],
+         by_task: dict[str, Score]) -> dict[str, Any]:
+    """The body of the answer (§9f.5) from the two signals."""
+    none = Score(0.0, ())
+    scored: list[tuple[float, str, Any]] = []
+    for home in homes:
+        a = by_name.get(str(home.id), none).value
+        b = by_task.get(str(home.id), none).value
+        joined = round(1 - (1 - a) * (1 - b), 3)
+        if joined >= WEAK_SCORE:
+            scored.append((joined, str(home.id), home))
+    if not scored:
+        return {"strength": "none", "project": None, "why": None, "others": []}
+    scored.sort(key=lambda s: (-s[0], str(s[2].name or "").lower(), s[1]))
+    first, project_id, home = scored[0]
+    lead = first - (scored[1][0] if len(scored) > 1 else 0.0)
+    strong = first >= STRONG_SCORE and round(lead, 3) >= STRONG_LEAD
+    name, like = by_name.get(project_id, none), by_task.get(project_id, none)
+    kind, why = ("name", name) if name.value >= like.value else ("similar", like)
+    return {
+        "strength": "strong" if strong else "weak",
+        "project": {"id": project_id, "name": home.name},
+        "why": {"kind": kind, "words": list(why.words)},
+        "others": [{"id": other_id, "name": other.name}
+                   for _score, other_id, other in scored[1:1 + MAX_OTHERS]],
+    }
+
+
+async def guess_project(
+    db: Any, vis: Visibility, text: str, *, exclude_task_ids: Collection[str] = (),
+) -> dict[str, Any]:
+    """The guess for *text*, as the member of *vis*. It writes nothing.
+
+    *exclude_task_ids* is for the eval only. The route never takes it."""
+    homes = await company_task_homes(db, vis)
+    words = telling_words(text)
+    tasks = (await tasks_that_share_words(db, vis, words, exclude_task_ids=exclude_task_ids)
+             if homes else [])
+    return rank(homes, name_scores(text, homes), like_scores(words, tasks))
+
+
+# ── The route ───────────────────────────────────────────────────────────────
+
+
+class GuessIn(BaseModel):
+    """The text that the member typed. The member and the org come from the
+    session, so a body that names either gets 422 (``extra="forbid"``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=TEXT_CHARS)
+
+
+async def require_plain_flow(user: UserContext = Depends(get_current_user)) -> None:
+    """404 while ``PLAIN_FLOW_ORGS`` does not hold the org of the caller. It
+    runs before the body is checked, so a dark org gets a 404 and no SQL."""
+    if not plain_flow_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+@router.post("/my/guess", dependencies=[Depends(require_plain_flow)])
+async def guess_my_project(
+    payload: GuessIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The company project that a typed line most likely belongs to.
+
+    ``strength`` is ``strong``, ``weak`` or ``none``. A weak guess names its
+    best project too, and the screen offers it and never files there."""
+    started = time.perf_counter()
+    try:
+        async with _tenant_session() as db:
+            answer = await guess_project(db, await resolve_visibility(db, user), payload.text)
+    except StatementError as exc:
+        # The error text of a failed statement holds its binds, and the binds
+        # hold the words of the member. The log must not (§9f.5 item 7).
+        exc.hide_parameters = True
+        raise
+    _log.info(
+        "projects.guess", strength=answer["strength"],
+        kind=answer["why"]["kind"] if answer["why"] else "none",
+        ms=round((time.perf_counter() - started) * 1000),
+    )
+    return answer
+
+
+__all__ = [
+    "MAX_OTHERS",
+    "ONE_NAME_WORD",
+    "ONE_TASK_WORD",
+    "STRONG_LEAD",
+    "STRONG_SCORE",
+    "TEXT_CHARS",
+    "WEAK_SCORE",
+    "Score",
+    "guess_project",
+    "like_scores",
+    "name_scores",
+    "rank",
+    "require_plain_flow",
+]
