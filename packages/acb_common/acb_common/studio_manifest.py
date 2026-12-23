@@ -368,7 +368,8 @@ def exported_fields(manifest: object, object_name: str) -> frozenset[str] | None
     *object_name*, or None when it exports nothing of that object.
 
     Pure, and it fails closed: a key that the object does not declare, or whose
-    type no export gives, leaves the answer. The door and the catalog ask it."""
+    type no export gives, leaves the answer. The door and the catalog ask it.
+    SHARE-2a: drop a field by its level here too (:func:`_export_problem`)."""
     if not isinstance(manifest, Mapping):
         return None
     entries, objects = manifest.get("exports"), manifest.get("objects")
@@ -1294,7 +1295,10 @@ def _export_problem(o: ObjectDef, f: FieldDef) -> str | None:
 
     ⚠️ THE one place for a refusal of a field by what it holds. SHARE-2a (PR 4862)
     adds the sensitivity of a field. The slice that merges second refuses a
-    ``personal`` and a ``restricted`` field here, and in :func:`exported_fields`."""
+    ``personal`` and a ``restricted`` field here, and in :func:`exported_fields`.
+    Read the level from ``acb_common.studio_sensitivity.package_levels`` of that PR,
+    and not from the declared level alone. A formula, a roll-up or a lookup over a
+    personal field counts too."""
     if f.type in EXPORT_REFUSED_TYPES or f.lines is not None:
         return (f"An export cannot give the field `{_short(f.key)}`, because it is a relation, "
                 "lines or a file.")

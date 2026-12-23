@@ -16,7 +16,7 @@ In this row, app A gives the records and app B reads them.
 - **Refused fields.** An export takes no relation, no lines and no file. A relation gives an id or a title of a second object, and a file needs its own read.
 - **The read.** The manifest of B names the read as `app:<package id of A>.<object>.list` or `.get`. The id is the package id, because a name is not unique. An app cannot name itself.
 - **The person.** Each read runs as the member who calls B. The door first does each check of B. Then it finds A for the same member. The owner of A reads the live published version and never the draft. Each other member reads through an install of A. A role in B gives no right in A.
-- **The version.** The export of the version of A that the member sees decides. A later version that withdraws the export closes the read at the next call.
+- **The version.** The export of the version of A that the member sees decides. So a withdrawn export does not reach each member at once ("Before the flip").
 - **The answer.** A record holds its id and the exported fields that the member may read. The answer holds no author, no change time and no sensitivity. The total counts only the rows that the member may read.
 - **The filter.** A filter and a sort take the exported fields that the member may read. Each other field gives the same refusal, also when the field does not exist. The read has no free-text search.
 - **One 404.** Each miss gives `not_found` with the same words. The app has no install, or it is paused, archived or a draft. It is of another organization, or the object has no export.
@@ -36,6 +36,7 @@ In this row, app A gives the records and app B reads them.
 - The approval card in the chat shows the package id of A and not its name.
 - A row cap and a reader slot limit the speed of a bulk read, and not its volume. The audit shows each read.
 - An export says nothing about how sensitive a field is. When SHARE-2a merges, the publish check must refuse a `personal` or `restricted` field. The one place is `studio_manifest._export_problem`. `exported_fields` must drop the same fields from a stored version.
+- That check reads the level from `acb_common.studio_sensitivity.package_levels` (PR 4862, not on this branch). The declared level alone is not enough. A formula, a roll-up or a lookup over a personal field counts too.
 
 ## Traps
 
@@ -64,6 +65,12 @@ In this row, app A gives the records and app B reads them.
 ## Before the flip
 
 The owner approves the flip. First show the owner the two install cards. BRAIN-9b adds its own condition.
+
+The owner must know these points before the flip:
+
+- **A withdrawal is not at once.** The owner of A publishes a version with no export. The read then closes at the next call for the owner of A only. Each member on an older install reads on until that install is upgraded.
+- **A pause is at once.** A pause of A closes the read for all members at the next call. Use it to stop a read now.
+- **The card of B names the object and not the fields.** So when A exports more fields of that object, B gets them with no new consent of B. The new consent is that of A.
 
 ## Verify with
 

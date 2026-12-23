@@ -323,12 +323,27 @@ def _class_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     return {str(r["id"]): str(r.get("class") or "") for r in rows}
 
 
-def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
-    """The class of each action that a skill may hold. ``GET /studio/actions``
-    adds the member's own package rows (``source == "package"``), and the
-    skill route checks only ``catalog_rows()``, which never holds one. So the
-    skill tools drop them from the card and from :func:`_actions_problem`."""
+def _app_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The class of each action that a manifest of an app may name, for a publish
+    and for the approve card. ``GET /studio/actions`` adds the member's own package
+    rows (``source == "package"``), and ``catalog_rows()`` never holds one."""
     return _class_map([r for r in rows if r.get("source") != "package"])
+
+
+def _app_only_read(action_id: str) -> bool:
+    """True for a read that only a Studio app may name: an export of another app
+    (BRAIN-9a), or a core read of the CRM or Projects (BRAIN-8a)."""
+    ref = parse_uses(action_id)
+    return ref is not None and (
+        ref.source == "app_export" or studio_read_op(ref.app, ref.op) is not None)
+
+
+def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The class of each action that a SKILL may hold: :func:`_app_classes` with no
+    read of :func:`_app_only_read`. The skill route refuses these reads
+    (``skills._catalog_ids``), so the chat refuses them before the card. A check of
+    an app calls :func:`_app_classes`, because an app may name them."""
+    return {k: v for k, v in _app_classes(rows).items() if not _app_only_read(k)}
 
 
 # ── The result shape ────────────────────────────────────────────────────────
@@ -5572,7 +5587,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     broken = await _screen_gate(pid)
     if broken is not None:
         return broken
-    classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
+    classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
     problem = _structure_problem(now.manifest, classes, stored=now.manifest)
     if problem:
         return problem
@@ -5721,7 +5736,7 @@ async def _held_publish(
     problem = _notes_problem(notes)
     if problem:
         return problem
-    classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
+    classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
     problem = _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
@@ -8097,7 +8112,7 @@ async def _approve_context(note: str, card: list[tuple[str, str]],
     class X or no class, when the short rows do not fit and when the card is
     cut, in every chat."""
     try:
-        classes = _skill_classes(await _read_catalog())
+        classes = _app_classes(await _read_catalog())
     except _Refused:
         return _refusal(_APV_NO_CATALOG)
     more, no_class = _approve_rows(manifest, classes)
