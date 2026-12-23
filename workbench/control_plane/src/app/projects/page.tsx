@@ -17,6 +17,7 @@ import { useBarTap } from "@/lib/phoneBarTap";
 import Icon, { themedIcon } from "@/components/Icon";
 import { ContextMenu } from "@/components/ContextMenu";
 import RailRow from "@/components/ui/RailRow";
+import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import AssistantToggle from "@/components/AssistantToggle";
 import { AppSearchButton, AppTopBar } from "@/components/AppTopBar";
@@ -2314,7 +2315,11 @@ function ProjectsWorkspace() {
       setScopeNow(next);
       projectsApi.setScope(next).catch((e: unknown) => {
         setScopeNow(null);
-        toast.error(e instanceof Error ? e.message : "Couldn't keep this choice");
+        toast.show({
+          variant: "error",
+          title: "Couldn't keep this choice",
+          description: e instanceof Error ? e.message : undefined,
+        });
       });
     },
     [toast]
@@ -6529,7 +6534,7 @@ function ProjectsWorkspace() {
           onJoin={async (node) => {
             await projectsApi.grantAccess(node.id, me);
             await tree.refresh();
-            toast.success(`You joined “${node.name}”`);
+            toast.show({ variant: "success", title: `You joined “${node.name}”` });
           }}
         />
       ) : null}
