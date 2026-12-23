@@ -544,7 +544,15 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True,
               studio_write="create_task", studio_write_title="Add a project task",
               studio_write_keys=("project_id", "title", "description", "importance",
-                                 "estimate_mins", "start_date", "due_at")),
+                                 "estimate_mins", "start_date", "due_at"),
+              studio_write_notes=(
+                  ("project_id", "A project. A space and a folder hold no tasks."),
+                  ("importance", "A whole number from 0 to 3. From 2 up, the task is Important."),
+                  ("estimate_mins", "Minutes, as a whole number from 0."),
+                  ("start_date", "A date as YYYY-MM-DD."),
+                  ("due_at", "A date as YYYY-MM-DD, or a date and a time WITH a zone, for "
+                             "example 2027-01-05T10:00:00+05:30 or the toISOString() of a Date. "
+                             "A time with no zone is refused."))),
         Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED,
               sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED,

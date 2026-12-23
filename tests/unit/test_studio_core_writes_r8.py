@@ -291,11 +291,13 @@ async def test_the_card_of_a_task_names_the_project_and_the_whole_text(live):
     assert r.status_code == 202, r.text
     card = (await _request(live, VIEWER, r.json()["request_id"]))["card"]
     assert card["title"] == "Add a project task."
+    assert card["change"]["notes"] == [core_write.NEW_TASK_LINE]
+    assert card["class_line"] == "You can delete the task in Projects."
     place = card["change"]["place"]
     assert (place["label"], place["name"]) == ("Project", "Oven works board")
     assert place["path"] == [{"level": "space", "name": "Oven works"}] and "hidden" not in place
     facts = {f["label"]: f["value"] for f in place["facts"]}
-    assert facts["Shared or personal"] == "Shared project"
+    assert facts["Sharing"] == "Shared project"
     assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d by {re.escape(OWNER)}", facts["Created"])
     assert {row["key"]: row["new"] for row in card["change"]["rows"]} == {
         "title": title, "description": words}
@@ -362,7 +364,7 @@ async def test_a_personal_project_says_so(live):
                " VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :e, :e) RETURNING project_id",
                o=live.a, p=root, e=VIEWER)
     card = await _card(live, VIEWER, "todo", {"project_id": root, "title": "Call"})
-    assert {"label": "Shared or personal", "value": "Personal project"} in \
+    assert {"label": "Sharing", "value": "Personal project"} in \
         card["change"]["place"]["facts"]
 
 
@@ -405,6 +407,14 @@ async def test_a_move_that_does_nothing_by_itself_has_no_note(live, deal):
     card = await _card(live, OWNER, "refresh",
                        {"record_id": deal, "status_id": live.won, "probability": 70})
     assert card["change"]["notes"] == [core_write.MOVES_LINE]
+
+
+async def test_slow_reads_open_no_card_and_answer_503(live, monkeypatch):
+    before = _open(live)
+    monkeypatch.setattr(core_write, "PREPARE_S", 0.0)
+    r = await _ask(live, OWNER, "todo", {"project_id": live.board, "title": "Call"})
+    assert (r.status_code, r.json()["detail"]["code"]) == (503, "app_unavailable")
+    assert _open(live) == before
 
 
 async def test_a_lost_stage_with_no_reason_opens_no_card(live, deal):

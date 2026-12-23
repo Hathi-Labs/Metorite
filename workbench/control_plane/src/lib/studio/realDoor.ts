@@ -62,7 +62,7 @@ import { fetchPlace, fetchRoute } from "@/lib/maps/host";
 import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
-import { RESULT_UNKNOWN_SENTENCE, WAITING_SENTENCE } from "./doorWords";
+import { type HostSentence, RESULT_UNKNOWN_SENTENCE, WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
@@ -585,7 +585,7 @@ function coreAnswer(status: number, body: unknown, retryAfter?: string | null): 
   const out = doorAnswer(status, body, retryAfter);
   if (out.ok) return out;
   const { code } = out;
-  const answer = (message: string, host?: string | null): DoorAnswer =>
+  const answer = (message: string, host?: string | null): DoorAnswer & HostSentence =>
     ({ ok: false, status, ...(code === undefined ? {} : { code }), message, ...(host ? { host } : {}) });
   if (code === "result_unknown") return answer(RESULT_UNKNOWN_SENTENCE);
   if (code === "bad_args") return answer(CORE_WRITE_ARGS_SENTENCE);

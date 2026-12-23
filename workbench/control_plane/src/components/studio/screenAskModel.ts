@@ -43,7 +43,7 @@ import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
 import type { DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { isCoreWrite } from "@/lib/studio/doorVet";
-import { RESULT_UNKNOWN_SENTENCE } from "@/lib/studio/doorWords";
+import { RESULT_UNKNOWN_SENTENCE, hostSentence } from "@/lib/studio/doorWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 /** D4. The reason of a declined card. */
@@ -111,7 +111,7 @@ export async function coreEnd(spent: DoorAnswer, state: () => Promise<AppRequest
   if (spent.code === "result_unknown") return unknown;
   if (!retryable(spent) && spent.code !== "request_spent") {
     const frame = askRefusalSentence(spent);
-    return { kind: "refused", sentence: spent.host || frame, frame };
+    return { kind: "refused", sentence: hostSentence(spent) ?? frame, frame };
   }
   const now = await state().catch(() => null);
   if (now === "done") return { kind: "ran", answer: { ok: true, status: 200 } };

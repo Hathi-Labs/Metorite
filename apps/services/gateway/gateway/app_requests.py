@@ -359,7 +359,8 @@ def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
     one row for each field: ``key``, ``label``, ``new`` and, for an update,
     ``old``. An amount also has its currency (``unit``, ``old_unit``). A place may
     have its ``path`` (the level and the name of each parent, from the top), the
-    mark ``hidden`` for a parent that the member may not see, and its ``facts``.
+    mark ``hidden`` for a parent that the member may not see, the mark ``more`` for
+    a path that is cut, and its ``facts``.
     ``notes`` are sentences of the server. The server builds it from reads as the member, so a bad shape is a
     fault of the server. It is in no digest: the digest covers the call."""
     place = change.get("place")
@@ -373,8 +374,9 @@ def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
         where["path"] = [{**_place_name(p["name"]),
                           "level": p["level"] if p.get("level") in CARD_LEVELS else "project"}
                          for p in place["path"]]
-    if place.get("hidden"):
-        where["hidden"] = True
+    for mark in ("hidden", "more"):
+        if place.get(mark):
+            where[mark] = True
     if place.get("facts"):
         where["facts"] = [{"label": _card_label(f["label"]), "value": _place_name(f["value"])["name"]}
                           for f in place["facts"]]

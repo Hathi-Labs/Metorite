@@ -38,7 +38,7 @@ import {
   CUT_NAME_LINE,
   CUT_OLD_LINE,
   EMPTY_WORD,
-  HIDDEN_PARENT_LINE, PROJECT_READERS_LINE,
+  HIDDEN_PARENT_LINE, MORE_PARENTS_LINE, PROJECT_READERS_LINE,
   type AppRequestChange,
   FILE_CHANGE_WORDS,
   REFUSED_FILE_LINE,
@@ -527,23 +527,72 @@ describe("the card of a core write (BRAIN-8c)", () => {
       kind: "create", rows: [{ key: "title", label: "Title", new: "Call" }],
       place: { label: "Project", name: "Board", hidden: true,
         path: [{ level: "space", name: "Oven works / Finance" }, { level: "folder", name: "<b>Plans</b>" }],
-        facts: [{ label: "Shared or personal", value: "Shared project" }, { label: "Created", value: "2026-12-23 by a@x.test" }] },
+        facts: [{ label: "Sharing", value: "Shared project" }, { label: "Created", value: "2026-12-23 by a@x.test" }] },
     }), asker: "app" });
     const payload = out.slice(out.indexOf("data-app-request-payload"));
     expect(text(payload)).toContain(HIDDEN_PARENT_LINE);
     expect(text(payload)).toMatch(/Space Oven works \/ Finance .*Folder &lt;b&gt;Plans/);
     expect(payload.match(/<li/g)).toHaveLength(3);
-    expect(text(payload)).toContain("Shared or personal Shared project");
+    expect(text(payload)).toContain("Sharing Shared project");
     expect(text(payload)).toContain("Created 2026-12-23 by a@x.test");
   });
 
   it("shows the currency of an amount, and the notes of the server only while the card is open", () => {
     const change = { ...update, notes: ["A new stage can start automations."],
-      rows: [{ key: "amount", label: "Amount", old: 12000, new: 15000, unit: "USD", old_unit: "INR" }] };
+      rows: [{ key: "amount", label: "Amount", old: 12000, new: 150000.5, unit: "USD", old_unit: "INR" }] };
     const out = html({ request: core(change), asker: "app" });
-    expect(text(out)).toMatch(/Amount 12000 INR .*15000 USD/);
+    // The money format of the CRM, with no rounding of a value that the member approves.
+    expect(text(out)).toMatch(/Amount ₹12,000 .*\$1,50,000\.50/);
     expect(out).toContain("A new stage can start automations.");
     expect(html({ request: core(change, { state: "done" }) })).not.toContain("can start automations");
+  });
+
+  it("says who asks: the app, and not the app that it changes", () => {
+    for (const asker of ["app", "agent"] as const) {
+      const out = text(html({ request: core(update), asker }));
+      expect(out).toContain("The app Deal mover asks for this change.");
+      expect(out).not.toContain("asks to change");
+    }
+  });
+
+  it("shows a time in the zone of the member, with the year and the zone named", () => {
+    const task = (due: string) => core({ kind: "create", place: { label: "Project", name: "Board" },
+      rows: [{ key: "due_at", label: "Due date", new: due }] });
+    const out = text(html({ request: task("2027-01-05T22:30:00.000Z"), zone: "Asia/Kolkata" }));
+    expect(out).toMatch(/Wed.*2027.*4:00.*India Standard Time/i);
+    expect(out).not.toContain("000Z");
+    expect(text(html({ request: task("2027-01-05T10:00:00+05:30"), zone: "UTC" }))).toMatch(/4:30.*Coordinated Universal Time/i);
+    // A date with no time stays the day that it is, in each zone.
+    expect(text(html({ request: task("2027-01-05"), zone: "America/New_York" }))).toContain("2027-01-05");
+  });
+
+  it("shows the Important flag of Projects, and no raw number", () => {
+    for (const [n, word] of [[0, "Not flagged"], [1, "Not flagged"], [2, "Important"], [3, "Important"]] as const) {
+      const out = text(html({ request: core({ kind: "create", place: { label: "Project", name: "Board" },
+        rows: [{ key: "importance", label: "Priority", new: n }] }) }));
+      expect(out).toContain(`Priority ${word} `);
+      expect(out).not.toContain(`Priority ${n}`);
+    }
+  });
+
+  it("promises no effect when the change was refused or nobody knows", () => {
+    const change = { ...update, notes: ["A new stage can start automations."] };
+    for (const line of ["You can undo this in the CRM.", "This closes the deal and can start automations."]) {
+      const card = { app_name: "Deal mover", title: "Change a CRM deal.", class_line: line, change: change as AppRequestChange };
+      expect(html({ request: core(change, { card }) })).toContain(line);
+      for (const state of ["refused", "unknown"] as const) {
+        const out = html({ request: core(change, { card, state }) });
+        expect(out).not.toContain(line);
+        expect(out).not.toContain("automations");
+      }
+    }
+  });
+
+  it("says that a cut path has more levels, and not that the member cannot open them", () => {
+    const out = html({ request: core({ kind: "create", rows: [{ key: "title", label: "Title", new: "Call" }],
+      place: { label: "Project", name: "Board", more: true, path: [{ level: "folder", name: "Plans" }] } }) });
+    expect(out).toContain(MORE_PARENTS_LINE);
+    expect(out).not.toContain(HIDDEN_PARENT_LINE);
   });
 
   it("says each cut of a text of the record", () => {

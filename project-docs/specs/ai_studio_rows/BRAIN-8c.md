@@ -21,9 +21,13 @@ Two actions, and no other:
 - **Card only.** No call writes directly, no click writes, and one card holds one change.
 - **The ask reads first.** The door reads the deal or the project as the member, with no session open. A refusal of the CRM or of Projects goes to the caller, and no card opens.
 - **The card** has a title that the server writes. Under the mark "Text from the app. Check it." it shows the name of the deal or of the project. It shows each old value and each new value. A stage and a lost reason show by name. A new value is never cut. A long old value is cut with words that say so. An amount shows its currency, also when the call names no currency.
-- **The place of a new task.** Two projects can have one name, so an app could name a double of a known project. The card shows each parent, one on each line. It says if the project is personal or shared. It shows the lead, and who made the project and when. A parent that the member cannot open is said, and it is never named.
-- **What the app does by itself.** A move to a won or lost stage has the line "This closes the deal and can start automations." The card then never says that the member can undo it. Each other stage move has a note about automations. A deal with no probability takes the one of the stage, and a note says so.
-- **No card for a change that can never run.** The ask refuses a date that is no date, a blank name and a currency that is not three letters. It refuses a lost stage with no reason. It refuses an archived project, a folder and a space. Each number has a range: probability 0 to 100, importance 0 to 3, an estimate from 0, and an amount of two decimals below 10^12.
+- **The place of a new task.** Two projects can have one name, so an app could name a double of a known project. The card shows each parent, one on each line. It says if the project is a personal project or a shared project. It shows the lead, and who made the project and when. A parent that the member cannot open is said, and it is never named. A path that is too long says that it has more levels.
+- **What the app does by itself.** A move to a won or lost stage has the line "This closes the deal and can start automations." The card then never says that the member can undo it. Each other stage move has a note about automations. A deal with no probability takes the one of the stage, and a note says so. A new task can start automations, and a delete does not stop them. A note says so.
+- **Who asks.** The line under the title is "The app <name> asks for this change." The name is the name of the app that asks.
+- **The end of a card.** A card with the state `refused` or `unknown` has no line about undo or about an effect.
+- **The words of a value.** An amount has the money format of the CRM, with no rounding. An importance shows as the flag of Projects, "Important" or "Not flagged". A time shows in the zone of the member, with the year and the name of the zone.
+- **No card for a change that can never run.** The ask refuses a time with no zone, because the app would store it as UTC. It refuses a date that is no date, a blank name and a currency that is not three letters. It refuses a lost stage with no reason. It refuses an archived project, a folder and a space. Each number has a range: probability 0 to 100, importance 0 to 3, an estimate from 0, and an amount of two decimals below 10^12. The args schema of each action says these rules.
+- **One limit for the reads.** The reads behind one card have 20 seconds in all. Past that, the ask gives 503 and no card opens.
 - **The screen gets no sentence of the CRM or of Projects.** Such a sentence can name a record. The card of the host shows it. The frame of the screen gets a fixed sentence of ours. A refused ask opens no card, so the screen gets the fixed sentence only.
 - **The spend goes first.** The door spends the approval and commits. Then it sends the write, with no session open. Then it records the result. So one approval sends at most one write.
 - **A refusal is not a success.** When the CRM or Projects refuses the write, the state of the request is `refused`. A deal that moved after the card gives 412.
@@ -80,7 +84,10 @@ An app can put the text of a deal into a new task. The owner of the app can perh
 | 19 | A change that can never run opens no card: a date, a range, a lost reason, an archived project, a folder, a space | `test_studio_core_writes.py`, `test_studio_core_writes_r8.py` |
 | 20 | The frame of a screen gets no sentence of the CRM or of Projects | `realDoor.coreWrites.test.ts`, `screenAskModel.test.ts` |
 | 21 | Half of a surrogate pair gets a 422 at the ask, for a core write and for an object write | `test_studio_core_writes_r8.py`, `test_studio_action_door_r8.py` |
-| 22 | An amount shows the currency of the deal | `test_studio_core_writes_r8.py`, `AppRequestCard.test.ts` |
+| 22 | An amount shows the currency of the deal, in the money format of the CRM | `test_studio_core_writes_r8.py`, `AppRequestCard.test.ts` |
+| 23 | A time with no zone opens no card, and a time shows in the zone of the member | `test_studio_core_writes.py`, `AppRequestCard.test.ts` |
+| 24 | Slow reads end in 503 with no card | `test_studio_core_writes.py`, `test_studio_core_writes_r8.py` |
+| 25 | The card names the app that asks. A refused or unknown change promises no effect. An importance shows as a word | `AppRequestCard.test.ts` |
 
 ## Verify with
 

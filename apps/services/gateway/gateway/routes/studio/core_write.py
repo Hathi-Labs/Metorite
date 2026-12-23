@@ -36,6 +36,7 @@ gives the status and the sentence of the app, and never its body: the 412 of
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -89,7 +90,7 @@ LABELS: dict[str, str] = {
     "currency": "Currency", "probability": "Probability (%)",
     "expected_close_date": "Expected close date", "lost_reason_id": "Lost reason",
     "lost_note": "Lost note", "next_step": "Next step", "description": "Description",
-    "importance": "Importance", "estimate_mins": "Estimate (minutes)",
+    "importance": "Priority", "estimate_mins": "Estimate (minutes)",
     "start_date": "Start date", "due_at": "Due date",
 }
 
@@ -126,11 +127,18 @@ PROJECT_HOLDS_NO_TASKS = "project_holds_no_tasks"
 
 #: The words of what a stage move does by itself (``crm.pipeline``).
 CLOSES_LINE = "This closes the deal and can start automations."
+#: A new task sends ``pm.task.created``, which a workflow can start on. A delete
+#: of the task does not take back what the workflow did.
+NEW_TASK_LINE = "A new task can start automations. A delete of the task does not stop them."
+DELETE_LINE = "You can delete the task in Projects."
 MOVES_LINE = "A new stage can start automations. A move back does not stop them."
 PROBABILITY_LINE = "The deal has no probability, so it takes the one of the new stage."
 
 #: The most parents that the card names. The tree of Projects is not deeper.
 MAX_PARENTS = 6
+#: The most seconds of all the reads behind one card. Each call has its own
+#: limit too, but a chain of slow reads must not hold the ask for minutes.
+PREPARE_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -168,7 +176,8 @@ def _model_of(door: DoorOp) -> type[BaseModel]:
 
 def _is_day(value: Any, *, time: bool) -> bool:
     """True for a text that the app parses as a date, or with *time* as a date
-    with or without a time. The parsers are the ones of ``coerce_write_values``.
+    with or without a time. A time needs its zone: the app stores a time with no
+    zone as UTC, and the member who typed it meant another moment. The parsers are the ones of ``coerce_write_values``.
     A week date and a date with no dash parse too, and a member cannot read
     them, so they are refused."""
     if not isinstance(value, str) or not _DATE.fullmatch(value[:10]) or value[10:11] not in ("", "T", " "):
@@ -176,7 +185,8 @@ def _is_day(value: Any, *, time: bool) -> bool:
     try:
         if len(value) == 10 or not time:
             return date.fromisoformat(value).year in _YEARS
-        return datetime.fromisoformat(value).astimezone(UTC).year in _YEARS
+        when = datetime.fromisoformat(value)
+        return when.tzinfo is not None and when.astimezone(UTC).year in _YEARS
     except (OverflowError, ValueError):
         return False
 
@@ -411,12 +421,14 @@ def _takes_tasks(project: Mapping[str, Any]) -> None:
 async def _place(request: Request, project: Mapping[str, Any]) -> dict[str, Any]:
     """Where *project* is, as the member can see it: each parent from the top,
     if it is personal, its lead, who made it and when. Two projects of one name
-    differ here. A parent that the member may not see is said, and never named."""
+    differ here. A parent that the member may not see is said, and never named.
+    A path past :data:`MAX_PARENTS` says that it has more."""
     path: list[dict[str, Any]] = []
     node, hidden, seen = project, bool(project.get("parent_hidden")), {str(project.get("id"))}
+    more = False
     while not hidden and (up := node.get("parent_project_id")):
         if str(up) in seen or len(path) == MAX_PARENTS:
-            hidden = True
+            more = True
             break
         seen.add(str(up))
         try:
@@ -428,9 +440,9 @@ async def _place(request: Request, project: Mapping[str, Any]) -> dict[str, Any]
         hidden = bool(node.get("parent_hidden"))
     made = " by ".join(filter(None, (str(project.get("created_at") or "")[:10],
                                       str(project.get("created_by") or ""))))
-    facts = [("Shared or personal", "Personal project" if project.get("personal") else "Shared project"),
+    facts = [("Sharing", "Personal project" if project.get("personal") else "Shared project"),
              ("Lead", project.get("lead")), ("Created", made)]
-    return {"label": "Project", "name": project["name"], "path": path, "hidden": hidden,
+    return {"label": "Project", "name": project["name"], "path": path, "hidden": hidden, "more": more,
             "facts": [{"label": k, "value": v} for k, v in facts if v]}
 
 
@@ -439,7 +451,8 @@ async def _task_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Ca
     _takes_tasks(project)
     rows = [_row(k, args[k], change=False) for k in LABELS if k in args]
     return Card(f"{door.route.title}.", "Projects",
-                {"kind": "create", "place": await _place(request, project), "rows": rows})
+                {"kind": "create", "place": await _place(request, project), "rows": rows,
+                 "notes": [NEW_TASK_LINE]}, class_line=DELETE_LINE)
 
 
 #: The card of each op. A new write op needs an entry here, and the unit fence
@@ -451,8 +464,14 @@ async def prepare(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
     """Read what the card shows, as the caller. The caller holds no session.
 
     It raises the refusal of the app (``HTTPException``), :class:`door_op.BadArgs`
-    for an id that names nothing, and :class:`Unavailable`."""
-    card = await CARDS[f"{door.app.id}.{door.name}"](request, door, args)
+    for an id that names nothing, and :class:`Unavailable`. The reads of one card
+    have :data:`PREPARE_S` in all."""
+    try:
+        async with asyncio.timeout(PREPARE_S):
+            card = await CARDS[f"{door.app.id}.{door.name}"](request, door, args)
+    except TimeoutError:
+        _log.warning("studio.core_write.prepare_timeout", op=door.name)
+        raise Unavailable from None
     return replace(card, change=app_requests.clean_change(card.change))
 
 

@@ -246,6 +246,8 @@ def _args_schema(app_id: str, op: str, studio: bool = False) -> dict[str, Any]:
         f"{app_id}_{op}_args", __config__=ConfigDict(extra="forbid"), **fields)
     schema = model.model_json_schema()
     schema.pop("title", None)
+    for name, note in door.route.studio_write_notes:
+        schema["properties"][name]["description"] = note
     return _cut(schema) if _size(schema) > MAX_SCHEMA_BYTES else schema
 
 

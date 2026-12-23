@@ -20,7 +20,7 @@ import { BridgeCallError, NO_ASK_REASON } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
 import type { AskAnswer, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
-import { RESULT_UNKNOWN_SENTENCE } from "@/lib/studio/doorWords";
+import { type HostSentence, RESULT_UNKNOWN_SENTENCE } from "@/lib/studio/doorWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
@@ -529,6 +529,7 @@ describe("the spend of a core write (BRAIN-8c)", () => {
     else w.card()!.decide("approve");
     return { w, p };
   }
+  const withHost = (a: DoorAnswer, host: string): DoorAnswer & HostSentence => ({ ...a, host });
   const spends = (w: { log: string[] }) => w.log.filter((l) => l.startsWith("spend")).length;
 
   it("gives the id and the stamp of a write that ran, and removes the card", async () => {
@@ -540,7 +541,7 @@ describe("the spend of a core write (BRAIN-8c)", () => {
 
   it("keeps the card with the sentence of a refusal, and is never ok", async () => {
     const words = "This record changed after the card was made, so ask for the change again.";
-    const { w, p } = await approved({ ok: false, message: "Fixed words.", host: words, status: 412, code: "record_changed" }, "refused");
+    const { w, p } = await approved(withHost({ ok: false, message: "Fixed words.", status: 412, code: "record_changed" }, words), "refused");
     // P3-1: the card shows the sentence of the CRM, and the frame gets the fixed one.
     expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
     expect(w.card()).toMatchObject({ request: { state: "refused" }, end: { sentence: words } });
@@ -551,7 +552,7 @@ describe("the spend of a core write (BRAIN-8c)", () => {
   });
 
   it("gives the frame no sentence of the CRM when the ask itself is refused", async () => {
-    const w = world({ ask: { ok: false, message: "Fixed words.", host: "Oven works is a space.", status: 422, code: "x" } });
+    const w = world({ ask: withHost({ ok: false, message: "Fixed words.", status: 422, code: "x" }, "Oven works is a space.") });
     const p = runScreenAsk(w.deps, ASK, { record_id: "d" }, new AbortController().signal);
     expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
     expect(w.card()).toBeNull();

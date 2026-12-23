@@ -352,7 +352,13 @@ CRM = App(
               sandbox_write=True, studio_write="update_deal", studio_write_title="Change a CRM deal",
               studio_write_keys=("name", "status_id", "amount", "currency", "probability",
                                  "expected_close_date", "lost_reason_id", "lost_note",
-                                 "next_step", "description")),
+                                 "next_step", "description"),
+              studio_write_notes=(
+                  ("amount", "A number with at most two decimals."),
+                  ("currency", "A code of three letters, for example INR."),
+                  ("probability", "A whole number from 0 to 100."),
+                  ("expected_close_date", "A date as YYYY-MM-DD."),
+                  ("lost_reason_id", "A move to a lost stage needs a lost reason."))),
         # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
         Route("DELETE", "/crm/deals/{record_id}", "crm_delete_record", "C",
               off_door=_DOOR_WRITE),

@@ -58,6 +58,7 @@ import {
   changeRows,
   expiryText,
   payloadRows,
+  NO_EFFECT_STATES,
   PROJECT_READERS_LINE,
   REFUSED_FILE_LINE,
   refusedFiles,
@@ -68,6 +69,8 @@ import {
   type PayloadRow,
   type RequestAsker,
 } from "@/lib/appRequest";
+import { useMemberZone } from "@/lib/shell/memberZone";
+import { snoozeZone } from "@/lib/shell/reminderBand";
 
 const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   awaiting: "primary",
@@ -136,6 +139,8 @@ export interface AppRequestCardProps {
    * Only the cell of a screen passes it. Each other host keeps the default, `agent`.
    */
   asker?: RequestAsker;
+  /** BRAIN-8c. The zone that a time shows in. Default: the saved zone of the member, else the zone of the browser. */
+  zone?: string;
   /** The clock of the expiry, for a test. */
   now?: number;
 }
@@ -149,6 +154,7 @@ export function AppRequestCardView({
   note = null,
   act = null,
   asker = "agent",
+  zone,
   now = Date.now(),
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
@@ -156,7 +162,7 @@ export function AppRequestCardView({
   // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
   // BRAIN-8c: a change of a CRM deal or a new task shows by name, with the old values, in place of the raw call.
   const change = cardChange(request);
-  const rows = change ? changeRows(change)
+  const rows = change ? changeRows(change, zone)
     : payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
@@ -178,7 +184,7 @@ export function AppRequestCardView({
               {request.card.title || request.op}
             </p>
             <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request, asker)}</p>
-            {request.card.class_line && (
+            {request.card.class_line && !NO_EFFECT_STATES.has(request.state) && (
               <p
                 className={`mt-0.5 flex items-start gap-1 break-words text-[11px] ${hard ? "text-warning" : "text-muted-foreground"}`}
                 data-app-request-class={request.class ?? ""}
@@ -300,9 +306,10 @@ export function AppRequestCardView({
 
 export default function AppRequestCard(props: AppRequestCardProps) {
   const [armed, setArmed] = useState(false);
+  const saved = useMemberZone();
   useEffect(() => {
     const t = setTimeout(() => setArmed(true), ARM_MS);
     return () => clearTimeout(t);
   }, []);
-  return <AppRequestCardView {...props} armed={armed} />;
+  return <AppRequestCardView {...props} zone={props.zone ?? snoozeZone(saved)} armed={armed} />;
 }

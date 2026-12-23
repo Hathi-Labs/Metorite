@@ -18,6 +18,8 @@
  * Pure: no fetch and no DOM. Fence: `components/AppRequestCard.test.ts`.
  */
 
+import { money } from "@/app/crm/lib/format";
+import { MATRIX_FLAG_OPTIONS, flagsOf } from "@/app/projects/lib/matrix";
 import { withoutBidi } from "@/lib/bidi";
 import { fieldSpec } from "@/lib/cardFields";
 
@@ -103,6 +105,8 @@ export interface AppRequestChange {
     path?: { level: string; name: string; cut?: boolean }[];
     /** The project has a parent that the member may not see. It is never named. */
     hidden?: boolean;
+    /** The path is longer than the card shows. */
+    more?: boolean;
     /** More of the project: shared or personal, its lead, who made it and when. */
     facts?: { label: string; value: string }[];
   };
@@ -179,6 +183,8 @@ export const EMPTY_WORD = "Empty";
 /** BRAIN-8c. The line under a name or an old value that is too long to show whole. */
 export const CUT_NAME_LINE = "This name is longer. Only its start shows here.";
 export const CUT_OLD_LINE = "The old text is longer. Only its start shows here.";
+/** BRAIN-8c. The states of a change that did not land, or that nobody knows. The card then promises no effect. */
+export const NO_EFFECT_STATES: ReadonlySet<AppRequestState> = new Set(["refused", "unknown"]);
 /** BRAIN-8c. The line of a card that puts text into a project (the accepted risk of the row). */
 export const PROJECT_READERS_LINE = "Each person who can open this project can read this text.";
 
@@ -187,6 +193,7 @@ export const LEVEL_WORDS: Readonly<Record<string, string>> = Object.freeze({
   space: "Space", folder: "Folder", project: "Project", subproject: "Subproject",
 });
 export const HIDDEN_PARENT_LINE = "A space or a project that you cannot open";
+export const MORE_PARENTS_LINE = "More levels above. This card does not show them";
 
 const isValue = (v: unknown): v is ChangeValue =>
   v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
@@ -210,27 +217,53 @@ export function cardChange(request: Pick<AppRequest, "source" | "card">): AppReq
   return whole ? { kind, place, rows, ...(notes ? { notes } : {}) } : null;
 }
 
-const changeText = (v: ChangeValue | undefined, unit?: string): string =>
-  v === null || v === undefined || v === "" ? EMPTY_WORD : unit ? `${valueText(v)} ${withoutBidi(unit)}` : valueText(v);
+/** A date with a time and its zone. The gateway takes no time without one. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}[T ].*(?:Z|[+-]\d{2}:?\d{2}(?::?\d{2})?)$/i;
+
+/**
+ * BRAIN-8c. A date with a time as the member reads it, in `zone`, with the year and the name of the zone. An approval
+ * must say the exact moment, so the seconds show when there are some.
+ */
+export function instantWords(iso: string, zone?: string): string | null {
+  const ms = INSTANT.test(iso) ? Date.parse(iso.replace(" ", "T")) : Number.NaN;
+  if (Number.isNaN(ms)) return null;
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+    ...(ms % 60_000 === 0 ? {} : { second: "2-digit" as const }), timeZoneName: "long",
+  }).format(new Date(ms));
+}
+
+/** One value of a change in the words of its app: the money of the CRM, and the Important flag of Projects. */
+function changeText(key: string, v: ChangeValue | undefined, unit?: string, zone?: string): string {
+  if (v === null || v === undefined || v === "") return EMPTY_WORD;
+  if (key === "amount" && typeof v === "number" && unit) return withoutBidi(money(v, unit, true));
+  if (key === "importance" && typeof v === "number") {
+    const flags = flagsOf({ importance: v, leveraged: false });
+    return MATRIX_FLAG_OPTIONS.find((o) => o.value === flags)?.label ?? valueText(v);
+  }
+  if (key === "due_at" && typeof v === "string") return instantWords(v, zone) ?? valueText(v);
+  return valueText(v);
+}
 
 /** BRAIN-8c. Where a project is: one line for each parent, so a name cannot draw a path of its own. */
 function pathRow(place: AppRequestChange["place"]): PayloadRow[] {
   const items: FileItem[] = (place.path ?? []).map((p) => ({ words: LEVEL_WORDS[p.level] ?? "Project", name: withoutBidi(p.name) + (p.cut === true ? "…" : "") }));
   if (place.hidden === true) items.unshift({ words: HIDDEN_PARENT_LINE });
+  if (place.more === true) items.unshift({ words: MORE_PARENTS_LINE });
   if (items.length === 0) return [];
   return [{ key: "place:path", label: "Inside", items, value: items.map((i) => [i.words, i.name].filter(Boolean).join(" ")).join("\n") }];
 }
 
-/** BRAIN-8c. The rows of a change: the deal or the project by name, then each value, with the old one first. */
-export function changeRows(change: AppRequestChange): PayloadRow[] {
+/** BRAIN-8c. The rows of a change: the deal or the project by name, then each value, with the old one first. A time shows in `zone`. */
+export function changeRows(change: AppRequestChange, zone?: string): PayloadRow[] {
   const { place } = change;
   return [
     { key: "place", label: place.label, value: valueText(place.name), ...(place.cut === true ? { hint: CUT_NAME_LINE } : {}) },
     ...pathRow(place),
     ...(place.facts ?? []).map((f): PayloadRow => ({ key: `place:${f.label}`, label: f.label, value: valueText(f.value) })),
     ...change.rows.map((r): PayloadRow => ({
-      key: `change:${r.key}`, label: r.label, value: changeText(r.new, r.unit),
-      ...(change.kind === "update" ? { old: changeText(r.old, r.old_unit) } : {}),
+      key: `change:${r.key}`, label: r.label, value: changeText(r.key, r.new, r.unit, zone),
+      ...(change.kind === "update" ? { old: changeText(r.key, r.old, r.old_unit, zone) } : {}),
       ...(r.old_cut === true ? { hint: CUT_OLD_LINE } : {}),
     })),
   ];
@@ -399,6 +432,8 @@ export function askerText(request: Pick<AppRequest, "card" | "client_via">): str
 
 /** The line under the title: who asks to change which app. A screen reads "This app asks to change …" (STU-L1d D3). */
 export function askLine(request: Pick<AppRequest, "card" | "client_via" | "app">, asker: RequestAsker = "agent"): string {
+  // BRAIN-8c: a core write changes the CRM or Projects, and `app_name` is the app that asks.
+  if (request.card.change) return `${request.card.app_name ? `The app ${request.card.app_name}` : "An app"} asks for this change.`;
   const who = asker === "app" ? "This app" : askerText(request);
   return `${who} asks to change ${request.card.app_name || request.app}.`;
 }

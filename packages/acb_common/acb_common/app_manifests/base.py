@@ -237,6 +237,9 @@ class Route:
     studio_write: str = ""
     studio_write_title: str = ""
     studio_write_keys: tuple[str, ...] = ()
+    #: What the values of a key must be, for the args schema of the action: the
+    #: rules that ``core_write._storable`` checks and that no type can say.
+    studio_write_notes: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         where = f"{self.method} {self.path}"
@@ -310,6 +313,8 @@ class Route:
         if not self.studio_write_keys or VERSION_ARG in self.studio_write_keys or any(
                 not _ARG_KEY.fullmatch(k) for k in self.studio_write_keys):
             raise ValueError(f"{where}: a studio_write names its body keys, and no version")
+        if any(key not in self.studio_write_keys for key, _ in self.studio_write_notes):
+            raise ValueError(f"{where}: a note of a studio_write names one of its keys")
 
     def _check_api(self, where: str) -> None:
         """The rules of an API op row. The template validator adds its own."""

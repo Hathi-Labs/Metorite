@@ -5,6 +5,7 @@ Spec: ``project-docs/specs/ai_studio_rows/BRAIN-8c.md``. The real calls are in
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -190,9 +191,49 @@ def test_a_deal_value_that_can_never_be_stored_opens_no_card(key, good, bad):
     ("start_date", ["2026-02-28"], ["tomorrow", "2026-02-30", "2026-02-28T10:00:00"]),
     ("due_at", ["2026-02-28", "2026-02-28T10:00:00+05:30", "2026-02-28T10:00:00Z"],
      ["tomorrow", "", "2026-02-30", "2026-02-28T25:00", "2026-02-28\n10:00", "20260228T100000",
-      "0001-01-01T00:00:00+14:00"])])
+      "0001-01-01T00:00:00+14:00",
+      # A time with no zone would be stored as UTC, and the member meant another moment.
+      "2027-01-05T10:00", "2027-01-05T10:00:00", "2027-01-05 10:00"])])
 def test_a_task_value_that_can_never_be_stored_opens_no_card(key, good, bad):
     _good_and_bad(_task_op(), {"project_id": RID, "title": "Call"}, key, good, bad)
+
+
+def test_the_args_schema_says_what_no_type_can_say():
+    task = args_schema("projects", "create_task", studio=True)["properties"]
+    assert "WITH a zone" in task["due_at"]["description"]
+    deal = args_schema("crm", "update_deal", studio=True)["properties"]
+    assert "two decimals" in deal["amount"]["description"]
+    for door, app, op in ((_deal_op(), "crm", "update_deal"), (_task_op(), "projects", "create_task")):
+        found = args_schema(app, op, studio=True)["properties"]
+        assert door.route.studio_write_notes
+        for key, note in door.route.studio_write_notes:
+            assert found[key]["description"] == note
+
+
+async def test_slow_reads_behind_a_card_end_in_time(monkeypatch):
+    """Item 2: one limit for all the reads, not one for each."""
+    started: list[int] = []
+
+    async def slow(*_a):
+        for _ in range(20):
+            started.append(1)
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(core_write, "PREPARE_S", 0.12)
+    monkeypatch.setitem(core_write.CARDS, "projects.create_task", slow)
+    with pytest.raises(core_write.Unavailable):
+        await core_write.prepare(None, _task_op(), {})
+    assert len(started) < 10
+
+
+async def test_a_path_that_is_cut_says_more_and_not_hidden(monkeypatch):
+    async def node(_request, nid):
+        n = int(nid)
+        return {"id": nid, "name": f"n{n}", "level": "project", "parent_project_id": str(n + 1)}
+
+    monkeypatch.setattr(core_write, "_node", node)
+    got = await core_write._place(None, {"id": "0", "name": "b", "parent_project_id": "1"})
+    assert (len(got["path"]), got["more"], got["hidden"]) == (core_write.MAX_PARENTS, True, False)
 
 
 def _good_and_bad(door, base, key, good, bad):
