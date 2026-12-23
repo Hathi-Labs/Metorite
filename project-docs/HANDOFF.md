@@ -1058,8 +1058,7 @@ line — never reclaim a number by deleting the other entry.
   and the console never does. The table below is the placement of record.
   ⚠️ **`deploy/` names no unit file for the operator console**, so this entry
   cannot give you a path for file 2. `deploy/hostinger/` holds a service for
-  the gateway, the Customer Console, the workbench and the WhatsApp bridge, and
-  none for this app. Find where the running console reads its env before you
+  the gateway, the Customer Console and the workbench, and none for this app. Find where the running console reads its env before you
   start. `workbench/operator_console/AGENTS.md` still says "not deployed",
   and this entry says the box has been reachable since 2026-08-22. One of the
   two is stale, and only the box can settle it.

@@ -135,7 +135,7 @@ def test_link_status(monkeypatch, wa) -> None:
     assert "not set up" in _run(wa.whatsapp_link_status())
 
 
-def test_the_pack_holds_the_twelve_tools(wa) -> None:
+def test_the_pack_holds_the_nine_tools(wa) -> None:
     import json
 
     cfg = json.loads((REPO / "apps/agents/agent-whatsapp-assistant/config.json")
