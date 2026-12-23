@@ -511,7 +511,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1440, "the rules keep to 1440 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1520, "the rules keep to 1520 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2110,12 +2110,18 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     the check cannot promise. Mutation: drop a line below -> red."""
     rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     # DATA: the page of a list, and where a total comes from.
-    assert "A list gives 25 rows, and 100 at most" in rules and "{limit: 100, offset}" in rules
-    assert "a declared object:<o>.aggregate" in rules  # an aggregate with no manifest action is a 403
-    # FORMS: the frame sends a submit only for an explicit submit button (task 6604).
-    assert '<Button type="submit">' in rules and 'type="button"' in rules
-    # WHO MAY ACT: the viewer is checked, and nobody approves their own record.
+    assert "A list gives 25 rows, and 100 at most" in rules and "a More button" in rules
+    assert "read the next page" not in rules  # a big object refuses an offset past 10,000 (review of PR 4868)
+    # A total never adds up a page. The aggregate is declared (else a 403), and the answer shape is named.
+    assert "A total or a count never adds up a page" in rules
+    assert '{"id": "<o>_aggregate", "uses": "object:<o>.aggregate"}' in rules
+    assert "rows[0].total.count" in rules and "rows[0].total.values[i]" in rules and "minor units" in rules
+    # FORMS: the frame sends a submit only for an explicit submit button inside its form (task 6604).
+    assert '<Button type="submit"> inside the <form>' in rules and 'form="<id of the form>"' in rules
+    assert 'type="button"' in rules
+    # WHO MAY ACT: the viewer is checked, nobody approves their own record, and an empty email fails closed.
     assert "useMe().email" in rules and "Nobody approves or pays their own record" in rules
+    assert "When either email is empty" in rules
     # KIT SIGNATURES: the two parts that round 5 found with no signature.
     assert "StudioBlockState({loading, error, onRetry, noun})" in rules
     assert "Badge({variant})" in rules and "destructive" in rules

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, sampleRowsFor } from "./sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, makeTestDoor, sampleRowsFor } from "./sampleRows";
 
 const all: FieldSpec[] = FIELD_TYPE_LIST.map((type) => ({
   key: `f_${type}`, type, ...(type === "select" || type === "multiSelect" ? { options: ["Open", "Done"] } : {}),
@@ -319,4 +319,30 @@ describe("a sample row holds no file (STU-FILE Q8)", () => {
       expect(row.photos).toEqual([]);
     }
   });
+});
+
+describe("task 6607: the draft doors answer an aggregate as the real door does", () => {
+  // Round 5 of the Studio build eval: the rules send a total to object:<o>.aggregate, and each draft door gave
+  // no row, so the check threw or showed 0. Mutation: drop the aggregate arm of one door -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    claim: [{ key: "title", type: "text" }, { key: "amount", type: "money" }],
+  };
+  const args = { measures: [{ op: "count" }, { op: "sum", field: "amount" }] };
+  const doors = {
+    refusing: makeRefusingDoor("p:h", objects, { codeFirst: true }),
+    draft: makeDraftDoor("p:h", objects, { codeFirst: true }),
+    test: makeTestDoor("p:h", objects, { codeFirst: true }),
+  };
+  for (const [name, door] of Object.entries(doors)) {
+    it(`the ${name} door gives one row with the total of every sample row`, async () => {
+      const listed = await door.read({ action: "object:claim.list" });
+      const [row] = await door.read({ action: "object:claim.aggregate", args });
+      const total = row.total as { count: number; values: (number | null)[] };
+      expect(total.count).toBe(listed.length);
+      expect(total.values[0]).toBe(listed.length);
+      expect(typeof total.values[1]).toBe("number");
+      expect(row.currencies).toHaveLength(2);
+      expect(await door.read({ action: "object:nothing.aggregate", args })).toEqual([]);
+    });
+  }
 });

@@ -300,6 +300,46 @@ export function listedObject(action: string): string | null {
   return m ? m[1] : null;
 }
 
+/** The object name in `object:<name>.aggregate`, or null (task 6607). */
+export function aggregatedObject(action: string): string | null {
+  const m = /^object:([^.]+)\.aggregate$/.exec(action);
+  return m ? m[1] : null;
+}
+
+type Measure = { op: "count" | "sum" | "average"; field?: string };
+
+/**
+ * The aggregate of the sample rows, in the wire shape of C2b (`objects_store.AggregateResult`).
+ * The preview and the draft doors call no live door, so this plays the server for `object:<o>.aggregate`: a group
+ * by one field (a date by day or by month), and a count, a sum or an average of each group.
+ */
+export function sampleAggregate(rows: readonly Row[], args: Record<string, unknown> | undefined): Row {
+  const g = args?.group_by as { field?: string; bucket?: string } | undefined;
+  const ms = (Array.isArray(args?.measures) && args.measures.length ? args.measures : [{ op: "count" }]) as Measure[];
+  const keyOf = (r: Row): unknown => {
+    const v = g?.field ? r[g.field] : null;
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) && g?.bucket === "month") return v.slice(0, 7);
+    return v === undefined || v === "" ? null : v;
+  };
+  const cell = (rs: readonly Row[], m: Measure): number | null => {
+    if (m.op === "count" || !m.field) return rs.length;
+    const xs = rs.map((r) => r[m.field as string]).map((v) => (v && typeof v === "object" ? (v as { minor?: number }).minor : v))
+      .filter((v): v is number => typeof v === "number");
+    if (m.op === "sum") return xs.reduce((a, b) => a + b, 0);
+    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  };
+  const make = (key: unknown, rs: readonly Row[]) => ({ key, count: rs.length, values: ms.map((m) => cell(rs, m)) });
+  const by = new Map<unknown, Row[]>();
+  if (g?.field) for (const r of rows) by.set(keyOf(r), [...(by.get(keyOf(r)) ?? []), r]);
+  const money = ms.map((m) => (m.field ? rows.map((r) => r[m.field as string]).find((v) => v && typeof v === "object") : undefined));
+  return {
+    measures: ms.map((m) => (m.field ? { op: m.op, field: m.field } : { op: m.op })),
+    currencies: money.map((v) => ((v as { currency?: string } | undefined)?.currency ?? null)),
+    groups: [...by.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([k, rs]) => make(k, rs)),
+    other: null, folded: 0, total: make(null, rows),
+  };
+}
+
 /** The object name in `object:<name>.create`, `.update` or `.delete`, with its verb, or null. */
 export function writtenObject(action: string): { name: string; verb: "create" | "update" | "delete" } | null {
   const m = /^object:([^.]+)\.(create|update|delete)$/.exec(action);
@@ -365,6 +405,9 @@ export function makeRefusingDoor(
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
+      // Task 6607: an aggregate answers one row in the wire shape, as the real door does.
+      const summed = aggregatedObject(source.action);
+      if (summed && objects[summed]) return [sampleAggregate(rowsOf(summed), source.args)];
       const got = gotObject(source.action);
       if (got && objects[got]) {
         const id = source.args?.id;
@@ -439,6 +482,9 @@ export function makeDraftDoor(
     scope: `sample:${scope}`,
     ...codeFirstParts(objects, doorOpts),
     async read(source) {
+      // Task 6607: an aggregate answers one row in the wire shape, as the real door does.
+      const summed = aggregatedObject(source.action);
+      if (summed && objects[summed]) return [sampleAggregate(storeOf(summed).rows, source.args)];
       const name = listedObject(source.action);
       if (!name || !objects[name]) return [];
       return storeOf(name).rows.map((r) => ({ ...r }));
@@ -533,6 +579,9 @@ export function makeTestDoor(
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return storeOf(listed).rows.map((r) => shown(listed, r));
+      // Task 6607: an aggregate answers one row in the wire shape, as the real door does.
+      const summed = aggregatedObject(source.action);
+      if (summed && objects[summed]) return [sampleAggregate(storeOf(summed).rows, source.args)];
       const got = gotObject(source.action);
       if (got && objects[got]) {
         const id = source.args?.id;

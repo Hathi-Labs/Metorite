@@ -1835,19 +1835,26 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   question card with a recommended option. Group open choices on one card. Never
   ask what the member already answered.
 - DATA. The screen is export default function Screen({ door }). Read rows only
-  with door.read({action: "object:<o>.list"}) or "object:<o>.get" with {id}.
+  with door.read({action: "object:<o>.list"}), "object:<o>.get" with {id}, or
+  the aggregate below.
   Never invent an action name. Create with door.run("object:<o>.create",
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok. A list gives 25 rows, and 100 at most: pass args {limit: 100, offset}
-  and read the next page until one is short. A total or a count covers every
-  page, or comes from a declared object:<o>.aggregate, {measures: [{op: "count"}]}.
-- FORMS. The save button of a form is <Button type="submit">, and onSubmit calls
-  e.preventDefault() first. Every other button in a form is type="button".
+  not ok. A list gives 25 rows, and 100 at most (args {limit, offset}): show a
+  page, and a More button when the page is full. A total or a count never adds
+  up a page. Read it from object:<o>.aggregate, declared in the manifest as
+  {"id": "<o>_aggregate", "uses": "object:<o>.aggregate"}, with args {measures:
+  [{op: "count"}, {op: "sum", field: "amount"}]}. It gives one row:
+  rows[0].total.count, and rows[0].total.values[i] for measure i. A money sum
+  is in minor units: formatMoney({minor, currency: rows[0].currencies[i]}).
+- FORMS. The save button of a form is <Button type="submit"> inside the <form>,
+  and onSubmit calls e.preventDefault() first. A save button outside the form
+  (AppShell actions, a footer) takes form="<id of the form>". Every other button
+  in a form is type="button".
 - WHO MAY ACT. Approve, reject, pay and close compare useMe().email with the
-  field that names who may act. Nobody approves or pays their own record. Else
-  hide the button or say why.
+  field that names who may act. Nobody approves or pays their own record. When
+  either email is empty, or the viewer may not act, hide the button or say why.
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
