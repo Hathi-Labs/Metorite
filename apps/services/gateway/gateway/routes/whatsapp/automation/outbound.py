@@ -22,6 +22,7 @@ from uuid import uuid4
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
     _get_db,
     _provider_for_account,
@@ -60,6 +61,8 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
 
     Runs at approval time (or auto-apply, which broadcast never is). One failed
     recipient never aborts the rest — the result reports per-target outcomes.
+    One case stops the rest (WS-20 WA-C4a): Meta refuses the token of the
+    number. Each other target would fail the same way, so they count as failed.
     """
     payload = proposal.payload or {}
     account_id = payload["account_id"]
@@ -69,6 +72,7 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     # H4: Action Broker handler — runs at approval/apply time, outside the
     # proposing request; no ambient tenant may be inherited. H4 threads an
     # explicit tenant through the proposal payload (or the wa_accounts row).
+    refused: Exception | None = None
     db = await _get_db()
     try:
         provider, _store, _row = await _provider_for_account(db, account_id)
@@ -80,13 +84,18 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
                     db, account_id, t.get("chat_id"), wamid, text_body)
                 sent += 1
             except Exception as exc:
+                if reauth.is_refusal(exc, provider):
+                    refused, failed = exc, len(targets) - sent
+                    break
                 _log.warning("whatsapp.broadcast.target_failed",
                              target=t.get("wa_chat_id"), error=str(exc)[:120])
                 failed += 1
         await db.commit()
-        return {"sent": sent, "failed": failed, "total": len(targets)}
     finally:
         await db.close()
+    if refused is not None:
+        await reauth.note_refusal(refused, provider)
+    return {"sent": sent, "failed": failed, "total": len(targets)}
 
 
 def register_whatsapp_handlers() -> None:

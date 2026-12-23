@@ -301,6 +301,26 @@ def test_the_driver_read_opens_one_short_session_and_closes_it(world, monkeypatc
     assert seen == [1] and world.open == 0
 
 
+def test_the_held_outcome_is_no_end_state_and_adds_no_try(world):
+    """WS-20 WA-C4a: the driver read of a marked number raises the 409. The
+    row stays open, and the rest of that number waits in the same pass."""
+    from gateway.routes.whatsapp.reauth import NumberNeedsReauth
+
+    assert org_media.HELD not in org_media.END_STATES
+    ids = [world.add(), world.add()]
+    seen: list[str] = []
+
+    async def _marked(org: str, account: str) -> Any:
+        seen.append(account)
+        raise NumberNeedsReauth()
+
+    counts = asyncio.run(org_media.fetch_org(
+        _ORG, store=_Store(world), clock=_Clock(0.0), driver_for_=_marked))
+    assert counts == {"rows": 2, "held": 2} and len(seen) == 1
+    for rid in ids:
+        assert (world.rows[rid].fetch_state, world.rows[rid].fetch_tries) == (None, 0)
+
+
 def test_a_member_row_is_not_read(world):
     world.add(owner_kind="member")
     counts = _run(world, _Driver(world))
