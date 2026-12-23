@@ -296,8 +296,9 @@ waits for the person who decides (§7).
 | The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
 
 **No flip before the report is clean.** SGN-1 ships one read-only report. It lists
-three things: the members who would get the waiting card, the members whom the
-Console does not list, and the orgs that the Console would refuse. Before the first flip on a box, Ishaan
+three things. The first is each member who would get the waiting card. The
+second is each member whom the Console does not list. The third is each org
+that the Console would refuse. Before the first flip on a box, Ishaan
 reads that report and decides for each line, for example more seats for a
 company. No slice changes those companies. The flip waits for his yes.
 
