@@ -23,6 +23,7 @@ proved without the database.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import uuid
 
 import pytest
@@ -504,3 +505,31 @@ async def test_the_digest_line_can_be_turned_on_under_the_other_spelling(db) -> 
         assert await _lines_off(db.org_b, [low]) == frozenset({low})
     rows = dict(_stored(db, mixed))
     assert rows[db.org_a]["team_digest_line_off"] is False
+
+
+async def test_the_read_opens_the_standup_switch_for_a_listed_org_only(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CH-TEAM-3c-1. ``GET /feed/prefs`` in a listed org says that the switch
+    may show, and it reads the line as off under another spelling. An org that
+    is not listed gets neither."""
+    from acb_common import get_settings
+
+    for flag in ("team_channels_orgs", "decisions_orgs", "workflow_unattended_orgs"):
+        monkeypatch.setattr(get_settings(), flag, db.org_a, raising=False)
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    in_a = dataclasses.replace(_member(low), organization_id=db.org_a)
+    in_b = dataclasses.replace(_member(low), organization_id=db.org_b)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, _member(mixed), "team_digest_line_off", True)
+        await _put(db.org_a, in_a, "mutes", ["overdue"])
+        # The member's own row under this spelling holds no line key.
+        assert await _get(db.org_a, in_a) == {
+            "mutes": ["overdue"], "team_digest_open": True, "team_digest_line_off": True}
+        await _put(db.org_a, in_a, "team_digest_line_off", False)
+        assert await _get(db.org_a, in_a) == {
+            "mutes": ["overdue"], "team_digest_open": True, "team_digest_line_off": False}
+        assert await _get(db.org_b, in_b) == {}
+
