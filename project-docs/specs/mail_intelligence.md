@@ -8,7 +8,7 @@
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
-> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). Its flip waits for the linked share of production on the task. MIQ-9b (task 6456) is the read of the facts, and it is not built.
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -345,13 +345,32 @@ The Recycle bin of the CRM never holds a thread, because an admin reads the bin.
 
 A colleague on free mail, with no connected mailbox, who writes first becomes the outside party of that thread.
 
-Two limits come from the rule for one thread. A received mail that somebody filed in Sent, under an alias or a list, can leave that one thread with no customer. An alias that only the Sent mail of another thread shows is not known here, so it can be the outside party.
+Two limits come from the rule for one thread. A received mail that somebody filed in Sent, under an alias or a list, can leave that one thread with no customer, or with another outside party of that thread. A meeting invite that the member forwards can do the same. An alias that only the Sent mail of another thread shows is not known here, so it can be the outside party.
+
+When the member sends from such an alias with the own mailbox in To, and the inbox copy has an earlier time than the Sent row, the alias can be the outside party of that thread. Put a second domain of the company in `org_domains`.
 
 MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8, MIQ-9b and MIQ-10 read this table.
 
 **Needs.** The sweep writes the edges, so `GRAPH_SWEEP_ORGS` and `JOB_QUEUE` must be on. Only step 3 needs `GRAPH_CONNECTION_ORGS`. With it off, steps 1 and 2 work.
 
 **The facts (MIQ-9b).** The read of the facts joins `email_insights.message_id` to its mail and its thread row. No column goes on `email_insights`.
+
+With the flag on for the org, `GET /email/insights` changes in two ways:
+
+- The filter `counterpart` also matches the name of the CRM company of the thread. So the totals of a customer hold each fact of its threads.
+- Each row gains `customer`, as `{id, name}`, or null.
+
+⚠️ **Two checks bind this read.** Row level security on `email_thread_counterparts` binds the organization only. So the join also binds the mailbox of the fact, which the owner scope let in. A company counts only when `visibility.open_refs` opens it for the member. A member with no CRM access gets no name and no match by the name, because a match alone shows that the link exists.
+
+**A check that failed is not a refusal.** The filter calls `open_refs` with `strict=True`, so a database fault raises. The route then answers 503 for a busy database, and never a total that is too low. Only the `customer` of a row reads null after a fault, because no total reads it.
+
+**A filter that is too wide.** Only a company with a fact in the request goes to the CRM check. A name that matches more than 500 of them gets a 422 that asks for a longer name. The list is never cut, because a cut gives a wrong total. A member with no CRM access never sees that refusal.
+
+**What the totals hold today.** The extractor writes finance facts only, and it skips the Sent folder (`insights_job.py`). So it writes no quote and no order now. The read includes them, the member's own sent quotes too, when the extractor writes them. No filter by the date of the mail exists, so a total covers mail of all dates.
+
+Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
+
+With the flag off, the answer is the one of before, byte for byte, and no other statement runs. `query_insights` shows the customer of a fact inside the untrusted frame, because a CRM name is text too.
 
 ### 6.3 A rollup of each customer for each month (MIQ-10)
 
@@ -457,7 +476,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
 | MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
-| MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | AGENT-SAFE dark. The flip is the one of MIQ-9a | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
+| MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 

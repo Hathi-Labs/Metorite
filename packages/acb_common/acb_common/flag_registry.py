@@ -2089,7 +2089,8 @@ class FlagRegistry(BaseSettings):
     # in `email_thread_counterparts` (mail_intelligence.md §6.2). `*` lists
     # each org. Empty means off, the default: no job, no session and no row.
     # The job also needs `JOB_QUEUE`, and it reads the edges that
-    # `GRAPH_SWEEP_ORGS` writes. The one reader is
+    # `GRAPH_SWEEP_ORGS` writes. MIQ-9b (task 6456): the same list opens the
+    # customer of a fact in `GET /email/insights`. The one reader is
     # `acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`,
     # and it fails closed. The name ends in `_orgs`, so a SIGHUP applies a
     # change with no restart. A value on a box is an `enforcement-flip`, and it

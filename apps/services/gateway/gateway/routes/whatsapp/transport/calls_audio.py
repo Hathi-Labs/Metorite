@@ -46,8 +46,12 @@ _TOKEN_TTL_SECS = 120
 
 def _signing_key() -> bytes:
     """Sign with the bridge secret — it's already required for calling to work
-    at all, so this adds no new configuration to get wrong."""
-    return os.environ.get(_SECRET_ENV, "").strip().encode() or b"dev-insecure"
+    at all, so this adds no new configuration to get wrong. With no secret it
+    raises, because a fallback key lets anyone sign a token (task 4119)."""
+    key = os.environ.get(_SECRET_ENV, "").strip().encode()
+    if not key:
+        raise RuntimeError(f"{_SECRET_ENV} is not configured")
+    return key
 
 
 def mint_audio_token(account_id: str, call_id: str, now: float | None = None) -> str:
@@ -63,7 +67,8 @@ def mint_audio_token(account_id: str, call_id: str, now: float | None = None) ->
 
 
 def verify_audio_token(token: str, now: float | None = None) -> tuple[str, str] | None:
-    """Return ``(account_id, call_id)`` for a valid token, else None.
+    """Return ``(account_id, call_id)`` for a valid token, else None. With no
+    secret configured, no token is valid.
 
     Constant-time on the signature, and the expiry is checked only after the
     signature verifies so a forged token can't be probed for timing."""
@@ -120,7 +125,6 @@ async def audio_token(
     """Mint a short-lived token for this call's audio socket."""
     await _assert_owns_account(account_id, user)
     if not os.environ.get(_SECRET_ENV, "").strip():
-        # Signing with a dev fallback would mean anyone can mint a token.
         raise HTTPException(
             status_code=503,
             detail="Call audio needs WHATSAPP_BRIDGE_SECRET set on the server.")

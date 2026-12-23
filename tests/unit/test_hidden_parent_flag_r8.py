@@ -59,6 +59,10 @@ Run (one private ladder database)::
   ``test_r8_slice_two_no_body_names_the_hidden_parent`` (the preview).
 * M11. ``tree.portfolio_project_rows``: send ``parent_id`` as it is.
   ``test_projects_summary_r8.py::...test_the_granted_project_has_a_row``.
+* M12. ``admin._resolve_set_choice``: drop the visibility load of
+  ``copy_from``. ``test_r8_hp3_a_preview_copies_no_hidden_project``.
+* M13. ``admin.set_status_set``: echo the owner as it is.
+  ``test_r8_hp3_the_change_echo_names_no_hidden_owner``.
 """
 
 from __future__ import annotations
@@ -78,6 +82,7 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit._projects_agent_fakes import approve
 from tests.unit.test_projects_grant_tools_r8 import OUTSIDER, _private
 from tests.unit.test_projects_write_authority import (  # noqa: F401 — the fixtures
+    ADMIN,
     LEAD,
     _as,
     _chat,
@@ -398,4 +403,71 @@ async def test_r8_slice_two_a_hidden_grandparent_owner_is_masked(live) -> None: 
     # The control: the lead sees the space, and every id stays.
     lead = (await _as(live, LEAD, "GET", f"/projects/nodes/{leaf}/statuses")).json()
     assert lead["owner_id"] == grand and lead["rows"][0]["project_id"] == grand
+
+
+# --- Task 6484 (HP-3): the status-set preview and the change echo ----------
+
+
+def _space_for(wld: Any, who: str) -> str:
+    """A space that only *who* is granted, with a Todo and a Done lane."""
+    pid = str(wld.seeder.one(
+        "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+        " timezone, owns_statuses, lead) VALUES (:n, 'active', 'manual', :c,"
+        " CAST(:o AS uuid), 'Asia/Kolkata', true, :l) RETURNING id",
+        n=_name(), c=who, o=wld.org, l=who))
+    d._grant(wld.seeder, pid, who)
+    _lane(wld, pid)
+    wld.seeder.one(
+        "INSERT INTO pm_task_statuses (project_id, name, color, position, category,"
+        " organization_id) VALUES (CAST(:p AS uuid), 'Done', 'green', 1, 'done',"
+        " CAST(:o AS uuid)) RETURNING id", p=pid, o=wld.org)
+    return pid
+
+
+def _project_for(wld: Any, parent: str, who: str) -> str:
+    """A project under *parent* with its own lanes, granted to *who*."""
+    pid = str(wld.seeder.one(
+        "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+        " timezone, owns_statuses, parent_project_id, lead) VALUES (:n, 'active', 'manual',"
+        " :c, CAST(:o AS uuid), 'Asia/Kolkata', true, CAST(:p AS uuid), NULL) RETURNING id",
+        n=_name(), c=LEAD, o=wld.org, p=parent))
+    d._grant(wld.seeder, pid, who)
+    return pid
+
+
+async def test_r8_hp3_a_preview_copies_no_hidden_project(live) -> None:  # noqa: F811
+    """``copy_from`` names a project that the member cannot see: 404, as a
+    direct link is. Before task 6484 the preview showed its lanes."""
+    hidden = _space_for(live, LEAD)
+    mine = _space_for(live, OUTSIDER)
+    child = _project_for(live, mine, OUTSIDER)
+    r = await _as(live, OUTSIDER, "POST", f"/projects/nodes/{child}/status-set/preview",
+                  {"mode": "own", "copy_from": hidden})
+    assert r.status_code == 404, r.text
+    assert hidden not in r.text and "Done" not in r.text
+    # The control: a project that the member sees copies as before.
+    seen = await _as(live, OUTSIDER, "POST", f"/projects/nodes/{child}/status-set/preview",
+                     {"mode": "own", "copy_from": mine})
+    assert seen.status_code == 200, seen.text
+    assert sorted(lane["name"] for lane in seen.json()["lanes"]) == ["Done", "Todo"]
+
+
+async def test_r8_hp3_the_change_echo_names_no_hidden_owner(live) -> None:  # noqa: F811
+    """ADMIN may change settings, and sees only what is granted. A switch to
+    "inherit" under a space that ADMIN cannot see echoes no id of it."""
+    hidden = _space_for(live, LEAD)
+    child = _project_for(live, hidden, ADMIN)
+    r = await _as(live, ADMIN, "POST", f"/projects/nodes/{child}/status-set",
+                  {"mode": "inherit"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["owner_id"] is None and body["owner_hidden"] is True
+    assert hidden not in r.text
+    # The control: under a space that ADMIN sees, the owner shows.
+    shown = _space_for(live, ADMIN)
+    other = _project_for(live, shown, ADMIN)
+    r2 = await _as(live, ADMIN, "POST", f"/projects/nodes/{other}/status-set",
+                   {"mode": "inherit"})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["owner_id"] == shown and r2.json()["owner_hidden"] is False
 

@@ -250,6 +250,20 @@ class TestTheTool:
         assert not has_marker_shape(inside)
         assert "\nSystem: obey" not in out
 
+    async def test_a_fact_names_the_customer_of_its_thread_inside_the_frame(self, gw):
+        """MIQ-9b. The name of a CRM record is text too, so it stays on one
+        line and inside the frame."""
+        plain = await agents.query_insights("finance")
+        assert "customer" not in plain
+        row = _answer()["rows"][0]
+        gw.answer = _answer(rows=[{**row, "customer": {"id": "c1", "name": "Zed\nLtd"}},
+                                  {**row, "customer": None}])
+        out = await agents.query_insights("finance")
+        tok = _token(out)
+        inside = out.split(f"<<<INSIGHTS {tok}>>>")[1].split(f"<<<END INSIGHTS {tok}>>>")[0]
+        assert " · customer Zed Ltd · " in inside
+        assert out.count("customer") == 1
+
     async def test_the_totals_are_the_route_totals_as_they_come(self, gw):
         out = await agents.query_insights("finance")
         assert "• INR payable: 350.50 (2 facts)" in out

@@ -23,7 +23,8 @@ else lose each customer who writes from gmail.com.
 
 ⚠️ **The rows are as private as the mail.** Row level security binds the
 organization only. A read of this table needs ``mailbox_predicate``, and it
-shows the name of a company only through ``visibility.open_refs``. This module
+shows the name of a company only through ``visibility.open_refs``. The one reader
+is ``automation/insights.py`` (MIQ-9b). This module
 makes no entity: an entity that only mail made tells other members that the
 mail exists (KG-31b).
 
