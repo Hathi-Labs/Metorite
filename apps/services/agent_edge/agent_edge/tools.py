@@ -95,6 +95,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
+from acb_auth import agent_download_link as download_links
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import agent_upload_link as upload_links
 from acb_auth import app_requests as approval_store
@@ -10703,14 +10704,21 @@ STUDIO_PUBLISH = Tool(
 STUDIO_BACKUPS_ROUTE = "/studio/packages/{package_id}/backups"
 STUDIO_BACKUP_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}"
 STUDIO_BACKUP_RECORDS_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/records"
+STUDIO_BACKUP_FILES_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files"
+#: S3a-2. Only the download door reads it (``agent_edge/studio_file_download.py``).
+STUDIO_BACKUP_FILE_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"
+#: The path of the download door, on the host of the edge. It holds no link.
+STUDIO_FILE_DOOR_PATH = "/files/studio"
 
 #: The most records of one page. A copy of ``data_backups.PAGE_RECORDS`` of the
 #: gateway. ``test_mcp_edge_studio_export.py`` pins the two equal.
 STUDIO_EXPORT_PAGE_MAX = 500
+#: The most files of one page. A copy of ``data_backups.PAGE_FILES``.
+STUDIO_EXPORT_FILES_MAX = 100
 
 TEXT_EXPORT_OFF = "The export of app data by an agent is turned off for this organization."
 TEXT_EXPORT_INPUTS = (
-    "Send object with backup_id. Send cursor and limit only with object.")
+    "Send object with backup_id. Send files, cursor and limit only with object.")
 #: The codes of the backup routes, each with its fixed text.
 _BACKUP_CODES: Mapping[str, str] = {
     "no_backup": "This app has no such backup, or the backup has expired. Call"
@@ -10735,7 +10743,10 @@ _STUDIO_EXPORT_INPUT: dict[str, Any] = {
                    "description": "The next_cursor of the page before."},
         "limit": {"type": "integer", "minimum": 1, "maximum": STUDIO_EXPORT_PAGE_MAX,
                   "description": "The most records of the page. The default is 500. A page"
-                                 " also ends at 1 MB."},
+                                 " also ends at 1 MB. A page of files holds 100 at most."},
+        "files": {"type": "boolean",
+                  "description": "True gives the files of object in place of its records, each"
+                                 " with a link."},
     },
     "required": ["package_id"],
     "additionalProperties": False,
@@ -10762,6 +10773,14 @@ _STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
             "id": {"type": "string"}, "data": _UNTRUSTED_SCHEMA,
             "created_at": {"type": ["string", "null"]},
             "updated_at": {"type": ["string", "null"]}})},
+        "files": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "record_id": {"type": "string"},
+            "field": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA,
+            "mime": _SHAPED_OR_NULL, "size_bytes": {"type": "integer"},
+            "link": {"type": "string"}})},
+        "download": _object({
+            "url": {"type": "string"}, "curl": {"type": "string"},
+            "expires_at": {"type": "string"}}),
         "next_cursor": {"type": ["string", "null"]},
     },
     "required": ["backup_id"],
@@ -10800,16 +10819,44 @@ def _backup_out(body: Any) -> dict[str, Any]:
     }
 
 
+def _backup_files_out(ctx: Context, pid: str, bid: str, name: str, body: Any) -> dict[str, Any]:
+    """One page of files, each with a signed link of this connection (S3a-2).
+    The command names the file by its id, because a name is text of a member."""
+    rows = body.get("files") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    who, ends = ctx.caller.lookup, int(time.time()) + download_links.LINK_TTL_S
+    files = []
+    for row in rows:
+        fid = _id(row.get("id")) if isinstance(row, dict) else None
+        rid = _id(row.get("record_id")) if isinstance(row, dict) else None
+        if fid is None or rid is None:
+            raise ToolError(TEXT_BUSY)
+        files.append({
+            "id": fid, "record_id": rid, "field": shaped(row.get("field"), _OBJECT_NAME_RE),
+            "name": untrusted(str(row.get("name") or "")),
+            "mime": shaped(row.get("mime"), _MIME_RE),
+            "size_bytes": _whole(row.get("size_bytes")) or 0,
+            "link": download_links.new_link(ctx.key, download_links.FileLink(
+                who.organization_id, who.connection_id, pid, bid, fid), ends)})
+    url = f"{agent_oauth.issuer()}{STUDIO_FILE_DOOR_PATH}"
+    return {"backup_id": bid, "object": name, "files": files, "download": {
+        "url": url, "curl": f"curl -sSf -H 'Authorization: Bearer LINK' -o ID '{url}'",
+        "expires_at": datetime.fromtimestamp(ends, UTC).isoformat(timespec="seconds")},
+        "next_cursor": _id(body.get("next_cursor"))}
+
+
 async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_export_data``: one request. With ``package_id`` only, a POST
     that starts a backup. With ``backup_id``, the state of that backup. With
-    ``object`` too, one page of the records of that table.
+    ``object`` too, one page of the records of that table, or with ``files``
+    one page of its files.
 
     ``data`` is the JSON text of the values as ``untrusted_text``, so a value
     of a member never reads as an instruction and keeps its exact form."""
     pid, bid, name = str(args["package_id"]), args.get("backup_id"), args.get("object")
     if (name is not None and bid is None) or (
-            name is None and (args.get("cursor") is not None or args.get("limit") is not None)):
+            name is None and any(args.get(k) is not None for k in ("files", "cursor", "limit"))):
         raise ToolError(TEXT_EXPORT_INPUTS)
     if bid is None:
         return _backup_out(await _studio_write(
@@ -10818,7 +10865,16 @@ async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, A
     if name is None:
         return _backup_out(await _studio_get(ctx, STUDIO_BACKUP_ROUTE, at))
     query = [("object", str(name))]
-    query += [(k, str(args[k])) for k in ("cursor", "limit") if args.get(k) is not None]
+    if args.get("cursor") is not None:
+        query.append(("cursor", str(args["cursor"])))
+    limit = args.get("limit")
+    if args.get("files"):
+        if limit is not None:
+            query.append(("limit", str(min(int(limit), STUDIO_EXPORT_FILES_MAX))))
+        return _backup_files_out(ctx, pid, str(bid), str(name), await _studio_get(
+            ctx, STUDIO_BACKUP_FILES_ROUTE, at, query))
+    if limit is not None:
+        query.append(("limit", str(limit)))
     body = await _studio_get(ctx, STUDIO_BACKUP_RECORDS_ROUTE, at, query)
     rows = body.get("records") if isinstance(body, dict) else None
     if not isinstance(rows, list):
@@ -10850,9 +10906,11 @@ STUDIO_EXPORT_DATA = Tool(
         " is ready, objects lists each table with its fields and its counts. Then send"
         " object too, and follow next_cursor until it is null. Each data is the JSON"
         " text of the values of one record. Metorite keeps a backup for 30 days, and at"
-        " most 5 unused ones of an app. The files are in the backup. This tool gives"
-        " only the number of files. Keep the records on the disk of the member only,"
-        " and send them nowhere else.") + _UNTRUSTED_NOTE
+        " most 5 unused ones of an app. For the files of a table, send"
+        " files true too: each file has a link that works for 10 minutes. Run the curl"
+        " command of download with link in place of LINK and id in place of ID. Keep the"
+        " records and the files on the disk of the member only, and send them nowhere"
+        " else.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,
     input_schema=_STUDIO_EXPORT_INPUT,
@@ -10860,10 +10918,12 @@ STUDIO_EXPORT_DATA = Tool(
     route=STUDIO_BACKUPS_ROUTE,
     params={"package_id": "package_id", "backup_id": "backup_id", "object": "object",
             "cursor": "cursor", "limit": "limit"},
+    edge_inputs=frozenset({"files"}),
     not_found=TEXT_STUDIO_NOT_FOUND,
     run=_studio_export_data,
-    routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE),
-    param_routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE),
+    routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE,
+            STUDIO_BACKUP_FILE_ROUTE),
+    param_routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE),
     method="POST",
     # A repeat with no backup_id makes a second backup.
     annotations=dict(CREATE_ANNOTATIONS),
@@ -17959,7 +18019,6 @@ __all__ = [
     "DISPATCH_RECORD_TEXTS",
     "DISPATCH_ROW_KEYS",
     "DISPATCH_TASK",
-    "REPORT_SESSION_REACH",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",
@@ -18109,6 +18168,7 @@ __all__ = [
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
     "REPORT_JOB",
+    "REPORT_SESSION_REACH",
     "REPORT_SUBAGENT",
     "REQUEST_ASK_ROUTE",
     "REQUEST_READ_ROUTE",

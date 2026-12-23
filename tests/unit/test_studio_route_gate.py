@@ -215,6 +215,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/backups"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.

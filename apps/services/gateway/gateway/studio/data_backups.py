@@ -78,6 +78,8 @@ BACKUP_ORG_BYTES = 4 * 1024 ** 3
 MAX_JOBS = 2
 #: One page of an export.
 PAGE_RECORDS, PAGE_BYTES = 500, 1_000_000
+#: One page of the files. Each file gets a link, so a page is smaller.
+PAGE_FILES = 100
 #: The rows that one step of a purge deletes.
 PURGE_ROWS = 2_000
 
@@ -223,6 +225,19 @@ _RECORDS_SQL = (
     "ORDER BY row_key LIMIT :n + 1) a) b "
     "WHERE n <= :n AND (n = 1 OR size <= :bytes) ORDER BY row_key"
 )
+_FILES_SQL = (
+    "SELECT id::text, record_id::text, field_key, name, mime, size_bytes, "
+    "count(*) OVER () FROM (SELECT * FROM studio_backup_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) "
+    "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) "
+    "ORDER BY id LIMIT :n + 1) a ORDER BY id LIMIT :n"
+)
+_FILE_SQL = (
+    "SELECT id::text, name, mime, size_bytes, content, created_at, app_version, object_key, "
+    f"source, sha256 FROM studio_backup_files WHERE organization_id = {_BOUND_ORG} "
+    "AND backup_id = CAST(:bid AS uuid) AND id = CAST(:fid AS uuid)"
+)
 _EXPIRED_SQL = (
     f"SELECT id::text FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND expires_at <= now() ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED"
@@ -304,6 +319,29 @@ async def list_records(db: Any, backup: Backup, object_id: str, *,
                 "updated_at": r[1]["updated_at"]} for r in rows]
     # ``read`` counts one row past the page, so a row that is left shows here.
     return records, records[-1]["id"] if rows and int(rows[0][2]) > len(rows) else None
+
+
+async def list_files(db: Any, backup: Backup, object_id: str, *, after: str | None = None,
+                     limit: int = PAGE_FILES) -> tuple[list[dict[str, Any]], str | None]:
+    """One page of the files of one object of *backup*, in id order, with no
+    byte of a file and no key of the store, and the cursor of the next page."""
+    rows = (await db.execute(text(_FILES_SQL), {
+        "bid": backup.id, "oid": object_id, "after": after, "n": limit})).all()
+    files = [{"id": str(r[0]), "record_id": str(r[1]), "field": str(r[2]), "name": str(r[3]),
+              "mime": str(r[4]), "size_bytes": int(r[5])} for r in rows]
+    return files, files[-1]["id"] if rows and int(rows[0][6]) > len(rows) else None
+
+
+async def read_file(db: Any, backup: Backup, file_id: str) -> files_store.RecordFile | None:
+    """The file *file_id* of *backup*, or None. It reads the backup only, so a
+    file that the app no longer holds still answers."""
+    row = (await db.execute(text(_FILE_SQL), {"bid": backup.id, "fid": file_id})).first()
+    if row is None:
+        return None
+    return files_store.RecordFile(
+        id=str(row[0]), name=str(row[1]), mime=str(row[2]), size_bytes=int(row[3]),
+        content=None if row[4] is None else bytes(row[4]), created_at=row[5],
+        app_version=row[6], object_key=row[7], source=row[8], sha256=row[9])
 
 
 async def audit_read(db: Any, member: str, backup: Backup, *, via: str | None = None,

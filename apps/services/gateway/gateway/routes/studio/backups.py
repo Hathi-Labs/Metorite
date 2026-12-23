@@ -7,6 +7,8 @@ Spec: ``project-docs/specs/ai_studio.md`` §6.9, "S3: the data". The store is
 * ``POST /studio/packages/{id}/backups`` starts a backup of the data.
 * ``GET .../backups/{backup_id}`` reads its state and its counts.
 * ``GET .../backups/{backup_id}/records`` reads one page of one table.
+* ``GET .../backups/{backup_id}/files`` lists one page of its files (S3a-2).
+* ``GET .../backups/{backup_id}/files/{file_id}`` gives the bytes of one file.
 
 **Who.** Only the owner of the app. Each other caller gets the refusal of the
 draft routes (``packages._no_draft``). ``STUDIO_DATA_HANDOVER_ORGS`` gates each
@@ -22,9 +24,11 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
+from fastapi.responses import Response
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
+from gateway.routes.studio.files import file_response
 from gateway.routes.studio.packages import _no_draft, _package_id, _store_errors
 from gateway.studio import data_backups
 from gateway.studio import packages_store as store
@@ -34,6 +38,7 @@ START_WAIT_SECONDS = 5.0
 
 NO_BACKUP = "This app has no such backup, or the backup has expired. Make a new one."
 NO_OBJECT = "This backup has no table of that name."
+NO_FILE = "This backup has no such file."
 NOT_READY = "This backup is not ready. Read its state first."
 
 
@@ -109,6 +114,31 @@ async def get_backup(package_id: str, backup_id: str,
     return _out(backup)
 
 
+async def _ready(db: Any, user: UserContext, pid: str, bid: str) -> data_backups.Backup:
+    """The backup *bid* of an app of the caller, when it is ready, or raise."""
+    await _owned(db, user, pid)
+    backup = await data_backups.read(db, pid, bid)
+    if backup is None:
+        raise _no_backup()
+    if backup.state != data_backups.READY:
+        raise HTTPException(status_code=409, detail={
+            "code": "backup_not_ready", "message": NOT_READY})
+    return backup
+
+
+def _object_id(backup: data_backups.Backup, name: str) -> str:
+    found = next((o for o in backup.summary["objects"] if o["name"] == name), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail={"code": "no_object", "message": NO_OBJECT})
+    return str(found["id"])
+
+
+async def _audit(db: Any, user: UserContext, backup: data_backups.Backup) -> None:
+    await data_backups.audit_read(
+        db, user.email, backup, via=_via(user),
+        connection=user.agent.connection_id if user.agent is not None else None)
+
+
 @router.get("/packages/{package_id}/backups/{backup_id}/records")
 async def list_backup_records(
     package_id: str, backup_id: str,
@@ -121,20 +151,44 @@ async def list_backup_records(
     500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page."""
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
-        await _owned(db, user, pid)
-        backup = await data_backups.read(db, pid, bid)
-        if backup is None:
-            raise _no_backup()
-        if backup.state != data_backups.READY:
-            raise HTTPException(status_code=409, detail={
-                "code": "backup_not_ready", "message": NOT_READY})
-        found = next((o for o in backup.summary["objects"] if o["name"] == object), None)
-        if found is None:
-            raise HTTPException(status_code=404, detail={
-                "code": "no_object", "message": NO_OBJECT})
-        records, after = await data_backups.list_records(db, backup, found["id"],
-                                                         after=cursor or "", limit=limit)
-        await data_backups.audit_read(
-            db, user.email, backup, via=_via(user),
-            connection=user.agent.connection_id if user.agent is not None else None)
+        backup = await _ready(db, user, pid, bid)
+        records, after = await data_backups.list_records(
+            db, backup, _object_id(backup, object), after=cursor or "", limit=limit)
+        await _audit(db, user, backup)
     return {"backup_id": backup.id, "object": object, "records": records, "next_cursor": after}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/files")
+async def list_backup_files(
+    package_id: str, backup_id: str,
+    object: str = Query(min_length=1, max_length=48),
+    cursor: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=data_backups.PAGE_FILES, ge=1, le=data_backups.PAGE_FILES),
+    user: UserContext = Depends(handover_user),
+) -> dict[str, Any]:
+    """One page of the files of one table of the backup, in id order. It gives
+    no byte and no key of the store."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        files, after = await data_backups.list_files(
+            db, backup, _object_id(backup, object),
+            after=str(cursor) if cursor is not None else None, limit=limit)
+        await _audit(db, user, backup)
+    return {"backup_id": backup.id, "object": object, "files": files, "next_cursor": after}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/files/{file_id}")
+async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
+                          user: UserContext = Depends(handover_user)) -> Response:
+    """The bytes of one file of the backup. It never reads the live file, so a
+    file that the app lost since then still opens."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        found = await data_backups.read_file(db, backup, str(file_id))
+        if found is None:
+            raise HTTPException(status_code=404, detail={"code": "no_file", "message": NO_FILE})
+        await _audit(db, user, backup)
+    # The session is closed. No byte of an upload is read while it is open.
+    return await file_response(found, str(user.organization_id))

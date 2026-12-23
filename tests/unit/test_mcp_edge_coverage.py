@@ -199,6 +199,14 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-MCP S3a. `studio_export_data` reads one page of the records of a"
         " backup of the member's own app (ai_studio.md §6.9)."
     ),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"): (
+        "STU-MCP S3a-2. `studio_export_data` lists one page of the files of a"
+        " backup of the member's own app (ai_studio.md §6.9)."
+    ),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"): (
+        "STU-MCP S3a-2. The download door of the edge reads one file of a backup of"
+        " the member's own app, for a link of `studio_export_data` (ai_studio.md §6.9)."
+    ),
 }
 NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 
@@ -912,6 +920,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # definitions and the tags. `GET /projects/nodes/{project_id}` takes no
     # such parameter.
     ("get_project", "compact"),
+    # STU-MCP S3a-2. `files` of `studio_export_data` chooses the route: the
+    # files of the table in place of its records. No route takes it.
+    ("studio_export_data", "files"),
     # MCP-G21. The gateway returns the whole list, and the edge pages it.
     ("list_members", "limit"),
     ("list_members", "cursor"),

@@ -25,10 +25,11 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_auth.roles import AgentScope
-from acb_common import get_settings
+from acb_common import get_settings, object_store
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
 from gateway.routes.studio import backups as routes
 from gateway.studio import backups_loop, data_backups, files_store, objects_store, packages_store
 from sqlalchemy import text
@@ -184,6 +185,58 @@ def test_r8_the_first_read_of_each_connection_writes_one_audit_row(world) -> Non
     assert sorted((tuple(r) for r in rows), key=lambda r: r[0].get("connection", "")) == [
         (base, OWEN, 1), ({**base, "via": VIA, "connection": "c1"}, OWEN, 1),
         ({**base, "via": VIA, "connection": "c2"}, OWEN, 1)]
+
+
+def test_r8_a_backup_gives_a_file_that_the_app_lost(world, monkeypatch) -> None:
+    """S3a-2. The list pages in id order. The bytes come from the backup, for
+    an upload and for a render, also after the app lost both files."""
+    async def body(got: Any) -> bytes:
+        if isinstance(got, StreamingResponse):
+            return b"".join([bytes(c) async for c in got.body_iterator])
+        return bytes(got.body)
+
+    async def chunks(key: str, *, organization_id: str):
+        async def go():
+            yield f"{organization_id} {key}".encode()
+        return go()
+
+    monkeypatch.setattr(object_store, "iter_chunks", chunks)
+
+    async def go() -> None:
+        key, render = await _files(world)
+        bid = (await _export(world))["backup_id"]
+        want = {str(r[0]): bytes(r[1]) if r[1] is not None else f"{world.a} {key}".encode()
+                for r in _admin(world, "SELECT id, content FROM studio_backup_files WHERE "
+                                       "backup_id = CAST(:b AS uuid)", b=bid)}
+        assert render in want and len(want) == 2
+        _admin(world, "DELETE FROM studio_record_files WHERE package_id = CAST(:p AS uuid) "
+                      "RETURNING 1", p=world.pid)
+        kw = {"package_id": world.pid, "backup_id": bid}
+        rows, cursor = [], None
+        while True:
+            page = await _call(world.a, OWEN, routes.list_backup_files, object="invoice",
+                               cursor=cursor, limit=1, agent=True, **kw)
+            rows += page["files"]
+            if page["next_cursor"] is None:
+                break
+            cursor = uuid.UUID(page["next_cursor"])
+        assert [r["id"] for r in rows] == sorted(want)
+        assert all(set(r) == {"id", "record_id", "field", "name", "mime", "size_bytes"}
+                   for r in rows)
+        for fid, data in want.items():
+            assert await body(await _call(world.a, OWEN, routes.get_backup_file,
+                                          file_id=uuid.UUID(fid), **kw)) == data
+        # Another member, another org and a file of no backup get no byte.
+        fid = uuid.UUID(render)
+        for org, member, file_id in ((world.a, ANA, fid), (world.b, ZED, fid),
+                                     (world.a, OWEN, uuid.uuid4())):
+            got = await _call(org, member, routes.get_backup_file, file_id=file_id, **kw)
+            assert isinstance(got, HTTPException) and got.status_code in (403, 404)
+        got = await _call(world.a, OWEN, routes.list_backup_files, object="nothing",
+                          cursor=None, limit=1, **kw)
+        assert got.status_code == 404
+
+    _run(world, go)
 
 
 def test_r8_a_delete_and_a_render_do_not_wait_for_the_copy_of_the_renders(

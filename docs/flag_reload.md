@@ -2482,9 +2482,10 @@ and the flip stays OWNER-GATE (`enforcement-flip`).
 `STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
 back up its records and files. The MCP edge shows `studio_export_data`, which
-gives the records of that backup to the agent of the owner. `*` lists every org,
-and the default is empty. Empty means that the edge hides the tool and each
-backup route answers 404, to a person too.
+gives the records and the files of that backup to the agent of the owner. `*`
+lists every org, and the default is empty. Empty means that the edge hides the
+tool, and that each backup route and the download door `GET /files/studio`
+answer 404, to a person too.
 
 Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
 `gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs

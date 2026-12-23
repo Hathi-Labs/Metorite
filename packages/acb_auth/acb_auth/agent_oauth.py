@@ -1074,6 +1074,13 @@ def studio_handover_allowed(organization_id: object) -> bool:
                                organization_id))
 
 
+def studio_handover_any() -> bool:
+    """True when ``STUDIO_DATA_HANDOVER_ORGS`` names any organization. For the
+    download door, which acts before an organization is known (S3a-2).
+    :func:`studio_handover_allowed` still decides."""
+    return bool(str(getattr(get_settings(), "studio_data_handover_orgs", "") or "").strip())
+
+
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
 #
 # ONE copy of each rule of the heartbeat body, for both units: the gateway
@@ -2018,9 +2025,12 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}/tree"),
-    # STU-MCP S3a (§6.9): the state of a backup, and one page of its records.
+    # STU-MCP S3a (§6.9): the state of a backup, one page of its
+    # records or files, and the bytes of one file (S3a-2).
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
 })
 
 #: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
@@ -2058,6 +2068,8 @@ STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/backups"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
 })
 
 
@@ -3005,9 +3017,9 @@ __all__ = [
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
-    "STUDIO_READ_PAIRS",
     "STUDIO_DATA_PAIRS",
     "STUDIO_PUBLISH_PAIRS",
+    "STUDIO_READ_PAIRS",
     "STUDIO_RELEASE",
     "STUDIO_ROUTES",
     "STUDIO_WRITE",
@@ -3091,6 +3103,7 @@ __all__ = [
     "studio_folder_allowed",
     "studio_folder_on",
     "studio_handover_allowed",
+    "studio_handover_any",
     "studio_publish_allowed",
     "studio_publish_on",
     "studio_scope_of",

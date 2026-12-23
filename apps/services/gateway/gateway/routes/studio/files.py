@@ -456,6 +456,12 @@ async def get_record_file(
     # The session is closed. No byte of an upload is read while it is open.
     if found is None:
         raise _not_found()
+    return await file_response(found, str(org or ""))
+
+
+async def file_response(found: files_store.RecordFile, org: str) -> Response:
+    """The answer with the bytes of *found*, a file that the caller may read.
+    No session is open here. The backup of the data uses it too (STU-MCP S3a-2)."""
     if found.object_key is None:
         if found.content is None:
             raise _not_found()
@@ -465,7 +471,7 @@ async def get_record_file(
             "Cache-Control": "private, no-store",
         })
     with contextlib.ExitStack() as slots:
-        chunks = await _open(found, str(org or ""), slots)
+        chunks = await _open(found, org, slots)
         stream = _HeldStream(chunks, slots.pop_all())
     return _UploadResponse(stream, media_type=found.mime, headers={
         "Content-Length": str(found.size_bytes),

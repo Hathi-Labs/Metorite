@@ -159,7 +159,11 @@ def test_one_tool_publishes_and_none_installs_or_shares():
     assert reached == agent_oauth.STUDIO_ROUTES
     studio = {p for p in agent_oauth.MCP_ROUTES if p[1].startswith("/studio")}
     assert studio == agent_oauth.STUDIO_ROUTES
-    for _, path in studio:
+    # STU-MCP S3a-2: these two only read the files of a backup of the data.
+    backup = "/studio/packages/{package_id}/backups/{backup_id}/files"
+    reads = {("GET", backup), ("GET", backup + "/{file_id}")}
+    assert reads <= studio
+    for _, path in studio - reads:
         assert not any(word in path for word in _NEVER), path
     publish = ("POST", "/studio/packages/{package_id}/versions")
     assert [p for p in sorted(studio) if "/versions" in p[1]] == [publish]
