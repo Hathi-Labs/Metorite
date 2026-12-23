@@ -86,6 +86,8 @@ function harness(statuses: number[] = []) {
       setShownRange: noop,
       setRangeError: (text) => (server.rangeError = text),
       setError: noop,
+      setLinkRead: () => {},
+      setServerToday: () => {},
       setClosed: noop,
     },
     fetchImpl,

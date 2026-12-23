@@ -6,10 +6,30 @@
 //     of a link here.
 // (b) The first-open effect of the hook calls `reader.load(null)`. Red: 2 of
 //     229, the source fence here and "the default sends no params".
+//
+// Task 6574, each run on 2026-12-23, then restored with the reverse edit:
+// (d) `refresh` calls `load(wanted.current)` only. Red: 1 of 235.
+//
+// Fix round 1 of the same task, each run and restored the same way. These
+// replace (c), (e) and (f), because their code is gone.
+// (g) A new key only for a new range text. Red: 1 of 238.
+// (h) A new key also for a query with no range. Red: 1 of 238.
+// (i) The page keys the tab on `search`. Red: 1 of 238.
+// (j) `rangeToday` gives the clock's day only. Red: 3 of 238.
+// (k) Each report sets the server's today. Red: 1 of 238.
+// (l) `refresh` follows also with a report on screen. Red: 2 of 238.
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { usageRangeFromSearch, type UsageReport } from "./usageTable";
+import UsageTab from "../UsageTab";
+import {
+  checkUsageRange,
+  rangeToday,
+  usageRangeFromSearch,
+  type UsageReport,
+} from "./usageTable";
 import { createUsageReader, type UsageReaderSink } from "./useUsageReport";
 
 const BASE = "/api/admin/usage/members";
@@ -25,7 +45,7 @@ describe("usageRangeFromSearch", () => {
     expect(usageRangeFromSearch(`?${LINK}`)).toEqual(WEEK);
   });
 
-  it("takes one day, and leaves the 365-day and after-today rules to the server", () => {
+  it("takes one day, and leaves the length and date-bound rules to the server", () => {
     expect(usageRangeFromSearch("start=2026-12-14&end=2026-12-14")).toEqual({
       start: "2026-12-14",
       end: "2026-12-14",
@@ -72,6 +92,8 @@ function harness(refused: string[] = []) {
     setShownRange: () => {},
     setRangeError: (v) => (state.rangeError = v),
     setError: () => {},
+    setLinkRead: () => {},
+    setServerToday: () => {},
     setClosed: () => {},
   };
   const urls: string[] = [];
@@ -84,7 +106,7 @@ function harness(refused: string[] = []) {
       ok: !bad,
       json: async () =>
         bad
-          ? { detail: "The end day is after today." }
+          ? { detail: "'end' is more than 365 days after today" }
           : report(q.get("start") ?? "2026-12-17", q.get("end") ?? "2026-12-23"),
     };
   }) as unknown as typeof fetch;
@@ -180,6 +202,179 @@ describe("the reads of a link with a range", () => {
     expect(urls).toEqual([WEEK_URL, NEXT_URL]);
     expect(state.report?.window.start).toBe(WEEK.start);
     expect(state.rangeError).toContain("after today");
+  });
+});
+
+describe("Try again after a failed first read of a link (task 6574)", () => {
+  /** A reader whose answers come from a list, in order. */
+  function queued(statuses: number[]) {
+    const state = { report: null as UsageReport | null, rangeError: "", error: "" };
+    const sink: UsageReaderSink = {
+      setLoading: () => {},
+      setReport: (v) => (state.report = v),
+      setShownRange: () => {},
+      setRangeError: (v) => (state.rangeError = v),
+      setError: (v) => (state.error = v),
+      setLinkRead: () => {},
+    setServerToday: () => {},
+    setClosed: () => {},
+    };
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      const status = statuses.shift() ?? 200;
+      return {
+        status,
+        ok: status === 200,
+        json: async () =>
+          status === 422
+            ? { detail: "a range is at most 365 days" }
+            : report("2026-12-17", "2026-12-23"),
+      };
+    }) as unknown as typeof fetch;
+    return { state, urls, reader: createUsageReader(sink, fetchImpl) };
+  }
+
+  it("a 422 on Try again reads the default 7 days and shows the reason", async () => {
+    const { reader, urls, state } = queued([500, 422, 200]);
+    await reader.link(WEEK);
+    await reader.open();
+    expect(state.error).toContain("busy or restarting");
+    await reader.refresh();
+    expect(urls).toEqual([WEEK_URL, WEEK_URL, BASE]);
+    expect(state.report?.window.start).toBe("2026-12-17");
+    expect(state.rangeError).toContain("at most 365 days");
+    expect(state.error).toBe("");
+  });
+
+  it("a 200 on Try again reads the linked week only", async () => {
+    const { reader, urls, state } = queued([500, 200]);
+    await reader.link(WEEK);
+    await reader.open();
+    await reader.refresh();
+    expect(urls).toEqual([WEEK_URL, WEEK_URL]);
+    expect(state.error).toBe("");
+    expect(state.rangeError).toBe("");
+  });
+});
+
+/** A reader that answers from a list, and records what the page keys on. */
+function tracked(statuses: number[] = []) {
+  const state = {
+    report: null as UsageReport | null,
+    rangeError: "",
+    linkRead: 0,
+    serverToday: "",
+  };
+  const sink: UsageReaderSink = {
+    setLoading: () => {},
+    setReport: (v) => (state.report = v),
+    setShownRange: () => {},
+    setRangeError: (v) => (state.rangeError = v),
+    setError: () => {},
+    setClosed: () => {},
+    setLinkRead: (v) => (state.linkRead = v),
+    setServerToday: (v) => (state.serverToday = v),
+  };
+  const urls: string[] = [];
+  const fetchImpl = (async (url: string) => {
+    urls.push(url);
+    const status = statuses.shift() ?? 200;
+    const q = new URL(url, "http://x").searchParams;
+    return {
+      status,
+      ok: status === 200,
+      json: async () =>
+        status === 422
+          ? { detail: "a range is at most 365 days" }
+          : report(q.get("start") ?? "2026-12-17", q.get("end") ?? "2026-12-23"),
+    };
+  }) as unknown as typeof fetch;
+  return { state, urls, reader: createUsageReader(sink, fetchImpl) };
+}
+
+describe("the key of the tab (task 6574)", () => {
+  it("changes at each read of a link, and at no other time", async () => {
+    const { reader, urls, state } = tracked();
+    await reader.link(WEEK);
+    expect(state.linkRead).toBe(0);
+    await reader.open();
+    expect(state.linkRead).toBe(1);
+    await reader.setRange(NEXT); // a typed range is not a link
+    await reader.refresh();
+    await reader.link({ ...WEEK });
+    expect(state.linkRead).toBe(1);
+    await reader.link(null); // the query drops its range: no read, no new key
+    expect(state.linkRead).toBe(1);
+    await reader.link(WEEK); // the same link again: a read and a new key
+    expect(state.linkRead).toBe(2);
+    expect(urls).toEqual([WEEK_URL, NEXT_URL, NEXT_URL, WEEK_URL]);
+  });
+
+  it("stays at the first read of the default", async () => {
+    const { reader, state } = tracked();
+    await reader.open();
+    expect(state.linkRead).toBe(0);
+  });
+
+  it("is the key of the tab on the page", () => {
+    const page = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
+    expect(page).toContain("key={usage.linkRead}");
+    expect(page).toContain("serverToday={usage.serverToday}");
+  });
+});
+
+describe("the server's today (task 6574)", () => {
+  // The clock is on 22 Dec in India, and the server is on 23 Dec.
+  const behind = new Date("2026-12-22T10:00:00Z");
+
+  it("comes from the default report, and a chosen range keeps it", async () => {
+    const { reader, state } = tracked();
+    await reader.open();
+    await reader.setRange({ start: "2026-12-20", end: "2026-12-23" });
+    expect(state.serverToday).toBe("2026-12-23");
+    const today = rangeToday(behind, state.serverToday);
+    expect(checkUsageRange("2026-12-20", "2026-12-23", today).range).not.toBeNull();
+  });
+
+  it("does not come from a linked range that ends later", async () => {
+    const { reader, state } = tracked();
+    await reader.link({ start: "2026-12-21", end: "2026-12-27" });
+    await reader.open();
+    expect(state.serverToday).toBe("");
+    await reader.setRange(null);
+    await reader.link({ start: "2026-12-21", end: "2026-12-28" });
+    expect(state.serverToday).toBe("2026-12-23");
+  });
+
+  it("is the max of the date inputs over a chosen range", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageTab, {
+        report: report("2026-12-20", "2026-12-23"),
+        loading: false,
+        error: "",
+        onRefresh: () => {},
+        range: { start: "2026-12-20", end: "2026-12-23" },
+        rangeError: "",
+        onRange: () => {},
+        serverToday: "2026-12-23",
+        now: () => behind,
+      }),
+    );
+    expect(html.match(/max="2026-12-23"/g)).toHaveLength(2);
+  });
+});
+
+describe("Try again with a report on screen (task 6574)", () => {
+  it("reads the wanted range once, keeps the reason and reads no default", async () => {
+    const { reader, urls, state } = tracked([200, 422, 500]);
+    await reader.link(WEEK);
+    await reader.open();
+    await reader.link(NEXT); // refused over the table
+    await reader.refresh(); // and the server is down now
+    expect(urls).toEqual([WEEK_URL, NEXT_URL, NEXT_URL]);
+    expect(state.rangeError).toContain("at most 365 days");
+    expect(state.report?.window.start).toBe(WEEK.start);
   });
 });
 
