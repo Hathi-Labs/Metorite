@@ -1093,12 +1093,19 @@ def _cli_version(value: Any) -> str | None:
     ``2.1.357 (Claude Code)`` or ``codex-cli 0.40.0``, so the number is the
     answer. A line with no number stays as it is. Each control or format
     character becomes a space, and the text stops at
-    ``agent_oauth.FOREMAN_VERSION_MAX``."""
+    ``agent_oauth.FOREMAN_VERSION_MAX``.
+
+    An older Foreman cuts the whole line at that length, before this code. So a
+    line of that length with no number, or with a number that reaches the cut,
+    gives ``None``: a part of a number would read as another version."""
     if not isinstance(value, str):
         return None
     plain = "".join(" " if unicodedata.category(c).startswith("C") else c for c in value)
     plain = " ".join(plain.split())[:agent_oauth.FOREMAN_VERSION_MAX].strip()
     number = _CLI_VERSION_RE.search(plain)
+    if len(value) >= agent_oauth.FOREMAN_VERSION_MAX and (
+            number is None or not plain[number.end():].strip(".-+")):
+        return None
     return number.group(0) if number else plain or None
 
 

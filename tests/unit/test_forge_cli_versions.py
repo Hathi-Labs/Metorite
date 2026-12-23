@@ -76,8 +76,9 @@ def test_a_bad_item_drops_and_the_list_has_a_cap() -> None:
     assert box_health._clis_out(twice) == [{"agent": "claude", "version": "1.0"}]
     many = [{"agent": f"cli{i}"} for i in range(agent_oauth.FOREMAN_AGENTS_MAX + 3)]
     assert len(box_health._clis_out(many)) == agent_oauth.FOREMAN_AGENTS_MAX
+    # A full-length line with no number is a cut line, so it names no version.
     long = box_health._clis_out([{"agent": "claude", "version": "x" * 500}])
-    assert len(long[0]["version"]) == agent_oauth.FOREMAN_VERSION_MAX
+    assert long == [{"agent": "claude", "version": None}]
     assert box_health._clis_out(None) is None
     assert box_health._clis_out("claude") is None
 
@@ -111,3 +112,18 @@ def test_the_tool_has_no_key_when_the_gateway_sends_none() -> None:
 
 def _row_wire_off() -> dict[str, Any]:
     return box_health._machine(_row([{"agent": "claude", "version": "1.0"}]))
+
+
+@pytest.mark.parametrize(("sent", "shown"), [
+    # What an older Foreman sends: the line, cut at 20 characters.
+    ("GitHub Copilot CLI 1", None),
+    ("codex-cli 0.128.0-al", None),
+    ("some-agent-name 1.10", None),
+    ("some-agent-name 1.1.", None),
+    ("2.1.357 (Claude Code", "2.1.357"),
+    # What a new Foreman sends: the number.
+    ("1.0.100", "1.0.100"),
+    ("nightly build", "nightly build"),
+])
+def test_a_cut_line_never_shows_a_part_of_a_number(sent: str, shown: str | None) -> None:
+    assert box_health._cli_version(sent) == shown

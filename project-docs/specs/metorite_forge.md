@@ -1594,6 +1594,9 @@ its version, such as "Claude Code 2.1.357".
 - While `FORGE_CLI_ORGS` holds the org, each row of `GET /agent-machines` and
   of `list_agent_machines` has `clis`: `[{agent, version}]`, or null for no
   stored list. Off, the key is absent.
+- The Foreman takes the number from the version line before it cuts the text.
+  An older Foreman cuts the whole line at 20 characters. So the server shows no
+  version for a line of that length when the number is absent or reaches the cut.
 - The server takes the number from the version line of the CLI. It drops each
   control and format character and clips the text. The tool wraps the key and
   the version as untrusted text.
