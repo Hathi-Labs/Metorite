@@ -526,7 +526,7 @@ def _validate_message_waits(
                 (a, b) for a, b in zip(path(wait), path(gate), strict=False) if a[0] == b[0]
             ]
             if not shared:
-                continue  # not one tree: the topology check names that fault
+                continue  # not one tree: the check above names that fault
             (split, left), (_same, right) = shared[-1]
             if _node_type(parsed.nodes[split]) in BRANCHING_TYPES and left != right:
                 continue
