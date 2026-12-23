@@ -616,7 +616,7 @@ def _step_up(caller: bearer.Caller, required: str) -> str:
     """The scopes of the step-up. STU-MCP S1 (``ai_studio.md`` §6.9): a publish
     names a draft that the agent read, so ``studio:release`` alone is of no use.
     The step-up then names ``studio:write`` and each scope that the caller holds
-    too, so the new sign-in loses nothing. Every other tool names its one scope."""
+    too, so the new sign-in keeps each of them. Every other tool names its one scope."""
     if required != agent_oauth.STUDIO_RELEASE or caller.read_only_door:
         return required
     return agent_oauth.scope_string(

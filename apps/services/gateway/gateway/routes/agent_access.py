@@ -556,6 +556,13 @@ def _redirect(req: AuthorizeRequest, params: dict[str, str | None]) -> str:
         req.redirect_uri, {**params, "state": req.state, "iss": agent_oauth.issuer()})
 
 
+def _offered(scopes: tuple[str, ...]) -> tuple[str, ...]:
+    """STU-MCP S1. *scopes* less each opt-in scope whose flag names no
+    organization, so no grant and no box token from before a flip holds it."""
+    shown = agent_oauth.advertised_resource_scopes()
+    return tuple(s for s in scopes if s not in agent_oauth.OPT_IN_SCOPES or s in shown)
+
+
 async def _validate(req: AuthorizeRequest) -> _Validated:
     """Every check of an authorize request, in the order of rule 4."""
     try:
@@ -590,10 +597,7 @@ async def _validate(req: AuthorizeRequest) -> _Validated:
         )
     except ValueError:
         raise fail("invalid_scope", "scope is malformed.") from None
-    # STU-MCP S1: an opt-in scope whose flag names no organization is dropped, so
-    # no grant from before a flip holds it.
-    offered = agent_oauth.advertised_resource_scopes()
-    scopes = tuple(s for s in scopes if s not in agent_oauth.OPT_IN_SCOPES or s in offered)
+    scopes = _offered(scopes)
     if not scopes:
         raise fail("invalid_scope", "scope names no scope this server supports.")
     return _Validated(metadata=metadata, scopes=scopes)
@@ -1529,7 +1533,7 @@ def _box_scopes(asked: list[str]) -> tuple[str, ...]:
     """
     words = [w for item in asked for w in item.split(" ") if w]
     try:
-        parsed = agent_oauth.parse_box_scope(" ".join(words))
+        parsed = _offered(agent_oauth.parse_box_scope(" ".join(words)))
     except ValueError:
         raise _box_refusal(422, "invalid_scope", "A scope is malformed.") from None
     unknown = [w for w in dict.fromkeys(words) if w not in parsed]
