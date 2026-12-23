@@ -4137,6 +4137,7 @@ Why a new home: `acb_auth` and the edge cannot import `acb_skills`, because its 
 | `cls` | `A`, `B`, `C` or `X` | §19.1 |
 | `reason` | Why the row is X | Required for X |
 | `tool`, `also`, `planned` | Mira's chat tools, or the slice that plans one | As the Knowledge manifest does today |
+| `studio_op`, `studio_title` | The name and the title of a read for a Studio app (`ai_studio_rows/BRAIN-8a.md`) | A GET row of class A with no `op`. It opens nothing on this door |
 | `op` | The door op name. It matches `[a-z][a-z0-9_]{0,47}` and is unique in the app | An A, B or C row names `op` or `off_door` (AD-2) |
 | `off_door` | Why the MCP door does not serve this row | Required on an A, B or C row with no `op` |
 | `title` | One line for `describe_app` | Required with `op` |
