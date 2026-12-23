@@ -1249,6 +1249,18 @@ Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete an
 each route asks it. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_RULE_FIELDS_ORGS` lets a business rule of the CRM name one field
+(`crm_platform.md` §18.17.3, CRM-Q34-8, task 3702). For each listed org, the chat
+proposes a rule with a module and a field. It then shows the rule in the field
+list, the total and the refusal of that field. `*` lists every org, and the default
+is empty. Empty answers as before the slice, and the stored rules stay. The org
+also needs `CRM_ANSWER_FIRST_ORGS`.
+
+Its one gateway reader is `gateway.routes.crm.flags.rule_fields_allowed`. The chat
+tools ask `acb_skills.crm_tools.rule_fields_org_on`. Each request and each tool call
+asks one, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
+
 `CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
 CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
 the entity `funnel`, and `GET /crm/mode` says `saved_funnels`. `*` lists every org,
@@ -1799,6 +1811,17 @@ Empty keeps the old read.
 Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
 the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAIL_SENT_VECTOR_ORGS` moves the Sent examples of a draft to the vector read
+of `MAIL_SEARCH_VECTOR_ORGS` (task 6178). For each listed org, `_read_sent_fewshot` reads the Sent mail of
+the mailbox on the same two paths. A read that passes its limit gives no
+examples, and the draft goes on. `*` lists every org, and the default is empty.
+Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.search.sent_vector_allowed`.
+Apply migration 733 before a flip, and measure the read on the largest mailbox
+first. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `MAPS_ORGS` turns on the map of a Studio screen and of the chat (STU-MAPS
 MAPS-1a D1, task 6249). For each listed org, the tile and boundary routes of

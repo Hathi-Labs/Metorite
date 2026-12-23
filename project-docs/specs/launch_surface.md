@@ -1116,7 +1116,8 @@ They have the same gates, the same `start` and `end`, and the same 422s.
 - The rest line comes under the rows, only when the tab shows one. The
   company line comes last, so the AI column adds up to it. Its first cell
   holds "N of M members used the app" and the rupee value. No other line
-  holds a rupee value. `RUPEES_PER_CREDIT` in `usage.py` equals the web
+  holds a rupee value. The rupee value rounds as the tab rounds it, with no
+  grouping commas (task 6482). `RUPEES_PER_CREDIT` in `usage.py` equals the web
   app's rate, and a hermetic test holds the two equal.
 - The file goes through `gateway.csv_export`, the one CSV writer. It is
   UTF-8 with a BOM, as the two exports are. A cell that starts with `=`, `+`,
@@ -1315,6 +1316,10 @@ writes `formatCredits(Number(credits))` of `billing.ts`. `usage.usage_rupees_tex
 writes `formatRupees(credits * 10)`, on the product of two doubles, as the
 browser computes it. Both cut the shortest text of the double, with a tie
 away from zero, as ICU does. The whole part takes `number_system.group`.
+
+A negative total reads "-₹15.00", as Intl writes it. A Console value of NaN
+or infinity gives no credit total (task 6482). That holds for the card, the
+tab, the CSV and the member's own page.
 
 The card waits 1.0 s at most for the Console (`USAGE_CONSOLE_LIMIT_S`). Past
 it, the line has no credit total, and the source still reads `ok`. The tab

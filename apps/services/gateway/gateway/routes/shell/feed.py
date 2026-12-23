@@ -1779,7 +1779,7 @@ def _usage_week_line(facts: dict[str, Any]) -> str:
         credits = Decimal(str(facts["credits"])) if facts.get("credits") is not None else None
     except ArithmeticError:
         credits = None
-    if credits is None:
+    if credits is None or not credits.is_finite():
         return f"{asked} \u00b7 {week}. No credit total from billing."
     return (f"{usage.usage_credits_text(credits)} credits "
             f"({usage.usage_rupees_text(credits)}) \u00b7 {asked} \u00b7 {week}.")

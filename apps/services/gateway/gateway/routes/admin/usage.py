@@ -112,6 +112,7 @@ org.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -195,40 +196,68 @@ CSV_HEADINGS: tuple[str, ...] = (
 RUPEES_PER_CREDIT = Decimal(10)
 
 
+def _cut(x: float, places: int) -> Decimal:
+    """*x* cut to *places* digits after the point as ICU cuts it. ICU rounds
+    the SHORTEST decimal text of the double (``repr``, which is the text of
+    JavaScript's ``String(x)``), with a tie away from zero. The exact binary
+    value gives another paisa on about one value in ten. *x* is finite.
+    """
+    return Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
 def _intl(x: float, places: int, keep_zeros: bool) -> str:
     """*x* as ``Intl.NumberFormat("en-IN")`` writes it with at most *places*
-    digits after the point. ICU rounds the SHORTEST decimal text of the
-    double (``repr``, which is the text of JavaScript's ``String(x)``), with a
-    tie away from zero. The exact binary value gives another paisa on about
-    one value in ten. The whole part takes the one Indian grouping,
-    ``number_system.group``. With *keep_zeros*, the fraction keeps all
-    *places* digits, as a currency does.
+    digits after the point (``_cut``). The whole part takes the one Indian
+    grouping, ``number_system.group``. With *keep_zeros*, the fraction keeps
+    all *places* digits, as a currency does. A negative value keeps its sign
+    when the cut gives zero ("-0"), as Intl does. A value that is not finite
+    gives the text of Intl too, and never raises (task 6482).
     """
     from acb_common import number_system
 
-    cut = Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "-\u221e" if x < 0 else "\u221e"
+    cut = _cut(x, places)
     whole, _, part = format(abs(cut), "f").partition(".")
     if not keep_zeros:
         part = part.rstrip("0")
     body = number_system.group(Decimal(whole), "indian") + (f".{part}" if part else "")
-    return f"-{body}" if cut < 0 else body
+    # ``is_signed``, not ``cut < 0``: a negative zero is not less than zero.
+    return f"-{body}" if cut.is_signed() else body
+
+
+def _double(credits: Any) -> float:
+    """``Number(credits)``. A signaling NaN reads as NaN, because ``float``
+    refuses it."""
+    value = Decimal(str(credits))
+    return math.nan if value.is_nan() else float(value)
 
 
 def usage_credits_text(credits: Any) -> str:
     """The credits as the tab writes them: ``formatCredits(Number(credits))``
     of ``billing.ts``. One digit below 100 for a number with a fraction, and
     none from 100 (ORG-USAGE-4a)."""
-    x = float(Decimal(str(credits)))
+    x = _double(credits)
     places = 1 if abs(x) < 100 and not x.is_integer() else 0
     return _intl(x, places, keep_zeros=False)
 
 
+def _rupees(credits: Any) -> float:
+    """``creditsToRupees(Number(credits))``: a double, as in the browser. So
+    the card, the CSV and the tab agree to the paisa."""
+    return _double(credits) * float(RUPEES_PER_CREDIT)
+
+
 def usage_rupees_text(credits: Any) -> str:
     """The rupee value of *credits* as the tab writes it:
-    ``formatRupees(creditsToRupees(Number(credits)))``. The product is a
-    double, as in the browser, so the card and the tab agree to the paisa."""
-    x = float(Decimal(str(credits))) * float(RUPEES_PER_CREDIT)
-    return f"\u20b9{_intl(x, 2, keep_zeros=True)}"
+    ``formatRupees(creditsToRupees(Number(credits)))``. The sign comes before
+    the rupee sign, as Intl writes it."""
+    body = _intl(_rupees(credits), 2, keep_zeros=True)
+    sign, digits = ("-", body[1:]) if body.startswith("-") else ("", body)
+    return f"{sign}\u20b9{digits}"
+
 
 #: The words of the rest line, as the tab writes them (``restLine``).
 CSV_REST_WORDS = "Credits with no member, or of people who are not on the roster"
@@ -471,6 +500,16 @@ def _money(value: Decimal) -> str:
     return str(value.quantize(_FOUR_PLACES))
 
 
+def _row_credits(row: Any) -> Decimal:
+    """The credits of one Console row. It raises ``ValueError`` for NaN or an
+    infinity, so the whole answer reads as no answer (task 6482). A total
+    that leaves the row out would be a wrong number."""
+    value = Decimal(str(row.get("credits") or "0"))
+    if not value.is_finite():
+        raise ValueError("the credits of a Console row are not finite")
+    return value
+
+
 async def _console_credits(
     actor_email: str, start: date, end: date, *, limit_s: float | None = None
 ) -> dict[str, Decimal] | None:
@@ -513,7 +552,7 @@ async def _console_credits(
     try:
         for row in rows:
             key = str(row.get("member") or _UNATTRIBUTED).strip().lower()
-            out[key] = out.get(key, Decimal(0)) + Decimal(str(row.get("credits") or "0"))
+            out[key] = out.get(key, Decimal(0)) + _row_credits(row)
     except (ArithmeticError, AttributeError, ValueError):
         _log.warning("usage_report.console_shape")
         return None
@@ -561,7 +600,7 @@ async def _own_credits(actor_email: str, start: date, end: date) -> Decimal | No
     total = Decimal(0)
     try:
         for row in rows:
-            total += Decimal(str(row.get("credits") or "0"))
+            total += _row_credits(row)
     except (ArithmeticError, AttributeError, ValueError):
         _log.warning("usage_self.console_shape")
         return None
@@ -737,7 +776,8 @@ def report_csv_rows(report: dict[str, Any]) -> list[list[Any]]:
     company = report["company"]
     words = f"Company: {company['used']} of {company['members']} members used the app"
     if company["credits"] is not None:
-        rupees = (Decimal(company["credits"]) * RUPEES_PER_CREDIT).quantize(Decimal("0.01"))
+        # The cut of ``usage_rupees_text``, with no grouping: the cell is plain.
+        rupees = format(_cut(_rupees(company["credits"]), 2), "f")
         words += f". {company['credits']} credits for the whole company (₹{rupees})"
     out.append([words, None, company["questions"], company["credits"], None, None])
     return out
