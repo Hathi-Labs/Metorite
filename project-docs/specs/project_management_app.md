@@ -27,12 +27,14 @@
 > in `get_task` and `get_task_context`, the MCP block and the chat tool `set_epic_contract`.
 > It ships dark behind `EPIC_CONTRACT_ORGS` (repair round 1, 2026-11-09).
 > SP-8b, the form in the app, is open.
-> 🟢 **Task 3852 slice 1 BUILT 2026-11-22, not merged** (§14.9 rule 4). Each node that the gateway returns carries `parent_hidden`.
-> `move_node` refuses a move to the top level of a node with a hidden parent. No table and no flag. Slice 2 (task 3885) is open.
-> 🟢 **WS-39 task 2886, part 1 BUILT 2026-11-21, not merged** (§14.9). No group may take the slug `all`.
+> 🟢 **Task 3852 slice 1 MERGED 2026-11-30** (PR 3092, §14.9 rule 4). Each node that the gateway returns carries `parent_hidden`.
+> `move_node` refuses a move to the top level of a node with a hidden parent. No table and no flag.
+> 🟢 **Task 3885 (slice 2) BUILT 2026-12-23** (row HP-2 of §14.9). The gateway sends no id of a hidden parent.
+> The status set masks a hidden owner. No table and no flag. Verified against the code on 2026-12-23.
+> 🟢 **WS-39 task 2886, part 1 MERGED** (PR 2715, §14.9). No group may take the slug `all`.
 > `routes/admin/groups.py` refuses it with 400, and `RESERVED_GROUP_SLUGS` holds the word once. No table and no flag.
 > The T-1 team filter must import that set. Part 2, a hidden parent id in `/projects/tree` and `/projects/nodes`,
-> is task 3852. Slice 1 of task 3852 is built (this branch). Slice 2 is task 3885.
+> is task 3852. Slice 1 merged. Slice 2 is task 3885 (row HP-2).
 > 🟢 **WS-39 T-7 BUILT 2026-11-11, not merged** (§14.9, task 2538). The isolation fence of teams,
 > `tests/unit/test_team_scope_isolation_r8.py`, binds rules 2 and 4 for the surfaces that it lists, on a real database.
 > It does not cover all of rule 4. Its docstring names the reads that it leaves out as follow-up. No table and no flag.
@@ -10352,7 +10354,13 @@ Fence: `tests/unit/test_team_scope_isolation_r8.py` (T-7, task 2538) binds rules
 
 **The guard.** `move_node` refuses a move to the top level of a node with a hidden parent (403, `tree.HIDDEN_PARENT_MOVE_REFUSED`). The words do not name the parent. A move into a project that the member can see still goes. The words give a path of two steps. Move the node into a team space that the member can see, then move it to the top level.
 
-A team node under the personal root of another member has no one above it who can move it. Slice 2 (task 3885) sends a null `parent_project_id` for such a node, one release later. Fences: `tests/unit/test_hidden_parent_flag_r8.py` (R8) and `tests/unit/test_hidden_parent_flag.py`, with `hiddenParent.test.ts` for the frontend.
+A team node under the personal root of another member has no one above it who can move it. Fences: `tests/unit/test_hidden_parent_flag_r8.py` (R8) and `tests/unit/test_hidden_parent_flag.py`, with `hiddenParent.test.ts` for the frontend.
+
+**No id of a hidden parent (task 3885, slice 2, row HP-2).** A node with a hidden parent gets `parent_project_id: null`. `tree.attach_parent_hidden` nulls it after the stamp, so each route that stamps the flag sends no id. The 412 body of a node write goes through `tree.require_node_precondition`, which stamps the flag and nulls the id on the 412 path only.
+
+The status set (`admin.describe_status_set`, `admin.list_statuses`) masks an owner and an inherit target that the member cannot see. The id goes null, the name reads "a space you cannot see", and `owner_hidden` or `inherit_from_hidden` is true. Each lane row of a hidden owner has `project_id: null`. The chat's same-name check skips a node with a hidden parent, so the node is no top-level twin.
+
+`archived_root_id`, a task's `root_project_id`, the `project_id` of a type and the echo of a status-set change still send the id. Task 6484 (HP-3) is the follow-up.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -10365,6 +10373,7 @@ A team node under the personal root of another member has no one above it who ca
 | **T-6** | 2537 | Chat and MCP through the app door. A write shows an approve card | A chat read and an MCP read of a hidden space answer "not found" | The R8 test of T-7 | STANDARD | `TEAMS_ORGS` | T-3, the MCP-G24 decision |
 | **T-7** | 2538 | The isolation fence: two teams, three spaces and the surfaces that the fence lists. **Built 2026-11-11 for those surfaces, not merged.** The reads that its docstring names as not driven are follow-up | Each listed surface of rule 4 passes with a hidden space. `tests/unit/test_team_scope_isolation_r8.py` | R8, full loop | HIGH | none | T-1 |
 | **T-8** | 3758 | The access panel of a space or a project: who can see it, and a change to everyone, one or more teams, or named people. It uses the grants routes and D-OP-11, and it warns before the last grant goes (owner ask, 2026-11-18, `one_projects_app.md` §9d.2) | Later. A lead changes who sees a space from the panel, and the change shows in the team view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-3 |
+| **HP-2** | 3885 | Slice 2 of task 3852. No body of the scope names a hidden parent or a hidden status owner by its id. | The R8 test passes. A member who cannot see the parent gets no id of it. A member who sees it keeps the id. | `test_hidden_parent_flag_r8.py` (R8). `test_hidden_parent_flag.py`. | HIGH. AGENT-SAFE. Rung 0. | none | Slice 1 (PR 3092) in production. |
 
 **Order.** T-0, then T-1. Then T-2, T-3 and T-7. Then T-4, then T-5. T-6 follows T-3 and the MCP-G24 decision. T-1 confirmed the flag name `TEAMS_ORGS`.
 

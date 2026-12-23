@@ -2064,7 +2064,8 @@ export interface TaskRow {
 
 export interface StatusRow {
   id: string;
-  project_id: string;
+  /** The status-set owner. `null` when the member cannot see it (task 3885). */
+  project_id: string | null;
   name: string;
   color: string;
   position: number;
@@ -2104,9 +2105,14 @@ export interface StatusSetInfo {
   project_id: string;
   /** Does this node carry its own set, rather than using an ancestor's? */
   owns: boolean;
-  /** Where the lanes come from TODAY. Equals this node when `owns`. */
-  owner_id: string;
+  /**
+   * Where the lanes come from TODAY. Equals this node when `owns`. Task 3885:
+   * `null` when the owner is a space that the member cannot see, and then
+   * `owner_name` is "a space you cannot see" and `owner_hidden` is true.
+   */
+  owner_id: string | null;
   owner_name: string;
+  owner_hidden?: boolean;
   /**
    * Where inheriting would take it — the status owner of the PARENT.
    *
@@ -2121,6 +2127,8 @@ export interface StatusSetInfo {
    */
   inherit_from_id: string | null;
   inherit_from_name: string | null;
+  /** Task 3885: the inherit target is a space that the member cannot see. Its id is then `null`. */
+  inherit_from_hidden?: boolean;
   /*
    * ⚠️ The PST-1 fields below are optional for the release window. For a few
    * minutes an old gateway sends none of them, and the screen then draws the
