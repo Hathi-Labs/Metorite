@@ -150,6 +150,19 @@ def _talk() -> dict:
         for a, b in itertools.pairwise(ids)]})
 
 
+def _gate_talk() -> dict:
+    """trigger -> wait one day -> wait for a message -> output."""
+    from gateway.routes.workflows.engine.graph import compile_graph
+
+    ids = ["start", "day", "ask", "done"]
+    return compile_graph({"nodes": [
+        _node("start", "trigger", {"kind": "manual"}),
+        _node("day", "wait", {"seconds": 86400}),
+        _node("ask", "wait_for_message"), _node("done", "output", {"value": "end"})],
+        "edges": [{"id": f"{a}->{b}", "source": a, "target": b}
+                  for a, b in itertools.pairwise(ids)]})
+
+
 #: name -> (org tag, graph kind).
 _WORKFLOWS = {
     "Flow 1 in A": ("A", "trivial"),
@@ -158,6 +171,7 @@ _WORKFLOWS = {
     "Flow in B": ("B", "trivial"),
     "Talk in A": ("A", "talk"),
     "Talk 2 in A": ("A", "talk"),
+    "Gate talk in A": ("A", "gate talk"),
     "Talk in B": ("B", "talk"),
 }
 
@@ -170,7 +184,7 @@ def flows(granted) -> dict[str, str]:  # noqa: F811
     graphs = {"trivial": json.dumps(_graph()),
               "agent": json.dumps(_graph(("agent", {"agent": "ask_mira",
                                                     "message": "hello"}))),
-              "talk": json.dumps(_talk())}
+              "talk": json.dumps(_talk()), "gate talk": json.dumps(_gate_talk())}
     out: dict[str, str] = {}
     for name, (tag, kind) in _WORKFLOWS.items():
         org = p.org_a if tag == "A" else p.org_b
@@ -957,6 +971,111 @@ def test_the_idle_time_of_the_trigger_reaches_the_pause(world, flows):
     # The second wait of the run has the idle time of the first.
     assert _resume(p, p.org_b, started["run_id"], pause.id, _payload(str(uuid.uuid4())))["ok"]
     assert [x.snapshot["idle_timeout_minutes"] for x in _pauses(p, started["run_id"])] == [5, 5]
+
+
+def test_the_scan_of_each_org_reads_no_list_and_keeps_a_healthy_run(talk, world, monkeypatch):
+    """The door that the loop calls. A run that waited for hours is healthy.
+
+    Mutations: gate the scan by an org list, or end a run with a pending pause
+    as a lost run."""
+    from gateway.routes.workflows import scheduler
+
+    p, _chat, run_id = talk
+    [healthy] = _say(p, world.org, str(uuid.uuid4()))
+    _exec(p, "UPDATE workflow_runs SET started_at = now() - interval '5 hours' "
+          "WHERE id = ANY(CAST(:i AS uuid[]))", i=[run_id, healthy["run_id"]])
+    _expire(p, _pauses(p, run_id)[0].id)
+    _set_flags(monkeypatch, bots="", events="", unattended="")
+
+    async def _orgs() -> list[str]:
+        return [p.org_b, world.org]
+
+    monkeypatch.setattr(scheduler, "_organization_ids", _orgs)
+
+    async def _scan() -> int:
+        async with tenant_engine_scope(_url(p)):
+            return await scheduler.scan_idle_conversations()
+
+    assert asyncio.run(_scan()) == 1
+    assert _state(p, run_id).error == "timed_out"
+    assert _state(p, healthy["run_id"]).status == "paused"
+
+
+def test_the_scheduler_loop_calls_the_scan_in_its_own_try():
+    import ast
+    import inspect
+
+    from gateway.routes.workflows import scheduler
+
+    tree = ast.parse(inspect.getsource(scheduler._scheduler_loop))
+    calls = [[c.func.id for c in ast.walk(t.body[0]) if isinstance(c, ast.Call)
+              and isinstance(c.func, ast.Name)]
+             for t in ast.walk(tree) if isinstance(t, ast.Try)]
+    assert ["scan_idle_conversations"] in calls
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_each_end_of_a_keyed_run_is_a_guarded_write(world, flows, monkeypatch, crash):
+    """The write names ``status = 'running'``, so it never wakes an ended run."""
+    from gateway.routes.workflows import service
+
+    p = world.p
+    _only(p, flows, "Talk in A")
+    seen: list[bool] = []
+    real = service._finish_run
+
+    async def _spy(*a, **kw):
+        seen.append(kw.get("only_running", False))
+        return await real(*a, **kw)
+
+    async def _boom(*a, **kw):
+        raise RuntimeError("engine")
+
+    monkeypatch.setattr(service, "_finish_run", _spy)
+    if crash:
+        monkeypatch.setattr(service, "execute_workflow", _boom)
+    [started] = _say(p, world.org, str(uuid.uuid4()))
+    if not crash:
+        for _ in range(2):  # the second message ends the run
+            pause = _pauses(p, started["run_id"])[-1]
+            _resume(p, world.org, started["run_id"], pause.id, _payload(str(uuid.uuid4())))
+    assert _state(p, started["run_id"]).status == ("failed" if crash else "succeeded")
+    assert seen and all(seen)
+
+
+def test_a_gate_before_the_step_keeps_the_idle_time(world, flows):
+    """Mutation: the snapshot of another gate drops the idle time."""
+    p = world.p
+    _only(p, flows, "Gate talk in A")
+    _exec(p, "UPDATE workflow_triggers SET config = config || "
+          "'{\"idle_timeout_minutes\": 7}'::jsonb WHERE workflow_id = CAST(:w AS uuid)",
+          w=flows["Gate talk in A"])
+    [started] = _say(p, world.org, str(uuid.uuid4()))
+    [pause] = _pauses(p, started["run_id"])
+    assert pause.reason == "wait"
+    assert _resume(p, world.org, started["run_id"], pause.id, None)["ok"]
+    [_, asked_pause] = _pauses(p, started["run_id"])
+    assert asked_pause.reason == "message"
+    assert asked_pause.snapshot["idle_timeout_minutes"] == 7
+
+
+def test_only_the_whatsapp_source_makes_a_key(world, flows):
+    """An event of another source can carry the same four ids."""
+    from gateway.routes.workflows import triggers
+
+    p = world.p
+    _only(p, flows, "Talk in A")
+    _exec(p, "UPDATE workflow_triggers SET config = config || "
+          "'{\"source\": \"crm\"}'::jsonb WHERE workflow_id = CAST(:w AS uuid)",
+          w=flows["Talk in A"])
+    try:
+        [started] = _go(p, world.org, lambda: triggers.dispatch_event(
+            "crm", _EVENT, _payload(str(uuid.uuid4())), delivery_key=f"crm:{uuid.uuid4()}"))
+    finally:
+        _exec(p, "UPDATE workflow_triggers SET config = CAST(:c AS jsonb) "
+              "WHERE workflow_id = CAST(:w AS uuid)", c=json.dumps(_TRIGGER),
+              w=flows["Talk in A"])
+    assert _state(p, started["run_id"]).ck is None
 
 
 # ── WB-46b-2: the consumer of a conversation ────────────────────────────────
