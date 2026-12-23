@@ -513,7 +513,6 @@ from acb_common.studio_manifest import (
     RENDER_OP,
     UsesRef,
     parse_uses,
-    reads_core,
 )
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
@@ -2324,6 +2323,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                           and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
+    core: bool | None = None
     if ref.source == "object":
         # F10b-2a: the set of THIS manifest, read at each run of the check.
         declared_set = entry.get("set")
@@ -2332,11 +2332,15 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
             return package, None
         out.set_values = dict(declared_set) if declared_set else None
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
+        # BRAIN-8b: one answer for the door, the upload and ``can``. Only a write asks it.
+        writes = False
+        if installed is not None and out.cls in ("B", "C"):
+            core = await _viewer.core_app(db, installed)
+            writes = _viewer.may_save(_row_viewer(member, installed, org), str(ref.object), core)
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
                                   documents=flags.documents_allowed(org),
-                                  writes=installed is not None and _viewer.may_save(
-                                      installed, _row_viewer(member, installed, org), str(ref.object)))
+                                  writes=writes)
     elif ref.source == "logic":
         # B4a: the class is fixed by the contract. A dark org gets source_not_open,
         # and a name that no module holds gets not_in_catalog.
@@ -2350,8 +2354,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
-            and (reads_core(package.manifest)
-                 or await packages_store.ever_reads_core(db, str(package.id)))):
+            and (await _viewer.core_app(db, package) if core is None else core)):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
         # CRM records or tasks as the viewer never saves for that viewer. A
         # saved copy would reach the owner of the app. BRAIN-8b: each version

@@ -771,7 +771,8 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
         return _answer(403, NOT_DECLARED, REFUSALS[NOT_DECLARED]), None
     app = reached.app
     who = None if app is None else _viewer.row_viewer(user.email, app, user.organization_id)
-    if app is not None and who is not None and not _viewer.may_save(app, who, up.object_name):
+    if app is not None and who is not None and not _viewer.may_save(
+            who, up.object_name, await _viewer.core_app(db, app)):
         # J2a: no write of this viewer claims a file. SHARE-1f: a role that writes
         # the object opens the upload, behind STUDIO_APP_ROLES_ORGS.
         return _answer(403, READ_ONLY, REFUSALS[READ_ONLY]), None
