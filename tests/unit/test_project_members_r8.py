@@ -348,8 +348,11 @@ class TestTheRights:
         assert r.status_code == 403 and r.json()["detail"] == _a().STATUS_EDIT_REFUSED
         read = (await _as(on, SUBBER, "GET", f"/nodes/{t.sub}/status-set")).json()
         assert (read["may_edit"], read["may_switch"]) == (False, True)
+        # An id in capitals names the same project, so the answer is the same.
+        read = (await _as(on, SUBBER, "GET", f"/nodes/{t.sub.upper()}/status-set")).json()
+        assert (read["may_edit"], read["may_switch"]) == (False, True)
         assert read["edit_refusal"] == _a().STATUS_EDIT_REFUSED
-        r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub}/status-set", {"mode": "own"})
+        r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub.upper()}/status-set", {"mode": "own"})
         assert r.status_code == 200, r.text
         r = await _as(on, SUBBER, "POST", f"/nodes/{t.sub}/statuses", {"name": "Mine"})
         assert r.status_code == 201, r.text
