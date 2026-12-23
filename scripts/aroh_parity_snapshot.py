@@ -69,6 +69,10 @@ EXCLUDED: dict[str, str] = {
         "owner money: it spends model credits, and only the demo AI switch of "
         "task 6305 fills it (test_gcp_demo_playground.py)"
     ),
+    "TEAM_CHATS_OFF_ORGS": (
+        "it closes: the metadata key aroh-team-chats-off-orgs holds the list of "
+        "Aroh, and an overlay line would replace that list (task 6472)"
+    ),
     "EMAIL_INSIGHTS_ORGS": (
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"
@@ -196,6 +200,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_STUDIO_ONE_IDE": ("unknown", "signed-in chunk; ai_studio.md says dark"),
     "NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT": ("unknown", "signed-in chunk; no flip record"),
     "NEXT_PUBLIC_STUDIO_STORE": ("on", "JS: appStoreOn returns !0"),
+    "NEXT_PUBLIC_TEAM_CHATS_SHARE": ("off", "task 6170: new and dark, no build sets it"),
     "NEXT_PUBLIC_TODAY_BAND": ("unknown", "signed-in chunk; no flip record"),
     "NEXT_PUBLIC_UPDATE_NOTICE": ("off", "JS: the name stays in process.env (unset, so the notice shows)"),
 }

@@ -412,10 +412,14 @@ _TREE_SCRIPT = re.compile(r"\b(?:scripts|deploy)/[\w./-]+\.(?:sh|py)\b")
 
 
 def _tree_scripts(job: dict) -> set[str]:
-    """The scripts that the run lines of a job name. A comment line does not count."""
+    """The scripts that the run lines of a job name. A comment line does not count.
+
+    `-p pytest_only_selected` loads scripts/pytest_only_selected.py by module name."""
     lines = [ln for st in job.get("steps", []) for ln in (st.get("run") or "").splitlines()
              if not ln.strip().startswith("#")]
-    return set(_TREE_SCRIPT.findall("\n".join(lines)))
+    text = "\n".join(lines)
+    plugins = re.findall(r"-p (pytest_\w+)", text)
+    return set(_TREE_SCRIPT.findall(text)) | {f"scripts/{name}.py" for name in plugins}
 
 
 def test_the_header_names_each_job_that_the_skew_reaches(parsed: dict) -> None:
