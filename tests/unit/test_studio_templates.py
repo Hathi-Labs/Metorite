@@ -415,6 +415,43 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_no_reference_app_counts_the_changes_of_its_page(tid: str) -> None:
+    """Task 6459. The page holds the count, because a clicked save and an approval card have two limits. An app asks."""
+    files = reg.get_template_files(tid)
+    for path, text in files.items():
+        assert "CHANGES_PER_PAGE" not in text, f"{tid}/{path}: use useChangesLeft of the kit"
+        assert not re.search(r"sent its \d+ changes|sends \d+ at most", text), f"{tid}/{path}: a limit in words"
+    screens = [t for p, t in files.items() if re.fullmatch(r"screens/[^/]+/index\.tsx", p)]
+    assert all("useChangesLeft(door, " in t for t in screens), tid
+
+
+def test_no_form_opens_while_a_change_is_on_its_way() -> None:
+    """Task 6459. The end of a save closes or replaces the open form, so a form that opens then loses its text."""
+    quotes = reg.get_template_files("quote-builder")
+    buys = reg.get_template_files("purchasing")
+    leave = reg.get_template_files("leave-planner")["screens/leave/index.tsx"]
+    for text in (quotes["screens/quotes/editor.tsx"], buys["screens/purchases/editor.tsx"]):
+        assert "<fieldset disabled={busy}" in text
+    assert re.search(r'icon="Pencil" disabled=\{saving\}', quotes["screens/quotes/index.tsx"])
+    assert re.search(r'icon="Pencil" disabled=\{busy\}', buys["screens/purchases/index.tsx"])
+    # The PO goes to the vendor of the first press, so the page may not show another choice while the card waits.
+    view = buys["screens/purchases/view.tsx"]
+    assert "<fieldset disabled={props.busy}" in view and "disabled={busy} onClick={() => onChoose(q.key)}" in view
+    forms = reg.get_template_files("leave-planner")["screens/leave/forms.tsx"]
+    assert "<fieldset disabled={sending}" in forms and "<fieldset disabled={saving}" in forms
+    # A button that sends nothing at none left must not look ready.
+    assert forms.count("disabled={!canWrite}") == 2 and leave.count("canWrite={left > 0}") == 1
+    # A sample request saves nothing, so it needs no change.
+    assert "canWrite={showSamples || left > 0}" in leave
+    for text in (quotes["screens/quotes/index.tsx"], buys["screens/purchases/index.tsx"]):
+        assert text.index("if (at !== formRun.current) return;") < text.index("const startNew")
+    opens = [line for line in leave.splitlines() if "setEditing(p)" in line]
+    assert len(opens) == 3, opens
+    assert "disabled={busy} aria-label={`Edit ${row.name}`}" in leave and "p && !busy &&" in leave
+    assert "disabled={busy || isSample(row.id)}" in leave
+
+
 def test_the_back_field_of_each_lines_relation_is_hot() -> None:
     """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
     seen = set()

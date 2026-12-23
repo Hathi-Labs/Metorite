@@ -29,7 +29,7 @@ export function typeText(mime: string): string {
 }
 
 /** The words of a page that cannot take a receipt: the door has no picker. */
-export const NO_RECEIPTS_HERE = "This page cannot attach a file, because file uploads are off for this workspace. Keep the paper receipt, and give it to finance.";
+export const NO_RECEIPTS_HERE = "This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app. Keep the paper receipt, and give it to finance.";
 
 interface EditorProps {
   form: ClaimForm;

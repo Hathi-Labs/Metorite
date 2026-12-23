@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, useMe,
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -10,6 +10,7 @@ import {
   savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { TicketEditor, plural } from "./editor";
 import {
   PRIORITIES, STATUSES, channelLabel, dueText, isOpenWork, isOverdue, isoTime, priorityOf, queueOrder, statusOf, summaryOf, timeOf,
@@ -59,13 +60,6 @@ type Open = { mode: "edit" | "view"; form: TicketForm; before?: TicketForm; v: n
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   if (/declined/i.test(message ?? "")) {
@@ -106,14 +100,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // True when the store holds more tickets than one read takes.
   const [capped, setCapped] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
-  };
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, busy);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
   const [priority, setPriority] = useState(ANY);
@@ -149,16 +140,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!busy || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [busy, door]);
-
   const real = useMemo(() => (records ?? []).map((r) => ticketRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const sampleSet = useMemo(() => samples ?? sampleForms(now, me), [samples, now, me]);
@@ -210,6 +191,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readTicket(door, record);
       if (run !== openRun.current) return;
+      if (!failed) lost.current.delete(row.id);
       show(form, true);
     } catch {
       if (run !== openRun.current) return;
@@ -288,9 +270,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (typed: string, at: number): Promise<boolean> => {
     if (!open?.form.id || !open.before) return true;
+    const unread: Notice = lost.current.has(open.form.id)
+      ? { tone: "error", title: ["The change to ticket", open.form.number, "may be saved"].join(" "), text: READ_FAILED }
+      : { tone: "error", title: "The ticket could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
     if (!fresh) {
-      setNotice({ tone: "error", title: "The ticket could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return false;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
@@ -298,11 +283,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       current = record ? await readTicket(door, record) : null;
     } catch {
-      setNotice({ tone: "error", title: "The ticket could not be checked", text: "Nothing was written. Check the connection, then try again." });
+      setNotice(unread);
       return false;
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
+      if (current && lost.current.has(open.form.id)) {
+        lost.current.delete(open.form.id);
+        setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: STORED_NOW });
+        return false;
+      }
       setNotice({ tone: "error", title: ["Ticket", open.form.number, "changed. Check it, then try again."].join(" "),
         text: ["Another member changed it after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
       return false;
@@ -328,20 +318,32 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setLeaving(null);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change.", at))) return;
       // One write: the ticket. On the live app it is one approval.
-      const res = await run(plan);
+      const res = await run(plan, at);
+      if (res.unsure) {
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, ["Ticket", form.number].join(" ")));
         return;
       }
+      stored = true;
       await reopen(form.id ?? createdId(res.data), true, at);
       setTried(false);
-      setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
+      setNotice(res.edited ? { tone: "error", title: "Check the ticket", text: FIRST_SAVE_TEXT }
+        : { tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would log it twice.
+        setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" "), text: "The page could not read it again. Open it from the queue to check it." });
+      } else setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -367,7 +369,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(TYPED_LOST, at))) return;
-      const res = await run(plan);
+      const res = await run(plan, at);
+      if (res.unsure) {
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: "The change may not be saved", text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The change"));
         return;
@@ -435,14 +442,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !busy) ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any text that is not saved, so copy it first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>
@@ -464,7 +472,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>Only the first 2,000 tickets show</AlertTitle>
-        <AlertDescription>The app holds more tickets than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
+        <AlertDescription>The app holds more tickets than one page reads. The counts, the tiles and the search cover these 2,000 only. A new ticket can be outside them, so it can be missing from the queue.</AlertDescription>
       </div>
     </Alert>
   ) : null;
