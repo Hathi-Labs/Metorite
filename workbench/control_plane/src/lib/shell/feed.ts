@@ -1270,17 +1270,19 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
  * How a row draws a kind, when it differs from the default (ORG-USAGE-4c). A
  * kind with no entry gets one line for its meta line, and its time.
  *
- * - `whyLines: 2` lets the meta line of the row wrap to two lines, and then cut.
+ * - `whyLines: "all"` lets the meta line of the row wrap with no limit, so no
+ *   part of it is lost on a narrow phone. Use it only for a line that a fixed
+ *   template writes, so its length has a bound.
  * - `showTime: false` draws no time, because the time of the signal tells the
  *   member nothing.
  *
  * The owner chose this for `usage_week` on 2026-12-23 (`launch_surface.md` §12.8).
  */
-export type FeedKindRow = { readonly whyLines: 1 | 2; readonly showTime: boolean };
+export type FeedKindRow = { readonly whyLines: 1 | "all"; readonly showTime: boolean };
 
 export const FEED_KIND_ROWS: Readonly<Record<string, Partial<FeedKindRow>>> = {
-  // ORG-USAGE-4c: the totals line is long, and the time is Monday 00:00.
-  usage_week: { whyLines: 2, showTime: false },
+  // ORG-USAGE-4c: the totals line is long (about 100 letters), and the time is Monday 00:00.
+  usage_week: { whyLines: "all", showTime: false },
 };
 
 /** The row hints of a kind, with the defaults for a kind that has no entry. */

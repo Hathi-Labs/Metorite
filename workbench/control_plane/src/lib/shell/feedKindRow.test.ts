@@ -2,13 +2,16 @@
  * ORG-USAGE-4c: the row hints of a kind (`launch_surface.md` §12.8, owner
  * answer of 2026-12-23, option B).
  *
- * A `usage_week` row lets its meta line wrap to two lines, and it draws no
- * time. Every other kind keeps the one-line cut and its time.
+ * A `usage_week` row lets its meta line wrap in full, with no clamp, so no
+ * part is lost on a narrow phone (fix round 1). It draws no time. Every other
+ * kind keeps the one-line cut and its time.
  *
  * Mutations, each one red here:
  *   - drop `usage_week` from `FEED_KIND_ROWS`.
  *   - set `whyLines: 1` or `showTime: true` for `usage_week`.
  *   - draw `truncate` for every row in `FeedCard`.
+ *   - draw `line-clamp-2` for an "all" row in `FeedCard`.
+ *   - draw `whitespace-normal break-words` for every row in `FeedCard`.
  *   - remove the `showTime` check from `cardTime`.
  */
 import { createElement } from "react";
@@ -47,15 +50,15 @@ function drawRow(kind: string): string {
 
 /** The class list of the meta line, the `<p>` that holds the why line. */
 function metaClass(html: string): string {
-  const m = html.match(/<p class="([^"]*)" data-feed-source="" data-feed-why-lines="(\d)"/);
+  const m = html.match(/<p class="([^"]*)" data-feed-source="" data-feed-why-lines="(\w+)"/);
   expect(m, "the meta line of the row").not.toBeNull();
   return m![1];
 }
 
 describe("the row hints of a kind", () => {
   it("gives usage_week two lines and no time, and every other kind the defaults", () => {
-    expect(FEED_KIND_ROWS.usage_week).toEqual({ whyLines: 2, showTime: false });
-    expect(feedKindRow("usage_week")).toEqual({ whyLines: 2, showTime: false });
+    expect(FEED_KIND_ROWS.usage_week).toEqual({ whyLines: "all", showTime: false });
+    expect(feedKindRow("usage_week")).toEqual({ whyLines: "all", showTime: false });
     expect(feedKindRow("overdue")).toEqual({ whyLines: 1, showTime: true });
     expect(feedKindRow("no_such_kind")).toEqual({ whyLines: 1, showTime: true });
   });
@@ -68,13 +71,15 @@ describe("the row hints of a kind", () => {
 });
 
 describe("a usage_week row", () => {
-  it("lets the meta line wrap to two lines, and draws no time", () => {
+  it("lets the meta line wrap in full, with no clamp and no cut, and draws no time", () => {
     const html = drawRow("usage_week");
     const cls = metaClass(html);
-    expect(cls).toContain("line-clamp-2");
+    expect(cls).toContain("whitespace-normal");
     expect(cls).toContain("break-words");
+    expect(cls).not.toContain("line-clamp");
     expect(cls).not.toMatch(/(^| )truncate( |$)/);
-    expect(html).toContain('data-feed-why-lines="2"');
+    expect(html).toContain('data-feed-why-lines="all"');
+    expect(html).toContain("14 to 20 Dec.");
     expect(html).not.toContain("data-feed-phone-time");
     expect(html).not.toContain("tabular-nums");
     expect(html).toContain("70 questions");
@@ -86,7 +91,8 @@ describe("a row of another kind", () => {
     const html = drawRow("notification");
     const cls = metaClass(html);
     expect(cls).toMatch(/(^| )truncate( |$)/);
-    expect(cls).not.toContain("line-clamp-2");
+    expect(cls).not.toContain("line-clamp");
+    expect(cls).not.toContain("whitespace-normal");
     expect(html).toContain('data-feed-why-lines="1"');
     expect(html).toContain("data-feed-phone-time");
     expect(html).toContain("tabular-nums");

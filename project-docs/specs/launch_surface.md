@@ -641,8 +641,8 @@ its BFF route. 🟡 ORG-USAGE-2d is BUILT on branch `usage-2d-picker` (task
 **🔵 ORG-USAGE-4a is on `main` (PR 4783, task 6262): the weekly card in My Day,
 dark until a box lists `org_usage`. 🟡 4b BUILT on branch
 `usage-4b-url-range` (task 6262): the tab reads the week of the link. 🟡 4c
-BUILT on branch `usage-4c-card-wrap` (task 6262): the row wraps its why line to
-two lines and shows no time (owner option B, 2026-12-23).**
+BUILT on branch `usage-4c-card-wrap` (task 6262): the row wraps its why line in
+full and shows no time (owner option B, 2026-12-23).**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1353,19 +1353,21 @@ example is "12.8 credits (₹127.50) · 12 questions · 14 to 20 Dec". With no
 credits, the line is "12 questions · 14 to 20 Dec. No credit total from
 billing".
 
-The owner chose option B on 2026-12-23 (task 6262). The meta line of the row
-wraps to two lines, and then it cuts, at 390 px and on a desktop. The row
-shows no time, because the signal time is 00:00 on Monday and tells an admin
-nothing. Every other kind keeps its one-line cut and its time.
+The owner chose option B on 2026-12-23 (task 6262): two lines, and the full
+line always shows. A clamp at two lines still cut the date on a phone, so the
+row wraps the meta line in full, with no clamp (fix round 1). The line has a
+fixed template of about 100 letters, so a row takes 3 lines at 360 to 390 px.
+The row shows no time, because the signal time is 00:00 on Monday and tells an
+admin nothing. Every other kind keeps its one-line cut and its time.
 
 **As built: ORG-USAGE-4c (2026-12-23, branch `usage-4c-card-wrap`, task 6262).**
 The client kind registry `FEED_KIND_ROWS` (`lib/shell/feed.ts`) holds the row
-hints, beside `FEED_KIND_LABELS`. It marks `usage_week` with `whyLines: 2` and
-`showTime: false`. `feedKindRow` gives the defaults for each other kind.
+hints, beside `FEED_KIND_LABELS`. It marks `usage_week` with `whyLines: "all"`
+and `showTime: false`. `feedKindRow` gives the defaults for each other kind.
 `cardTime` gives no time for `showTime: false`, so the card and the row both
-draw none. The row of `FeedCard` draws `line-clamp-2 break-words` for
-`whyLines: 2`, and `truncate` for each other kind. The feed contract and the
-gateway do not change. Fence: `lib/shell/feedKindRow.test.ts`.
+draw none. The row of `FeedCard` draws `whitespace-normal break-words` for
+`whyLines: "all"`, with no clamp, and `truncate` for each other kind. The feed
+contract and the gateway do not change. Fence: `lib/shell/feedKindRow.test.ts`.
 
 The numbers of the line are those of the Usage tab. `usage.usage_credits_text`
 writes `formatCredits(Number(credits))` of `billing.ts`. `usage.usage_rupees_text`

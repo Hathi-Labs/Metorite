@@ -1301,8 +1301,8 @@ export function FeedCard({
     const headingId = `home-card-${testId}`;
     // An overdue row says its date in the why line, and its group is red.
     const showTime = time && card.kind !== "overdue";
-    // ORG-USAGE-4c: a kind in FEED_KIND_ROWS can let the meta line wrap to two lines.
-    const whyTwoLines = feedKindRow(card.kind).whyLines === 2;
+    // ORG-USAGE-4c: a kind in FEED_KIND_ROWS can let the meta line wrap in full.
+    const whyAll = feedKindRow(card.kind).whyLines === "all";
     // A phone, below `sm` (owner, 2026-11-06, task 1898). The acts took the
     // row, and a title kept one to twelve letters. So the text takes the row
     // there: the title gets two lines, and the time joins the meta line. A
@@ -1352,9 +1352,9 @@ export function FeedCard({
             ) : null}
           </h2>
           <p
-            className={`${whyTwoLines ? "line-clamp-2 break-words" : "truncate"} text-xs text-muted-foreground`}
+            className={`${whyAll ? "whitespace-normal break-words" : "truncate"} text-xs text-muted-foreground`}
             data-feed-source=""
-            data-feed-why-lines={whyTwoLines ? "2" : "1"}
+            data-feed-why-lines={whyAll ? "all" : "1"}
           >
             {groupedState ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
             {mark ? (
