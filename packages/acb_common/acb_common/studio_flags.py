@@ -32,6 +32,11 @@ install dialog of ``NEXT_PUBLIC_STUDIO_INSTALL_WORDS`` does:
 :func:`install_words_on`. ``acb_skills.studio_tools`` reads it. Default OFF,
 and off means that the card lists the raw terms, as before.
 
+``STUDIO_APP_INDEX_ORGS`` (BRAIN-1, task 6533) puts the index of the member's
+Studio apps in each chat turn of Mira, and the installed apps in the package
+list: :func:`app_index_on`. The orchestrator, the route and
+``acb_skills.studio_tools`` read it. Default OFF.
+
 ``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
 the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
 ``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
@@ -134,6 +139,34 @@ def install_words_on(organization_id: str | None) -> bool:
     try:
         listed = _parse_orgs(str(getattr(get_settings(), "studio_install_words_orgs", "") or ""))
     except Exception:  # never change the card after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_index_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_INDEX_ORGS`` holds the org, or holds ``*``
+    (BRAIN-1, task 6533). Default OFF. The one reader of the setting. The
+    caller passes the bound tenant or the org of the session, never a value
+    from request input (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_app_index_orgs", "") or ""))
+    except Exception:  # no index after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_skills_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org, or holds ``*``
+    (F10b-1). Default OFF. The one reader of the setting, and
+    ``gateway.routes.studio.flags.app_skills_allowed`` gives its answer. The
+    caller passes the bound tenant of the run (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_app_skills_orgs", "") or ""))
+    except Exception:  # no app skill after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 

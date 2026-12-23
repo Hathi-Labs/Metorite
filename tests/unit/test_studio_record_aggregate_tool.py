@@ -217,6 +217,21 @@ async def test_with_the_flag_off_nothing_changes(gw, monkeypatch) -> None:
     assert row["options"] == ["«open»"] and row["hot"] is True and "to" not in row
 
 
+@pytest.mark.parametrize("args,held", [
+    ({"open_record": RID}, True), ({"measures": MEASURES}, False),
+    ({"measures": MEASURES, "group_by": '{"field":"customer"}'}, True)])
+async def test_text_of_a_record_holds_the_chat(gw, monkeypatch, args, held) -> None:
+    """Mutation: drop a call of ``_hold_chat`` -> red."""
+    seen: list[Any] = []
+
+    async def hold(rows: Any) -> None:
+        seen.append(rows)
+
+    monkeypatch.setattr(st, "_hold_chat", hold)
+    assert (await st.studio_record_list(PID, "visit", **args))["ok"] is True
+    assert bool(seen and seen[0]) is held
+
+
 def test_the_flag_reader_takes_the_org_of_the_run(monkeypatch) -> None:
     from acb_common import get_settings
 

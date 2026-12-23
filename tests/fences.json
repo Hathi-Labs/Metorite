@@ -215,6 +215,7 @@
       "tests/unit/test_sql_interval_shape.py",
       "tests/unit/test_ssh_host_key_pin.py",
       "tests/unit/test_staging_box.py",
+      "tests/unit/test_studio_app_index_r8.py",
       "tests/unit/test_studio_append_only.py",
       "tests/unit/test_studio_listing_file.py",
       "tests/unit/test_studio_skill_share.py",

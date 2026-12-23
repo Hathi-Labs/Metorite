@@ -98,7 +98,7 @@ carries no `psql`, and `scripts/apply_customer_console_migrations.sh` needs
 one. On the main development machine that script cannot run at all.
 
 **Slots: two or more R8 runs at once (task 4105).** Set
-`METORITE_SCRATCH_SLOT` to a number from 1 to 19 (task 4699). Each slot has its
+`METORITE_SCRATCH_SLOT` to a number from 1 to 29 (tasks 4699 and 6504). Each slot has its
 own two containers, ports, DSNs and logs. With no slot, nothing changes.
 
 ```sh

@@ -6533,8 +6533,10 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     if str(scope or "").strip() not in ("", "org"):
         return _refusal(_BAD_SCOPE)
     try:
+        # BRAIN-1: for an org on the index, the list also gives the installed apps.
         reply = await _get(f"/studio/packages/{pid}" if pid else (
-            "/studio/packages?scope=org" if org else "/studio/packages"))
+            "/studio/packages?scope=org" if org else
+            "/studio/packages?scope=seen" if _app_index() else "/studio/packages"))
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
@@ -6561,7 +6563,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
             "id": _tag(r.get("id"), 40), "name": _name(r.get("name", ""), True),
             "status": _tag(r.get("status"), 20), "live_version": r.get("live_version"),
         } for r in page.items], total=page.total, shown=len(page.items), page=page.line,
-            **({"scope": "own"} if org else {}))
+            **({"scope": "own"} if org else {}),
+            **_installed_list(reply.data, offset, limit))
     data = reply.data if isinstance(reply.data, dict) else {}
     package = data.get("package") if isinstance(data.get("package"), dict) else {}
     objects = _package_objects(data.get("objects"))
@@ -6582,6 +6585,65 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
 
+
+def _app_index() -> bool:
+    """True when the org of the run is on ``STUDIO_APP_INDEX_ORGS`` (BRAIN-1). The org is
+    :func:`_run_org`, never an argument (R5). It fails closed: the list of today."""
+    try:
+        from acb_common.studio_flags import app_index_on
+
+        return app_index_on(_run_org() or None)
+    except Exception:  # fail closed
+        return False
+
+
+async def _hold_chat(rows: Any) -> None:
+    """BRAIN-1 and F10b-1c. An answer that shows *rows* of a Studio app holds the chat, as
+    :func:`_tool_gaps` does. Other members and outside forms write the records. So each later
+    write of the chat shows its card. The hold is on where an app can come up with no builder
+    turn: the org is on ``STUDIO_APP_INDEX_ORGS`` or ``STUDIO_APP_SKILLS_ORGS``. The session
+    comes from the run binding only. A fault of a flag read counts as on."""
+    if not rows:
+        return
+    try:
+        from acb_common.studio_flags import app_index_on, app_skills_on
+
+        org = _run_org() or None
+        if not (app_index_on(org) or app_skills_on(org)):
+            return
+    except Exception as exc:  # fail closed: the chat holds
+        from acb_common import get_logger
+
+        get_logger("studio.tools").warning(
+            "studio_tools.hold_flag_unread", error_type=type(exc).__name__)
+    from acb_skills.egress import mark_untrusted_answer
+
+    await mark_untrusted_answer()
+
+
+def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
+    """BRAIN-1. The apps that the member sees through an install, from the key ``installed`` of
+    the list answer, or {} with no such app. Other members wrote the text, so it is framed."""
+    found = data.get("installed") if isinstance(data, dict) else None
+    rows = [{"id": _tag(r.get("id"), 40), "name": _name(r.get("name", ""), True),
+             "purpose": str(r.get("purpose") or ""), "version": r.get("version"),
+             "objects": [o for o in (r.get("objects") or []) if _ident(o)], "access": "viewer"}
+            for r in (found if isinstance(found, list) else []) if isinstance(r, dict)]
+    if not rows:
+        return {}
+    from acb_skills.untrusted import UntrustedFrame
+
+    page = paged(rows, offset, limit, default=MAX_PACKAGE_ROWS, maximum=MAX_PACKAGE_ROWS,
+                 noun="installed apps")
+    frame = UntrustedFrame.new()
+    body = json.dumps(page.items, ensure_ascii=False, separators=(",", ":"), default=repr)
+    return {"installed": frame.wrap("STUDIO APPS", body), "installed_total": page.total,
+            "installed_page": page.line, "note": frame.note(_INSTALLED_NOTE)}
+
+
+#: BRAIN-1. The note of the installed apps in the package list.
+_INSTALLED_NOTE = ("The installed apps belong to other members. This member can read their "
+                   "records with studio_record_list, and cannot change them.")
 
 #: J2a. The reads of an object: the only actions that a viewer can run.
 _READ_USES = r"^object:[a-z][a-z0-9_]{0,47}\.(list|get)$"
@@ -6692,6 +6754,7 @@ async def studio_record_list(
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _record_rows(data.get("records"))
+    await _hold_chat(rows)
     frame = UntrustedFrame.new()
 
     def text_of(chosen: list[dict[str, Any]]) -> str:
@@ -6843,6 +6906,7 @@ async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
     rows = _record_rows([data.get("record")])
     if not rows:
         return _refusal(_NO_SUCH_RECORD, status=404)
+    await _hold_chat(rows)
     frame = UntrustedFrame.new()
     more, note = _named_cells(frame, rows, data.get("names"))
     whole = json.dumps(rows[0], ensure_ascii=False, separators=(",", ":"), default=repr)
@@ -6920,6 +6984,8 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows, frame = _total_rows(data), UntrustedFrame.new()
+    if group is not None:  # a group key is text of a record, and a bare total is numbers only
+        await _hold_chat(rows)
     total = _total_values(data.get("measures"), data.get("currencies"), data.get("total"))
     rest = (_total_values(data.get("measures"), data.get("currencies"), data["other"])
             if isinstance(data.get("other"), dict) else None)
@@ -7044,6 +7110,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _history_rows(data.get("history"))
+    await _hold_chat(rows)
     cursor = data.get("next") if type(data.get("next")) is int else None
     frame = UntrustedFrame.new()
 
@@ -7139,6 +7206,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
 
     data = reply.data if isinstance(reply.data, dict) else {}
     rows = _run_rows(data.get("runs"))
+    await _hold_chat(rows)
     frame = UntrustedFrame.new()
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), default=repr)
     return _result(
@@ -7863,6 +7931,7 @@ async def studio_app_read(
     wrapped = door_value(data.get("result"), frozenset(door.route.plain))
     if len(compact_json(wrapped)) > MAX_APP_READ_CHARS:
         return _refusal(_APP_READ_BIG.format(limit=MAX_APP_READ_CHARS))
+    await _hold_chat(data.get("result"))
     return _result(True, [], [], package_id=pid, action=name, result=wrapped,
                    truncated=data.get("truncated") is True, note=_APP_READ_NOTE)
 

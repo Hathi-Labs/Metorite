@@ -335,6 +335,21 @@ function dayNumber(iso: string): number | null {
 }
 
 /**
+ * The range that a link names with `start` and `end` (ORG-USAGE-4b), or null.
+ * Both must be present and real days, with `start` on or before `end`. The
+ * 365-day rule and the "no end after today" rule stay with the server, which
+ * answers 422 with its reason. Fence: `usageRangeFromSearch.test.ts`.
+ */
+export function usageRangeFromSearch(search: string): UsageRange | null {
+  const params = new URLSearchParams(search);
+  const start = params.get("start") ?? "";
+  const end = params.get("end") ?? "";
+  const a = dayNumber(start);
+  const b = dayNumber(end);
+  return a === null || b === null || b < a ? null : { start, end };
+}
+
+/**
  * The check of two days in the client, before any read. It holds the rules
  * of the gateway (`requested_window`), so a bad range sends no request. A
  * range comes back only when both days pass. Else the reason says what is
