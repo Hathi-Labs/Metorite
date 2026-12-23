@@ -882,6 +882,15 @@ class TestADeletedOrgOnTheArohBox:
         r = _chat(client, aroh_key, email)
         assert r.status_code == 403 and "holds no aroh seat" in r.text
 
+    def test_a_member_removed_from_the_live_org_never_bills_it(
+            self, client, db, aroh_key, platform_credential, pair):
+        email, (gone, live) = pair
+        _set_org_status(db, gone, "deleted")
+        _set_status(db, live, email, "removed")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403, r.text
+        assert self._calls(db, live) == 0
+
     def test_two_live_orgs_are_still_409(self, client, db, aroh_key, pair):
         email, orgs = pair
         r = _chat(client, aroh_key, email)

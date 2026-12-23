@@ -907,11 +907,24 @@ def _caller_for_member(
         # key belongs to, never by a header.
         app = store.deployment_app(conn, deployment_id=deployment_id)
         if app is None:
-            visible = _drop_closed_orgs(
-                store.deployment_visible_orgs(
-                    conn, deployment_id=deployment_id, email=member
-                )
+            placed = store.deployment_visible_orgs(
+                conn, deployment_id=deployment_id, email=member
             )
+            visible = _drop_closed_orgs(placed)
+            # 🔴 This read does not check the membership status, unlike the
+            # app read below. So when the drop leaves one organization, check
+            # it here. If not, a person who was removed from that live
+            # organization would spend its credits, where they got 409 before.
+            if (
+                len(placed) > len(visible) == 1
+                and store.membership_status(
+                    conn,
+                    org_id=visible[0]["organization_id"],
+                    identity_id=visible[0]["identity_id"],
+                )
+                in ("removed", "suspended")
+            ):
+                visible = []
             seated = True
         else:
             visible = _drop_closed_orgs(

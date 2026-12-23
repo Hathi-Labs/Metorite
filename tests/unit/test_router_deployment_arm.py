@@ -381,6 +381,34 @@ class TestADeletedOrgIsNotASecondChoice:
         assert r.status_code == 403, r.text
         assert r.json()["detail"] == "organization is deleted"
 
+    @pytest.mark.parametrize(
+        ("membership", "served"),
+        [("removed", False), ("suspended", False), ("invited", True)],
+    )
+    def test_the_live_org_must_still_hold_the_member(
+        self, client, db, two_orgs, membership, served
+    ):
+        """🔴 A person removed from the live organization must not bill it
+        because their OTHER organization was deleted."""
+        member, first, second = two_orgs
+        self._status(db, first, "deleted")
+        with db.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE org_membership m SET status = :s FROM user_identity ui "
+                    "WHERE ui.id = m.user_identity_id AND ui.email = :e "
+                    "  AND m.organization_id = :o"
+                ),
+                {"s": membership, "e": member, "o": second},
+            )
+        token = _mint_deployment_key(db, capabilities=["serve"])
+        if served:
+            assert self._caller(token, member).organization_id == second
+            return
+        r = _chat(client, token, member=member)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "no organization for this member"
+
     def test_deleted_plus_suspended_is_the_suspended_403(self, client, db, two_orgs):
         member, first, second = two_orgs
         self._status(db, first, "deleted")
