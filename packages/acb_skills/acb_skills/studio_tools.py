@@ -103,7 +103,7 @@ from acb_common.card_body import (
     one_line,
 )
 from acb_common.door_values import KEY_RE, compact_json, door_value
-from acb_common.paging import bounds, page_line, paged
+from acb_common.paging import bounds, first_names, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
 from acb_common.studio_access import AccessError, Grant, parse_access, same_access
@@ -14570,9 +14570,9 @@ def _rev_level(field: Any) -> str:
 
 def _rev_few(names: Iterable[str]) -> str:
     """At most three names, and a count of the rest."""
-    every = sorted(names)
-    more = [_plural(len(every) - 3, "more field")] if len(every) > 3 else []
-    return " and ".join([", ".join(_shown(_clip(n, 60)) for n in every[:3]), *more])
+    first, left = first_names(sorted(names), 3)
+    more = [_plural(left, "more field")] if left else []
+    return " and ".join([", ".join(_shown(_clip(n, 60)) for n in first), *more])
 
 
 def _rev_fields(item: Any) -> dict[str, Any]:

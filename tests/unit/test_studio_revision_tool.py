@@ -596,6 +596,12 @@ def test_an_access_or_a_list_that_no_line_can_name_is_never_cut() -> None:
     assert st._rev_app_lines(twice, _visit())[0][0] == st.REV_OPENS
 
 
+def test_a_long_list_of_fields_counts_the_rest() -> None:
+    """Mutation: drop ``*more`` in ``_rev_few`` -> red."""
+    assert st._rev_few("ba") == "«a», «b»"
+    assert st._rev_few("edcba") == "«a», «b», «c» and 2 more fields"
+
+
 def test_a_part_that_comes_or_goes_tells_its_sensitive_fields() -> None:
     """Mutation: ``_rev_secret`` gives "" -> red."""
     with_type, none = _visit("restricted"), {**_visit(), "objects": []}
