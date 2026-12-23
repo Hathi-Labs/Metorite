@@ -2842,7 +2842,8 @@ def _submitted(out: _Outcome) -> bool:
     that applied and was no replay, or an object write that ran. A refusal, a
     fault and a preview are False. SHARE-1a: a write of a viewer counts, because
     a role gave it. A read of a viewer is False."""
-    if out.form_view is None or out.preview or (out.viewer and out.cls == "A"):
+    if out.form_view is None or out.preview or (
+            out.viewer and out.cls not in ("B", "C")):
         return False
     if out.refusal is not None or out.fail is not None or out.too_large:
         return False

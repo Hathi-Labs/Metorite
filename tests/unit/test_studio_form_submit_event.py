@@ -329,8 +329,9 @@ def test_a_preview_emits_nothing(pw, action, view, body):
 
 
 def test_a_viewer_emits_no_form_event():
-    """A viewer never writes (``read_only``). The emit also refuses the outcome
-    of a viewer, whatever else it holds."""
+    """A viewer with no write emits nothing: the outcome holds no write class.
+    SHARE-1a: a role can write, so the class B outcome of a viewer emits, as the
+    outcome of the owner does."""
     got: list[Any] = []
 
     async def _sink(*a: Any) -> None:
@@ -342,11 +343,16 @@ def test_a_viewer_emits_no_form_event():
         out = invoke._Outcome(action="add", form_view="new_visit", viewer=True,
                               record=SimpleNamespace(id="r1"), record_id="r1")  # type: ignore[arg-type]
         asyncio.run(invoke._emit_form_event(out, "p1", ANA))
+        out.cls = "A"
+        asyncio.run(invoke._emit_form_event(out, "p1", ANA))
+        assert got == []
+        out.cls = "B"
+        asyncio.run(invoke._emit_form_event(out, "p1", ANA))
         out.viewer = False
         asyncio.run(invoke._emit_form_event(out, "p1", ANA))
     finally:
         event_hooks.clear_event_sinks()
-    assert len(got) == 1 and got[0][:2] == ("studio.form", "studio.form.submitted")
+    assert len(got) == 2 and got[0][:2] == ("studio.form", "studio.form.submitted")
 
 
 def test_a_call_with_no_view_id_emits_no_form_event(pw):
