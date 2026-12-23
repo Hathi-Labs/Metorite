@@ -25,11 +25,12 @@ pytest.importorskip("sqlalchemy")
 
 from acb_auth.roles import AgentScope
 from acb_common import get_settings
+from acb_common.db import tenant_session
 from acb_common.studio_manifest import manifest_hash
 from fastapi import HTTPException
 from gateway.routes.studio import packages
+from gateway.studio import code_right, screen_checks
 from gateway.studio import packages_store as store
-from gateway.studio import screen_checks
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -296,6 +297,55 @@ def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(
     assert not isinstance(back, HTTPException), back.detail
     after = _manifest_of(world, pid)
     assert (after["name"], after["id"], after["logo"]) == (was["name"], was["id"], LOGO)
+
+
+def test_r8_an_overwrite_that_drops_code_needs_the_code_right(world) -> None:  # noqa: F811
+    """A revert asks the code right. So with code paused, an overwrite with the
+    JSON files alone must not remove a screen that the owner cannot bring back.
+    A push of the JSON files without ``replace`` still saves."""
+    ana = _agent("ana", world.a)
+    bare = {"app.json": _other_app()["app.json"]}
+
+    async def go() -> Any:
+        pid, tree = await _draft(ana, {"pages/App.tsx": SCREEN})
+        async with tenant_session(world.a) as db:
+            await code_right.pause_code(db, by=ana.email)
+        checked = await _check(ana, pid, bare)
+        dropped = await _replace(ana, pid, tree, bare)
+        kept = await _get_tree(ana, pid)
+        same = json.loads(_folder(kept)["app.json"])
+        saved = await _put_tree(ana, pid, tree, {
+            "app.json": json.dumps({**same, "name": "Renamed"})})
+        async with tenant_session(world.a) as db:
+            await code_right.resume_code(db, by=ana.email)
+        gone = await _replace(ana, pid, saved["tree_sha"], bare)
+        return tree, checked, dropped, kept, saved, gone
+
+    tree, checked, dropped, kept, saved, gone = _run(world, go)
+    assert checked["ok"] is False and checked["problems"][0]["code"] == "code_paused"
+    assert _is_http(dropped, 403) and dropped.detail["code"] == "code_paused"
+    assert kept["tree_sha"] == tree and "pages/App.tsx" in _folder(kept)
+    assert not isinstance(saved, HTTPException), saved.detail
+    assert not isinstance(gone, HTTPException), gone.detail
+
+
+def test_r8_the_check_names_a_logic_file_that_the_push_refuses(world) -> None:  # noqa: F811
+    ana = _agent("ana", world.a)
+
+    async def go() -> Any:
+        pid, _ = await _draft(ana, {"AGENTS.md": "# Rules\n"})
+        _seed(world, pid)
+        tree, out = (await _get_tree(ana, pid))["tree_sha"], []
+        for path in ("logic/count/main.py", "logic/zed/main.py"):
+            files = {**_other_app(), path: "print(2)\n"}
+            out.append((path, await _check(ana, pid, files),
+                        await _replace(ana, pid, tree, files)))
+        return out
+
+    for path, checked, pushed in _run(world, go):
+        assert checked["ok"] is False, path
+        assert [p["file"] for p in checked["problems"]] == [path]
+        assert _is_http(pushed, 409) and pushed.detail["code"] == "module_read_only"
 
 
 def test_r8_the_flag_gates_replace(world, monkeypatch) -> None:  # noqa: F811

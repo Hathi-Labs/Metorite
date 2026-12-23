@@ -9973,6 +9973,15 @@ TEXT_STUDIO_PATH = (
 TEXT_STUDIO_CODE_OFF = (
     "This member may not save code files in Studio, so nothing was saved. Send"
     " only the JSON files, or ask an admin for the code right.")
+#: STU-MCP S2. The two texts for a call with ``replace``. There a file that the
+#: call leaves out goes, so "send only the JSON files" would remove each screen.
+TEXT_STUDIO_CODE_OFF_REPLACE = (
+    "This member may not save or remove code files in Studio, so nothing was saved."
+    " Ask an admin for the code right. To change only the JSON files, send those"
+    " files without replace.")
+TEXT_STUDIO_INVALID_REPLACE = (
+    "The folder is not valid, so nothing was saved. Call studio_check with the"
+    " same files and with replace to see each problem with its file and its line.")
 TEXT_STUDIO_LIMIT = (
     "This member holds the most Studio apps that one member can hold. Nothing was"
     " saved. Delete an app in Studio first.")
@@ -10072,7 +10081,7 @@ def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | No
     return dict(files)
 
 
-def _studio_answer(answer: Answer, *, saves: bool) -> Any:
+def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
@@ -10094,11 +10103,11 @@ def _studio_answer(answer: Answer, *, saves: bool) -> Any:
     if answer.status == 403 and code == "not_app_owner":
         raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
-        raise ToolError(TEXT_STUDIO_CODE_OFF)
+        raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
         raise ToolError(TEXT_STUDIO_TOO_LARGE)
     if saves and answer.status == 422:
-        raise ToolError(TEXT_STUDIO_INVALID)
+        raise ToolError(TEXT_STUDIO_INVALID_REPLACE if replace else TEXT_STUDIO_INVALID)
     return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
 
 
@@ -10118,7 +10127,7 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
-    return _studio_answer(answer, saves=saves)
+    return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:

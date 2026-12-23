@@ -193,6 +193,21 @@ async def test_a_replace_push_sends_the_whole_folder(edge):  # noqa: F811
     assert json.loads(_studio_requests(edge)[1].body) == {"files": FOLDER, "replace": True}
 
 
+async def test_a_refused_replace_never_tells_the_agent_to_drop_files(edge):  # noqa: F811
+    """With ``replace``, a file that the call leaves out goes. So the text of a
+    code refusal must not say to send only the JSON files of an overwrite."""
+    route = ("PUT", f"/studio/packages/{PID}/tree")
+    for status, code, plain, whole in (
+            (403, "code_off", "TEXT_STUDIO_CODE_OFF", "TEXT_STUDIO_CODE_OFF_REPLACE"),
+            (403, "code_paused", "TEXT_STUDIO_CODE_OFF", "TEXT_STUDIO_CODE_OFF_REPLACE"),
+            (422, "x", "TEXT_STUDIO_INVALID", "TEXT_STUDIO_INVALID_REPLACE")):
+        edge.gateway.answers[route] = (status, {"detail": {"code": code, "message": "x"}})
+        changed = {k: v for k, v in PUSH.items() if k != "replace"}
+        for args, name in ((changed, plain), (PUSH, whole)):
+            refused = await _tool("studio_push", {**args, **_key()})
+            assert _text(refused) == getattr(tools, name)
+
+
 async def test_a_replace_that_is_no_whole_folder_sends_nothing(edge):  # noqa: F811
     for bad in ({"files": {"app.json": "{}", "AGENTS.md": None}}, {"files": {"AGENTS.md": "x"}}):
         refused = await _tool("studio_push", {**PUSH, **bad, **_key()})

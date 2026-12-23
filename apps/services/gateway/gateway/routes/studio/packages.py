@@ -1814,6 +1814,21 @@ def _code_problems(refused: str | None, files: Mapping[str, str],
              "message": ERROR_CODES[refused], "code": refused}]
 
 
+#: STU-MCP S2. The words of a check for 409 ``module_read_only`` of the save.
+MODULE_KEPT = ("A folder save cannot add, change or remove a logic file. Send it as studio_pull "
+               "gave it, or leave it out.")
+
+
+def _module_problems(files: Mapping[str, str], stored: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each logic file that differs from the draft, as a problem of the check
+    (STU-MCP S2). The save compares the same entries (``store.module_entries``),
+    so a check and a push agree."""
+    now, was = store.module_entries(files), store.module_entries(stored)
+    return [{"file": folder_path(p), "line": None, "path": "$", "message": MODULE_KEPT,
+             "code": store.MODULE_READ_ONLY}
+            for p in sorted({*now, *was}) if now.get(p) != was.get(p)]
+
+
 #: PR 4172 re-review (advisory): at most two import checks of a worker run at
 #: once. Each one holds a thread of the shared default executor, so a flood of
 #: checks waits here and leaves the other threads to the other routes.
@@ -1900,7 +1915,8 @@ async def save_draft_tree(
             with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
                     db, user.email, pid, manifest, files, base=base,
-                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
+                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held,
+                    whole=replace)
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record,
@@ -1950,9 +1966,10 @@ async def check_draft_tree(
             folder, _kept, keep_id = _saved_folder(current, changes, replace)
             _manifest, files, problems = _join_checked(folder, record, stored=current.files,
                                                        keep_id=keep_id)
+            problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
-                    db, user.email, files, current.files, studio_held=held)
+                    db, user.email, files, current.files, studio_held=held, whole=replace)
                 problems = _code_problems(refused, files, current.files)
     return await _check_out(folder, problems, record, files, joined=_manifest is not None,
                             code_first=code_first_on(user.organization_id),

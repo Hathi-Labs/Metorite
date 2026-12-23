@@ -4932,8 +4932,8 @@ async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
 
 
 async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
-                            stored: Mapping[str, str], *, studio_held: bool | None
-                            ) -> code_right.Refusal | None:
+                            stored: Mapping[str, str], *, studio_held: bool | None,
+                            whole: bool = False) -> code_right.Refusal | None:
     """The code-right gate of :func:`save_draft_tree`, for a check that
     writes nothing (STU-ONE-5 review P2b). The save asks
     ``code_right.code_refusal`` only when the code files changed and are not
@@ -4943,11 +4943,22 @@ async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
 
     PUB-2a: the code files are the files of :func:`_code_files`, each file
     but ``listing.json``. So an edit of ``listing.json`` alone asks no gate,
-    as an edit of ``app.json`` asks none."""
-    code = _code_files(files)
-    if not code or code == _code_files(stored):
+    as an edit of ``app.json`` asks none.
+
+    STU-MCP S2: with *whole* (an overwrite), a folder with no code asks the gate
+    too when the draft holds code. A revert asks the code right, so a member
+    without it could not bring the removed files back."""
+    if not _asks_code_right(files, stored, whole=whole):
         return None
     return await code_right.code_refusal(db, member, studio_held=studio_held)
+
+
+def _asks_code_right(files: Mapping[str, str], stored: Mapping[str, str], *,
+                     whole: bool) -> bool:
+    """True when a tree save of *files* over *stored* needs the code right. The
+    ONE rule of the save and of its check."""
+    code = _code_files(files)
+    return code != _code_files(stored) and (whole or bool(code))
 
 
 def _code_files(files: Mapping[str, str]) -> dict[str, str]:
@@ -4961,7 +4972,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
                           files: Mapping[str, str], *, base: str,
                           author: Author | _NoHistory,
                           studio_held: bool | None,
-                          open_keys: Mapping[str, bool] | None = None) -> DraftTree | None:
+                          open_keys: Mapping[str, bool] | None = None,
+                          whole: bool = False) -> DraftTree | None:
     """Save a joined folder as the draft of the package *package_id* of
     *member*: the manifest and the files, under ONE row lock, with ONE
     revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
@@ -4981,6 +4993,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
        (:func:`_code_files`) changed and are not empty (:class:`CodeRefused`),
        and :func:`check_draft_files` runs on each file. So a member without the
        code right can still save ``app.json`` and ``listing.json`` (PUB-2a).
+       With *whole*, an overwrite, the gate also runs when no code file is
+       left (:func:`_asks_code_right`).
     5. The write of each part that changed, and :func:`_record_save` once.
 
     Answers the new :class:`DraftTree` with no folder (the caller holds it),
@@ -5018,12 +5032,11 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
         if module_entries(files) != module_entries(stored.doc):
             raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
         after = _NO_FILES
+        if _asks_code_right(files, stored.doc, whole=whole):
+            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+            if refused is not None:
+                raise CodeRefused(refused)
         if files:
-            code = _code_files(files)
-            if code and code != _code_files(stored.doc):
-                refused = await code_right.code_refusal(db, m, studio_held=studio_held)
-                if refused is not None:
-                    raise CodeRefused(refused)
             files_encoded, files_sha = check_draft_files(files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = manifest_hash(manifest) != manifest_hash(current.manifest)
