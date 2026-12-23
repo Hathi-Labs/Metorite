@@ -27,14 +27,19 @@ Mutations (R7). ``T`` is ``agent_edge/tools.py``, ``O`` is
   ``test_branch_zero_refuses_each_studio_pair_without_studio_write``.
 * M6. ``P`` ``check_folder``: call ``join_folder`` itself.
   ``test_the_check_routes_share_the_join_of_put_tree``.
+* M7. ``T`` ``studio_access``: drop the flag test, or the scope test.
+  ``test_whoami_names_the_step_for_a_connection_without_studio_write``.
 """
 from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import inspect
 import json
+import re
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,6 +53,7 @@ from agent_edge import gateway_client, tools
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
 
+REPO = Path(__file__).resolve().parents[2]
 GOOD = w.GOOD
 PID = w._uuid(52771)
 OTHER = w._uuid(52772)
@@ -71,6 +77,8 @@ class _Gateway(w._Gateway):
     def _answer(self, r: SimpleNamespace) -> tuple[int, Any]:
         if (r.method, r.path) in self.answers:
             return self.answers[(r.method, r.path)]
+        if (r.method, r.path) == ("GET", "/auth/me"):
+            return 200, {"email": "agent-member@x.test"}
         if (r.method, r.path) == ("GET", "/studio/packages"):
             return 200, {"packages": [
                 {"id": PID, "name": "Visits", "updated_at": w.V1, "slug": "x"},
@@ -176,6 +184,89 @@ async def test_a_connection_without_studio_write_sees_no_studio_tool(edge, monke
     assert not studio & await _listed()
     # The one request is the read of the delete switch at tools/list.
     assert not [q for q in edge.gateway.requests if q.path.startswith("/studio")]
+
+
+# ── STU-MCP S0 (§6.9, task 6504): the one step that turns the tools on ─────
+
+
+async def _studio_access(token: str) -> Any:
+    return _structured(await _tool("whoami", {}, token))["studio_access"]
+
+
+async def test_whoami_names_the_step_for_a_connection_without_studio_write(edge, monkeypatch):
+    """S0. The agent of a connection with no ``studio:write`` reads the one
+    step in ``whoami``. A connection that holds the scope reads null, and an
+    org that ``studio_folder_allowed`` leaves out reads null, so a dark
+    feature is never named. Mutations: drop the flag test, or the scope
+    test, of ``tools.studio_access``."""
+    edge.tokens["old"] = w._lookup()
+    assert await _studio_access("old") == tools.TEXT_STUDIO_STEP
+    assert await _studio_access(GOOD) is None
+    for flag in ("studio_folder_orgs", "studio_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "")
+        assert await _studio_access("old") is None, flag
+        monkeypatch.setattr(get_settings(), flag, "*")
+
+
+async def test_whoami_names_no_step_for_a_member_without_the_studio_app(edge):
+    """S0. A new sign-in gives no Studio app to a member who has none."""
+    edge.tokens["old"] = w._lookup()
+    me = {"email": "agent-member@x.test", "features": ["projects"]}
+    edge.gateway.answers[("GET", "/auth/me")] = (200, me)
+    assert await _studio_access("old") is None
+    edge.gateway.answers[("GET", "/auth/me")] = (200, {**me, "features": ["studio"]})
+    assert await _studio_access("old") == tools.TEXT_STUDIO_STEP
+
+
+async def test_read_playbook_names_the_step_on_the_studio_topic_only(edge, monkeypatch):
+    """S0. The topic of the Studio kit carries the same sentence, and no
+    other topic does. A connection with the scope gets no key."""
+    monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+    edge.tokens["old"] = w._lookup()
+    topic = {"topic": "studio-app"}
+    assert _structured(await _tool("read_playbook", topic, "old"))[
+        "studio_access"] == tools.TEXT_STUDIO_STEP
+    assert "studio_access" not in _structured(await _tool("read_playbook", topic))
+    assert "studio_access" not in _structured(
+        await _tool("read_playbook", {"topic": "start-here"}, "old"))
+
+
+def _caller(scopes: tuple[str, ...], *, held: tuple[str, ...] | None = None,
+            credential: str = "oauth") -> Any:
+    lookup = w._lookup(scope=" ".join(scopes), scopes=scopes)
+    lookup = dataclasses.replace(lookup, credential=credential)
+    return SimpleNamespace(lookup=lookup, scopes=frozenset(held if held is not None else scopes))
+
+
+def test_the_step_fits_the_credential(edge):
+    """S0. The read-only door drops the scope of a connection that holds it, so
+    a new sign-in does not help and no step shows. A box token has no
+    consent page, so it reads its own step. A runner token reads none."""
+    assert tools.studio_access(_caller(STUDIO_SCOPES, held=("projects:read",))) is None
+    read = ("projects:read",)
+    assert tools.studio_access(_caller(read)) == tools.TEXT_STUDIO_STEP
+    assert tools.studio_access(_caller(read, credential="box")) == tools.TEXT_STUDIO_STEP_BOX
+    assert tools.studio_access(
+        _caller((agent_oauth.BOX_RUNNER,), credential="box")) is None
+
+
+def test_the_step_names_the_switch_of_the_consent_page():
+    """S0. The words in quotes are the label of ``studio:write`` in
+    ``consent.ts``. A new label with an old step would send the member to a
+    switch that does not exist."""
+    copy = (REPO / "workbench/control_plane/src/app/connect/authorize/consent.ts").read_text(
+        encoding="utf-8")
+    label = re.search(r'"studio:write":\s*\{.*?label:\s*"([^"]+)"', copy, re.S)
+    assert label, "consent.ts has no label for studio:write"
+    for text in (tools.TEXT_STUDIO_STEP, tools.TEXT_STUDIO_STEP_BOX):
+        assert f"'{label.group(1)}'" in text
+
+
+def test_the_note_of_whoami_shows_only_with_the_flag(edge, monkeypatch):
+    """S0. The description names Studio only for an org of the folder flag."""
+    assert "studio_access" in tools.WHOAMI.describe(w.ORG)["description"]
+    monkeypatch.setattr(get_settings(), "studio_folder_orgs", "")
+    assert "studio" not in tools.WHOAMI.describe(w.ORG)["description"].lower()
 
 
 def test_the_scope_stands_alone():

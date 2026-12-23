@@ -1057,6 +1057,8 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3d are AGENT-SAFE. S4 and the two flag flips are OWNER-GATE.
+
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
 | S0 | 6504 | The connection. An agent with no Studio scope reads the one step that turns the tools on | HIGH, the edge | None | `tests/unit/test_mcp_edge_studio_folder.py`: a connection with no `studio:write` reads the step in `whoami` and `read_playbook`, and an org off the flag reads nothing |
@@ -1065,6 +1067,7 @@ No tool shares an app, and no tool installs one for other people for the first t
 | S3a | 6507 | The backup, and `studio_export_data` | HIGH, a migration and data | S1 | `tests/unit/test_studio_data_backup_r8.py` (new, R8): the backup equals the data, and org A reads no backup of org B |
 | S3b | 6508 | `studio_import_data`, and the publish that migrates | HIGH, it changes records | S3a | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
 | S3c | 6509 | `studio_restore_data` | HIGH, it changes records | S3b | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
+| S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
 #### The flags
@@ -1072,14 +1075,14 @@ No tool shares an app, and no tool installs one for other people for the first t
 Both flags are lists of org ids, and both are empty by default. The owner flips them, because an outside agent then changes apps that other members use.
 
 - **`STUDIO_MCP_PUBLISH_ORGS`** opens S1 and S2. Its one reader is `agent_oauth.studio_publish_allowed`, which also needs `studio_folder_allowed`.
-- **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a, S3b and S3c. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`.
+- **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a to S3d. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`.
 
 With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
 #### Who may do what
 
 1. **The scope.** Each tool needs `studio:write` on the connection. No new scope exists. The words of the consent page change with S1, and only for an org on `STUDIO_MCP_PUBLISH_ORGS`. They then say "Read, save and publish your Studio apps."
-2. **The app.** The rule is the rule of the page. Today only the owner of an app reads its draft, saves it and publishes it (`packages.py` `_require_owned`). When the page gets a wider rule, the tools get it too, because they call the same route.
+2. **The app.** The rule is the rule of the page. Today only the owner of an app reads its draft, saves it and publishes it (`_require_owned` in `apps/services/gateway/gateway/routes/studio/packages.py`). When the page gets a wider rule, the tools get it too, because they call the same route.
 3. **The refusal (S2).** A member who sees the installed app and does not own it gets 403 `not_app_owner`. The text names the owner. A member who cannot see the app gets the 404 of today, so the refusal shows no hidden app.
 4. **Code.** The code-right gate, the code approval, the pause and the tool-version rule stay as they are.
 
@@ -1088,10 +1091,12 @@ With a flag off, the edge leaves its tools out of `tools/list`, and the route an
 A connection without `studio:write` sees no Studio tool. That is the owner decision of §6.5 rule 11, and it stays. The scope starts off on the consent page, so most connections do not hold it. The agent then has no way to know why the tools are absent.
 
 - `whoami` gains the optional field `studio_access`. It shows only for an org of `studio_folder_allowed`, and only when the connection has no `studio:write`. It holds one fixed sentence.
-- `read_playbook("studio-app")` shows the same sentence first, under the same rule.
+- A member who does not have the Studio app reads null, because a new sign-in does not help.
+- `read_playbook("studio-app")` returns the same field, under the same rule.
+- A box token has no consent page. Its sentence tells the member to connect with a browser sign-in.
 - **The step for the member:** "Sign in to the Metorite MCP again, and turn on 'Build your Studio apps' on the consent page."
 
-The slice also runs the real OAuth flow on the local stack, and it fixes each other fault that the run finds.
+The slice also runs the real OAuth flow on the local stack. Each other fault that the run finds gets its own task.
 
 #### S1: `studio_publish`
 
@@ -1100,27 +1105,28 @@ The slice also runs the real OAuth flow on the local stack, and it fixes each ot
 | `studio_publish` | `package_id`, `tree_sha`, `notes?`, `idempotency_key` | `POST /studio/packages/{id}/versions` with `{tree_sha, notes}` | `package_id`, `version`, `studio_url`, `created`, `objects_created`, `fields_added` and `unchecked_screens` |
 
 1. **One route.** `POST /studio/packages/{id}/versions` gains the optional key `tree_sha`. It stands in place of `based_on` and `files_based_on`, and a body with both forms is 422. A signed agent must send `tree_sha`.
-2. **Under the lock.** `publish_version` compares `tree_sha` with the locked row, in the same place where it compares the two hashes today. A stale value is 409 `draft_changed`, and nothing is written. A match also names the draft files, so the strict rule of G8b holds.
-3. **The checks of the page.** The page does not publish while its Problems panel holds an error, and the route does not know that panel. So with `tree_sha` the route also runs `screen_import_problems` over the draft. It then reads the compile results of the browser (`screen_checks.py`) for this draft hash. A failed result is 422 with the file and the message.
-4. **A screen that no browser compiled.** The server has no compiler. So the answer lists such screens in `unchecked_screens`, and it does not stop the publish. The tool text tells the agent to run `npm run check` of the kit first.
-5. **The key.** One key makes at most one version. A replay returns the version of the first call, with `created` false.
+2. **Under the lock.** `publish_version` compares `tree_sha` with the locked row, in the same place where it compares the two hashes today. A stale value is 409 `draft_changed`, and nothing is written. A match also names the draft files, so the strict rule of G8b holds. The compare runs before the `DraftFilesUnnamed` branch.
+3. **The checks of the page.** The page does not publish while its Problems panel holds an error, and the route does not know that panel. So with `tree_sha` the route also runs `screen_import_problems`, outside the session, on the draft that has this `tree_sha`. It then reads the compile results of the browser (`gateway/studio/screen_checks.py`), which use the key `draft_files_sha256`. An error is 422 with the file and the message.
+4. **A screen that no browser compiled.** The server has no compiler. So the answer lists such screens in `unchecked_screens`, and it does not stop the publish. When Redis does not answer, each screen goes in that list. The tool text tells the agent to run `npm run check` of the kit first.
+5. **One draft, one version.** A publish does not change the draft, so the same `tree_sha` matches again. So under the lock the route compares the draft with the live version. When both hashes are equal, it returns that version with `created` false, and it writes nothing. This covers a retry with a new key after a timeout.
 6. **The words of a refusal.** The edge maps each code to a fixed text. The problems of a 422 and of `objects_out_of_sync` go out with `file`, `path` and `message`, in the shape of `studio_check`. Each message is `untrusted_text`.
 7. **The audit.** The `publish` row of `app_audit` names the member. Its detail gains `via` for a signed agent.
-8. **What other members see.** A publish moves the private install of the owner only. An org or a group install keeps its version until the owner updates it in Studio (PKG-8b). The answer says so when such an install exists.
+8. **What other members see.** A publish moves the private install of the owner. A share with named people is a grant on that install, so they get the new version at once. An org or a group install keeps its version until the owner updates it in Studio (PKG-8b). The answer gives `shared_people`, a count, and `installs_behind`, the list of the installs that kept the old version.
+9. **Who is an agent.** The flag gate and the audit read `user.agent is not None`. `_acting_agent` is wider, because it also covers a run and the sandbox.
 
 #### S2: edit and overwrite
 
 1. **Edit.** `studio_push` with `package_id`, `base` and the changed files saves a new draft revision of that app. This works today. `studio_publish` then makes it live.
 2. **Overwrite.** `studio_push` gains `replace: true`. The files are then the whole folder, and a stored file that the folder does not name goes. `PUT /tree` takes the same key, and it makes one revision.
-3. **What an overwrite keeps.** The app keeps its id, so `app.json` of another app fits. The join puts the stored id in, as it puts `new_name` in for a new draft. The app keeps its logo. It also keeps each `logic/` file that the folder does not name, because a module is read-only here (CE-3a). The answer lists those files in `kept`.
-4. **Undo.** The revision before the overwrite stays in the list of G17, so the member can go back in Studio.
+3. **What an overwrite keeps.** The app keeps its id, so `app.json` of another app fits. The join puts the stored id in, as it puts `new_name` in for a new draft. The app keeps its stored logo, so the join drops a `logo` of the folder. It also keeps each `logic/` file that the folder does not name, because a module is read-only here (CE-3a). The answer lists those files in `kept`. A `logic/` file with other text is 409, as today. The refusal of a new dark key also stays.
+4. **Undo.** The revision before the overwrite stays in the list of G17, so the member can go back in Studio. After a migration, a revert that drops a live table is refused. The restore of S3c is then the way back.
 5. **The base is still needed.** An overwrite with a stale `base` gets 409, so it never removes an edit that the agent did not see.
 
 #### S3: the data
 
 **Today.** `sync_objects` refuses a publish that removes or changes a published table or field, with 409 `objects_out_of_sync`. So no data goes away today, and no app can change its data shape. S3 opens that change, with a backup in front of it.
 
-**A shape change** is any problem of these kinds in the plan of `sync_objects`: `object_removed`, `field_removed`, `field_changed` and `required_over_records`. Each other kind stays a refusal. An object with `append_only` takes no shape change, because its records are a ledger. The publish names it and stops.
+**A shape change** is any problem of these kinds in the plan of `sync_objects`: `object_removed`, `field_removed`, `field_changed` and `required_over_records`. A new or changed formula, roll-up or lookup over records counts too (`rules_refused`). The migration writer alone allows it, and it computes each value again. Each other kind stays a refusal. An object with `append_only` takes no shape change, because its records are a ledger. The publish names it and stops.
 
 **The flow of the agent:**
 
@@ -1135,26 +1141,27 @@ The slice also runs the real OAuth flow on the local stack, and it fixes each ot
 
 | Table | What a row holds |
 |---|---|
-| `studio_data_backups` | One backup: the package, its live version, the reason (`export` or `before_restore`), the member, the counts, the data mark, `created_at` and `expires_at` |
-| `studio_backup_rows` | One record, or one history row of a record: the object, the old id, the kind and the whole row as JSON |
-| `studio_backup_files` | One file: each column of `studio_record_files`. An upload keeps its `object_key`. A render keeps its bytes |
+| `studio_data_backups` | One backup: the package, its live version, the reason (`export` or `before_restore`), the member, the counts, the bytes, the data mark, the job state, `created_at` and `expires_at` |
+| `studio_backup_rows` | One whole row as JSON, with its old id and its kind: `object`, `field`, `counter`, `record` or `history` |
+| `studio_backup_files` | One file: each column of `studio_record_files`. An upload keeps its `object_key`. A render keeps its bytes. No unique key on `object_key`. A staged upload, which has no record, is not copied |
 | `studio_migration_rows` | One migrated record of S3b: the backup, the object, the record id, and the values or null |
 
-- Each table is tenant-scoped with FORCE RLS (R5). Each one cascades from the package, so a deleted app leaves no copy of its data.
-- **The backup is whole.** The server copies every record and every file of the package, under the `apps` row lock and then the org lock. That is the lock order of a publish. The copy is `INSERT ... SELECT`, so no record leaves Postgres.
-- **The bytes of an upload stay in one place.** `files_store.held_keys` also counts the keys of `studio_backup_files`. So the daily sweep never deletes bytes that a backup names.
+- Each table is tenant-scoped with FORCE RLS (R5). Each one cascades from the package, so a deleted app leaves no copy of its data. The member purge list (`routes/admin/members.py`) names the four tables.
+- **The backup is whole.** The server copies every object, field, counter, record, history row and file of the package. It reads one REPEATABLE READ snapshot, so it takes no org lock and it stops no write. The copy is `INSERT ... SELECT`, so no record leaves Postgres. The hot rows are not copied, because the store computes them.
+- **The bytes of an upload stay in one place.** `files_store.held_keys` also counts the keys of `studio_backup_files`. So the daily sweep never deletes bytes that a backup names. The copy locks each file row FOR SHARE, so the sweep cannot release a key before the backup commits.
 - **The data mark** is a hash of the count, the newest `updated_at` and the newest history id of each object. A later write changes it.
-- **The time limit** is `BACKUP_TIMEOUT_MS`, 20 seconds. The org lock stops each record write of the org meanwhile. Past the limit the call rolls back with 503 and says so. No record cap exists.
+- **It is a job.** The edge stops a request after 10 seconds, so a long copy cannot run inside a call. The POST writes the backup row with the state `running` and answers at once. The job copies all rows in one transaction and sets `ready` in the same transaction. The agent reads the state with `studio_export_data`. A job past `BACKUP_TIMEOUT_MS`, 120 seconds, or a gateway that stops, gives `failed`, and no partial backup exists.
+- **The size limit** is `BACKUP_ORG_BYTES`, 4 GiB of rows and render bytes for an org. Past it the export is 409 `backup_too_large`, with the size. A migration then cannot run, so no data goes without a backup.
 - **A backup lives 30 days** (`BACKUP_DAYS`). The daily loop deletes an expired backup in chunks. A backup that a migration used keeps its 30 days from the migration. An app keeps at most 5 unused backups, and a new export replaces the oldest unused one.
 
 **The export (S3a).**
 
 | Tool | Input | Gateway route | Returns |
 |---|---|---|---|
-| `studio_export_data` | `package_id`, then `backup_id`, `object` and `cursor` for each page | `POST /studio/packages/{id}/backups`, then `GET .../backups/{backup_id}/records` and `GET .../backups/{backup_id}/files` | `backup_id`, `expires_at`, `objects` (name, fields, count, `hidden`), `records` (id and values, each value U), `files` (id, record, field, name, size, `url`) and `cursor` |
+| `studio_export_data` | `package_id`, then `backup_id`, `object` and `cursor` for each page | `POST /studio/packages/{id}/backups`, then `GET .../backups/{backup_id}/records` and `GET .../backups/{backup_id}/files` | `backup_id`, `expires_at`, `state`, `objects` (name, fields, count), `records` (id and values, each value U), `files` (id, record, field, name, size, `url`) and `cursor` |
 
-- **The door rules.** The agent reads as the member. The export runs the row rules and the field rules of the app for that member, through the reader that the app page uses. The backup stays whole, and the export says `hidden: true` for a table with a hidden row or a hidden field.
-- **A file link** goes through the one signed-link seam of the gateway. It works for 10 minutes, for one file and for that member. It carries no key of the object store.
+- **The door rules.** The agent reads as the member. The export runs the row rules and the field rules of the app for that member, through the reader that the app page uses. Only the owner publishes today, and the owner reads every row, so nothing is hidden. The rule guards a later, wider right: a table with hidden data is 403 `data_hidden`.
+- **A file link** opens a download door on the edge, `agent_edge/studio_file_download.py` (new). It follows the pattern of `acb_auth.agent_upload_link` and `agent_edge/file_upload.py`. The link works for 10 minutes, for one file of one backup. The door reads the connection again, so a revoked connection opens nothing. The link carries no key of the object store. Fence: `tests/unit/test_studio_data_backup_r8.py`.
 - **The page size** is at most 500 records and 1 MB.
 - Each export writes one `app_audit` row with the counts and the connection. It holds no value.
 
@@ -1170,20 +1177,26 @@ The slice also runs the real OAuth flow on the local stack, and it fixes each ot
 3. **No silent loss.** Each record that keeps its values must fit the new shape. If one does not fit, the publish is 409 `records_do_not_fit`, with the first 50. A removed table that holds records must be in `remove_objects`, and the refusal gives its count.
 4. **The ids stay.** A changed record keeps its id, its author and its creation time. So a relation from another table stays good. A new record with an `id` that the backup does not hold is 422.
 5. **The files.** A staged record names a file by its id from the backup. The file moves to the field and the object that name it. A file that no record names goes from the live app and stays in the backup. An import of new bytes is not in this slice.
-6. **One transaction.** The publish locks the `apps` row and then the org lock. It compares the data mark with the mark of the backup, and a difference is 409 `data_changed`. Then it writes the version, the objects, the fields and the records, and it moves the installs. A fault at any step rolls back all of it.
+6. **One transaction, as a job.** With `backup_id`, the publish answers `state: running`, and a call with the same key gives the state and then the version. The job locks the `apps` row and then the org lock. It compares the data mark with the mark of the backup, and a difference is 409 `data_changed`. Then it writes the version, the objects, the fields and the records, and it moves the installs. A fault at any step rolls back all of it.
 7. **Computed values.** The store computes formulas, roll-ups and hot rows again after the move, with its own functions. An auto-number keeps its value and its counter.
-8. **Hidden data.** The member must be able to read each row and each field of a table that changes. Else the publish is 403 `data_hidden`. An agent must not remove data that its member cannot see.
+8. **Hidden data.** The rule of the export holds here too. An agent must not remove data that its member cannot see.
 9. **No events.** A migration starts no workflow and rings no bell. It writes one `app_audit` row, `package.data_migrate`, with the counts.
-10. **The installs.** An old version on the new shape would break the app for other members. So the publish also moves each install of the package to the new version. It uses the functions and the gates of the install route. Those gates are the right `studio:publish`, the consent that widens, and the approval. If a gate refuses, the publish is 409 `installs_behind`, and nothing is written. The text names the scope and the gate.
-11. **An org install needs a person.** An agent can never approve an app for the org (STU-CF-1a). So for such an app the agent prepares the migration, and the owner presses Publish in Studio. The Publish box shows the staged migration, and it sends the same `backup_id`. This is slice S3b too.
-12. **The time limit** is `MIGRATE_TIMEOUT_MS`, 60 seconds. Past it everything rolls back, and the text gives the number of records.
+10. **The installs.** An old version on the new shape would break the app for other members. So S3b takes only an app with no org install, and with no group install of code. For such an app the publish moves each install in the same transaction, with the gates of the install route. Each other app is 409 `installs_behind`, and nothing is written. The text names the scope. S3d opens those apps.
+11. **The time limit** is `MIGRATE_TIMEOUT_MS`, 60 seconds. The job holds the org lock, so each Studio write of the org waits or gets 503 in that time. Past the limit everything rolls back, and the text gives the number of records.
+12. **What goes stale.** The answer lists the saved views and the workflow triggers that name a removed table or field. They stay, and the member repairs them in Studio. A migration is 409 `batch_open` while a batch of the app is open. The history rows keep the old values of a removed field, because they are a record of what happened. The writer deletes the counter row and the file rows of a removed field.
+
+**The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
+
+- `studio_publish` with `backup_id` then stores a prepared version. It is not live, and it changes no table and no record.
+- A person reads and approves that version in Studio, by the approval path of today. The Publish box shows the counts of the migration.
+- The press of that person runs the job of S3b on the prepared version. A data mark that changed is 409 `data_changed`, and the agent exports again.
 
 **The restore (S3c).** `studio_restore_data` takes `package_id`, `backup_id`, `tree_sha` and `idempotency_key`. Its route is `POST /studio/packages/{id}/backups/{backup_id}/restore`.
 
 1. It makes a backup of the data of now first, with the reason `before_restore`. So a member can undo a restore.
-2. It calls `packages_store.rollback` to the version of the backup. That makes a new version, and the draft of now stays in the revisions.
-3. It puts back each object, field, record, history row and file with its old id. It uses the writer of S3b, so one writer exists.
-4. All steps are one transaction, with the locks, the hidden-data rule and the install gates of S3b.
+2. It calls `packages_store.rollback` to the version of the backup. That makes a new version, and the draft of now stays in the revisions. When the version of the backup is still live, it skips this step. A version that the rules of today refuse gives 422 with the problems, and nothing changes.
+3. It puts back each object, field, counter, record, history row and file with its old id and its old times. `define_object` makes new ids, so the writer of S3b gets one insert path that takes them. A render file gets the new version as its `app_version`, so a viewer still opens it.
+4. All steps are one job and one transaction, with the locks, the hidden-data rule and the install rule of S3b.
 5. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
 
 **The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.

@@ -2109,11 +2109,12 @@ def _structured(result: dict[str, Any]) -> dict[str, Any]:
 
 
 class TestWhoami:
-    """D9 for ``whoami``: exactly its eight keys, each from its source (§9.1).
+    """D9 for ``whoami``: exactly its nine keys, each from its source (§9.1).
     EA-17a added ``left_out_projects`` (D-EA-12). BOX-ON-2 added
-    ``connection_name``, null for a connection that is not a box."""
+    ``connection_name``, null for a connection that is not a box. STU-MCP S0
+    added ``studio_access``."""
 
-    async def test_whoami_returns_exactly_its_eight_keys(self, armed):
+    async def test_whoami_returns_exactly_its_nine_keys(self, armed):
         armed.store.tokens[GOOD] = TokenLookup(
             connection_id=CONN, organization_id=ORG, kind="access",
             client_id="https://client.example/meta.json", resource=RESOURCE,
@@ -2125,8 +2126,9 @@ class TestWhoami:
         assert tuple(body) == tools.WHOAMI_KEYS
         assert set(body) == {"email", "organization_id", "scopes", "pinned_projects",
                              "left_out_projects", "include_personal", "server_time",
-                             "connection_name"}
+                             "connection_name", "studio_access"}
         assert body["connection_name"] is None, "an OAuth connection has no box name"
+        assert body["studio_access"] is None, "the Studio folder is dark for this org"
         assert body["email"] == "agent-member@x.test"
         assert body["organization_id"] == ORG, "from the token row, not /auth/me"
         assert body["scopes"] == ["projects:read", "projects:write"]
