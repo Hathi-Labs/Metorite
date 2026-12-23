@@ -128,12 +128,7 @@ from acb_common.edge_vocabulary import (
     RELATIONS,
     Relation,
 )
-from acb_common.studio_fields import (
-    CORE_BARE_TARGETS,
-    CORE_RELATION_TARGETS,
-    CORE_TARGET_ALIASES,
-    core_record_kind,
-)
+from acb_common.studio_fields import CORE_RELATION_TARGETS, core_record_kind
 from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
@@ -142,6 +137,7 @@ from gateway.kb_entities import probable
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
+from gateway.studio import objects_store
 
 _log = get_logger("gateway.kb_entities.graph")
 
@@ -734,37 +730,12 @@ def keys_allowed(organization_id: str | None) -> bool:
 # changed relation moves the edge, and a deleted record loses it. A form has no
 # ambiguous row, because a stored id names one record.
 
-#: The table of each core target. Its row must be there, in the same org.
-_STUDIO_TARGET_TABLES: dict[str, str] = {
-    "crm.lead": "crm_leads", "crm.contact": "crm_contacts",
-    "crm.company": "crm_companies", "crm.deal": "crm_deals",
-    "task": "pm_tasks", "project": "pm_projects", "person": "people",
-}
-
-
 def _studio_form(target: str) -> EdgeForm:
-    """The form of the core target *target* (``studio_fields``). It reads each
-    spelling of the target. A bare name that is an object of the same app
-    means that object, so it gives no row (``studio_fields.core_kind_of``)."""
-    spellings = (target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target))
-    names = ", ".join(f"'{s}'" for s in spellings)
-    own = ("" if target not in CORE_BARE_TARGETS else
-           " AND NOT EXISTS (SELECT 1 FROM studio_objects o "
-           "JOIN studio_objects d ON d.organization_id = o.organization_id "
-           f"AND d.package_id = o.package_id AND d.name = '{target}' "
-           "WHERE o.organization_id = f.organization_id AND o.id = f.object_id)")
+    """The form of the core target *target* (``studio_fields``). The store owns
+    the SQL on the Studio tables (``objects_store.relation_links_sql``)."""
     return EdgeForm(
         "studio_relation", "studio_record", core_record_kind(target),
-        "SELECT r.id::text AS s, t.id::text AS t, 1 AS n FROM studio_object_fields f "
-        "JOIN studio_records r ON r.organization_id = f.organization_id "
-        "AND r.object_id = f.object_id "
-        "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) "
-        "WHEN 'array' THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) AS v(one) "
-        f"JOIN {_STUDIO_TARGET_TABLES[target]} t ON t.organization_id = f.organization_id "
-        "AND replace(t.id::text, '-', '') = replace(lower(v.one ->> 'id'), '-', '') "
-        "WHERE f.organization_id = CAST(:org AS uuid) AND f.type = 'relation' "
-        f"AND f.spec ->> 'to' IN ({names}){own}",
-        identifier=True)
+        objects_store.relation_links_sql(target), identifier=True)
 
 
 #: One form for each core target, because the reconcile of a form owns every

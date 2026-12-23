@@ -1681,13 +1681,6 @@ only. Its one reader is
 next seed. The flip is AGENT-SAFE under the `enforcement-flip` grant, after
 the owner sees the first live Zoho consent.
 
-`GRAPH_STUDIO_ORGS` puts the Studio records of each listed org into the graph
-(`knowledge_graph.md` §4.1, BRAIN-7). The nightly sweep writes one edge of ids
-for each relation field that names a core record. Company search opens such a
-record as the member. Its one reader is `gateway.kb_entities.graph.studio_allowed`.
-The sweep also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next
-sweep and at the next search. The owner approves the flip.
-
 `GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
 (`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
 E.164 form, and a number that 5 records or more share links nothing. Its
@@ -1722,6 +1715,13 @@ reads no edge, and the answer is the one of FIND-3. It acts only with
 `FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
 `gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
 in the list spends nothing, so the flip is `enforcement-flip`.
+
+`GRAPH_STUDIO_ORGS` puts the Studio records of each listed org into the graph
+(`knowledge_graph.md` §4.1, BRAIN-7). The nightly sweep writes one edge of ids
+for each relation field that names a core record. Company search opens such a
+record as the member. Its one reader is `gateway.kb_entities.graph.studio_allowed`.
+The sweep also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next
+sweep and at the next search. The owner approves the flip.
 
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs

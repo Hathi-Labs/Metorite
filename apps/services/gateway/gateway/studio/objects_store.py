@@ -383,6 +383,9 @@ from acb_common.studio_access import (
     with_formulas,
 )
 from acb_common.studio_fields import (
+    CORE_BARE_TARGETS,
+    CORE_CRM_TARGETS,
+    CORE_TARGET_ALIASES,
     HISTORY_DECISION,
     HISTORY_VALUES,
     HOT_TEXT_CHARS,
@@ -3181,6 +3184,40 @@ class RecordPlace:
     object_id: str
     object_name: str
     package_id: str
+
+
+#: The table of each core target. Its row must be there, in the same org.
+_CORE_TARGET_TABLES: dict[str, str] = {
+    **dict(zip(CORE_CRM_TARGETS, ("crm_leads", "crm_contacts", "crm_companies", "crm_deals"),
+               strict=True)),
+    "task": "pm_tasks", "project": "pm_projects", "person": "people",
+}
+
+
+def relation_links_sql(target: str) -> str:
+    """BRAIN-7. The ids of each record of the org ``:org``, and of the row of
+    the core target *target* that a relation field of the record names. It
+    reads ids and no text. The nightly sweep of the graph runs it
+    (``kb_entities/graph.py``). It reads each spelling of the target. A bare
+    name that is an object of the same app means that object, so it gives no
+    row (``studio_fields.core_kind_of``)."""
+    spellings = (target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target))
+    names = ", ".join(f"'{s}'" for s in spellings)
+    own = ("" if target not in CORE_BARE_TARGETS else
+           " AND NOT EXISTS (SELECT 1 FROM studio_objects o "
+           "JOIN studio_objects d ON d.organization_id = o.organization_id "
+           f"AND d.package_id = o.package_id AND d.name = '{target}' "
+           "WHERE o.organization_id = f.organization_id AND o.id = f.object_id)")
+    return (
+        "SELECT r.id::text AS s, t.id::text AS t, 1 AS n FROM studio_object_fields f "
+        "JOIN studio_records r ON r.organization_id = f.organization_id "
+        "AND r.object_id = f.object_id "
+        "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) "
+        "WHEN 'array' THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) AS v(one) "
+        f"JOIN {_CORE_TARGET_TABLES[target]} t ON t.organization_id = f.organization_id "
+        "AND replace(t.id::text, '-', '') = replace(lower(v.one ->> 'id'), '-', '') "
+        "WHERE f.organization_id = CAST(:org AS uuid) AND f.type = 'relation' "
+        f"AND f.spec ->> 'to' IN ({names}){own}")
 
 
 async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
