@@ -187,6 +187,11 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
     });
   }
 
+  test("a stored reply with no form opens with the compact form that the server adds", async ({ page }) => {
+    const { box } = await openPoppedOut(page, "", layout(SHORT));
+    await expect(box).toHaveValue(`${TEXT}\n\n${SHORT}`);
+  });
+
   // One pasted signature: the case that main has too.
   const ONE = { signature_text: FULL };
 
