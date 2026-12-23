@@ -28,4 +28,6 @@ Verify: `uv run pytest tests/unit/test_admin_member_purge.py tests/unit/test_adm
 
 ## Done when
 
-R8, two orgs. A purge, a DELETE, a PATCH to `removed` and a group delete clear the map of org A only. A suspend and a rollback keep it. A stale PUT that names a leaver is refused. A removal and a PUT in parallel end with no deadlock and no leaver in the map. An unshare, then a new share, gives no role. A fence goes red when a writer drops its call
+R8, two orgs. A purge, a DELETE, a PATCH to `removed` and a group delete clear the map of org A only. A suspend and a rollback keep it. A stale PUT that names a leaver is refused. A removal and a PUT in parallel end with no deadlock and no leaver in the map.
+
+An unshare, then a new share, gives no role. A fence goes red when a writer drops its call
