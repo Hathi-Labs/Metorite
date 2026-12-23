@@ -9,7 +9,7 @@
       "name": "ticket",
       "label": "Ticket",
       "fields": [
-        {"key": "number", "type": "text", "label": "Ticket number", "required": true},
+        {"key": "number", "type": "text", "label": "Ticket number", "required": true, "hot": true},
         {"key": "subject", "type": "text", "label": "Subject", "required": true},
         {"key": "customer", "type": "text", "label": "Customer"},
         {"key": "contact_email", "type": "email", "label": "Contact email"},

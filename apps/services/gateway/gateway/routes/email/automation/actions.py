@@ -138,7 +138,7 @@ async def remove_label(
 
     Same one-writer discipline — provider FIRST (so an authoritative round-trip
     provider like Outlook doesn't re-add it on the next sync), then the local
-    ``categories`` mirror via a race-free ``array_remove``. This is what makes a
+    ``categories`` mirror (:func:`mirror_removal`). This is what makes a
     Fix correction visible on the message it was corrected from, not just on
     future mail.
     """
@@ -147,10 +147,23 @@ async def remove_label(
         return
     if provider is not None and provider_msg_id:
         await provider.set_labels(provider_msg_id, add=[], remove=[lbl])
+    await mirror_removal(db, message_id, [lbl])
+
+
+async def mirror_removal(db: Any, message_id: str, labels: list[str]) -> None:
+    """The DB half of ``remove_label``: take *labels* off the ``categories``
+    mirror in one race-free statement. Call it after the provider took them.
+    A label that stays here looks to the next sync as a removal by the member,
+    and the label learner stores an exclude pattern (task 6640).
+
+    The case of a name does not count, as in the label learner and in Gmail:
+    a sync writes "Newsletter" over the "newsletter" of a rule."""
     await db.execute(text(
-        "UPDATE email_messages SET categories = array_remove(categories, :lbl), "
-        "updated_at = now() WHERE id = :id"
-    ), {"id": message_id, "lbl": lbl})
+        "UPDATE email_messages SET categories = ARRAY("
+        "  SELECT c FROM unnest(categories) AS c WHERE lower(c) NOT IN ("
+        "    SELECT lower(l) FROM unnest(CAST(:rm AS text[])) AS l)"
+        "), updated_at = now() WHERE id = :id"
+    ), {"id": message_id, "rm": labels})
 
 
 async def _rule_label_values(db: Any, rule_id: str) -> list[str]:

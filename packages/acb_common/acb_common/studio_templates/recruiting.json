@@ -9,7 +9,7 @@
       "name": "opening",
       "label": "Opening",
       "fields": [
-        {"key": "title", "type": "text", "label": "Job title", "required": true},
+        {"key": "title", "type": "text", "label": "Job title", "required": true, "hot": true},
         {"key": "team", "type": "text", "label": "Team"},
         {"key": "location", "type": "text", "label": "Location"},
         {"key": "status", "type": "select", "label": "Status", "options": ["open", "on hold", "closed"]},
@@ -22,7 +22,7 @@
       "name": "candidate",
       "label": "Candidate",
       "fields": [
-        {"key": "name", "type": "text", "label": "Name", "required": true},
+        {"key": "name", "type": "text", "label": "Name", "required": true, "hot": true},
         {"key": "email", "type": "email", "label": "Email"},
         {"key": "phone", "type": "phone", "label": "Phone"},
         {"key": "opening", "type": "relation", "label": "Opening", "to": "opening"},
