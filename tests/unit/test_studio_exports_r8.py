@@ -636,6 +636,53 @@ def test_r8_a_rule_that_a_later_version_dropped_still_hides_its_values(apps, lev
     assert [r["data"] for r in _run(w, go)[1]["records"]] == [{"title": "Kim"}]
 
 
+@pytest.mark.parametrize("level", ["personal", "restricted"])
+def test_r8_a_reveal_in_a_gives_no_sensitive_field_through_b(apps, levels_on, level) -> None:
+    """Point 15 with SHARE-2b. Ana has a role in A that reveals the salary, so A shows it to her.
+    App B still gets no salary and no total, for Ana, for Ben and for the owner of A. A filter or a
+    sort on such a field gives the text of a field that does not exist."""
+    w = apps
+
+    def doc(mid: str, gives: list[str], *, said: bool = True) -> dict[str, Any]:
+        d = _staff(mid, gives, level=level)
+        d["roles"] = ["hr", "plain"]
+        d["objects"][0]["access"] = [{"role": "hr", "read": "all", "reveal": ["salary", "total"]},
+                                     {"role": "plain", "read": "all"}]
+        if not said:
+            for f in d["objects"][0]["fields"]:
+                f.pop("sensitivity", None)
+        return d
+
+    async def go() -> dict[str, Any]:
+        mid = _mid()
+        pid = await _app(w, OWEN, doc(mid, ["title"]))
+        await _roles(w, pid, {"hr": [ANA], "plain": [BEN]})
+        rid = await _item(w, pid, title="Kim", qty=1, salary=7100)
+        out: dict[str, Any] = {"own": await _door(w.a, ANA, pid, "find", {})}
+        # A version that exports the two fields all the same, with its levels and with none.
+        for said in (True, False):
+            _swap(w, pid, doc(mid, ["title", "salary", "total"], said=said))
+            _swap(w, w.report, _report(w.report_id, pid))
+            for who in (ANA, BEN, OWEN):
+                out[f"{said} {who}"] = [await _list(w, who),
+                                        await _door(w.a, who, w.report, "one", {"id": rid})]
+                out[f"hint {said} {who}"] = [json.dumps([
+                    await _list(w, who, {"filter": [{"field": key, "op": "gt", "value": 1}]}),
+                    await _list(w, who, {"sort": {"field": key, "dir": "asc"}}),
+                ]).replace(key, "KEY") for key in ("salary", "total", "nope")]
+        return out
+
+    got = _run(w, go)
+    assert "7100" in json.dumps(got.pop("own"), default=str)
+    for key, answers in got.items():
+        if key.startswith("hint"):
+            assert len(set(answers)) == 1, (key, answers)
+            continue
+        assert [a[0] for a in answers] == [200, 200], (key, answers)
+        body = json.dumps(answers, default=str)
+        assert "Kim" in body and "7100" not in body and "7101" not in body, (key, body)
+
+
 def test_r8_an_app_reads_nothing_of_a_through_b(apps) -> None:
     """No chain. B has no object ``item`` and cannot export what it reads. An app C that
     names B gets the one 404, and C cannot publish it."""
