@@ -9,6 +9,7 @@
  * Mutation 3: return an empty set in `leaveOut`. "the form" turns red.
  * Mutation 4: drop `laneWithheld` in `buildLanes`. "the board" turns red.
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -17,19 +18,20 @@ import { CardValue } from "@/components/studio/StudioBoard";
 import { KEEP_HINT, FormView } from "@/components/studio/StudioForm";
 import { Value } from "@/components/studio/StudioDetail";
 import { rowSubject } from "@/components/studio/StudioTable";
+import { gridData } from "./dataDoor";
 import { cardTitle, displayValue, fieldGrid, linkText, parseFields } from "./blocks";
 import { LOCKED_LANE, buildLanes, laneWithheld, parseBoard } from "./boardModel";
 import type { FieldSpec } from "./fieldCheck";
-import { MARK, idName, readsFor, titleSlot, withReads, withheldWord } from "./fieldLevel";
+import { MARK, idName, idNameCut, readsFor, titleSlot, withReads, withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
 import { parseGallery } from "./galleryModel";
 import { createEditor } from "./inlineEdit";
 import { fieldSpecs, objectBoardBlock, readableDetail, recordName, recordTitle } from "./packagePreview";
 import { searchRecords } from "./relationPick";
 import { parseRowActions, rowActionSubject, rowActionsFor, rowArgs } from "./rowAction";
-import { EMPTY_BUFFER, addRow, cellOf, fromStored, setCell } from "./sheetModel";
+import { EMPTY_BUFFER, addRow, cellOf, fromStored, setCell, syncStored } from "./sheetModel";
 import { pasteInto } from "./sheetPaste";
-import { mapView } from "./viewBlocks";
+import { cardListBlock, mapView } from "./viewBlocks";
 import { StudioTreeView } from "@/components/studio/StudioTree";
 
 const LEVELS = ["personal", "restricted"] as const;
@@ -127,6 +129,52 @@ describe("the words that name a record on the screen", () => {
   });
 });
 
+describe("a title on a card, in a list and in the calendar", () => {
+  const specs = [f("name", "text", { sensitivity: "personal", record: "People", reads: true }), f("note", "text"), f("city", "text"), f("pay", "number"), f("grade", "text")];
+  const card = (shown: FieldSpec[], title?: string) => {
+    const p = parseGallery(cardListBlock({ card: title ? { title } : undefined } as never, specs, shown, { action: "a" }, "T", undefined).props.data);
+    if (!p.ok) throw new Error(p.reason);
+    return p.config;
+  };
+  it("a card list keeps a sensitive title that the view does not list", () => {
+    const c = card(specs.slice(1), "name");
+    expect(cardTitle(c.titleField, ROW)).toBe(NAME);
+    expect(c.cardFields.map((x) => x.key)).toEqual(["note", "city"]);
+  });
+  it("the value of a withheld title takes no slot of another field", () => {
+    expect(card(specs).cardFields.map((x) => x.key)).toEqual(["name", "note", "city"]);
+    const keys = (level?: string) => {
+      const list = [{ ...specs[0], sensitivity: level }, ...specs.slice(1), f("stage", "select", { options: ["Open"] })];
+      const p = parseBoard(objectBoardBlock({ name: "person" }, list, new Set(), { action: "l" })?.props.data);
+      return p.ok ? p.config.cardFields.map((x) => x.key) : [];
+    };
+    expect(keys("personal")).toEqual(["name", "note", "city", "pay"]);
+    expect(keys()).toEqual(["note", "city", "pay"]);
+  });
+  it("an empty title in a list names the record for the owner, and shows a value that is there", () => {
+    const first = (fields: FieldSpec[], row: Record<string, unknown>, named?: boolean) => fieldGrid(fields, [{ id: ID, ...row }], undefined, named).rows[0].cells[0];
+    for (const row of [{}, { name: null }, { name: " " }]) expect(first(specs, row)).toBe(NAME);
+    expect(first(specs, { name: "Ada" })).toBe("Ada");
+    expect(first(specs, {}, false)).toBe("");
+    expect(first(fieldsOf(), {})).toBe("");
+    expect((gridData({ buffer: true, fields: specs }, [{ id: "n:1", name: null }]).rows as { cells: string[] }[])[0].cells[0]).toBe("");
+  });
+  it("a row with no text title still gets the drawn name", () => {
+    expect(rowSubject([f("n", "number", { sensitivity: "personal", record: "People" })], { id: ID, n: 4 })).toBe(NAME);
+    expect(rowSubject([f("n", "number")], { id: ID, n: 4 })).toBe(ID);
+  });
+  it("the calendar puts the marks first", () => {
+    expect(idNameCut(specs[0], ID)).toBe("456789ab People");
+  });
+  it("a cleared cell of the sheet stays cleared when a fresh read hides the value", () => {
+    const [name] = specs;
+    const buf = fromStored([{ id: "l1", name: "Ada" }]);
+    const cleared = setCell(buf, buf.rows[0].uid, name, "").buf;
+    expect(syncStored(cleared, [{ id: "l1" }], specs).rows[0].edits).toEqual({ name: null });
+    expect(syncStored(cleared, [{ id: "l1" }], fieldsOf()).rows[0].edits).toEqual({});
+  });
+});
+
 describe("a member who reads the field (the owner)", () => {
   const owner = (level?: string) => fieldSpecs(readableDetail({ access: "owner", objects: [object(level)] } as never as { access: "owner"; objects: never[] }).objects[0]);
   const viewer = () => fieldSpecs(readableDetail({ access: "viewer", objects: [object("personal")] } as never as { access: "viewer"; objects: never[] }).objects[0]);
@@ -165,6 +213,18 @@ describe("a member who reads the field (the owner)", () => {
       const out = checkForm(fields, drafts, now, { opened });
       expect(out.ok && out.value).toEqual({ note: "x" });
     }
+  });
+});
+
+describe("a form that saves twice", () => {
+  it("compares with what it saved, so a value that goes back to the first one still goes out", () => {
+    const mail = f("mail", "text", { sensitivity: "personal", reads: true });
+    const first = { id: "r", mail: "a" };
+    const back = checkForm([mail], { mail: "a" }, { id: "r", mail: "b" }, { opened: { ...first, mail: "b" } });
+    expect(back.ok && back.value).toEqual({ mail: "a" });
+    const src = readFileSync(new URL("../../components/studio/StudioForm.tsx", import.meta.url), "utf8");
+    expect(src).toContain("if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });");
+    expect(src.match(/\{ opened: base \}/g)).toHaveLength(3);
   });
 });
 

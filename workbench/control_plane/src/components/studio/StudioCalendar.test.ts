@@ -71,10 +71,10 @@ describe("StudioCalendar: the frame", () => {
 });
 
 describe("StudioCalendar: a sensitive title (SHARE-2c-2)", () => {
-  it("names each event by the object and the end of the id, and never by the value", () => {
+  it("names each event by the end of the id and the object, and never by the value", () => {
     seed(ROWS);
     const html = draw({ ...MODEL, titleWithheld: { key: "title", type: "text", record: "Visit" } });
-    expect(html).toContain("Visit v1");
+    expect(html).toContain("v1 Visit");
     expect(html).not.toContain("Pump check");
   });
 });

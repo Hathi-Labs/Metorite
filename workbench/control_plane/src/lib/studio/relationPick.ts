@@ -3,7 +3,7 @@
  *
  * A relation whose target is an object of this app picks its record by name. The picker reads
  * `object:<to>.list` through the page's data door, so the viewer sees only what the door gives
- * them. The search is `contains` on the title field of the target (`titleKeyOf`, the REL-R1
+ * them. The search is `contains` on the title field of the target (`titleFieldOf`, the REL-R1
  * rule that `studio_fields.title_key_of` twins). A title field that is not text takes no
  * `contains` (`studio_query.OPS_BY_TYPE`), so the picker then reads the first page and keeps the
  * records whose name holds the words.

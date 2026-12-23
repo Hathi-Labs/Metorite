@@ -69,12 +69,13 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
     () => ({ action: listAction, args: relatedArgs({ field: lines.back }, recordId) }), [listAction, lines.back, recordId]);
   const stored = useCachedResource<Row[]>(canList ? sourceKey(door, source) : null, () => door.read(source));
 
+  const specs = useMemo(() => fieldSpecs(child), [child]);
   const [buf, setBuf] = useState<SheetBuffer>(EMPTY_BUFFER);
   const [seen, setSeen] = useState<Row[] | undefined>(undefined);
   // Fresh stored rows join the buffer while the member's edits stay (set state in render: no flash).
   if (stored.data && stored.data !== seen) {
     setSeen(stored.data);
-    setBuf((b) => syncStored(b, stored.data ?? []));
+    setBuf((b) => syncStored(b, stored.data ?? [], specs));
   }
 
   const [editing, setEditing] = useState<{ uid: string; key: string } | null>(null);
@@ -86,7 +87,6 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
   const busy = useRef(false);
   const focus = useRef<PasteFocus>({ uid: null, key: null });
 
-  const specs = useMemo(() => fieldSpecs(child), [child]);
   const computed = useMemo(() => computedKeys(child.rules), [child.rules]);
   const columns = useMemo(() => sheetColumns(specs, lines.back, computed, canWrite), [specs, lines.back, computed, canWrite]);
   const totals = useMemo(() => {
@@ -108,7 +108,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
   // The sheet builds its own rows from the buffer, so the names come from the stored read.
   const names = rowsMeta(stored.data)?.names;
   const grid = useMemo(
-    () => gridData({ fields: [...columns.map((c) => c.field), STATE_FIELD] }, rows, names),
+    () => gridData({ buffer: true, fields: [...columns.map((c) => c.field), STATE_FIELD] }, rows, names),
     [columns, rows, names]);
 
   const edit = useMemo<GridEdit | undefined>(() => {

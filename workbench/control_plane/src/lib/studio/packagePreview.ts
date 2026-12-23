@@ -6,7 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
-import { idName, isSensitive, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
+import { cardSlots, idName, isSensitive, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
@@ -135,10 +135,11 @@ export function objectBoardBlock(
 ): ReturnType<typeof boardBlock> | null {
   const groupBy = boardGroupKey(fields, computed, groupKey);
   if (!groupBy) return null;
-  const titleKey = titleSlot(titleFieldOf(fields.filter((f) => f.key !== groupBy)));
-  const cardFields = fields
-    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true)
-    .slice(0, MAX_CARD_FIELDS).map((f) => f.key);
+  const title = titleFieldOf(fields.filter((f) => f.key !== groupBy));
+  const titleKey = titleSlot(title);
+  const listed = fields
+    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true);
+  const cardFields = listed.slice(0, cardSlots(MAX_CARD_FIELDS, title, listed)).map((f) => f.key);
   return boardBlock({
     fields, groupBy, ...(titleKey ? { titleField: titleKey } : {}), cardFields,
     ...(canUpdate ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
@@ -152,11 +153,6 @@ export function missingObjectNote(
 ): string | null {
   if (!wanted || objects.length === 0 || objects.some((o) => o.name === wanted)) return null;
   return `No object named ${wanted}. Showing ${objects[0].label ?? objects[0].name}.`;
-}
-
-/** The field that names a record: the first text field, else the first field. */
-export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
-  return titleFieldOf(fields)?.key ?? null;
 }
 
 /** SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`). */

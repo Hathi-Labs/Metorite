@@ -433,7 +433,7 @@ export function gridData(
   // A Table of a Studio object names its `fields` (STU-D2a). A column is a
   // field: its label, its cell kind and its words come from the field type.
   const fields = parseFields(data.fields);
-  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names) };
+  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names, data.buffer !== true) };
   let columns = Array.isArray(data.columns) ? data.columns.map((c) => text(c)) : [];
   const clean = rows.filter((r) => r && typeof r === "object");
   if (columns.length === 0 && clean.length > 0) {

@@ -18,9 +18,10 @@
  *    rule of a sum would refuse each chunk. A paste of more rows waits on the batch of E8.
  */
 import { labelOf } from "./blocks";
-import { idName, withheldWord } from "./fieldLevel";
+import type { FieldSpec } from "./fieldCheck";
+import { MARK, idName, isSensitive, withheldWord } from "./fieldLevel";
 import {
-  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, addRow, blankOverWithheld, cellValue, saveCount, withValue,
+  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, type SheetRow, addRow, cellValue, saveCount, withValue,
 } from "./sheetModel";
 
 /** Read tab-separated text into rows of cells. A trailing line break adds no row. */
@@ -90,6 +91,17 @@ function isHeader(cells: readonly string[], cols: readonly SheetColumn[]): boole
 }
 
 /**
+ * SHARE-2c-2. Does this pasted cell keep the stored value? Yes over a sensitive cell that shows no value, when the text
+ * is blank or holds the words that the sheet itself shows there. It runs before the parse, so each type obeys it.
+ */
+function keepsStored(row: SheetRow, field: FieldSpec, raw: string): boolean {
+  if (row.id === null || !isSensitive(field)) return false;
+  const word = withheldWord(field, row.base[field.key]);
+  if (word === null && row.base[field.key] != null) return false;
+  return ["", MARK, word ?? "", idName(field, row.id)].map(norm).includes(norm(raw));
+}
+
+/**
  * Paste `text` into the buffer. The result is a new buffer, or a refusal that changes nothing.
  * The check of each cell is a field check only: the door judges the rules.
  */
@@ -137,17 +149,15 @@ export function pasteInto(
     for (const [c, raw] of cells.entries()) {
       const field = span[c].field;
       const label = labelOf(field);
+      const row = next.rows[pos];
+      if (keepsStored(row, field, raw)) {
+        next = withValue(next, uid, field.key, row.base[field.key]);
+        continue;
+      }
       const draft = field.type === "checkbox"
         ? (TRUE_WORDS.has(norm(raw)) ? true : FALSE_WORDS.has(norm(raw)) ? false : null)
         : raw;
       if (draft === null) return { ok: false, message: `Row ${r + 1 + offset}, ${label}: Enter true or false.` };
-      // SHARE-2c-2: a blank, or the word that the sheet itself shows for a withheld value, keeps that value.
-      const row = next.rows[pos];
-      const word = row.id === null ? null : withheldWord(field, row.base[field.key]);
-      if (blankOverWithheld(row, field, draft) || (word !== null && [word, idName(field, row.id)].map(norm).includes(norm(raw)))) {
-        next = withValue(next, uid, field.key, row.base[field.key]);
-        continue;
-      }
       const checked = cellValue(field, draft);
       if (!checked.ok) return { ok: false, message: `Row ${r + 1 + offset}, ${label}: ${checked.message}` };
       next = withValue(next, uid, field.key, checked.value);

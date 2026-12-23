@@ -352,11 +352,16 @@ export function cardTitleField(named: unknown, fields: readonly FieldSpec[], fal
  * Door rows as `dataGrid` data, for a Table with `data.fields`. A column is
  * a field. Its header is the label, its kind comes from the type, and its
  * cell is the words of the value under the key.
+ *
+ * SHARE-2c-2. The column of a sensitive title shows its value to a member who may read it, as the link of the row: it is
+ * the value in its own column. Without a value the cell reads `idName`, so the member can still open the record.
+ * `nameEmpty` false (a sheet) keeps an empty cell empty. Each question, toast and label uses `rowSubject`, never this cell.
  */
 export function fieldGrid(
   fields: readonly FieldSpec[],
   rows: readonly Record<string, unknown>[],
   names?: RelationNames,
+  nameEmpty = true,
 ): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[]; muted?: number[] }[] } {
   const title = titleFieldOf(fields);
   return {
@@ -369,8 +374,11 @@ export function fieldGrid(
         const muted = fields.flatMap((f, i) => (isWithheld(f, r[f.key]) ? [i] : []));
         return {
           ...(r.id !== undefined ? { id: r.id } : {}),
-          // The withheld title of a row names the record, as its heading does.
-          cells: fields.map((f, i) => (f === title && r.id !== undefined && muted.includes(i) ? idName(f, r.id) : displayValue(f, r[f.key], names))),
+          cells: fields.map((f, i) => {
+            const words = displayValue(f, r[f.key], names);
+            const unnamed = f === title && isSensitive(f) && r.id !== undefined && (muted.includes(i) || (nameEmpty && !words.trim()));
+            return unnamed ? idName(f, r.id) : words;
+          }),
           ...(muted.length > 0 ? { muted } : {}),
         };
       }),

@@ -43,6 +43,10 @@ export function titleSlot<F extends { key: string; sensitivity?: string | null }
   return isSensitive({ sensitivity: f.sensitivity ?? undefined }) ? TITLE_IS_ID : f.key;
 }
 
+/** The card fields of a card. A withheld title that is one of `listed` shows its value there, and it takes no slot of another field. */
+export const cardSlots = (max: number, title: FieldSpec | undefined, listed: readonly FieldSpec[]): number =>
+  max + (title && isSensitive(title) && listed.some((f) => f.key === title.key) ? 1 : 0);
+
 const holdsMark = (v: unknown): boolean =>
   Array.isArray(v) ? v.some(holdsMark) : typeof v === "string" && v.trim() === MARK;
 
@@ -66,13 +70,17 @@ const ID_MARKS = 8;
 export const idName = (f: Pick<FieldSpec, "record"> | null | undefined, id: unknown): string =>
   `${f?.record || "Record"} ${String(id ?? "").slice(-ID_MARKS)}`.trim();
 
+/** `idName` for a narrow place, as an event of the calendar: the marks come first, so a cut still tells two records apart. */
+export const idNameCut = (f: Pick<FieldSpec, "record"> | null | undefined, id: unknown): string =>
+  `${String(id ?? "").slice(-ID_MARKS)} ${f?.record || "Record"}`.trim();
+
 /** Does this member read the sensitive field `key` of `object`? */
 export type Reads = (object: string, key: string) => boolean;
 
 /**
  * THE place that says which sensitive fields a member reads, so that a missing key means "empty" and not
- * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f: read the
- * right of another member from `can` here.
+ * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f-2: the list
+ * of unreadable keys that `can` gets there answers here. `closed` of `can` cannot: it names keys that a member may not write.
  */
 export const readsFor = (access: "owner" | "viewer"): Reads => () => access === "owner";
 

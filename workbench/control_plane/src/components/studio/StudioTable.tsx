@@ -41,7 +41,7 @@ import { type BulkStore, type BulkTarget, bulkStoreFor, parseBulkActions } from 
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
-import { idName, isSensitive } from "@/lib/studio/fieldLevel";
+import { idName, isSensitive, titleFieldOf } from "@/lib/studio/fieldLevel";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
 import { parseRowActions, rowActionSubject } from "@/lib/studio/rowAction";
 
@@ -65,7 +65,9 @@ export function rowSubject(fields: readonly FieldSpec[], row: Row): string | nul
     const v = row[f.key];
     if (f.type === "text" && !f.many && typeof v === "string" && v.trim()) return v.trim();
   }
-  return row.id === undefined || row.id === null ? null : String(row.id);
+  if (row.id === undefined || row.id === null) return null;
+  const title = titleFieldOf(fields);
+  return isSensitive(title) ? idName(title, row.id) : String(row.id);
 }
 
 export interface StudioTableProps {

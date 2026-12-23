@@ -685,6 +685,8 @@ export function StudioForm({
   const formId = useId().replace(/:/g, "");
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
   const [opened] = useState(initial);
+  // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
+  const [base, setBase] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -712,7 +714,7 @@ export function StudioForm({
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.
     if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
-    const check = checkForm(fields, drafts, initial, { opened });
+    const check = checkForm(fields, drafts, initial, { opened: base });
     if (!check.ok) {
       setErrors(check.errors);
       setStatus(null);
@@ -725,6 +727,7 @@ export function StudioForm({
     const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
+    if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });
     const next = afterSend(fields, drafts, out, { savedMessage, reset: initial === undefined });
     setDrafts(next.drafts);
     setErrors(next.errors);
@@ -740,16 +743,16 @@ export function StudioForm({
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
-      withheld={initial ? new Set(fields.filter((f) => isWithheld(f, initial[f.key])).map((f) => f.key)) : undefined}
+      withheld={base ? new Set(fields.filter((f) => isWithheld(f, base[f.key])).map((f) => f.key)) : undefined}
       onDraft={(key, d) => {
         // STU-L4b-2. The fields are locked while a frame save waits. A control that the lock
         // missed still changes nothing, so the screen never shows an edit that the save drops.
         if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened }));
+        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened: base }));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened }))}
+      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened: base }))}
       onSubmit={() => { void submit(); }} />
   );
 }

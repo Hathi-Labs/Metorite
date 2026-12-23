@@ -333,7 +333,8 @@ export function updateEdit(fields: readonly FieldSpec[], added: readonly string[
   const value: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
   for (const f of shown) {
-    const one = checkForm([f], drafts);
+    // SHARE-2c-2: the owner added the field, so its tick counts as pressed, also a sensitive one.
+    const one = checkForm([{ ...f, sensitivity: undefined }], drafts);
     if (!one.ok) {
       errors[f.key] = one.errors[f.key] ?? Object.values(one.errors)[0] ?? BLANK_FIELD_MESSAGE;
     } else if (!Object.hasOwn(one.value, f.key)) {

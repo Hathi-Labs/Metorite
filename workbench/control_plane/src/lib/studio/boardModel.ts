@@ -11,7 +11,7 @@
  */
 import { cardTitleField, labelOf, parseFields } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
-import { HIDDEN_WORD, isWithheld } from "./fieldLevel";
+import { HIDDEN_WORD, TITLE_IS_ID, cardSlots, isSensitive, isWithheld } from "./fieldLevel";
 
 /** A lane shows this many cards unless the block says otherwise. */
 export const DEFAULT_MAX_CARDS = 50;
@@ -63,7 +63,7 @@ export function parseBoard(data: unknown): ParsedBoard {
   const update = typeof d.update === "string" && d.update.trim() ? d.update.trim() : null;
   return {
     ok: true,
-    config: { fields, group, titleField, cardFields: cardFields.slice(0, MAX_CARD_FIELDS), update, maxCards: max,
+    config: { fields, group, titleField, cardFields: cardFields.slice(0, cardSlots(MAX_CARD_FIELDS, titleField?.key === TITLE_IS_ID ? cardFields.find(isSensitive) : undefined, cardFields)), update, maxCards: max,
       openBase: typeof d.openBase === "string" && d.openBase ? d.openBase : null,
       ...(d.phone === "switch" ? { phone: "switch" as const } : {}) },
   };
@@ -131,6 +131,15 @@ export function optionOf(
   const id = rowId(row);
   const v = id !== null && id in placed ? placed[id] : row[config.group.key];
   return typeof v === "string" && (config.group.options ?? []).includes(v) ? v : null;
+}
+
+/** The move of one card to a lane, or null when the lane or the card is locked (SHARE-2c-2: no move writes over a withheld value). */
+export function moveOf(
+  config: BoardConfig, row: Record<string, unknown> | undefined, to: Pick<Lane, "value" | "title" | "locked"> | undefined,
+  placed?: Readonly<Record<string, string | null>>,
+): { from: string | null; to: string | null; title: string } | null {
+  if (!to || to.locked || !row || laneWithheld(config, row)) return null;
+  return { from: optionOf(config, row, placed), to: to.value, title: to.title };
 }
 
 /**

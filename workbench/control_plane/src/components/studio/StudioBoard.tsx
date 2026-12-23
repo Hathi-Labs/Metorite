@@ -34,7 +34,7 @@ import Button from "@/components/ui/Button";
 import ValueChip from "@/components/ValueChip";
 import { statusAccent } from "@/lib/statusAccent";
 import { type RelationNames, cardTitle, displayValue, labelOf } from "@/lib/studio/blocks";
-import { buildLanes, keyStep, laneWithheld, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
+import { buildLanes, keyStep, moveOf, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
 import { createMover, type MoverState } from "@/lib/studio/boardMove";
 import { createScrollGate, keyCancelsHold, laneAfterCancel, laneMark, laneTabs, shownLane } from "@/lib/studio/laneSwitch";
 import { moreLine, rowsMeta, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -135,9 +135,8 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
 
   const send = (id: string, to: string | undefined, keyboard = false) => {
     const target = to ? laneById(to) : undefined;
-    const row = rows.find((r) => rowId(r) === id);
-    if (!mover || !target || target.locked || !row || laneWithheld(config, row)) return;
-    void mover.move(id, optionOf(config, row, st.placed), target.value, target.title, { keyboard });
+    const move = moveOf(config, rows.find((r) => rowId(r) === id), target, st.placed);
+    if (mover && move) void mover.move(id, move.from, move.to, move.title, { keyboard });
   };
 
   const onKey = (e: React.KeyboardEvent, id: string, lane: Lane) => {

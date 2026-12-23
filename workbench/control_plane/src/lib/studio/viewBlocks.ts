@@ -12,7 +12,7 @@
  * `NOT_DECLARED_SENTENCE`, as the door guard answers.
  */
 import type { FieldSpec } from "./fieldCheck";
-import { TITLE_IS_ID, isSensitive, titleSlot } from "./fieldLevel";
+import { TITLE_IS_ID, cardSlots, isSensitive, titleSlot } from "./fieldLevel";
 import { tableBlock } from "./blocks";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
 import { galleryBlock } from "./galleryModel";
@@ -107,7 +107,7 @@ export interface ViewCalendar {
   titleField: string;
   /** REL-R2. The title field when it is a relation: its words come from the names of the read. */
   titleRelation?: FieldSpec;
-  /** SHARE-2c-2. The sensitive title field. Each event reads the words of `idName`. */
+  /** SHARE-2c-2. The sensitive title field. Each event reads the words of `idNameCut`. */
   titleWithheld?: FieldSpec;
   /** The `list` of the object. The block adds the date window to its `filter`. */
   source: { action: string; args: Record<string, unknown> };
@@ -255,16 +255,16 @@ export function cardListBlock(
   title: string,
   openBase: string | undefined,
 ): ViewNode["node"] {
-  const titleKey = titleSlot(specs.find((f) => f.key === view.card?.title)
-    ?? shown.find((f) => f.type === "text" && !f.many));
-  const cardFields = tableFields(shown)
-    .filter((f) => f.key !== titleKey && f.type !== "file")
-    .slice(0, CARD_LIST_FIELDS)
+  const titleSpec = specs.find((f) => f.key === view.card?.title) ?? shown.find((f) => f.type === "text" && !f.many);
+  const titleKey = titleSlot(titleSpec);
+  const listed = tableFields(shown).filter((f) => f.key !== titleKey && f.type !== "file");
+  const cardFields = listed
+    .slice(0, cardSlots(CARD_LIST_FIELDS, titleSpec, listed))
     .map((f) => f.key);
   const cover = view.cover ? specs.find((f) => f.key === view.cover && f.type === "file")?.key : undefined;
   // The fields of the view, and the title and the cover when the view does not name them.
   const fields = [...shown];
-  for (const key of [titleKey, cover]) {
+  for (const key of [titleSpec?.key, cover]) {
     const f = key ? specs.find((x) => x.key === key) : undefined;
     if (f && !fields.includes(f)) fields.push(f);
   }

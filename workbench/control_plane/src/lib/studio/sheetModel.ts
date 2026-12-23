@@ -23,7 +23,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, labelOf } from "./blocks";
 import { doorPrefix, type Row, type StudioDataDoor } from "./dataDoor";
 import { checkValue, type FieldSpec } from "./fieldCheck";
-import { isWithheld } from "./fieldLevel";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { isInlineEditable } from "./inlineEdit";
 import { MAX_TABLE_COLUMNS, tableFields } from "./packagePreview";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -102,8 +102,10 @@ export function fromStored(rows: readonly Row[]): SheetBuffer {
  * Join fresh stored rows to the buffer. An edit stays, unless the stored value now equals it. A
  * stored row that the buffer lacks joins at the end. A row with an id that is no longer stored
  * leaves, unless it holds edits. A saved new row leaves, because the stored row replaces it.
+ * SHARE-2c-2: a sensitive value that the member cleared stays cleared when the fresh read hides it.
  */
-export function syncStored(buf: SheetBuffer, stored: readonly Row[]): SheetBuffer {
+export function syncStored(buf: SheetBuffer, stored: readonly Row[], fields: readonly FieldSpec[] = []): SheetBuffer {
+  const sensitive = new Set(fields.filter(isSensitive).map((f) => f.key));
   const byId = new Map<string, Row>();
   for (const r of stored) if (typeof r.id === "string") byId.set(r.id, r);
   const seen = new Set<string>();
@@ -122,7 +124,10 @@ export function syncStored(buf: SheetBuffer, stored: readonly Row[]): SheetBuffe
     const { id: _id, ...base } = s;
     void _id;
     const edits: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row.edits)) if (!same(v, base[k])) edits[k] = v;
+    for (const [k, v] of Object.entries(row.edits)) {
+      const cleared = v === null && sensitive.has(k) && base[k] === undefined && row.base[k] != null;
+      if (cleared || !same(v, base[k])) edits[k] = v;
+    }
     rows.push({ ...row, base, edits });
   }
   for (const [id, s] of byId) {
