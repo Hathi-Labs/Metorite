@@ -144,6 +144,16 @@ def test_a_target_cannot_declare_a_level_below_its_inputs() -> None:
     assert level_problems([_pay("restricted")]) == level_problems([_pay("personal", "restricted")]) == []
 
 
+def test_a_key_rule_names_its_restricted_field_beside_the_hot_refusal() -> None:
+    fields = [_field("qty", "restricted", hot=True), _field("sku", "restricted", "text", hot=True)]
+    rules = parse_rules([{"name": "one", "kind": "unique", "fields": ["sku"]},
+                         {"name": "stock", "kind": "group_sum_min", "field": "qty",
+                          "group_by": ["sku"], "min": 0}])
+    found = level_problems([LevelObject("pay", fields, rules, ())])
+    assert {(p.field, p.rule) for p in found if p.rule} == {
+        ("sku", "one"), ("sku", "stock"), ("qty", "stock")}
+
+
 def test_a_computed_restricted_field_needs_access_too() -> None:
     assert {p.field for p in level_problems([_pay("restricted", access=None)])} == {"a", "total", "more"}
 
