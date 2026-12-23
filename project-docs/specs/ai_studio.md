@@ -2157,7 +2157,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The scanner.** Enter in the search opens the part with that number. With no such part, the page offers to add it.
 - **The reorder list.** It groups by supplier the parts that are low or out and not on order. A receipt takes its quantity off the order, closes the order, or leaves it.
 - **A lost answer.** The line at the place of the change says whose change the store holds. The page says that your change is stored, or that another change came first and yours is not saved. With no line at that place, the change can still land. The page then says that it may not be saved, and it looks for the line at each next read. When it finds the line of an earlier click, it names that change and keeps the text that you typed after it. An edit stays open when only the stock or the order moved.
-- **The same values from two members.** The app sends nothing when the part holds the same order or edit already. The page then warns, and for an order it says to check that it did not go out twice.
+- **The same values from two members.** The app sends nothing when the part holds the same order or edit already. The page cannot know who saved the values, so it names nobody. For an order it says to check that it did not go out twice.
 - **A phone.** The page brings the result of a press into the view. A good order on the reorder list moves nothing, so the member goes on down the list.
 - **A long history.** The page reads the newest 100 lines, and more on a click.
 - **The skill.** The chat finds parts only (`find_parts`). It sends the member to the app for a change of the stock.

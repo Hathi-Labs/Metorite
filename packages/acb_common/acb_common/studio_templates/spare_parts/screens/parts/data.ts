@@ -659,9 +659,12 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     const early = earlyText(ends, fresh.unit);
     const order = typeof (w.plan.args.data as Record<string, unknown>).ordered_qty === "number";
     return { held: true, keep: false, clear: false, notice: again
-      ? { tone: early ? "error" : "success", title: ["Part", number, "holds your change now"].join(" "), text: words(early, stock) }
-      : { tone: "warning", title: ["Part", number, "holds these values already"].join(" "),
-        text: words("Another member saved the same values first. The app sent nothing for you.", order ? "Check that the order did not go out twice." : "", early, stock) } };
+      ? { tone: early ? "error" : "success", title: ["Part", number, "holds your change now"].join(" "),
+        // The answer of that write was lost, so an equal order of another member looks the same.
+        text: words(order ? "If another member marked it too, check that the order did not go out twice." : "", early, stock) }
+      // The page cannot know who saved the values, so it names nobody. A write with no change needs no warning.
+      : { tone: early ? "error" : order && !holdsPlan(w.before, w.plan) ? "warning" : "success", title: ["Part", number, "holds these values already"].join(" "),
+        text: words("The app sent nothing.", order && !holdsPlan(w.before, w.plan) ? "Check that the order did not go out twice." : "", early, stock) } };
   }
 
   // An edit writes the boxes only. So it stays open when no box moved, and one more press saves it.
