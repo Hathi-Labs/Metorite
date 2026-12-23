@@ -467,10 +467,11 @@ async def test_rows_that_stay_busy_leave_the_label_and_say_so(path, env):
     assert log["thread_id"] == "t1"
 
 
-async def test_a_fix_answers_before_the_proxy_ends_the_request(env):
+async def test_the_label_step_of_a_fix_waits_less_than_15_seconds(env):
     """The worst case for busy rows: each step gets the rows at its last try,
-    and each push finds a new difference. All waits stay under 15 s, so the
-    answer arrives before the proxy ends the request at 30 s."""
+    and each push finds a new difference. The waits of the label step stay
+    under 15 s, and the proxy ends a request at 30 s. The lesson of the second
+    block is not in this limit (§10.4.6, the known limits)."""
     env.db.busy = len(label_settle._MEMBER_FIRST_DELAYS) - 1
 
     async def _again(n):
@@ -728,6 +729,8 @@ class _Remote(_FakeProvider):
         super().__init__()
         self.remote: dict[str, set[str]] = {}
         self.during: tuple[str, object] | None = None
+        #: Set when the block of a closed task has committed its status.
+        self.closed: asyncio.Event | None = None
 
     async def _hook(self, name: str) -> None:
         if self.during and self.during[0] == name:
@@ -1121,7 +1124,9 @@ class TestTheLabelsOnPostgres:
                 closer_email="b@contoso.test")
             # The real callers write a timeline line and emit an event before
             # their block commits the status.
-            await asyncio.sleep(0.03)
+            closed = w.provider.closed = asyncio.Event()
+            await asyncio.sleep(0.05)
+        closed.set()
 
     def _writer(self, w, name: str, other: str):
         return {
@@ -1210,7 +1215,12 @@ class TestTheLabelsOnPostgres:
         real = w.provider.set_labels
 
         async def _slow(pmid, add=None, remove=None):
-            await asyncio.sleep(0.06)  # longer than the tail of _closed_task
+            await asyncio.sleep(0.06)
+            # A push takes longer than the end of a closed task. An event, not a
+            # time, so a slow box gives the same order. The task needs no row
+            # by then, so nobody waits for this push.
+            if w.provider.closed is not None:
+                await w.provider.closed.wait()
             await real(pmid, add=add, remove=remove)
 
         w.provider.set_labels = _slow

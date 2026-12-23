@@ -73,9 +73,11 @@ _FIRST_DELAYS: tuple[float, ...] = (0, 0.1, 0.4, 1, 2, 4, 8, 8, 8, 8, 10, 10.5)
 _LOOK_DELAYS: tuple[float, ...] = (0, 0.5, 1, 2, 4, 8)
 
 #: The same waits when a member waits for the answer: the Fix route. The proxy
-#: ends a request at 30 s, and the answer must arrive before that. One first
+#: ends a request at 30 s, so these waits must stay well under that. One first
 #: block (7.5 s) and two looks (3 s each) wait 13.5 s at most, all together.
-#: The sign-in and each ``set_labels`` come on top.
+#: ⚠️ This is the label step only. The sign-in and each ``set_labels`` come on
+#: top. So does ``correct_applied_labels`` in the second block of the route: it
+#: waits for a busy row with no limit until task 599.
 _MEMBER_FIRST_DELAYS: tuple[float, ...] = (0, 0.1, 0.4, 1, 2, 4)
 _MEMBER_LOOK_DELAYS: tuple[float, ...] = (0, 0.5, 1, 1.5)
 

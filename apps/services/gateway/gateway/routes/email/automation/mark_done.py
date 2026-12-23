@@ -1,7 +1,7 @@
 """Mark done: a Done by hand that stays Done (task 3995).
 
 Spec: ``email_app_master_plan.md`` §6.6. Dark behind ``EMAIL_MARK_DONE_ORGS``.
-With the flag off, the hold runs no statement and changes none. Four parts act
+With the flag off, the hold runs no statement and changes none. Five functions act
 with the flag on and off, since EM-T4a-3 PR 3. :func:`automated_reason` cleans
 the reason of a machine write. :func:`member_wrote_since_sql` guards the reply
 job. ``label_settle`` uses :func:`_take_thread_rows`, :func:`settle_labels` and
