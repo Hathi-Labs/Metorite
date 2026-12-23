@@ -4,7 +4,7 @@
  * Mutations, each turns a named case red:
  *   - drop the core check of `run` -> "sends nothing with no card".
  *   - drop `isCoreWrite` from `viewerActions` -> "gives a viewer the core writes".
- *   - use `doorAnswer` in place of `coreAnswer` -> "shows the sentence of the CRM".
+ *   - use `doorAnswer` in place of `coreAnswer` -> "gives the card the sentence of the CRM".
  */
 import { describe, expect, it } from "vitest";
 
@@ -12,7 +12,8 @@ import { CORE_WRITES, unknownActionMessage } from "./doorVet";
 import { PREVIEW_WRITE_SENTENCE, RESULT_UNKNOWN_SENTENCE } from "./doorWords";
 import { previewControls } from "./packagePreview";
 import {
-  CORE_WRITE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, createRealDoor, isAskAction, readActions, viewerActions,
+  CORE_NO_ACCESS_SENTENCE, CORE_REFUSED_BY_CODE, CORE_REFUSED_SENTENCE, CORE_WRITE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE,
+  NOT_OPEN_SENTENCE, createRealDoor, isAskAction, readActions, viewerActions,
 } from "./realDoor";
 import { makeSampleDoor } from "./sampleDoor";
 import { makeTestDoor } from "./sampleRows";
@@ -78,13 +79,33 @@ describe("the core writes of a live app (BRAIN-8c)", () => {
     expect(readActions(ACTIONS).map((a) => a.id)).toEqual(["deal"]);
   });
 
-  it("shows the sentence of the CRM, and never the words that are for an agent", async () => {
-    const words = "You do not have access to the CRM.";
-    expect(await refused(403, "app_refused", words).ask!("crm.update_deal", {})).toMatchObject({ ok: false, status: 403, message: words });
-    expect(await refused(409, "mirror_mode", "The CRM is in mirror mode.").spend!("crm.update_deal", RID))
-      .toMatchObject({ ok: false, message: "The CRM is in mirror mode." });
-    expect(await refused(412, "record_changed", "This record changed.").spend!("crm.update_deal", RID))
-      .toMatchObject({ ok: false, code: "record_changed", message: "This record changed." });
+  it("gives the card the sentence of the CRM, and the screen a fixed sentence with no name", async () => {
+    const words = "Oven works is a space. Create the task in a project inside it.";
+    for (const [status, code, message] of [
+      [422, "app_refused", CORE_REFUSED_SENTENCE], [422, "made_up", CORE_REFUSED_SENTENCE], [409, "mirror_mode", CORE_REFUSED_SENTENCE],
+      [403, "app_refused", CORE_NO_ACCESS_SENTENCE], [404, "app_refused", CORE_NO_ACCESS_SENTENCE],
+      [412, "record_changed", CORE_REFUSED_BY_CODE.record_changed], [409, "project_archived", CORE_REFUSED_BY_CODE.project_archived],
+      [422, "project_holds_no_tasks", CORE_REFUSED_BY_CODE.project_holds_no_tasks],
+    ] as const) {
+      const expected = { ok: false, status, code, message, host: words };
+      expect(await refused(status, code, words).ask!("crm.update_deal", {}), code).toEqual(expected);
+      expect(await refused(status, code, words).spend!("crm.update_deal", RID), code).toEqual(expected);
+    }
+  });
+
+  it("passes no sentence of the CRM under a code of the gateway, or with no code", async () => {
+    const words = "Oven order is locked.";
+    for (const status of [400, 401, 403, 404, 409, 413, 422, 429, 500, 503]) {
+      for (const code of [undefined, "bad_args", "bad_input", "request_closed", "not_found", "template_missing", "constructor"]) {
+        const out = await door(status, { detail: { ...(code ? { code } : {}), message: words, field: "name" } }).door.spend!("crm.update_deal", RID);
+        expect(out.ok).toBe(false);
+        // `host` is for the card only, so it is not in the check.
+        expect(JSON.stringify({ ...out, host: undefined }), `${status} ${code}`).not.toContain("Oven order");
+      }
+    }
+  });
+
+  it("never gives a screen the words that are for an agent", async () => {
     expect(await refused(409, "result_unknown", "send it with ask=1").spend!("crm.update_deal", RID))
       .toMatchObject({ ok: false, code: "result_unknown", message: RESULT_UNKNOWN_SENTENCE });
     expect(await refused(422, "bad_args", "Send the args as JSON.").ask!("crm.update_deal", {}))

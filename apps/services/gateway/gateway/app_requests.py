@@ -239,7 +239,8 @@ def _unshowable(value: Any) -> bool:
       ``1e+16`` reads back as ``10000000000000000`` and ``-0.0`` as
       ``0.0``. The body bytes then change, and each send of the approved
       call gets ``approval_mismatch``;
-    * a text, or a key, that holds U+0000, which JSONB refuses;
+    * a text, or a key, that holds U+0000 or half of a surrogate pair, which
+      JSONB refuses and UTF-8 cannot write (BRAIN-8c);
     * a text, or a key, that holds a character with no glyph (re-review
       P2): a bidi control, the tag block, U+200B, U+2060, U+FEFF, U+00AD
       and each other format character. The card would draw it as nothing,
@@ -255,13 +256,22 @@ def _unshowable(value: Any) -> bool:
         return (not math.isfinite(value) or "e" in repr(value)
                 or (value == 0 and math.copysign(1.0, value) < 0))
     if isinstance(value, str):
-        return "\x00" in value or any(
-            is_invisible(ch) and ch not in JOINERS for ch in value)
+        return any(ch == "\x00" or "\ud800" <= ch <= "\udfff"
+                   or (is_invisible(ch) and ch not in JOINERS) for ch in value)
     if isinstance(value, Mapping):
         return any(_unshowable(str(k)) or _unshowable(v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
         return any(_unshowable(v) for v in value)
     return False
+
+
+def check_shown(call: Mapping[str, Any]) -> None:
+    """Refuse a call that the card cannot show exactly (:func:`_unshowable`)."""
+    if _unshowable(call):
+        raise _refuse(422, BAD_ARGS,
+                      "The change holds a value that the card cannot show exactly: a whole "
+                      "number past 2^53 - 1, a number that is not finite, U+0000, half of a "
+                      "surrogate pair, or a character with no glyph.")
 
 
 #: STU-FILE Q3. The most file entries of one card.
@@ -312,6 +322,9 @@ MAX_CARD_OLD = 2000
 #: A change names at most this many fields.
 MAX_CARD_ROWS = 40
 CARD_CHANGE_KINDS = frozenset({"update", "create"})
+#: The levels of a parent of a project (``projects.core.node_level``).
+CARD_LEVELS = frozenset({"space", "folder", "project", "subproject"})
+MAX_CARD_UNIT = 8
 _CARD_LABEL = re.compile(r"[A-Za-z][A-Za-z ()%]{0,47}", re.ASCII)
 
 
@@ -332,21 +345,39 @@ def _card_label(value: Any) -> str:
     return value
 
 
+def _place_name(value: Any) -> dict[str, Any]:
+    """A name of a record on ONE line, so it cannot draw a line that looks like
+    a row of the card. ``cut`` says that the name was longer."""
+    shown, cut = _record_text(value, MAX_CARD_NAME)
+    name = " ".join(str(shown or "").split()) or "No name"
+    return {"name": name, "cut": True} if cut else {"name": name}
+
+
 def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
     """BRAIN-8c. The change of a core write as the card draws it: its kind, the
     ``place`` (the label of the server and the name that the record holds), and
     one row for each field: ``key``, ``label``, ``new`` and, for an update,
-    ``old``. The server builds it from reads as the member, so a bad shape is a
+    ``old``. An amount also has its currency (``unit``, ``old_unit``). A place may
+    have its ``path`` (the level and the name of each parent, from the top), the
+    mark ``hidden`` for a parent that the member may not see, and its ``facts``.
+    ``notes`` are sentences of the server. The server builds it from reads as the member, so a bad shape is a
     fault of the server. It is in no digest: the digest covers the call."""
     place = change.get("place")
     rows = change.get("rows")
     if change.get("kind") not in CARD_CHANGE_KINDS or not isinstance(place, Mapping) \
             or not isinstance(rows, Sequence) or not 0 < len(rows) <= MAX_CARD_ROWS:
         raise ValueError("a change of a card has a kind, a place and its rows")
-    name, cut = _record_text(place.get("name"), MAX_CARD_NAME)
-    where: dict[str, Any] = {"label": _card_label(place.get("label")), "name": name or "No name"}
-    if cut:
-        where["cut"] = True
+    where: dict[str, Any] = {"label": _card_label(place.get("label")),
+                             **_place_name(place.get("name"))}
+    if place.get("path"):
+        where["path"] = [{**_place_name(p["name"]),
+                          "level": p["level"] if p.get("level") in CARD_LEVELS else "project"}
+                         for p in place["path"]]
+    if place.get("hidden"):
+        where["hidden"] = True
+    if place.get("facts"):
+        where["facts"] = [{"label": _card_label(f["label"]), "value": _place_name(f["value"])["name"]}
+                          for f in place["facts"]]
     out: list[dict[str, Any]] = []
     for row in rows:
         new = row.get("new")
@@ -358,8 +389,13 @@ def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
             entry["old"], cut = _record_text(row.get("old"), MAX_CARD_OLD)
             if cut:
                 entry["old_cut"] = True
+        for unit in ("unit", "old_unit"):
+            if row.get(unit):
+                entry[unit] = _place_name(row[unit])["name"][:MAX_CARD_UNIT]
         out.append(entry)
-    return {"kind": change["kind"], "place": where, "rows": out}
+    notes = [str(n) for n in change.get("notes") or ()]
+    return {"kind": change["kind"], "place": where, "rows": out,
+            **({"notes": notes} if notes else {})}
 
 
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -893,6 +929,7 @@ async def open_request(
     files: Sequence[Mapping[str, Any]] | None = None,
     change: Mapping[str, Any] | None = None,
     undo_in: str = "",
+    class_line: str = "",
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -919,6 +956,8 @@ async def open_request(
     BRAIN-8c: *change* is the change of a core write (:func:`clean_change`),
     with names in place of ids. It goes in ``request.card.change``. *undo_in* is
     the server's name of the app that holds the record, for the class line.
+    *class_line* is a sentence of the server in place of that line, for a change
+    that a member cannot simply undo.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -943,11 +982,7 @@ async def open_request(
     card_files = _clean_files(files)
     card_change = clean_change(change) if change is not None else None
     stored = _clean_call(call)
-    if _unshowable(stored):
-        raise _refuse(422, BAD_ARGS,
-                      "The change holds a value that the card cannot show exactly: a whole "
-                      "number past 2^53 - 1, a number that is not finite, U+0000, or a "
-                      "character with no glyph.")
+    check_shown(stored)
     if _holds_secret_key(stored["body"]) or any(
             any(word in k.lower() for word in SECRET_WORDS) for k, _ in stored["query"]):
         raise _refuse(422, SECRET_IN_PAYLOAD,
@@ -1000,7 +1035,7 @@ async def open_request(
         "card": {
             "app_name": name,
             "title": title or op,
-            "class_line": CLASS_LINES[cls].format(app=undo_in or name),
+            "class_line": class_line or CLASS_LINES[cls].format(app=undo_in or name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
             **({"files": card_files} if card_files else {}),
             **({"change": card_change} if card_change is not None else {}),

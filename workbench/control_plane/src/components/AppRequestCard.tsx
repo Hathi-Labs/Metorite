@@ -225,6 +225,11 @@ export function AppRequestCardView({
             </dl>
           </div>
 
+          {open && change?.notes?.length ? (
+            <ul className="space-y-0.5 text-[11px] text-muted-foreground" data-app-request-notes="">
+              {change.notes.map((n) => <li key={n} className="break-words">{n}</li>)}
+            </ul>
+          ) : null}
           {open && change?.kind === "create" ? (
             <p className="break-words text-[11px] text-muted-foreground" data-app-request-readers="">{PROJECT_READERS_LINE}</p>
           ) : null}

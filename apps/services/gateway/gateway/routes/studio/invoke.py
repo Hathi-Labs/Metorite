@@ -3100,6 +3100,13 @@ def _ask_key(digest: str) -> str:
     return f"{digest}:{uuid.uuid4().hex}"
 
 
+def _ask_digest(call: Mapping[str, Any], binding: str) -> str:
+    """The digest of a call that asks. A text that UTF-8 cannot write (half of a
+    surrogate pair) gets the 422 of the store, and not a fault (BRAIN-8c)."""
+    app_requests.check_shown(call)
+    return store.call_digest(call, binding)
+
+
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
@@ -3112,7 +3119,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
     no id. Neither part is in the digest."""
-    digest = store.call_digest(call, binding)
+    digest = _ask_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
     if found is not None:
@@ -3584,7 +3591,7 @@ async def _open_core_card(db: Any, org: str, member: str, package: _App, card: c
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     call = _door_call(package.id, out.action, out.uses, args, if_match=card.stamp)
     try:
-        digest = store.call_digest(call, binding)
+        digest = _ask_digest(call, binding)
         out.asked = await app_requests.open_studio_request(
             db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
         if out.asked is None:
@@ -3593,7 +3600,7 @@ async def _open_core_card(db: Any, org: str, member: str, package: _App, card: c
                 subject=package.id, op=out.action, cls=str(out.cls), call=call,
                 idempotency_key=_ask_key(digest), connection_id=None, via=REQUEST_VIA,
                 title=card.title, app_name=_package_name(package), change=card.change,
-                undo_in=card.undo_in)
+                undo_in=card.undo_in, class_line=card.class_line)
     except HTTPException as exc:
         # Each refusal of the store comes before its first write.
         out.fail = _ask_refused(exc)

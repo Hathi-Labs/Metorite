@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +38,7 @@ from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.no_person import no_person_scope
 from fastapi import Request
-from gateway.routes.studio import door_op
+from gateway.routes.studio import core_write, door_op
 from gateway.studio import packages_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -132,6 +133,7 @@ def world():
               " RETURNING organization_id", o=s.org)
     w = SimpleNamespace(admin=eng, a=org_a, b=org_b, dedicated=dedicated, s=a,
                         new=_stage(a, "New enquiry", 600), won=_stage(a, "Order placed", 610),
+                        signed=_stage(a, "Signed", 620, "won"), dead=_stage(a, "Gone", 630, "lost"),
                         board=_project(a, "Oven works", OWNER, VIEWER),
                         secret_board=_project(a, "Owner only", OWNER))
     w.app_dsn = admin_url.set(database=dedicated, username=_ROLE,
@@ -195,6 +197,18 @@ def _path(pid: str, action: str, query: str = "") -> str:
 
 async def _ask(live, who, action, args, pid=None) -> httpx.Response:
     return await _send(live, who, "POST", _path(pid or live.pkg, action, "?ask=1"), args)
+
+
+async def _raw_ask(live, who, action, body: bytes) -> httpx.Response:
+    from gateway.main import app as gateway_app
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.post(_path(live.pkg, action, "?ask=1"), content=body, headers={
+                "Authorization": f"Bearer {INTERNAL}", "X-User-Email": who,
+                "Content-Type": "application/json"})
+    return await _in_scope(live, go)
 
 
 async def _decide(live, who, rid, decision="approve") -> httpx.Response:
@@ -261,6 +275,10 @@ async def test_an_ask_writes_nothing_and_the_card_shows_names(live, deal):
     rows = {row["key"]: row for row in card["change"]["rows"]}
     assert (rows["status_id"]["old"], rows["status_id"]["new"]) == ("New enquiry", "Order placed")
     assert (rows["amount"]["old"], rows["amount"]["new"]) == (12000, 15000)
+    # P3-4: the call names no currency, so the card shows the currency of the deal.
+    assert (rows["amount"]["old_unit"], rows["amount"]["unit"]) == ("INR", "INR")
+    # P2-2: what the CRM does by itself on a normal move.
+    assert card["change"]["notes"] == [core_write.MOVES_LINE, core_write.PROBABILITY_LINE]
     assert (rows["next_step"]["old"], rows["next_step"]["new"]) == (None, "Send the offer")
     assert live.won not in json.dumps(card) and deal not in json.dumps(card)
 
@@ -273,7 +291,12 @@ async def test_the_card_of_a_task_names_the_project_and_the_whole_text(live):
     assert r.status_code == 202, r.text
     card = (await _request(live, VIEWER, r.json()["request_id"]))["card"]
     assert card["title"] == "Add a project task."
-    assert card["change"]["place"] == {"label": "Project", "name": "Oven works board"}
+    place = card["change"]["place"]
+    assert (place["label"], place["name"]) == ("Project", "Oven works board")
+    assert place["path"] == [{"level": "space", "name": "Oven works"}] and "hidden" not in place
+    facts = {f["label"]: f["value"] for f in place["facts"]}
+    assert facts["Shared or personal"] == "Shared project"
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d by {re.escape(OWNER)}", facts["Created"])
     assert {row["key"]: row["new"] for row in card["change"]["rows"]} == {
         "title": title, "description": words}
     assert live.board not in json.dumps(card) and _tasks(live, title) == 0
@@ -292,6 +315,121 @@ async def test_a_text_that_the_card_cannot_show_whole_opens_no_card(live):
 async def test_a_stage_that_does_not_exist_opens_no_card(live, deal):
     r = await _ask(live, OWNER, "refresh", {"record_id": deal, "status_id": str(uuid.uuid4())})
     assert (r.status_code, r.json()["detail"]["field"]) == (422, "status_id")
+
+
+async def _card(live, who, action, args) -> dict[str, Any]:
+    r = await _ask(live, who, action, args)
+    assert r.status_code == 202, r.text
+    return (await _request(live, who, r.json()["request_id"]))["card"]
+
+
+async def test_two_projects_of_one_name_give_two_cards(live):
+    """P2-1. An app owner can make a double of a known project."""
+    s = live.s
+    double = _project(s, "Kitchen team", VIEWER)
+    with live.admin.begin() as c:
+        c.execute(text("UPDATE pm_projects SET name = 'Oven works board', created_by = :e,"
+                       " lead = :e WHERE id = CAST(:i AS uuid)"), {"e": VIEWER, "i": double})
+    places = [(await _card(live, VIEWER, "todo", {"project_id": p, "title": "Call"}))
+              ["change"]["place"] for p in (live.board, double)]
+    assert places[0]["name"] == places[1]["name"]
+    assert places[1]["path"] == [{"level": "space", "name": "Kitchen team"}]
+    assert places[0]["path"] != places[1]["path"] and places[0]["facts"] != places[1]["facts"]
+    assert {"label": "Lead", "value": VIEWER} in places[1]["facts"]
+
+
+async def test_a_parent_that_the_member_cannot_see_is_said_and_never_named(live):
+    top = str(live.s.one("SELECT parent_project_id FROM pm_projects WHERE id = CAST(:i AS uuid)",
+                         i=live.secret_board))
+    shared = str(live.s.one(
+        "INSERT INTO pm_projects (organization_id, name, created_by, parent_project_id)"
+        " VALUES (CAST(:o AS uuid), 'Open board', :e, CAST(:p AS uuid)) RETURNING id",
+        o=live.a, e=OWNER, p=top))
+    live.s.one("INSERT INTO pm_project_grants (organization_id, project_id, subject, created_by)"
+               " VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :s, :e) RETURNING project_id",
+               o=live.a, p=shared, s=VIEWER, e=OWNER)
+    card = await _card(live, VIEWER, "todo", {"project_id": shared, "title": "Call"})
+    assert card["change"]["place"]["hidden"] is True and "path" not in card["change"]["place"]
+    assert "Owner only" not in json.dumps(card)
+
+
+async def test_a_personal_project_says_so(live):
+    root = str(live.s.one(
+        "INSERT INTO pm_projects (organization_id, name, created_by, personal_owner,"
+        " owns_statuses) VALUES (CAST(:o AS uuid), 'My work', :e, :e, true) RETURNING id",
+        o=live.a, e=VIEWER))
+    live.s.one("INSERT INTO pm_project_grants (organization_id, project_id, subject, created_by)"
+               " VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :e, :e) RETURNING project_id",
+               o=live.a, p=root, e=VIEWER)
+    card = await _card(live, VIEWER, "todo", {"project_id": root, "title": "Call"})
+    assert {"label": "Shared or personal", "value": "Personal project"} in \
+        card["change"]["place"]["facts"]
+
+
+async def test_a_place_that_takes_no_task_opens_no_card(live):
+    """P2-3. An archived project, a folder and a space."""
+    s, before = live.s, _open(live)
+    space = str(s.one("SELECT parent_project_id FROM pm_projects WHERE id = CAST(:i AS uuid)",
+                      i=live.board))
+    folder, old = (str(s.one(
+        "INSERT INTO pm_projects (organization_id, name, created_by, parent_project_id, kind,"
+        " archived_at) VALUES (CAST(:o AS uuid), :n, :e, CAST(:p AS uuid), :k,"
+        " CASE WHEN :a THEN now() END) RETURNING id",
+        o=s.org, n=n, e=OWNER, p=space, k=k, a=a)) for n, k, a in (
+            ("Old files", "folder", False), ("Old board", "project", True)))
+    for pid, status, code in ((space, 422, "project_holds_no_tasks"),
+                              (folder, 422, "project_holds_no_tasks"),
+                              (old, 409, "project_archived")):
+        r = await _ask(live, OWNER, "todo", {"project_id": pid, "title": "Call"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (status, code), r.text
+    assert _open(live) == before
+
+
+async def test_a_move_that_closes_the_deal_never_says_that_it_can_be_undone(live, deal):
+    """P2-2. The card says what the CRM then does, and the CRM does it."""
+    args = {"record_id": deal, "status_id": live.signed, "amount": 15000}
+    card = await _card(live, OWNER, "refresh", args)
+    assert card["class_line"] == "This closes the deal and can start automations."
+    assert "undo" not in json.dumps(card).lower()
+    assert card["change"]["notes"] == [core_write.PROBABILITY_LINE]
+    r = await _spend(live, OWNER, "refresh", await _approved(live, OWNER, "refresh", args))
+    assert r.status_code == 200, r.text
+    row = _row(live, "crm_deals", deal)
+    assert row["closed_at"] is not None and row["probability"] == 50
+
+
+async def test_a_move_that_does_nothing_by_itself_has_no_note(live, deal):
+    card = await _card(live, OWNER, "refresh", {"record_id": deal, "status_id": live.new})
+    assert "notes" not in card["change"]
+    assert card["class_line"] == "You can undo this in the CRM."
+    card = await _card(live, OWNER, "refresh",
+                       {"record_id": deal, "status_id": live.won, "probability": 70})
+    assert card["change"]["notes"] == [core_write.MOVES_LINE]
+
+
+async def test_a_lost_stage_with_no_reason_opens_no_card(live, deal):
+    r = await _ask(live, OWNER, "refresh", {"record_id": deal, "status_id": live.dead})
+    assert (r.status_code, r.json()["detail"]["field"]) == (422, "lost_reason_id")
+
+
+async def test_the_card_shows_both_currencies_when_the_currency_changes(live, deal):
+    card = await _card(live, OWNER, "refresh",
+                       {"record_id": deal, "amount": 100, "currency": "USD"})
+    row = next(r for r in card["change"]["rows"] if r["key"] == "amount")
+    assert (row["old_unit"], row["unit"]) == ("INR", "USD")
+
+
+async def test_half_of_a_surrogate_pair_is_a_422_and_opens_no_card(live):
+    """P3-3. The object write has its test in ``test_studio_action_door_r8.py``."""
+    before = _open(live)
+    # Raw JSON, because a client cannot write the character in UTF-8.
+    r = await _raw_ask(live, OWNER, "todo", json.dumps(
+        {"project_id": live.board, "title": "a\ud800"}).encode())
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "bad_args"), r.text
+    r = await _raw_ask(live, OWNER, "todo", json.dumps(
+        {"project_id": live.board, "title": "a", "\ud800": 1}).encode())
+    assert r.status_code == 422
+    assert _open(live) == before
 
 
 async def test_the_same_ask_two_times_gives_one_card(live, deal):

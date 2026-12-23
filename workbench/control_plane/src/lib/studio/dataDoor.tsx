@@ -237,6 +237,11 @@ export interface DoorAnswer extends ActionResult {
   state?: undefined;
   status: number;
   code?: string;
+  /**
+   * BRAIN-8c. The sentence of the CRM or of Projects, which can name a record. Only the card of the host draws it.
+   * Never give it to the frame of a screen: `message` is the sentence for the frame.
+   */
+  host?: string;
 }
 
 /** STU-L1c D3. A request that waits for the member, from a 202 of the door. */

@@ -32,7 +32,8 @@
  * BRAIN-8c (task 6612): a core write changes a CRM deal or adds a project task, so the host never guesses its
  * result. A spend with no clear answer reads the state of the request, and it sends nothing by itself. A change
  * that was refused, or whose result nobody knows, leaves the card with its state and one sentence, outside the
- * frame, so the code of the screen cannot hide it. A click never stores a core write.
+ * frame, so the code of the screen cannot hide it. A click never stores a core write. The card shows the sentence of
+ * the CRM or of Projects (`host`). The frame gets a fixed sentence of ours only, because that sentence can name a record.
  *
  * STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores a create or an update at once.
  * The dispatcher decides that a real click started the call (`clicked`), and {@link runClickWrite} then
@@ -94,7 +95,10 @@ export interface OpenAskCard {
 export type CoreEnd =
   | { kind: "ran"; answer: DoorAnswer }
   | { kind: "retry" }
-  | { kind: "refused" | "unknown"; sentence: string };
+  | CoreLeft;
+
+/** BRAIN-8c. An end with no save: `sentence` is for the card, and `frame` is for the screen. */
+export interface CoreLeft { kind: "refused" | "unknown"; sentence: string; frame: string }
 
 /**
  * BRAIN-8c. The end of one spend of a core write. A clear answer stands. A lost answer, a 429, a 5xx and a 409
@@ -103,13 +107,16 @@ export type CoreEnd =
  */
 export async function coreEnd(spent: DoorAnswer, state: () => Promise<AppRequestState | null>): Promise<CoreEnd> {
   if (spent.ok) return { kind: "ran", answer: spent };
-  const unknown: CoreEnd = { kind: "unknown", sentence: RESULT_UNKNOWN_SENTENCE };
+  const unknown: CoreEnd = { kind: "unknown", sentence: RESULT_UNKNOWN_SENTENCE, frame: RESULT_UNKNOWN_SENTENCE };
   if (spent.code === "result_unknown") return unknown;
-  if (!retryable(spent) && spent.code !== "request_spent") return { kind: "refused", sentence: askRefusalSentence(spent) };
+  if (!retryable(spent) && spent.code !== "request_spent") {
+    const frame = askRefusalSentence(spent);
+    return { kind: "refused", sentence: spent.host || frame, frame };
+  }
   const now = await state().catch(() => null);
   if (now === "done") return { kind: "ran", answer: { ok: true, status: 200 } };
   if (now === "approved") return { kind: "retry" };
-  if (now === "refused") return { kind: "refused", sentence: NOT_SAVED_SENTENCE };
+  if (now === "refused") return { kind: "refused", sentence: NOT_SAVED_SENTENCE, frame: NOT_SAVED_SENTENCE };
   return unknown;
 }
 
@@ -254,14 +261,14 @@ export async function runScreenAsk(
       return coreEnd(spent, async () => (await limited(deps.readRequest(requestId), callMs))?.state ?? null);
     };
     /** BRAIN-8c. Leave the card with the state and the sentence of a core write that did not save. */
-    const leave = (end: { kind: "refused" | "unknown"; sentence: string }): BridgeCallError => {
+    const leave = (end: CoreLeft): BridgeCallError => {
       if (!gone.aborted) {
         deps.show({
           request: { ...shown, state: end.kind }, busy: null, error: null, decide: () => undefined,
           end: { sentence: end.sentence, close: () => deps.show(null, requestId) },
         });
       }
-      return new BridgeCallError("door_refused", end.sentence);
+      return new BridgeCallError("door_refused", end.frame);
     };
     // Task 5937. The member approved this request before, and the spend did not run. The card has no
     // Approve. "Try again" spends the request once. A refusal of a rule closes it on the server.

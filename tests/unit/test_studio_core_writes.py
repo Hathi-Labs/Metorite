@@ -172,6 +172,50 @@ def test_a_task_takes_only_its_named_keys(extra):
     assert exc.value.field == extra
 
 
+@pytest.mark.parametrize(("key", "good", "bad"), [
+    ("probability", [0, 100], [-1, 101, 150, 10**12]),
+    ("amount", [0, 12.5, -5, 999_999_999_999.99], [1e12, -1e12, 1e14, 10.005, float("nan"), float("inf")]),
+    ("currency", ["INR", "usd"], ["", "RUPEES", "12", "I\u0130R", "INR "]),
+    ("expected_close_date", ["2026-02-28"],
+     ["next friday", "2026-13-45", "2026-02-30", "", "20260228", "2026-W09-6", "2026-02-28T10:00",
+      "0001-01-01", "9999-12-31"]),
+    ("name", ["Oven"], ["", "   "])])
+def test_a_deal_value_that_can_never_be_stored_opens_no_card(key, good, bad):
+    _good_and_bad(_deal_op(), {"record_id": RID}, key, good, bad)
+
+
+@pytest.mark.parametrize(("key", "good", "bad"), [
+    ("importance", [0, 3], [-1, 4, 10**6]),
+    ("estimate_mins", [0, 90, 2**31 - 1], [-5, 2**31, 10**12]),
+    ("start_date", ["2026-02-28"], ["tomorrow", "2026-02-30", "2026-02-28T10:00:00"]),
+    ("due_at", ["2026-02-28", "2026-02-28T10:00:00+05:30", "2026-02-28T10:00:00Z"],
+     ["tomorrow", "", "2026-02-30", "2026-02-28T25:00", "2026-02-28\n10:00", "20260228T100000",
+      "0001-01-01T00:00:00+14:00"])])
+def test_a_task_value_that_can_never_be_stored_opens_no_card(key, good, bad):
+    _good_and_bad(_task_op(), {"project_id": RID, "title": "Call"}, key, good, bad)
+
+
+def _good_and_bad(door, base, key, good, bad):
+    for value in good:
+        assert core_write.args_of(door, json.dumps({**base, key: value}).encode())[key] == value
+    for value in bad:
+        with pytest.raises(door_op.BadArgs) as exc:
+            core_write.args_of(door, json.dumps({**base, key: value}).encode())
+        assert exc.value.field == key, value
+
+
+def test_a_name_of_a_record_stays_on_one_line_of_the_card():
+    """A name cannot draw a row or a parent of its own."""
+    place = {"label": "Project", "name": "Board\nInside: Finance",
+             "path": [{"level": "nonsense", "name": "A\u2028 b"}],
+             "facts": [{"label": "Lead", "value": "a@x.test\n\nLead b@x.test"}]}
+    got = app_requests.clean_change({"kind": "create", "place": place, "rows": [
+        {"key": "title", "label": "Title", "new": "Call"}]})["place"]
+    assert got["name"] == "Board Inside: Finance"
+    assert got["path"] == [{"level": "project", "name": "A b"}]
+    assert got["facts"][0]["value"] == "a@x.test Lead b@x.test"
+
+
 def test_each_key_of_the_body_models_is_named_or_refused():
     """A new field of a body model joins no app by itself."""
     for door, model, base_args in (

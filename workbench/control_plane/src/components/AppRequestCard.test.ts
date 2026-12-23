@@ -38,7 +38,7 @@ import {
   CUT_NAME_LINE,
   CUT_OLD_LINE,
   EMPTY_WORD,
-  PROJECT_READERS_LINE,
+  HIDDEN_PARENT_LINE, PROJECT_READERS_LINE,
   type AppRequestChange,
   FILE_CHANGE_WORDS,
   REFUSED_FILE_LINE,
@@ -522,6 +522,30 @@ describe("the card of a core write (BRAIN-8c)", () => {
     expect(out).not.toContain('aria-label="changes to"');
   });
 
+  it("shows where the project is, one parent on each line, and who made it", () => {
+    const out = html({ request: core({
+      kind: "create", rows: [{ key: "title", label: "Title", new: "Call" }],
+      place: { label: "Project", name: "Board", hidden: true,
+        path: [{ level: "space", name: "Oven works / Finance" }, { level: "folder", name: "<b>Plans</b>" }],
+        facts: [{ label: "Shared or personal", value: "Shared project" }, { label: "Created", value: "2026-12-23 by a@x.test" }] },
+    }), asker: "app" });
+    const payload = out.slice(out.indexOf("data-app-request-payload"));
+    expect(text(payload)).toContain(HIDDEN_PARENT_LINE);
+    expect(text(payload)).toMatch(/Space Oven works \/ Finance .*Folder &lt;b&gt;Plans/);
+    expect(payload.match(/<li/g)).toHaveLength(3);
+    expect(text(payload)).toContain("Shared or personal Shared project");
+    expect(text(payload)).toContain("Created 2026-12-23 by a@x.test");
+  });
+
+  it("shows the currency of an amount, and the notes of the server only while the card is open", () => {
+    const change = { ...update, notes: ["A new stage can start automations."],
+      rows: [{ key: "amount", label: "Amount", old: 12000, new: 15000, unit: "USD", old_unit: "INR" }] };
+    const out = html({ request: core(change), asker: "app" });
+    expect(text(out)).toMatch(/Amount 12000 INR .*15000 USD/);
+    expect(out).toContain("A new stage can start automations.");
+    expect(html({ request: core(change, { state: "done" }) })).not.toContain("can start automations");
+  });
+
   it("says each cut of a text of the record", () => {
     const out = html({ request: core({ ...update, place: { label: "Deal", name: "Oven", cut: true },
       rows: [{ key: "description", label: "Description", old: "a".repeat(60), old_cut: true, new: "b" }] }) });
@@ -531,7 +555,8 @@ describe("the card of a core write (BRAIN-8c)", () => {
   });
 
   it("shows the raw call for a change of another shape, and never for another source", () => {
-    for (const bad of [undefined, {}, { ...update, rows: [] }, { ...update, rows: [{ key: "a", label: "A", new: { id: 1 } }] }, { ...update, place: null }]) {
+    for (const bad of [undefined, {}, { ...update, rows: [] }, { ...update, rows: [{ key: "a", label: "A", new: { id: 1 } }] }, { ...update, place: null },
+      { ...update, place: { ...update.place, path: [{ name: "x" }] } }, { ...update, notes: [{}] }]) {
       expect(html({ request: core(bad) })).toContain(DEAL);
     }
     expect(html({ request: core(update, { source: "mcp" }) })).toContain(DEAL);

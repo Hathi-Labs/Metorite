@@ -141,7 +141,7 @@ export const CORE_DENIED_SENTENCE = "You do not have access to these records. As
 export const CORE_ARGS_SENTENCE = "This screen asks for these records in a way that is not open. Ask Mira to fix the screen.";
 
 /** BRAIN-8c. The arguments of a core write hold a key or a value that is not open. */
-export const CORE_WRITE_ARGS_SENTENCE = "This screen asks for a change that is not open. Ask Mira to fix the screen.";
+export const CORE_WRITE_ARGS_SENTENCE = "This change holds a value that cannot be saved. Check the values, or ask Mira to fix the screen.";
 
 /**
  * What a failed read means for the member, from the sentence of `mapAnswer` (a cached read keeps
@@ -564,18 +564,40 @@ const GATEWAY_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * BRAIN-8c. The answer of an ask or a spend of a core write. The CRM or Projects refuses with a sentence of its
- * own, and the member reads that sentence. A result that nobody knows gets {@link RESULT_UNKNOWN_SENTENCE}.
+ * BRAIN-8c. Why the CRM or Projects refused, in fixed words of ours. The screen gets these words and no other, because
+ * a sentence of the CRM can name a record, and a screen that declares no core read must not learn that name.
+ */
+export const CORE_REFUSED_SENTENCE = "This change was refused, so nothing was saved.";
+export const CORE_NO_ACCESS_SENTENCE = "You cannot change this record. You do not have access to it, or it is gone.";
+export const CORE_REFUSED_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
+  record_changed: "This record changed after the card was made, so ask for the change again.",
+  project_archived: "This project is archived, so it takes no new task.",
+  project_holds_no_tasks: "A space or a folder holds no tasks. Choose a project in it.",
+  payload_too_large: "This change is too large for the card to show. Make it smaller.",
+});
+
+/**
+ * BRAIN-8c. The answer of an ask or a spend of a core write. `message` goes to the screen, so it is always a fixed
+ * sentence of ours. `host` is the sentence of the CRM or of Projects, for the card only. A result that nobody knows
+ * gets {@link RESULT_UNKNOWN_SENTENCE}.
  */
 function coreAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
   const out = doorAnswer(status, body, retryAfter);
   if (out.ok) return out;
-  if (out.code === "result_unknown") return { ...out, message: RESULT_UNKNOWN_SENTENCE };
-  if (out.code === "bad_args") return { ...out, message: CORE_WRITE_ARGS_SENTENCE };
-  const words = text(detailOf(body).message);
-  const own = status >= 400 && status < 500 && status !== 401 && status !== 429
-    && out.code !== undefined && !GATEWAY_CODES.has(out.code) && !out.code.startsWith("request_");
-  return own && words ? { ...out, message: words } : out;
+  const { code } = out;
+  const answer = (message: string, host?: string | null): DoorAnswer =>
+    ({ ok: false, status, ...(code === undefined ? {} : { code }), message, ...(host ? { host } : {}) });
+  if (code === "result_unknown") return answer(RESULT_UNKNOWN_SENTENCE);
+  if (code === "bad_args") return answer(CORE_WRITE_ARGS_SENTENCE);
+  const refused = status >= 400 && status < 500 && status !== 401 && status !== 429;
+  // Each sentence of `mapAnswer` for these is a constant of this file.
+  if (!refused || code === undefined) return answer(status === 422 ? CORE_REFUSED_SENTENCE : out.message ?? ACTION_FAILED);
+  const named = Object.hasOwn(CORE_REFUSED_BY_CODE, code) ? CORE_REFUSED_BY_CODE[code] : undefined;
+  if (GATEWAY_CODES.has(code) || code.startsWith("request_")) {
+    return answer(status === 422 || status === 409 || status === 413 ? CORE_REFUSED_SENTENCE : out.message ?? ACTION_FAILED);
+  }
+  return answer(named ?? (status === 403 || status === 404 ? CORE_NO_ACCESS_SENTENCE : CORE_REFUSED_SENTENCE),
+    text(detailOf(body).message));
 }
 
 /** STU-L1c D3. The `mapAnswer` of an answer, with its status and the refusal code of the door. */

@@ -95,8 +95,23 @@ export type ChangeValue = string | number | boolean | null;
  */
 export interface AppRequestChange {
   kind: "update" | "create";
-  place: { label: string; name: string; cut?: boolean };
-  rows: { key: string; label: string; new: ChangeValue; old?: ChangeValue; old_cut?: boolean }[];
+  place: {
+    label: string;
+    name: string;
+    cut?: boolean;
+    /** Each parent of a project, from the top. Two projects can have one name, and the path tells them apart. */
+    path?: { level: string; name: string; cut?: boolean }[];
+    /** The project has a parent that the member may not see. It is never named. */
+    hidden?: boolean;
+    /** More of the project: shared or personal, its lead, who made it and when. */
+    facts?: { label: string; value: string }[];
+  };
+  /** `unit` and `old_unit` are the currency of an amount. */
+  rows: {
+    key: string; label: string; new: ChangeValue; old?: ChangeValue; old_cut?: boolean; unit?: string; old_unit?: string;
+  }[];
+  /** Sentences of the server: what the app does by itself with this change. */
+  notes?: string[];
 }
 
 /** One request, as `GET /agent-access/requests` gives it. */
@@ -167,6 +182,12 @@ export const CUT_OLD_LINE = "The old text is longer. Only its start shows here."
 /** BRAIN-8c. The line of a card that puts text into a project (the accepted risk of the row). */
 export const PROJECT_READERS_LINE = "Each person who can open this project can read this text.";
 
+/** BRAIN-8c. The words of each level of a parent, and of a parent that the member may not see. */
+export const LEVEL_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  space: "Space", folder: "Folder", project: "Project", subproject: "Subproject",
+});
+export const HIDDEN_PARENT_LINE = "A space or a project that you cannot open";
+
 const isValue = (v: unknown): v is ChangeValue =>
   v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 
@@ -174,26 +195,42 @@ const isValue = (v: unknown): v is ChangeValue =>
 export function cardChange(request: Pick<AppRequest, "source" | "card">): AppRequestChange | null {
   const c: unknown = request.card.change;
   if (request.source !== "studio" || !c || typeof c !== "object") return null;
-  const { kind, place, rows } = c as Partial<AppRequestChange>;
+  const { kind, place, rows, notes } = c as Partial<AppRequestChange>;
   if (kind !== "update" && kind !== "create") return null;
   if (!place || typeof place.label !== "string" || typeof place.name !== "string") return null;
   if (!Array.isArray(rows) || rows.length === 0) return null;
+  const isPart = (p: unknown, ...keys: string[]) =>
+    !!p && typeof p === "object" && keys.every((k) => typeof (p as Record<string, unknown>)[k] === "string");
+  const isList = (v: unknown, ...keys: string[]) => v === undefined || (Array.isArray(v) && v.every((p) => isPart(p, ...keys)));
+  if (!isList(place.path, "level", "name") || !isList(place.facts, "label", "value")) return null;
+  if (notes !== undefined && !(Array.isArray(notes) && notes.every((n) => typeof n === "string"))) return null;
+  const isUnit = (v: unknown) => v === undefined || typeof v === "string";
   const whole = rows.every((r) => !!r && typeof r.key === "string" && typeof r.label === "string" && isValue(r.new)
-    && (r.old === undefined || isValue(r.old)));
-  return whole ? { kind, place, rows } : null;
+    && (r.old === undefined || isValue(r.old)) && isUnit(r.unit) && isUnit(r.old_unit));
+  return whole ? { kind, place, rows, ...(notes ? { notes } : {}) } : null;
 }
 
-const changeText = (v: ChangeValue | undefined): string =>
-  v === null || v === undefined || v === "" ? EMPTY_WORD : valueText(v);
+const changeText = (v: ChangeValue | undefined, unit?: string): string =>
+  v === null || v === undefined || v === "" ? EMPTY_WORD : unit ? `${valueText(v)} ${withoutBidi(unit)}` : valueText(v);
+
+/** BRAIN-8c. Where a project is: one line for each parent, so a name cannot draw a path of its own. */
+function pathRow(place: AppRequestChange["place"]): PayloadRow[] {
+  const items: FileItem[] = (place.path ?? []).map((p) => ({ words: LEVEL_WORDS[p.level] ?? "Project", name: withoutBidi(p.name) + (p.cut === true ? "…" : "") }));
+  if (place.hidden === true) items.unshift({ words: HIDDEN_PARENT_LINE });
+  if (items.length === 0) return [];
+  return [{ key: "place:path", label: "Inside", items, value: items.map((i) => [i.words, i.name].filter(Boolean).join(" ")).join("\n") }];
+}
 
 /** BRAIN-8c. The rows of a change: the deal or the project by name, then each value, with the old one first. */
 export function changeRows(change: AppRequestChange): PayloadRow[] {
   const { place } = change;
   return [
     { key: "place", label: place.label, value: valueText(place.name), ...(place.cut === true ? { hint: CUT_NAME_LINE } : {}) },
+    ...pathRow(place),
+    ...(place.facts ?? []).map((f): PayloadRow => ({ key: `place:${f.label}`, label: f.label, value: valueText(f.value) })),
     ...change.rows.map((r): PayloadRow => ({
-      key: `change:${r.key}`, label: r.label, value: changeText(r.new),
-      ...(change.kind === "update" ? { old: changeText(r.old) } : {}),
+      key: `change:${r.key}`, label: r.label, value: changeText(r.new, r.unit),
+      ...(change.kind === "update" ? { old: changeText(r.old, r.old_unit) } : {}),
       ...(r.old_cut === true ? { hint: CUT_OLD_LINE } : {}),
     })),
   ];

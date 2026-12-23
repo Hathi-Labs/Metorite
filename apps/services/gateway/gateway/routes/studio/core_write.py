@@ -14,12 +14,17 @@ reading of the answer. It opens no session, and it writes no request.
 ``Route.studio_write_keys``, and no other. A null value is refused, because
 ``build_call`` drops it, and the card would then show a change that is never
 sent. A list and an object are refused too. The body model of the route checks
-each value in strict mode, so a wrong value opens no card.
+each value in strict mode, so a wrong value opens no card. Neither does a value
+that the app can never store (:func:`_storable`): a date that is no date, and a
+number out of its range.
 
 **The card (:func:`prepare`).** It reads the deal or the project through the
 app, as the caller, so the refusal of the app comes before a card. The title is
 the server's. Each name is a value of a record, and the card marks it. The card
-names a stage, a lost reason and a project, and never a bare id.
+names a stage, a lost reason and a project, and never a bare id. Two projects
+can have one name, so the card also shows where the project is, who made it and
+when, and if it is personal. A ``note`` says what the app does by itself after a
+stage move: it can start automations, and it can fill the probability.
 
 **The send (:func:`send`).** One call and no retry. A 2xx is ``done``, a 4xx is
 ``refused``, and each other result is ``unknown``: the write ran, or it did not.
@@ -35,7 +40,9 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -51,6 +58,9 @@ from acb_common.app_manifests import (
 )
 from fastapi import HTTPException, Request
 from gateway import app_requests
+from gateway.routes.crm.core import CLOSING_TYPES
+from gateway.routes.crm.currency import normalise_currency
+from gateway.routes.projects.core import assert_holds_tasks, assert_project_open_for_writes
 from gateway.routes.studio import door_op
 from pydantic import BaseModel, ValidationError
 
@@ -95,6 +105,33 @@ _NAMED: dict[str, tuple[str, str]] = {
 }
 _IDS = frozenset({"record_id", "project_id", *_NAMED})
 
+#: The keys that no write may make empty: the name of the record.
+_NEVER_BLANK = frozenset({"name", "title"})
+#: The range of each number: what the column holds, and for a percent and the
+#: importance the scale of the product (``projects/templates.py`` holds 0 to 3).
+#: A number out of its range would fail in the database after the card.
+_RANGES: dict[str, tuple[float, float]] = {
+    "probability": (0, 100), "importance": (0, 3), "estimate_mins": (0, 2**31 - 1),
+    "amount": (-999_999_999_999.99, 999_999_999_999.99),
+}
+_CURRENCY = re.compile(r"[A-Za-z]{3}", re.ASCII)
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+#: The years that a date may hold, so no zone moves it out of the calendar.
+_YEARS = range(1900, 3000)
+
+#: The codes of a project that takes no task, so the screen can say why with a
+#: sentence of ours. The sentence of Projects names the project.
+PROJECT_ARCHIVED = "project_archived"
+PROJECT_HOLDS_NO_TASKS = "project_holds_no_tasks"
+
+#: The words of what a stage move does by itself (``crm.pipeline``).
+CLOSES_LINE = "This closes the deal and can start automations."
+MOVES_LINE = "A new stage can start automations. A move back does not stop them."
+PROBABILITY_LINE = "The deal has no probability, so it takes the one of the new stage."
+
+#: The most parents that the card names. The tree of Projects is not deeper.
+MAX_PARENTS = 6
+
 
 @dataclass(frozen=True)
 class Card:
@@ -105,6 +142,8 @@ class Card:
     undo_in: str
     change: dict[str, Any]
     stamp: str | None = None
+    #: The line under the title in place of "You can undo this in ...".
+    class_line: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,6 +166,37 @@ def _model_of(door: DoorOp) -> type[BaseModel]:
     return route.dependant.body_params[0].field_info.annotation
 
 
+def _is_day(value: Any, *, time: bool) -> bool:
+    """True for a text that the app parses as a date, or with *time* as a date
+    with or without a time. The parsers are the ones of ``coerce_write_values``.
+    A week date and a date with no dash parse too, and a member cannot read
+    them, so they are refused."""
+    if not isinstance(value, str) or not _DATE.fullmatch(value[:10]) or value[10:11] not in ("", "T", " "):
+        return False
+    try:
+        if len(value) == 10 or not time:
+            return date.fromisoformat(value).year in _YEARS
+        return datetime.fromisoformat(value).astimezone(UTC).year in _YEARS
+    except (OverflowError, ValueError):
+        return False
+
+
+def _storable(key: str, value: Any) -> bool:
+    """False for a value that the app can never store as the card shows it."""
+    if key in _NEVER_BLANK:
+        return isinstance(value, str) and bool(value.strip())
+    if key in _RANGES:
+        low, high = _RANGES[key]
+        # The column of the amount holds two decimals, and it rounds the rest.
+        return (isinstance(value, (int, float)) and low <= value <= high
+                and (key != "amount" or round(value, 2) == value))
+    if key == "currency":
+        return isinstance(value, str) and _CURRENCY.fullmatch(value) is not None
+    if key in ("start_date", "expected_close_date", "due_at"):
+        return _is_day(value, time=key == "due_at")
+    return True
+
+
 def _checked(door: DoorOp, args: Any) -> dict[str, Any]:
     """*args* when it holds only the keys of the op, with a plain value for
     each, else :class:`door_op.BadArgs` with the key."""
@@ -137,7 +207,8 @@ def _checked(door: DoorOp, args: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in args.items():
         if key not in allowed or not isinstance(value, (str, int, float, bool)):
-            raise door_op.BadArgs(str(key)[:64])
+            # A key of the caller goes back in the answer, so it must be plain.
+            raise door_op.BadArgs(key[:64] if key.isascii() else None)
         if key in _IDS:
             try:
                 value = str(uuid.UUID(value))
@@ -155,6 +226,9 @@ def _checked(door: DoorOp, args: Any) -> dict[str, Any]:
     except ValidationError as exc:
         where = exc.errors()[0].get("loc") or ("args",)
         raise door_op.BadArgs(str(where[0])[:64]) from None
+    for key, value in body.items():
+        if not _storable(key, value):
+            raise door_op.BadArgs(key)
     return out
 
 
@@ -238,17 +312,19 @@ def _get(path: str, template: str | None = None) -> Call:
 # ── The card ───────────────────────────────────────────────────────────────
 
 
-async def _names(request: Request, args: Mapping[str, Any]) -> dict[str, dict[str, str]]:
-    """The names behind each id of *args*, by key and then by id. An id that the
-    app does not hold is refused, so the card never shows a bare id."""
-    out: dict[str, dict[str, str]] = {}
+async def _names(request: Request, args: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The row behind each id of *args*, by key and then by id, with its name in
+    ``name``. An id that the app does not hold is refused, so the card never
+    shows a bare id."""
+    out: dict[str, dict[str, Any]] = {}
     for key, (path, field) in _NAMED.items():
         if key not in args:
             continue
         rows = await _read(request, _get(path))
-        out[key] = {str(r.get("id")): str(r.get(field) or "")
-                    for r in rows if isinstance(r, dict)} if isinstance(rows, list) else {}
-        if not out[key].get(args[key]):
+        out[key] = {str(r.get("id")): {"name": str(r[field]), "type": r.get("type")}
+                    for r in rows if isinstance(r, dict) and r.get(field)
+                    } if isinstance(rows, list) else {}
+        if args[key] not in out[key]:
             raise door_op.BadArgs(key)
     return out
 
@@ -260,6 +336,20 @@ def _row(key: str, new: Any, old: Any = None, *, change: bool) -> dict[str, Any]
     return row
 
 
+def _side_effects(args: Mapping[str, Any], deal: Mapping[str, Any],
+                  stage: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """What ``crm.pipeline.apply_status_transition`` does by itself on a move to
+    *stage*: the line under the title, and the notes. A move to the stage that
+    the deal has does nothing."""
+    if args["status_id"] == str(deal.get("status_id") or ""):
+        return "", []
+    closes = stage["type"] in CLOSING_TYPES
+    notes = [] if closes else [MOVES_LINE]
+    if "probability" not in args and deal.get("probability") is None:
+        notes.append(PROBABILITY_LINE)
+    return CLOSES_LINE if closes else "", notes
+
+
 async def _deal_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
     read = studio_read_op("crm", "get_deal")
     if read is None:  # the manifest fence holds it
@@ -268,30 +358,88 @@ async def _deal_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Ca
     if not isinstance(deal, dict) or not isinstance(deal.get("updated_at"), str):
         raise Unavailable
     names = await _names(request, args)
+    line, notes = "", []
+    if "status_id" in args:
+        stage = names["status_id"][args["status_id"]]
+        line, notes = _side_effects(args, deal, stage)
+        if stage["type"] == "lost" and args["status_id"] != str(deal.get("status_id") or "") \
+                and not (args.get("lost_reason_id") or deal.get("lost_reason_id")):
+            raise door_op.BadArgs("lost_reason_id")
+    held_in = normalise_currency(deal.get("currency"))
     rows = []
     for key in (k for k in LABELS if k in args):
         new, old = args[key], deal.get(key)
         if key in names:
-            held = names[key].get(str(old)) if old else None
+            held = (names[key].get(str(old)) or {}).get("name") if old else None
             if key == "status_id":
                 held = held or deal.get("status_name")
-            new, old = names[key][args[key]], held
-        rows.append(_row(key, new, old, change=True))
+            new, old = names[key][args[key]]["name"], held
+        row = _row(key, new, old, change=True)
+        if key == "amount":  # a number alone does not say how much money it is
+            row |= {"unit": normalise_currency(args.get("currency", held_in)), "old_unit": held_in}
+        rows.append(row)
     return Card(f"{door.route.title}.", "the CRM",
                 {"kind": "update", "place": {"label": "Deal", "name": deal.get("name")},
-                 "rows": rows}, stamp=deal["updated_at"])
+                 "rows": rows, "notes": notes}, stamp=deal["updated_at"], class_line=line)
+
+
+async def _node(request: Request, node_id: str) -> dict[str, Any]:
+    node = await _read(
+        request, _get(f"/projects/nodes/{node_id}", "/projects/nodes/{project_id}"))
+    if not isinstance(node, dict) or not node.get("name"):
+        raise Unavailable
+    return node
+
+
+def _takes_tasks(project: Mapping[str, Any]) -> None:
+    """Refuse an archived project, a folder and a space with the two rules of
+    Projects. A hidden parent has no id in the answer, and the node is no space."""
+    node = SimpleNamespace(
+        name=project["name"], kind=project.get("kind"), archived_at=project.get("archived_at"),
+        parent_project_id=project.get("parent_project_id") or project.get("parent_hidden") or None,
+        personal_owner=project.get("personal") or None)
+    for code, rule in ((PROJECT_HOLDS_NO_TASKS,
+                        lambda: assert_holds_tasks(node, then="Create the task in")),
+                       (PROJECT_ARCHIVED, lambda: assert_project_open_for_writes(node))):
+        try:
+            rule()
+        except HTTPException as exc:
+            raise HTTPException(status_code=exc.status_code, detail={
+                "code": code, "message": str(exc.detail)}) from None
+
+
+async def _place(request: Request, project: Mapping[str, Any]) -> dict[str, Any]:
+    """Where *project* is, as the member can see it: each parent from the top,
+    if it is personal, its lead, who made it and when. Two projects of one name
+    differ here. A parent that the member may not see is said, and never named."""
+    path: list[dict[str, Any]] = []
+    node, hidden, seen = project, bool(project.get("parent_hidden")), {str(project.get("id"))}
+    while not hidden and (up := node.get("parent_project_id")):
+        if str(up) in seen or len(path) == MAX_PARENTS:
+            hidden = True
+            break
+        seen.add(str(up))
+        try:
+            node = await _node(request, str(up))
+        except HTTPException:  # the member lost the parent between two reads
+            hidden = True
+            break
+        path.insert(0, {"level": node.get("level"), "name": node["name"]})
+        hidden = bool(node.get("parent_hidden"))
+    made = " by ".join(filter(None, (str(project.get("created_at") or "")[:10],
+                                      str(project.get("created_by") or ""))))
+    facts = [("Shared or personal", "Personal project" if project.get("personal") else "Shared project"),
+             ("Lead", project.get("lead")), ("Created", made)]
+    return {"label": "Project", "name": project["name"], "path": path, "hidden": hidden,
+            "facts": [{"label": k, "value": v} for k, v in facts if v]}
 
 
 async def _task_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
-    pid = args["project_id"]
-    project = await _read(
-        request, _get(f"/projects/nodes/{pid}", "/projects/nodes/{project_id}"))
-    if not isinstance(project, dict) or not project.get("name"):
-        raise Unavailable
+    project = await _node(request, args["project_id"])
+    _takes_tasks(project)
     rows = [_row(k, args[k], change=False) for k in LABELS if k in args]
     return Card(f"{door.route.title}.", "Projects",
-                {"kind": "create", "place": {"label": "Project", "name": project["name"]},
-                 "rows": rows})
+                {"kind": "create", "place": await _place(request, project), "rows": rows})
 
 
 #: The card of each op. A new write op needs an entry here, and the unit fence
@@ -305,7 +453,7 @@ async def prepare(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
     It raises the refusal of the app (``HTTPException``), :class:`door_op.BadArgs`
     for an id that names nothing, and :class:`Unavailable`."""
     card = await CARDS[f"{door.app.id}.{door.name}"](request, door, args)
-    return Card(card.title, card.undo_in, app_requests.clean_change(card.change), card.stamp)
+    return replace(card, change=app_requests.clean_change(card.change))
 
 
 # ── The send ───────────────────────────────────────────────────────────────

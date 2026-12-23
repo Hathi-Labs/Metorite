@@ -540,13 +540,21 @@ describe("the spend of a core write (BRAIN-8c)", () => {
 
   it("keeps the card with the sentence of a refusal, and is never ok", async () => {
     const words = "This record changed after the card was made, so ask for the change again.";
-    const { w, p } = await approved({ ok: false, message: words, status: 412, code: "record_changed" }, "refused");
-    expect(await refusal(p)).toEqual({ code: "door_refused", reason: words });
+    const { w, p } = await approved({ ok: false, message: "Fixed words.", host: words, status: 412, code: "record_changed" }, "refused");
+    // P3-1: the card shows the sentence of the CRM, and the frame gets the fixed one.
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
     expect(w.card()).toMatchObject({ request: { state: "refused" }, end: { sentence: words } });
     expect(w.card()?.retry).toBeUndefined();
     w.card()!.end!.close();
     expect(w.card()).toBeNull();
     expect(spends(w)).toBe(1);
+  });
+
+  it("gives the frame no sentence of the CRM when the ask itself is refused", async () => {
+    const w = world({ ask: { ok: false, message: "Fixed words.", host: "Oven works is a space.", status: 422, code: "x" } });
+    const p = runScreenAsk(w.deps, ASK, { record_id: "d" }, new AbortController().signal);
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
+    expect(w.card()).toBeNull();
   });
 
   it("says that a result is unknown, and sends nothing again", async () => {
