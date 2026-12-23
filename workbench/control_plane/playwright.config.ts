@@ -175,6 +175,9 @@ export default defineConfig({
     // gives no speed. It cost 5.7 GB of disk and a background compaction
     // that ran beside the tests (measured 2026-10-20, 67 tests). It also ran
     // out of disk and failed with a Turbopack FATAL error on a full disk.
-    env: { GATEWAY_RETRY_DEADLINE_MS: "0", E2E_NO_TURBOPACK_CACHE: "1" },
+    //
+    // NEXT_PUBLIC_TEAM_CHATS_SHARE: `team-chats.spec.ts` tests the share sheet
+    // of Android, which is dark in a build (TC-L7).
+    env: { GATEWAY_RETRY_DEADLINE_MS: "0", E2E_NO_TURBOPACK_CACHE: "1", NEXT_PUBLIC_TEAM_CHATS_SHARE: "1" },
   },
 });

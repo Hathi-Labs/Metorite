@@ -83,7 +83,7 @@ export interface Email {
 
 /** `rules_job` of `GET /email/accounts` (EM-S11). */
 export interface RulesJob {
-  /** `downloading` fetches the older mail. `processing` runs the rules. */
+  /** `downloading` fetches the older mail. `processing` does the work. */
   phase: "downloading" | "processing";
   processed: number;
   total: number;
@@ -134,6 +134,8 @@ export interface EmailAccount {
    * before EM-S11.
    */
   rulesJob?: RulesJob | null;
+  /** `sweep_job` (EM-S11b): the sweep of the Email Cleaner in flight. */
+  sweepJob?: RulesJob | null;
   // ── Guided onboarding (EM-T6, spec §10.4.7) ──
   // Each field is optional. A gateway before EM-T6a or EM-T6b sends none of
   // them, and the UI then keeps the behaviour it had before (EM-T6d).

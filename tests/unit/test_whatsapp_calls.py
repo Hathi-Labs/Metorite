@@ -384,13 +384,13 @@ class _Req:
 
 
 async def test_call_event_rejects_a_bad_secret(monkeypatch) -> None:
-    monkeypatch.setattr(calls, "bridge_secret_ok", lambda _h: False)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cret")
     resp = await calls.bridge_call_event(_Req({"call_id": "A"}, secret="wrong"))
     assert resp.status_code == 403
 
 
 async def test_call_event_accepts_a_good_secret(monkeypatch) -> None:
-    monkeypatch.setattr(calls, "bridge_secret_ok", lambda _h: True)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cret")
     resp = await calls.bridge_call_event(_Req({
         "call_id": "A", "account_id": "acct", "phase": "active",
         "direction": "outgoing", "kind": "direct", "recording": "/x/A.wav",
@@ -399,12 +399,12 @@ async def test_call_event_accepts_a_good_secret(monkeypatch) -> None:
 
 
 async def test_call_event_rejects_invalid_json(monkeypatch) -> None:
-    monkeypatch.setattr(calls, "bridge_secret_ok", lambda _h: True)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cret")
     resp = await calls.bridge_call_event(_Req(ValueError("not json")))
     assert resp.status_code == 400
 
 
 async def test_call_event_rejects_a_non_object_payload(monkeypatch) -> None:
-    monkeypatch.setattr(calls, "bridge_secret_ok", lambda _h: True)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_SECRET", "s3cret")
     resp = await calls.bridge_call_event(_Req(["not", "an", "object"]))
     assert resp.status_code == 400

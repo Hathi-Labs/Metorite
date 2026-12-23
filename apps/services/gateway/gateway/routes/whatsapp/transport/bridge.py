@@ -272,14 +272,29 @@ async def persist_avatars(
 
 # ── shared-secret auth (bridge ↔ gateway is server-to-server) ──────────────────
 
-def bridge_secret_ok(header: str | None) -> bool:
-    """Constant-time check of the bridge's shared secret. When no secret is
-    configured we allow it and log (local dev); production MUST set it. Pure."""
+#: True after the first refusal for an unset secret logged its line.
+_unset_logged = False
+
+
+def bridge_refusal(header: str | None) -> Response | None:
+    """The ONE check of the bridge's shared secret (task 4119). None lets the
+    call in.
+
+    Each push route of the bridge calls it first, before it reads the body. It
+    fails closed: with no secret it answers 503 in every environment, and the
+    first refusal logs the name of the setting. A missing or wrong header gets
+    403. The compare is constant-time, and on bytes, because ``compare_digest``
+    raises on a str that is not ASCII. Fence: test_whatsapp_bridge_door.py."""
+    global _unset_logged
     expected = os.environ.get(_BRIDGE_SECRET_ENV, "").strip()
     if not expected:
-        _log.warning("whatsapp.bridge.no_secret_set")
-        return True
-    return bool(header) and hmac.compare_digest(header, expected)
+        if not _unset_logged:
+            _unset_logged = True
+            _log.warning("whatsapp.bridge.secret_not_configured", setting=_BRIDGE_SECRET_ENV)
+        return Response(status_code=503, content=f"{_BRIDGE_SECRET_ENV} is not configured")
+    if not hmac.compare_digest((header or "").encode(), expected.encode()):
+        return Response(status_code=403, content="bad secret")
+    return None
 
 
 def _bridge_url() -> str:
@@ -300,8 +315,8 @@ def _bridge_headers() -> dict[str, str]:
 async def bridge_ingest(request: Request):
     """The whatsmeow bridge posts a normalized message batch for a paired
     number. Verify → parse → persist → the same post-sync hooks as the webhook."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:
@@ -347,8 +362,8 @@ async def bridge_reclassify(request: Request):
     classifier once over the account so imported chats get their reply state. We
     deliberately run ONLY classify_chats here (never on_new_messages) — a backfill
     must not trigger auto-replies to old messages."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:
@@ -385,8 +400,8 @@ async def bridge_labels(request: Request):
     """The whatsmeow bridge posts native WhatsApp labels + chat associations for a
     paired number (from app-state sync). Verify → parse → upsert into wa_labels +
     wa_chat_labels, so the founder's own WhatsApp labels mirror into the inbox."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:
@@ -421,8 +436,8 @@ async def bridge_avatars(request: Request):
     """The whatsmeow bridge posts freshly-fetched profile-picture URLs for one or
     more chats. Verify → parse → upsert into wa_chat_avatars, so the inbox can
     render the real DP instead of colored initials."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:
@@ -456,8 +471,8 @@ async def bridge_avatars(request: Request):
 async def bridge_paired(request: Request):
     """The bridge reports a completed QR pairing: fill in the number's identity
     and flip it to 'live'."""
-    if not bridge_secret_ok(request.headers.get("X-Bridge-Secret")):
-        return Response(status_code=403, content="bad secret")
+    if (refused := bridge_refusal(request.headers.get("X-Bridge-Secret"))) is not None:
+        return refused
     try:
         payload = await request.json()
     except Exception:
