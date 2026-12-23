@@ -71,7 +71,9 @@ _CLAIM_SQL = (
     "OR migrate_seen_at < now() - make_interval(secs => :stale)) RETURNING id"
 )
 _STATE_SQL = (
-    "SELECT migrate_state, migrate_tree, migrate_result, used_at IS NOT NULL "
+    "SELECT CASE WHEN migrate_state = 'running' AND migrate_seen_at < now() - "
+    "make_interval(secs => :stale) THEN 'stopped' ELSE migrate_state END, "
+    "migrate_tree, migrate_result, used_at IS NOT NULL "
     f"FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid)"
 )
 #: A job in the queue is alive.
@@ -148,6 +150,8 @@ class Plan:
     #: The rules of each table before the migration.
     rules: dict[str, frozenset[str]]
     usage: tuple[int, int]
+    #: The sensitive keys of each table (``MoveGuard.secret``).
+    secret: Mapping[str, frozenset[str]]
     #: The place of each file: ``id``, ``table``, ``rid`` and ``key``.
     files: list[dict[str, str]]
 
@@ -205,8 +209,10 @@ async def turn(organization_id: str, backup_id: str, job: str) -> AsyncIterator[
 
 
 async def state(db: Any, backup_id: str) -> tuple[str | None, str | None, Any, bool]:
-    """The state, the tree and the result of the job, and whether it is used."""
-    row = (await db.execute(text(_STATE_SQL), {"bid": backup_id})).one()
+    """The state, the tree and the result of the job, and whether it is used. A
+    job that sent no beat for :data:`STALE_SECONDS` is ``stopped``."""
+    row = (await db.execute(text(_STATE_SQL), {
+        "bid": backup_id, "stale": STALE_SECONDS})).one()
     return row[0], row[1], row[2], bool(row[3])
 
 
@@ -443,7 +449,7 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
         raise objects_store.MoveRefused(work.problems, len(work.problems))
     plan = Plan(backup, work.records, work.removed,
                 {o.name: objects_store.rule_forms(o) for o in live},
-                await objects_store.org_usage(db), places)
+                await objects_store.org_usage(db), guard.secret, places)
     await objects_store.lift_records(db, backup.package_id)
     await objects_store.reshape(db, backup.package_id, objects)
     return plan
@@ -463,7 +469,7 @@ async def finish(db: Any, member: str, plan: Plan, *, objects: Sequence[Any], de
     await objects_store.put_records(
         db, member, package_id=pid, viewer=Viewer(member),
         records=plan.records, removed=plan.removed, old_rules=plan.rules, deadline=deadline,
-        usage=plan.usage, via=via)
+        usage=plan.usage, secret=plan.secret, via=via)
     ids = {o.name: o.id for o in await objects_store.list_objects(db, pid)}
     await files_store.put_back(db, package_id=pid, backup_id=plan.backup.id, places=[
         {"id": p["id"], "oid": ids[p["table"]], "rid": p["rid"], "key": p["key"]}

@@ -2540,6 +2540,9 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
         failed = await _take_failure(backup_id, tree)
         if failed is not None:
             raise failed
+    if state == data_publish.RUNNING:
+        # The job holds the row of the app, and the checks below wait for it.
+        return _move_runs(backup_id, of_tree == tree)
     unchecked = await _tree_checks(user, pid, tree)
     async with _tenant_session() as db:
         job = await data_publish.claim(db, backup_id, tree)
@@ -2557,7 +2560,11 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
     failed = await _take_failure(backup_id, tree)
     if failed is not None:
         raise failed
-    if of_tree != tree:
+    return _move_runs(backup_id, of_tree == tree)
+
+
+def _move_runs(backup_id: str, mine: bool) -> dict[str, Any]:
+    if not mine:
         raise _move_refused(data_publish.Refused(
             "migration_runs", "Another migration of this backup runs now. Try again in a minute."))
     return {"state": data_publish.RUNNING, "backup_id": backup_id}

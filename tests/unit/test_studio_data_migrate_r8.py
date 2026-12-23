@@ -614,6 +614,33 @@ def test_r8_two_calls_run_one_job_and_a_stopped_one_starts_again(world, monkeypa
         2, "running", 3)
 
 
+def test_r8_a_repeat_answers_at_once_while_the_job_holds_the_app(world, monkeypatch) -> None:  # noqa: F811
+    """The edge stops a call after 10 s, so no repeat may wait for the lock of the job."""
+    async def go() -> Any:
+        monkeypatch.setattr(packages, "MOVE_WAIT_SECONDS", 0.05)
+        real, inside, free = data_publish.finish, asyncio.Event(), asyncio.Event()
+
+        async def held(*a: Any, **kw: Any) -> Any:
+            inside.set()
+            await free.wait()
+            return await real(*a, **kw)
+        monkeypatch.setattr(data_publish, "finish", held)
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
+        assert (await _publish(world, sha, bid, wait=False))["state"] == "running"
+        await asyncio.wait_for(inside.wait(), 10)
+        try:
+            again = await asyncio.wait_for(_publish(world, sha, bid, wait=False), 3)
+            other = await asyncio.wait_for(_publish(world, "b" * 64, bid, wait=False), 3)
+        finally:
+            free.set()
+        assert again == {"state": "running", "backup_id": bid}
+        _no(other, "migration_runs")
+        return _ok(await _publish(world, sha, bid))
+
+    assert _run(world, go)["state"] == "done"
+
+
 def test_r8_a_field_that_goes_checks_no_old_data(world) -> None:  # noqa: F811
     """Two old records hold one `mail`, and the `unique` rule came after them. A draft
     that only drops `fax` sends no record, so no old rule reads them."""

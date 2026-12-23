@@ -8233,9 +8233,10 @@ async def _roll_up(db: Any, batch: _Batch, held: _Held, rec: Moved, data: dict[s
 
 async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collection[str],
                    mine: Mapping[tuple[str, str], list[str]],
-                   by_id: Mapping[str, Moved]) -> dict[str, Any]:
+                   by_id: Mapping[str, Moved], hidden: Collection[str]) -> dict[str, Any]:
     """The whole checked record *rec*, with each value that the store fills. *kept*
-    holds the lookups that did not change, so their stored value may stay."""
+    holds the lookups that did not change, so their stored value may stay.
+    *hidden* holds the sensitive keys, also the ones that a rule makes so."""
     held = batch.objects[oid]
     plan = held.plan
     computed = {str(r.target) for r in held.rules if r.kind in (FORMULA, ROLLUP)}
@@ -8258,7 +8259,6 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
     if plan is not None and plan.rollups:
         await _roll_up(db, batch, held, rec, checked, mine, by_id)
     clean = run_formulas(plan, held.name, checked)
-    hidden = {f.key for f in held.fields if f.level != NORMAL}
     if hidden and rec.before is not None:
         # The import cannot count the values that the store fills, and a new lookup
         # can fill a record that no import sent.
@@ -8405,15 +8405,16 @@ def _sent_children(batch: _Batch, by_table: Mapping[str, Sequence[Moved]]
 async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
                       records: Sequence[Moved], removed: Mapping[str, Mapping[str, Any]],
                       old_rules: Mapping[str, Collection[str]], deadline: float,
-                      usage: tuple[int, int], via: tuple[str, str] | None = None) -> None:
+                      usage: tuple[int, int], secret: Mapping[str, Collection[str]],
+                      via: tuple[str, str] | None = None) -> None:
     """Write *records* into the tables of the package *package_id*, after
     :func:`sync_objects` gave them the new shape.
 
     *removed* holds the data of each record that the migration takes out of a
     table, by table and id. *old_rules* holds the stored form of the rules of each
     table before (:func:`rule_forms`), and *usage* is :func:`org_usage` before the
-    records went out. Raises :class:`MoveRefused` with each
-    record that does not fit, and :class:`OrgCapReached` past a cap of the org.
+    records went out. *secret* is :attr:`MoveGuard.secret`, for the size check.
+    Raises :class:`MoveRefused` with each record that does not fit, and :class:`OrgCapReached` past a cap of the org.
     The caller then rolls back."""
     who = _actor(actor)
     pid = _uuid(package_id, "package_id")
@@ -8431,13 +8432,15 @@ async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
         forms = old_rules.get(held.name, ())
         kept = {str(r.target) for r in held.rules
                 if r.kind == LOOKUP and _rule_form(r) in forms}
+        hidden = {f.key for f in held.fields if f.level != NORMAL} | set(
+            secret.get(held.name, ()))
         rows = by_table.get(held.name, [])
         for start in range(0, len(rows), MOVE_PAGE):
             page = rows[start:start + MOVE_PAGE]
             batch.lookups = _Lookups(sources=batch.lookups.sources, deadline=deadline)
             for rec in page:
                 try:
-                    rec.data = await _compute(db, batch, oid, rec, kept, mine, by_id)
+                    rec.data = await _compute(db, batch, oid, rec, kept, mine, by_id, hidden)
                 except FieldError as exc:
                     problems.add(rec, exc.field, exc.message)
                 except RuleViolation as exc:
