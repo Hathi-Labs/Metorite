@@ -902,7 +902,7 @@ Part 2 builds the three acts (take, hand back and resolve) and their routes. Par
 | 3 | The state is `pending` or `open`, the task is live, and it has fewer than 50 WhatsApp comments | `done` | one comment, no reply |
 | 4 | The state is `pending` or `open`, the task is live, and it holds 50 WhatsApp comments | `ignored`, `comment_cap` | none |
 | 5 | The message is late (the late rule below) | `done`, `late` with a comment when the task loads and has fewer than 50 WhatsApp comments. Else `ignored`, `comment_cap` or `late` | at most one comment, no reply |
-| 5a | WB-46a, behind `WHATSAPP_CHANNEL_EVENTS_ORGS`: the four facts of §14.3 WB-46 decision 5 hold, and the number is under its flow cap | `running`, `flow_due`, then `done`, `to_flow` or `flow_fallback`. An end of rules 3 to 9 when the fallback meets one | no reply. One `dispatch_event` call with four ids (§14.3 WB-46). A task only on `flow_fallback` |
+| 5a | WB-46a, behind `WHATSAPP_CHANNEL_EVENTS_ORGS`: the four facts of §14.3 WB-46 decision 5 hold, and the number is under its flow cap | `running`, `flow_due`, then `done`, `to_flow` or `flow_fallback`. An end of rules 3 to 9 when the fallback meets one | no reply. One `dispatch_event` call with four ids (§14.3 WB-46). A task on `flow_fallback`, and on `no_phone` of a contact with no phone |
 | 6 | No setting, or no project id in it | `ignored`, `no_setting` | none |
 | 7 | `github_issues.intake_refusal` gives a word for the project now | `ignored`, `project_<word>`, such as `project_archived` | none |
 | 8 | The number made 200 captures in 24 hours (the daily cap) | `ignored`, `daily_cap` | none |
@@ -1142,7 +1142,7 @@ Fences (R7):
    - A person can act on the thread after step 1. So rules 3, 4 and 5 apply again, with their own ends. The message becomes a comment on the task, and no second task opens (task 5515).
    - Then `lock_capture`, then the project `FOR SHARE`. This is the lock order of rule 10.
    - Rules 6 to 9 apply again. Rule 6, 7 or 8 ends the row `ignored` with its own code, and makes no task.
-   - Else the row ends `done`, `flow_fallback`. The consumer makes the task of rule 10 and sends no reply.
+   - Else the row ends `done`, `flow_fallback` (`no_phone` for a contact with no phone). The consumer makes the task of rule 10 and sends no reply.
    - The chat then holds `pending` and the new `handover_task_id`, as after the claim of rule 10. So a person holds the thread.
 6. After 10 minutes, a row that stays `running` with `flow_due` ends `failed`, `flow_stale`. The stale end of `org_events.py` writes it, as for `reply_due`.
 

@@ -390,8 +390,8 @@ export default function TriggerPanel({
                       }
                     />
                     <p className="text-[10px] text-muted-foreground">
-                      Minutes to wait at a Wait for a message step. The run
-                      then ends. Leave it blank for {IDLE_DEFAULT} minutes.
+                      How many minutes the run waits for the next message
+                      before it ends. Blank means {IDLE_DEFAULT} minutes.
                     </p>
                   </>
                 ) : crm ? (
