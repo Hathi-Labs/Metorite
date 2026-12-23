@@ -137,7 +137,7 @@ as `invited`, so the Members list does not count that person as a member.
 - The person sees one card on the sign-in page: "Acme Labs has no free seat. We told your admin." It has **Check again** and **Sign out**.
 - Each owner and admin sees "1 person waits for a seat", with **Add seats** and **Free a seat**.
 - After an admin adds or frees a seat, the person presses **Check again**. That runs the landing again, and the Console gives the seat.
-- An admin can also give the seat by hand, with **Assign** on the Seats tab. That act is built (`gw/routes/seats.py:221`, CP-2h), and it stays.
+- An admin can also give the seat by hand, with **Assign** on the Seats tab. That act is built (`gw/routes/seats.py:221`, SC-2a), and it stays.
 - A member whose seat an admin released sees the same card at the next sign-in (D-SEAT-3).
 - Nobody buys a seat by code (D19.3).
 
@@ -260,7 +260,7 @@ and the gateway checks its signature.
 
 - **Five seats for each new company**, on both arms. Today the defaults are 1 (`settings.py:1264`), 1 (`customer_console/main.py:505`), 25 on Aroh (`deploy/gcp/env/app.env.template:148-150`) and 5 in the operator form (`NewCustomer.tsx:56`).
 - **A company that exists keeps its count.** No slice writes a grant for it.
-- **The hard cap stays (D19.3).** The Console alone gives a seat, at sign-in. No code buys a seat.
+- **The hard cap stays (D19.3).** The Console alone gives a seat: at sign-in, or by an admin's Assign. No code buys a seat.
 - **Each way to `active` meets the same gate.** An admin's status change, an approved request and a join each write a row. None of them gives a seat. The person gets the seat, or the waiting card, at the next sign-in.
 - **A released seat ends entry at the next resolve (D-SEAT-3).** The plan does not change that, and it does not end an open session. The resolve cache can still admit that member for 15 minutes, and for up to 24 hours in a Console outage (`console_resolve.py:2515-2527`).
 - **A waiting list.** A small tenant table holds who saw the waiting card and from when. It feeds the admin's count, and it tells "waits for a seat" from "not signed in yet" on the Members list. The landing clears the row when the person gets in. It is a new table, and the member row does not change.
