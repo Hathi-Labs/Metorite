@@ -165,6 +165,10 @@ class TestTheMailWithNoText:
                 got = await bf._estimate([p.org_b])
                 assert (got["rows"], got["waiting_text"], got["no_text"], got["candidates"],
                         got["skipped"]) == (7, 2, 3, 1, 1)
+                # The part of the mailbox with Insights off, which no run reads.
+                assert {k: v for k, v in got.items() if k.startswith("off_")} == {
+                    "off_mailboxes": 1, "off_waiting_text": 1, "off_no_text": 1,
+                    "off_candidates": 0}
                 assert model.screens == []
                 capsys.readouterr()
                 async with asyncio.timeout(60):
@@ -185,6 +189,35 @@ class TestTheMailWithNoText:
                 lines = capsys.readouterr().out.splitlines()
                 assert lines[0] == f"total: rows=9 waiting_text={waiting} no_text={waiting}"
                 assert lines[1:] == ([f"3 {lost}", f"3 {again}"] if waiting else [])
+
+    async def test_an_estimate_asks_for_no_run_that_reads_nothing(
+        self, promoted, app_engine, ready, monkeypatch, capsys,  # noqa: F811
+    ):
+        """Each mailbox has Insights off. The estimate counts the mail, for the
+        choice of the owner, and it never says to run the script again."""
+        import asyncio
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        off = _box(p, p.org_b, tag)
+        _choose(p.admin_engine, org=p.org_b, aid=off.aid, on=False)
+        _message(p.admin_engine, org=p.org_b, aid=off.aid, body="", age=timedelta(days=9))
+        _message(p.admin_engine, org=p.org_b, aid=off.aid, age=timedelta(days=9))
+        monkeypatch.setattr(bf, "_account_ids", _only(off.aid))
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+        finally:
+            _purge(p.admin_engine, tag)
+        assert (got["waiting_text"], got["candidates"]) == (1, 1)
+
+        async def _total(*_a):
+            return got
+        monkeypatch.setattr(bf, "_estimate", _total)
+        capsys.readouterr()
+        assert await asyncio.to_thread(bf.main, ["--org", p.org_b, "--estimate"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[1:] == ["Of these, 1 mailbox(es) have Insights off, with 1 "
+                             "candidate(s). No run reads them."]
 
     async def test_a_run_at_its_cap_counts_no_mailbox_that_is_off(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811

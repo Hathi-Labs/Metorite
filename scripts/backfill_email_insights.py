@@ -35,6 +35,10 @@ that waits, and ``no_text`` counts the mail with nothing to read after 14 days.
 The estimate of the cost leaves both out, and the run ends. When mail waits,
 the last line says to run the script again.
 
+**A mailbox with Insights off.** A run reads none of its mail. The estimate
+counts it all the same, because the owner reads the cost before the opt-in. So
+the keys ``off_*`` name its part of the numbers, and the last lines leave it out.
+
     uv run python scripts/backfill_email_insights.py --estimate --org <uuid>
     uv run python scripts/backfill_email_insights.py --org <uuid> --max-calls 2000
     uv run python scripts/backfill_email_insights.py --org <uuid> --max-calls 500 --batch 10 --pause 1
@@ -85,19 +89,35 @@ def _cost(candidates: int, files: int) -> dict[str, Any]:
     }
 
 
+async def _is_on(db: Any, acct: str) -> bool:
+    """True when a run reads the mail of this mailbox: Insights is on there."""
+    from gateway.routes.email.automation.insights_job import _OPT_IN_SQL
+
+    row = (await db.execute(_OPT_IN_SQL, {"aid": acct})).fetchone()
+    return bool(row is not None and row.on_)
+
+
 async def _estimate(orgs: list[str]) -> dict[str, Any]:
     from gateway.db import tenant_session
     from gateway.routes.email.automation.insights_job import count_pending
 
     total = {"rows": 0, "skipped": 0, "waiting_text": 0, "no_text": 0,
              "candidates": 0, "files": 0}
+    # The part of the numbers above that no run reads.
+    parts = ("waiting_text", "no_text", "candidates")
+    total |= {"off_mailboxes": 0, **{f"off_{k}": 0 for k in parts}}
     for org in orgs:
         got = dict.fromkeys(total, 0)
         for acct in await _account_ids(org):
             async with tenant_session(org) as db:
                 pending = await count_pending(db, acct)
-            for k in got:
+                on = await _is_on(db, acct)
+            for k in ("rows", "skipped", *parts, "files"):
                 got[k] += getattr(pending, k)
+            if not on:
+                got["off_mailboxes"] += 1
+                for k in parts:
+                    got[f"off_{k}"] += getattr(pending, k)
         got.update(_cost(got["candidates"], got["files"]))
         print(f"{org}: " + " ".join(f"{k}={v}" for k, v in got.items()), flush=True)
         for k in total:
@@ -111,11 +131,10 @@ async def _count_left(org: str, acct: str, got: dict[str, int]) -> None:
     there. A mailbox with Insights off adds nothing, because no later run reads
     it. The run can end before it opens a mailbox, so this asks the database."""
     from gateway.db import tenant_session
-    from gateway.routes.email.automation.insights_job import _OPT_IN_SQL, count_pending
+    from gateway.routes.email.automation.insights_job import count_pending
 
     async with tenant_session(org) as db:
-        opted = (await db.execute(_OPT_IN_SQL, {"aid": acct})).fetchone()
-        if opted is None or not opted.on_:
+        if not await _is_on(db, acct):
             return
         pending = await count_pending(db, acct)
     got["waiting_text"] += pending.waiting_text
@@ -123,8 +142,13 @@ async def _count_left(org: str, acct: str, got: dict[str, int]) -> None:
 
 
 def _last_lines(total: dict[str, Any]) -> None:
-    """The end of an estimate and of a run, when mail has no text."""
-    lost, waiting = total["no_text"], total["waiting_text"]
+    """The end of an estimate and of a run. The lines about mail with no text
+    hold only the mailboxes that a run reads."""
+    if off := total.get("off_mailboxes", 0):
+        print(f"Of these, {off} mailbox(es) have Insights off, with "
+              f"{total['off_candidates']} candidate(s). No run reads them.")
+    lost = total["no_text"] - total.get("off_no_text", 0)
+    waiting = total["waiting_text"] - total.get("off_waiting_text", 0)
     if lost:
         print(f"{lost} mail(s) have no text and no file to read after 14 days, "
               "so Insights could not read them.")
