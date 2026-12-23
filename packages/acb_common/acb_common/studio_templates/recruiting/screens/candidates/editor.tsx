@@ -90,7 +90,7 @@ export function OwnerPicker(props: {
 }
 
 /** The words of a page that cannot take a file: the door has no picker. */
-const NO_FILES_HERE = "This page cannot attach a file, because file uploads are off for this workspace.";
+const NO_FILES_HERE = "This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app.";
 
 /** The file pick of the screen. The screen owns it, so a late file reaches only the record that was open at the click. */
 export interface Pick {
