@@ -12,7 +12,7 @@ import { allSelected } from "@/lib/selection";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRemoval } from "../lib/useRemoval";
 import { useTaskStore, itemsForView, itemsInArea } from "../lib/taskStore";
-import { VIEW_TITLES } from "../lib/viewTitles";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 import { isUntagged } from "../lib/priority";
 import { ViewKey } from "../lib/types";
 import { isWaitingOverdue } from "../lib/waiting";
@@ -62,9 +62,9 @@ const VIEW_META: Record<
   string,
   { title: string; icon: ThemedIcon; hint: string }
 > = {
-  inbox: { title: VIEW_TITLES.inbox, icon: themedIcon("Inbox"), hint: "Capture, then clarify each item to zero." },
+  inbox: { title: VIEW_TITLES.inbox, icon: themedIcon("Inbox"), hint: TASK_WORDS.captureLine },
   today: { title: VIEW_TITLES.today, icon: themedIcon("CalendarDays"), hint: "Your tasks dated today or before, in your time zone." },
-  next: { title: VIEW_TITLES.next, icon: themedIcon("ListChecks"), hint: "Tasks assigned to you, grouped by stage and sorted by priority — the very next physical step for each." },
+  next: { title: VIEW_TITLES.next, icon: themedIcon("ListChecks"), hint: "Tasks assigned to you, grouped by stage and sorted by priority — what you do first for each." },
   // D78: one priority system, the matrix, in both apps.
   priority: { title: "Priority", icon: themedIcon("Target"), hint: "Your open work by priority level — Critical first, Low Priority last." },
   engage: { title: "Engage · Now", icon: themedIcon("Zap"), hint: "What you can pick up right now, matched to your energy." },

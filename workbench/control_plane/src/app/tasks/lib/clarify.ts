@@ -5,6 +5,7 @@
 // reviews/edits before it's applied (GTD: AI proposes, you decide).
 
 import { Energy, MyTask, MyTasksProject, Person, Target } from "./types";
+import { TASK_WORDS, VIEW_TITLES } from "./viewTitles";
 
 /** The disposition the assistant recommends (superset of the GTD outcomes). */
 export type ClarifyDisposition =
@@ -110,7 +111,7 @@ export function fallbackReasonText(reason?: string): string {
     case "error":
       return "The assistant could not be reached.";
     default:
-      return "The assistant is switched off for clarify.";
+      return "The assistant is switched off for sorting.";
   }
 }
 
@@ -172,11 +173,11 @@ export interface SortShapeSummary {
 }
 
 const SORT_LABEL: Record<SortBucket, string> = {
-  "do-now": "Do now",
-  actionable: "Actionable",
-  reference: "Reference",
-  someday: "Someday",
-  trash: "Trash",
+  "do-now": TASK_WORDS.doItNow,
+  actionable: TASK_WORDS.aTask,
+  reference: TASK_WORDS.keepAsNote,
+  someday: VIEW_TITLES.someday,
+  trash: TASK_WORDS.delete,
 };
 const SIZE_LABEL: Record<SizeBucket, string> = {
   single: "Single action",
@@ -442,7 +443,7 @@ function coreProposal(item: MyTask, people: Person[]): ClarifyProposal {
     // A capture that packs several actions into one line reads as needing a
     // break-down; leave it undefined (→ single action) otherwise.
     complexity: looksMultiStep(item.title) ? "subtasks" : undefined,
-    rationale: `Actionable now — a next action for ${ctx}.`,
+    rationale: `You can do this now — a next action for ${ctx}.`,
   };
 }
 

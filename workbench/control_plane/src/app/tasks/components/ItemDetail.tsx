@@ -48,6 +48,7 @@ import { ProjectLabel } from "./ProjectLabel";
 import { PromoteDialog } from "./PromoteDialog";
 import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
+import { TASK_WORDS } from "../lib/viewTitles";
 
 // ── Two compositions, one under the lens (WS-39 S6e) ───────────────────────
 //
@@ -372,7 +373,7 @@ export function TaskDetail({
             <SectionLabel icon={themedIcon("ArrowRight")}>Next action</SectionLabel>
             <EditableText
               value={item.nextAction ?? ""}
-              placeholder="The next physical, visible step…"
+              placeholder={TASK_WORDS.whatFirst}
               emptyHint="Add the next action"
               onSave={(v) => updateItem(item.id, { nextAction: v })}
             />
@@ -1477,7 +1478,7 @@ function StatusPicker({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-full z-50 mt-1 w-40 rounded-lg border border-border bg-popover p-1 shadow-xl">
+          <div className="absolute left-0 top-full z-50 mt-1 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl">
             {OPTIONS.map((d) => (
               <button
                 key={d}

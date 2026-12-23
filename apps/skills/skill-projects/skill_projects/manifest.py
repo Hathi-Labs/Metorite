@@ -1301,7 +1301,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     },
     ("POST", "/projects/tasks/{task_id}/move"): {
         "assignees": (
-            "Promote-and-assign is the Clarify card's one transaction. The chat "
+            "Promote-and-assign is the Sort card's one transaction. The chat "
             "assigns through assign."
         ),
         "If-Match": (

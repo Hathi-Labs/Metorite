@@ -37,6 +37,8 @@ import { nameOf } from "@/app/projects/lib/destinations";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import { destinations, useCompanyTree } from "../lib/companyTree";
 import { PROMOTE_HINT, promotePlan } from "../lib/promote";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
+import { REMOVE_LABEL } from "../lib/removal";
 
 // F2 — Clarify, redesigned as SORT → SHAPE.
 //
@@ -47,7 +49,7 @@ import { PROMOTE_HINT, promotePlan } from "../lib/promote";
 // expressed. Sort→Shape splits that into:
 //
 //   STEP 1 — Sort: the one true single-pick (is this even actionable?)
-//            Do now · Actionable · Reference · Someday · Trash
+//            Do it now · A task · Keep as a note · Maybe later · Delete
 //   STEP 2 — Shape (only when Sort=Actionable): four INDEPENDENT axes that
 //            combine freely —
 //              Size:  single | subtasks | project
@@ -68,11 +70,11 @@ type Owner = "me" | "delegate";
 type When = "anytime" | "date";
 
 const SORT_META: Record<Sort, { label: string; icon: ThemedIcon; danger?: boolean }> = {
-  "do-now": { label: "Do now · 2 min", icon: themedIcon("Zap") },
-  actionable: { label: "Actionable", icon: themedIcon("ListChecks") },
-  reference: { label: "Reference", icon: themedIcon("FileText") },
-  someday: { label: "Someday", icon: themedIcon("Lightbulb") },
-  trash: { label: "Trash", icon: themedIcon("Trash2"), danger: true },
+  "do-now": { label: TASK_WORDS.doItNow, icon: themedIcon("Zap") },
+  actionable: { label: TASK_WORDS.aTask, icon: themedIcon("ListChecks") },
+  reference: { label: TASK_WORDS.keepAsNote, icon: themedIcon("FileText") },
+  someday: { label: VIEW_TITLES.someday, icon: themedIcon("Lightbulb") },
+  trash: { label: TASK_WORDS.delete, icon: themedIcon("Trash2"), danger: true },
 };
 const SORT_ORDER: Sort[] = ["do-now", "actionable", "reference", "someday", "trash"];
 
@@ -174,7 +176,7 @@ export function ClarifyPanel({
             target: currentTarget,
             projectId: item.projectId,
             rationale:
-              "Re-clarify — adjust the details or break this into next actions.",
+              "Change the details, or break this into steps.",
           }
         : proposeClarification(item, people, projects),
     [item, people, projects, reclarify, currentTarget],
@@ -751,7 +753,10 @@ export function ClarifyPanel({
     onDone?.();
   };
 
-  const Meta = SORT_META[sortOf(proposal.disposition)];
+  const proposedSort = sortOf(proposal.disposition);
+  const Meta = SORT_META[proposedSort];
+  // A board task only leaves my lists, and the board keeps it (`removal.ts`).
+  const trashWord = personalTask ? SORT_META.trash.label : REMOVE_LABEL;
   const SizeIcon = SIZE_META[sizeOf(proposal.disposition, proposal.complexity)].icon;
   const proposedDestLabel = proposal.target
     ? destEntry(proposal.target!, providers)?.label
@@ -772,7 +777,7 @@ export function ClarifyPanel({
       <header className="border-b border-border bg-card px-5 py-4">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
           <span className="rounded bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
-            {reclarify ? "Re-clarify" : "Clarify"}
+            {reclarify ? TASK_WORDS.change : TASK_WORDS.sort}
           </span>
           {/* S6g — where it comes from, the Inbox row's own marker. The old
               "Local" badge said the same thing on every task (D52). */}
@@ -865,7 +870,7 @@ export function ClarifyPanel({
                   onChange={(e) => setNote(e.target.value)}
                   rows={2}
                   autoFocus
-                  placeholder="Describe what this really is — e.g. “the Q3 board deck; break it into sections and file under Fundraising”. The assistant re-clarifies the title, project and steps from this."
+                  placeholder="Describe what this really is — e.g. “the Q3 board deck; break it into sections and file under Fundraising”. The assistant works out the title, project and steps again from this."
                   className="w-full resize-y rounded-md border border-border bg-background/60 px-3 py-2 text-base text-foreground focus:border-primary/50 focus:outline-none sm:text-sm"
                 />
                 <div className="flex items-center gap-2">
@@ -875,7 +880,7 @@ export function ClarifyPanel({
                     ) : (
                       <AppIcon name="Wand2" className="h-3.5 w-3.5" />
                     )}
-                    Re-clarify with this
+                    Change it with this
                   </Button>
                   <Button variant="text" size="none" radius="keep" layout="" type="button" onClick={() => { setNoteOpen(false); setNote(""); }} className="rounded-md px-2 py-1.5 text-xs">
                     Cancel
@@ -917,7 +922,7 @@ export function ClarifyPanel({
               <AppIcon name="AlertTriangle" className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <span>
                 {proposal.isVague
-                  ? "This title is vague — clarify it so the assistant can clarify the rest"
+                  ? "This title is vague. Make it clear, so the assistant can sort the rest."
                   : "A clearer title is available"}
               </span>
             </div>
@@ -1035,8 +1040,8 @@ export function ClarifyPanel({
           )}
           <div className="flex items-center gap-2 text-sm font-medium text-foreground">
             <Meta.icon className="h-4 w-4 text-primary" />
-            {Meta.label}
-            {Meta.label === "Actionable" && (
+            {proposedSort === "trash" ? trashWord : Meta.label}
+            {proposedSort === "actionable" && (
               <span className="inline-flex items-center gap-1 text-muted-foreground">
                 · <SizeIcon className="h-3.5 w-3.5" />
                 {SIZE_META[sizeOf(proposal.disposition, proposal.complexity)].label}
@@ -1118,8 +1123,8 @@ export function ClarifyPanel({
             <Button size="none" radius="keep" layout="inline-flex items-center" type="button" onClick={() => void apply()} disabled={creatingTarget || !canApply} className="gap-1.5 rounded-md px-2.5 py-1.5 text-xs">
               {creatingTarget ? <AppIcon name="Loader2" className="h-3.5 w-3.5 animate-spin" /> : <AppIcon name="Check" className="h-3.5 w-3.5" />}
               {bigSuggestion
-                ? `Accept & create all ${subtasks.length || 1} step${subtasks.length === 1 ? "" : "s"}`
-                : "Accept & next"}
+                ? `${TASK_WORDS.looksRight}, create all ${subtasks.length || 1} step${subtasks.length === 1 ? "" : "s"}`
+                : TASK_WORDS.looksRight}
             </Button>
             {!showForm && (
               <button
@@ -1135,11 +1140,11 @@ export function ClarifyPanel({
             <button
               type="button"
               onClick={trashNow}
-              title="Trash this — it's not actionable"
+              title={`${trashWord}: this is not something to do`}
               className="tech-transition ml-auto inline-flex items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
             >
               <AppIcon name="Trash2" className="h-3.5 w-3.5" />
-              Trash
+              {trashWord}
             </button>
           </div>
         </div>
@@ -1149,7 +1154,7 @@ export function ClarifyPanel({
             Adjust, on re-clarify, or when the decision needs more input. */}
         {showForm && (<>
         {/* STEP 1 — Sort */}
-        <Field label="Sort it — what kind of thing is this?">
+        <Field label={TASK_WORDS.isItATask}>
           <div className="flex flex-wrap gap-1.5">
             {SORT_ORDER.map((s) => {
               const M = SORT_META[s];
@@ -1169,7 +1174,7 @@ export function ClarifyPanel({
                   ].join(" ")}
                 >
                   <M.icon className="h-3.5 w-3.5" />
-                  {M.label}
+                  {s === "trash" ? trashWord : M.label}
                 </button>
               );
             })}
@@ -1179,7 +1184,7 @@ export function ClarifyPanel({
         {/* STEP 2 — Shape (only when Sort=Actionable) */}
         {sort === "actionable" && (
           <div className="flex flex-col gap-3.5 border-t border-border pt-3.5">
-            <Field label="Shape it — these combine freely">
+            <Field label={TASK_WORDS.details}>
               <div className="flex flex-col gap-3">
                 <SubField label="Size" inline>
                   <div className="flex flex-wrap gap-1.5">
@@ -1223,7 +1228,7 @@ export function ClarifyPanel({
                     value={nextAction}
                     onChange={(e) => setNextAction(e.target.value)}
                     className="w-full rounded-md border border-border bg-background/60 px-3 py-2 text-base text-foreground focus:border-primary/50 focus:outline-none sm:text-sm"
-                    placeholder="The next physical, visible step…"
+                    placeholder={TASK_WORDS.whatFirst}
                   />
                 </SubField>
 
@@ -1676,7 +1681,7 @@ function DuplicateBanner({
             className="w-full rounded-md border border-border bg-background/60 px-3 py-2 text-base text-foreground focus:border-primary/50 focus:outline-none sm:text-sm"
           />
           <p className="text-[10.5px] text-muted-foreground">
-            Updates the task everywhere it lives and drops this inbox item.
+            Updates the task everywhere it lives and deletes this item.
           </p>
           <div className="flex items-center gap-2">
             <Button size="none" radius="keep" layout="inline-flex items-center" type="button" disabled={busy !== null || !canRename} onClick={() => void run("rename", () => onRename(renameTitle))} className="gap-1.5 rounded-md px-2.5 py-1.5 text-xs">
@@ -1710,7 +1715,7 @@ function DuplicateBanner({
             className="tech-transition inline-flex items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
           >
             {busy === "drop" ? <AppIcon name="Loader2" className="h-3.5 w-3.5 animate-spin" /> : <AppIcon name="Trash2" className="h-3.5 w-3.5" />}
-            Delete this item from my task inbox
+            Delete this item from {VIEW_TITLES.inbox}
           </button>
           <Button variant="ghost" size="none" radius="keep" layout="" type="button" disabled={busy !== null} onClick={onDismiss} className="ml-auto rounded-md px-2.5 py-1.5 text-xs">
             Not a duplicate

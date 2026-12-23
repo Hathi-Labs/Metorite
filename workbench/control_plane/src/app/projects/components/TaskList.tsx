@@ -552,7 +552,7 @@ export function TaskList({
                                 />
                               </button>
                             ) : null}
-                            <span
+                            <span data-ux="member"
                               className={`line-clamp-2 min-w-0 text-sm text-foreground ${
                                 task.completed_at ? "line-through opacity-60" : ""
                               }`}
@@ -746,7 +746,7 @@ export function TaskList({
                     {/* D-PM-38 — a nested row: the indent, then a caret on a
                         parent or the nested-row mark on a leaf. The same
                         grammar the table draws. */}
-                    <span
+                    <span data-ux="member"
                       className="flex min-w-0 flex-col"
                       style={{ paddingLeft: `${row.depth * 1.25}rem` }}
                     >

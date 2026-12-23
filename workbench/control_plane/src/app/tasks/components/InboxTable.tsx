@@ -10,6 +10,7 @@ import { type InboxKind, inboxRowActions } from "../lib/inbox";
 import { promoteAllowed } from "../lib/promote";
 import { relativeTime } from "../lib/utils";
 import { InboxOrigin } from "./InboxOrigin";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // Chip styling per SORT bucket: do-now reads loud (primary), reference/someday
 // stay quiet (muted), trash leans destructive — so the triage read is instant.
@@ -107,7 +108,7 @@ export function InboxTable({
                 </td>
                 <td className="max-w-0 px-2 py-1.5">
                   <div className="flex items-center gap-1.5">
-                    <button
+                    <button data-ux="member"
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -185,7 +186,7 @@ export function InboxTable({
                   <span className="flex items-center justify-end gap-0.5">
                     <button
                       type="button"
-                      title="Someday / maybe"
+                      title={VIEW_TITLES.someday}
                       onClick={(e) => {
                         e.stopPropagation();
                         quickDispose(item.id, "SOMEDAY");
@@ -196,7 +197,7 @@ export function InboxTable({
                     </button>
                     <button
                       type="button"
-                      title="Clarify"
+                      title={TASK_WORDS.sort}
                       onClick={(e) => {
                         e.stopPropagation();
                         openClarify(item.id);

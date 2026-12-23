@@ -900,7 +900,7 @@ def test_capture_many_splits_a_long_dump_at_the_routes_batch_cap(gw: Recorder):
     posts = [kw["json"]["items"] for (m, p), kw in zip(gw.calls, gw.kwargs, strict=True)
              if p == "/projects/my/tasks/batch"]
     assert [len(b) for b in posts] == [100, 100, 50]
-    assert out.startswith("Captured 250 item(s) to the inbox")
+    assert out.startswith("Added 250 item(s) to To sort")
 
 
 # ── The step tool calls the My Tasks door (§11.42 gap, D-PM-38) ─────────────

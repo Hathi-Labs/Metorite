@@ -32,6 +32,8 @@
  *   does not apply.
  * - `data-ux="error"` marks an error state (U6). `role="alert"` counts too.
  * - `data-ux="receipt"` marks a step receipt of the assistant (U10, U11).
+ * - `data-ux="member"` marks text that a member wrote, such as a task title
+ *   (U16). A product word in it is the member's own.
  * - `data-ux-truncate="ok"` allows a cut name, for a narrow rail with a tip (U5).
  * - `data-ux-ignore` drops a subtree from every rule, for a code view that
  *   shows raw ids on purpose.
@@ -68,6 +70,8 @@ export interface UxSnapshot {
   root: UxNode;
   /** The first viewport. Only the browser snapshot has it. */
   viewport?: { width: number; height: number };
+  /** The path of the page. Only the browser snapshot has it (U16). */
+  path?: string;
 }
 
 export type UxRank = "P0" | "P1" | "P2" | "P3";
@@ -588,6 +592,60 @@ function smallTextFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">):
   return out;
 }
 
+// ------------------------------------------------------------------ U16 ----
+
+/**
+ * The GTD words that §9f.4 of `one_projects_app.md` replaced. "Waiting For" is
+ * the old list name, so it matches with its capital F only. "Waiting for your
+ * approval" is plain text and passes.
+ */
+export const GTD_WORDS: RegExp[] = [
+  /\b(?:re-?)?clarif(?:y|ies|ied|ying)\b/i,
+  /\bticklers?\b/i,
+  /\bmind[ -]?sweep\b/i,
+  /\bactionable\b/i,
+  /\bsomeday\b/i,
+  /\bWaiting[ -]For\b/,
+  /\bnext physical\b/i,
+];
+
+/** The first GTD word in the text, or null. */
+export function findGtdWord(text: string): string | null {
+  for (const re of GTD_WORDS) {
+    const m = re.exec(text);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+/** Projects, My Day, and the pages that draw task cards. A snapshot with no path is checked. */
+const TASK_PAGE = /^\/(?:$|(?:projects|tasks|calendar|chat)(?:\/|$))/;
+
+/** Text that a member or the assistant wrote: a marked title, and a chat answer. */
+const isWritten = (n: UxNode) => n.attrs["data-ux"] === "member" || classes(n).includes("cc-prose");
+
+/** U16's decision: a GTD word in the product's own text, or in the hint of an empty field. */
+function gtdWordFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">): UxFinding[] {
+  if (snap.path !== undefined && !TASK_PAGE.test(snap.path)) return [];
+  const out: UxFinding[] = [];
+  walkAll(snap.root, (n, path) => {
+    if ([...path, n].some(isWritten)) return;
+    const field = FIELD_TAGS.has(n.tag);
+    if (!field && [...path, n].some(isIgnored)) return;
+    const text = field ? norm(n.attrs.placeholder ?? "") : ownText(n);
+    const hit = findGtdWord(text);
+    if (hit)
+      out.push({
+        rule: rule.id,
+        rank: rule.rank,
+        message: `"${hit}" is a method word. Use the plain word from \`viewTitles.ts\`.`,
+        evidence: cut(text),
+        where: pathOf(path, n),
+      });
+  });
+  return out;
+}
+
 // ------------------------------------------------------------------ U14 ----
 
 /** A class that makes the container a row (or a grid) at some width. */
@@ -845,6 +903,15 @@ export const UX_RULES: UxRule[] = [
     rank: "P2",
     check(snap) {
       return smallTextFindings(snap, this);
+    },
+  },
+  {
+    id: "U16",
+    title: "No GTD method word on a task surface",
+    source: "plain words for a first-time user (one_projects_app.md §9f.4, 2026-12-23)",
+    rank: "P1",
+    check(snap) {
+      return gtdWordFindings(snap, this);
     },
   },
 ];

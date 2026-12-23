@@ -20,6 +20,7 @@ import {
   decideAppFirst,
   decideCut,
   findDeveloperWords,
+  findGtdWord,
   findRawId,
   lintBlocks,
   lintHtml,
@@ -350,6 +351,34 @@ describe("U15", () => {
     expect(only("U15", '<p class="text-xs">Help</p>')).toEqual([]);
     expect(only("U15", '<p class="text-[12px]">Help</p>')).toEqual([]);
     expect(only("U15", '<div class="text-[10px]"><p class="text-sm">Help</p></div>')).toEqual([]);
+  });
+});
+
+describe("U16", () => {
+  const u16 = UX_RULES.filter((r) => r.id === "U16");
+
+  it("flags each GTD word of the old inbox", () => {
+    const found = only("U16", fixture("plain-words.html")).map((f) => findGtdWord(f.evidence)?.toLowerCase());
+    expect(found).toEqual(["tickler", "mind sweep", "someday", "clarify", "re-clarify", "actionable", "waiting for", "next physical"]);
+  });
+
+  it("passes a title that a member wrote, and a chat answer", () => {
+    const title = "Clarify the renewal terms with the landlord";
+    expect(only("U16", `<p>${title}</p>`)).toHaveLength(1);
+    expect(only("U16", `<p data-ux="member">${title}</p>`)).toEqual([]);
+    expect(only("U16", `<button data-ux="member"><span>${title}</span></button>`)).toEqual([]);
+    expect(only("U16", `<div class="cc-prose text-sm"><p>${title}</p></div>`)).toEqual([]);
+  });
+
+  it("passes the plain words, and the plain use of waiting", () => {
+    for (const ok of ["To sort", "Sort now", "Maybe later", "Waiting on someone", "Waiting for your approval", "Waiting for a person", "Take action", "Comes back on a date"])
+      expect(findGtdWord(ok), ok).toBeNull();
+  });
+
+  it("reads the task pages only, when the snapshot has a path", () => {
+    const root = parseHtml("<p>Clarify next</p>");
+    for (const path of ["/", "/projects", "/tasks", "/calendar", "/chat/abc"]) expect(lintSnapshot({ root, path }, u16), path).toHaveLength(1);
+    for (const path of ["/crm", "/email", "/projectsx"]) expect(lintSnapshot({ root, path }, u16), path).toEqual([]);
   });
 });
 

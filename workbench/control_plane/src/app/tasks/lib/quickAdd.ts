@@ -23,6 +23,7 @@ import type { GroupBy } from "./ordering";
 import { NO_CONTEXT_GROUP } from "./priority";
 import type { Disposition, Energy, ViewKey } from "./types";
 import { type NextCategory, isNextCategory } from "./statusCategory";
+import { VIEW_TITLES } from "./viewTitles";
 
 /** What a quick-added task must carry to belong to its group. */
 export interface QuickAddPrefill {
@@ -91,7 +92,7 @@ export function viewQuickAdd(
     case "someday":
       // The clean case: "incubate this" is a complete decision, and Someday is
       // exactly where an incubating thought belongs.
-      return { prefill: { disposition: "SOMEDAY" }, label: "Add to Someday" };
+      return { prefill: { disposition: "SOMEDAY" }, label: `Add to ${VIEW_TITLES.someday}` };
     case "done":
       // A log entry, not a to-do — the same thing the board already means when
       // you quick-add into the last stage (see `quickAddNext`). Worth having:

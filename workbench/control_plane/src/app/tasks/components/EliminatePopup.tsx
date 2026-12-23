@@ -4,6 +4,7 @@ import Modal from "@/components/ui/Modal";
 import Icon from "@/components/Icon";
 import { useTaskStore } from "../lib/taskStore";
 import { useRemoval } from "../lib/useRemoval";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 // The "Eliminate" popup — opened from the Eliminate pill or a context menu (via
 // store.openEliminate(id)). The matrix reads the task as better dropped than
@@ -50,7 +51,7 @@ export function EliminatePopup() {
             <Icon name="MoonStar" className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
             <span className="min-w-0">
               <span className="block text-sm font-medium text-foreground">
-                Move to Someday / Maybe
+                Move to {VIEW_TITLES.someday}
               </span>
               <span className="block text-[11px] text-muted-foreground">
                 Park it out of My tasks — you can pull it back anytime.

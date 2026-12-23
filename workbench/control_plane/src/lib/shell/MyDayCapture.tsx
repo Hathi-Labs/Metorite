@@ -18,7 +18,7 @@
  *    Capture's "Remind me" does (`captureTime.ts`). A time block would need a
  *    task with a schedule, and the Inbox holds captures only. The toast offers
  *    Undo, and Undo removes the Inbox item and drops the reminder.
- *  - "Inbox N · Clarify" opens My task inbox in Projects, where the clarify
+ *  - "N to sort · Sort now" opens To sort in Projects, where the clarify
  *    pass runs. The count is the summary read of Projects (`my/summary`),
  *    on the same cache key.
  *
@@ -42,9 +42,10 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { captureToast, namedTimeToday, skippedTimeReason, type NamedTime } from "./captureTime";
 import { runReminderAct } from "./reminderOpen";
 import { productName } from "@/lib/brand";
+import { TASK_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 const TOAST_KEY = "my-day-capture";
-const LOAD_FAILED = `${productName()} could not load your Inbox. Try again.`;
+const LOAD_FAILED = `${productName()} could not load ${VIEW_TITLES.inbox}. Try again.`;
 
 let loading: Promise<void> | null = null;
 /** Load the task store once. A demo store (no gateway) writes nothing, so it fails loudly. */
@@ -119,7 +120,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
         refreshCount();
         toast.show({
           key: TOAST_KEY,
-          title: `Filed ${made.length} ${made.length === 1 ? "item" : "items"} to your Inbox`,
+          title: `Added ${made.length} ${made.length === 1 ? "item" : "items"} to ${VIEW_TITLES.inbox}`,
           action: { label: "Undo", onClick: () => void undoRef.current() },
           timeout: 8000,
         });
@@ -201,7 +202,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               else void file();
             }}
             placeholder="Capture a task, a note or a reminder…"
-            aria-label="Capture to my Inbox"
+            aria-label={`Capture to ${VIEW_TITLES.inbox}`}
             aria-describedby="my-day-capture-hint"
             enterKeyHint="send"
             className="w-full"
@@ -224,11 +225,11 @@ export default function MyDayCapture({ className = "" }: { className?: string })
           href={myWork ? "/projects?app=my-inbox" : "/tasks"}
           data-testid="my-day-clarify"
         >
-          {typeof inbox === "number" ? `Inbox ${inbox} · Clarify` : "Inbox · Clarify"}
+          {typeof inbox === "number" ? `${inbox} ${TASK_WORDS.toSort} · ${TASK_WORDS.sortNow}` : `${VIEW_TITLES.inbox} · ${TASK_WORDS.sortNow}`}
         </Button>
       </div>
       <p id="my-day-capture-hint" className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground sm:block">
-        ↵ files it to your Inbox · ⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
+        ↵ adds it to {VIEW_TITLES.inbox} · ⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
       </p>
       {error ? (
         <p role="alert" className="mt-1.5 px-1 text-xs text-destructive">

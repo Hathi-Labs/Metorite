@@ -54,7 +54,7 @@ describe("skippedTimeReason (CC-1, verifier P2)", () => {
   });
   it("says why a timed line got no reminder", () => {
     expect(skippedTimeReason("call at 9 am")).toBe("That time has passed today.");
-    expect(skippedTimeReason("call the bank tomorrow at 3 pm")).toBe("The line names another day. Plan it from your Inbox.");
+    expect(skippedTimeReason("call the bank tomorrow at 3 pm")).toBe("The line names another day. Plan it from To sort.");
     expect(skippedTimeReason("call at 3")).toBe("Add am or pm to set a reminder.");
     expect(skippedTimeReason("call at midnight")).toBe("Midnight names no time today.");
     expect(skippedTimeReason("call at 13 pm")).toBe("That is not a time of day.");
@@ -63,7 +63,7 @@ describe("skippedTimeReason (CC-1, verifier P2)", () => {
 
 describe("captureToast (CC-1)", () => {
   it("says the Inbox alone for a plain capture", () => {
-    expect(captureToast({})).toEqual({ title: "Filed to your Inbox" });
+    expect(captureToast({})).toEqual({ title: "Added to To sort" });
   });
   it("says the reminder when one was made", () => {
     expect(captureToast({ reminder: { ms: at(15), said: "3 pm" } }).description).toBe("A reminder is set for 3 pm today.");

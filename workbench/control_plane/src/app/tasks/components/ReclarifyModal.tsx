@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { useTaskStore } from "../lib/taskStore";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { ClarifyPanel } from "./ClarifyPanel";
+import { TASK_WORDS } from "../lib/viewTitles";
 
 // Re-clarify an ALREADY-processed task — the same wizard as the inbox Clarify,
 // but opened on any task (a synced ClickUp task that skipped Clarify, or one
@@ -53,7 +54,7 @@ export function ReclarifyModal() {
         <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <Icon name="RefreshCw" className="h-3.5 w-3.5 text-primary" />
-            Re-clarify task
+            {TASK_WORDS.change} task
           </span>
           <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="rounded-md">
             <Icon name="X" className="h-4 w-4" />

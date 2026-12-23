@@ -80,7 +80,7 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     expect(sidebar).toMatch(/scoped\.inbox = inboxCount\(items\)/);
     const view = read("components/InboxView.tsx");
     expect(view).toMatch(/const allRows = useMemo\(\(\) => inboxRows\(items\), \[items\]\)/);
-    expect(view).toMatch(/\{allRows\.length\} to process/);
+    expect(view).toMatch(/\{allRows\.length\} \{TASK_WORDS\.toSort\}/);
     // The view-count rule of the store agrees: INBOX, not tickled, not archived.
     expect(viewCounts(ITEMS).inbox).toBe(inboxCount(ITEMS));
   });

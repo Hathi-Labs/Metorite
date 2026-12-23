@@ -71,8 +71,9 @@ export function purgeable(
  *
  * ⚠️ Two words stay on purpose, because they do NOT name a delete:
  * "Eliminate" is the priority matrix's name for a low level (it opens a
- * choice of Someday or the gesture above), and Clarify's "Trash" is the GTD
- * disposition TRASH, which never purges a row.
+ * choice of Maybe later or the gesture above), and the Sort panel's "Delete"
+ * (§9f.4) sets the disposition TRASH, which never purges a row. On a board
+ * task that panel says "Remove from my lists", as every other place does.
  */
 export const REMOVE_LABEL = "Remove from my lists";
 export const DELETE_LABEL = "Delete";

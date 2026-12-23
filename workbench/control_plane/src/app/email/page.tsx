@@ -89,6 +89,7 @@ import { isSearchActive } from "./lib/searchFilters";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { tasksLink } from "@/app/projects/lib/tasksRedirect";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 /** D99: the chat bar's one assistant replaces this app's chat scene. */
 const ONE_ASSISTANT = shellChatOn();
@@ -1564,8 +1565,8 @@ export default function EmailPage() {
           WAITING: n.assigneeName ? `Delegated to ${n.assigneeName}` : "Follow-up",
           NEXT: "Next action",
           CALENDAR: "Scheduled",
-          SOMEDAY: "Someday",
-          INBOX: "Inbox",
+          SOMEDAY: VIEW_TITLES.someday,
+          INBOX: VIEW_TITLES.inbox,
         };
         const disp = n.disposition ? dispLabel[n.disposition] : null;
         const due = n.dueAt

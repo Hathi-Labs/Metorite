@@ -9,18 +9,18 @@ import { describe, expect, it } from "vitest";
 
 import { MY_WORK_VIEWS } from "@/app/projects/lib/myWork";
 
-import { VIEW_TITLES } from "./viewTitles";
+import { TASK_WORDS, VIEW_TITLES, dispositionWord, shortDispositionWord } from "./viewTitles";
 
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 
 describe("VIEW_TITLES", () => {
   it("holds the /tasks wording", () => {
     expect(VIEW_TITLES).toEqual({
-      inbox: "My task inbox",
+      inbox: "To sort",
       today: "Today",
       next: "My tasks",
-      waiting: "Waiting For",
-      someday: "Someday / Maybe",
+      waiting: "Waiting on someone",
+      someday: "Maybe later",
       done: "Done",
     });
   });
@@ -37,6 +37,49 @@ describe("VIEW_TITLES", () => {
   it("is read by the list title and the /tasks sidebar", () => {
     expect(read("components/ItemList.tsx")).toMatch(/title: VIEW_TITLES\.waiting/);
     expect(read("components/ListsSidebar.tsx")).toMatch(/label: VIEW_TITLES\.waiting/);
+  });
+});
+
+describe("the plain words of §9f.4", () => {
+  it("holds each word of the table that is not a view name", () => {
+    expect(TASK_WORDS).toMatchObject({
+      captureLine: "Write it down now. Sort it later.",
+      sort: "Sort",
+      sortNow: "Sort now",
+      toSort: "to sort",
+      addMany: "Add many at once",
+      comesBack: "Comes back on a date",
+      isItATask: "Is this something to do?",
+      doItNow: "Do it now",
+      aTask: "A task",
+      keepAsNote: "Keep as a note",
+      delete: "Delete",
+      details: "Details",
+      whatFirst: "What do you do first?",
+      looksRight: "Looks right",
+      change: "Change",
+    });
+  });
+
+  it("maps a stored disposition, in any case, and keeps any other value", () => {
+    expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map(dispositionWord)).toEqual([
+      "To sort", "Next action", "Waiting on someone", "Maybe later", "Keep as a note", "Delete",
+    ]);
+    expect(["CALENDAR", "DONE", "none", "constructor"].map(dispositionWord)).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
+    expect(["NEXT", "SOMEDAY", "DONE"].map(shortDispositionWord)).toEqual(["Next", "Maybe later", "Done"]);
+  });
+
+  it("no screen types an old name again", () => {
+    const src = path.join(__dirname, "../../..");
+    const roots = ["app/tasks", "app/projects", "app/calendar", "lib/shell", "components/tasks", "components/projects", "app/email/components/TaskCaptureModal.tsx"];
+    const files = (p: string): string[] =>
+      fs.statSync(p).isFile() ? [p] : fs.readdirSync(p).flatMap((f) => files(path.join(p, f)));
+    const OLD = /task inbox(?! \(|, unless)|Mind sweep|Clarify next|Re-clarify|Someday \/ Maybe|Waiting[ -]For\b|Accept & next|2 min"|next physical|\bTickler&|Filed to your Inbox/i;
+    const bad = roots
+      .flatMap((r) => files(path.join(src, r)))
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f))
+      .filter((f) => OLD.test(fs.readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, "")));
+    expect(bad.map((f) => path.relative(src, f))).toEqual([]);
   });
 });
 

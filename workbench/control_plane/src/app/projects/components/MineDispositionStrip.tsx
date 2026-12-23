@@ -18,6 +18,7 @@ import { ChipMenu, MetaEdit, SectionLabel } from "@/app/tasks/components/ItemDet
 import type { Disposition } from "@/app/tasks/lib/types";
 
 import { STRIP_DISPOSITIONS } from "./MyWorkStrip";
+import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 
 export function MineDispositionStrip({
   disposition,
@@ -38,13 +39,13 @@ export function MineDispositionStrip({
         <MetaEdit
           label="Disposition"
           icon={themedIcon("CircleDot")}
-          display={<span className="capitalize">{disposition.toLowerCase()}</span>}
+          display={shortDispositionWord(disposition)}
         >
           {(close) => (
             <ChipMenu
               options={[...STRIP_DISPOSITIONS]}
               active={disposition}
-              format={(o) => o.charAt(0) + o.slice(1).toLowerCase()}
+              format={shortDispositionWord}
               onPick={(v) => {
                 if (v) onPick(v as Disposition);
                 close();

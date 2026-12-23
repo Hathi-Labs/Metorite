@@ -425,7 +425,7 @@ def _quiet_signal(task: dict[str, Any], today: date, tz: ZoneInfo) -> Signal | N
         return Signal(
             signal_id=f"tasks:{task_id}", app="tasks", kind="stale_next",
             entity=entity, title=entity["label"], facts=facts, href=task_href(task_id),
-            acts=(link("move-someday", "Move to Someday", task_href(task_id)),),
+            acts=(link("move-someday", "Move to Maybe later", task_href(task_id)),),
             at=_iso(changed),
         )
     return None

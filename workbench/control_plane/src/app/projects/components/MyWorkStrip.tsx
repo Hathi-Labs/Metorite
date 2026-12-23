@@ -21,6 +21,7 @@ import {
 } from "@/app/tasks/components/ItemDetail";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
 import type { Disposition } from "@/app/tasks/lib/types";
+import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 
 /** The dispositions a member sets by hand on an open task. */
 export const STRIP_DISPOSITIONS: readonly Disposition[] = ["NEXT", "WAITING", "SOMEDAY"];
@@ -40,13 +41,13 @@ export function MyWorkStrip({ taskId }: { taskId: string }) {
         <MetaEdit
           label="Disposition"
           icon={themedIcon("CircleDot")}
-          display={<span className="capitalize">{item.disposition.toLowerCase()}</span>}
+          display={shortDispositionWord(item.disposition)}
         >
           {(close) => (
             <ChipMenu
               options={[...STRIP_DISPOSITIONS]}
               active={item.disposition}
-              format={(o) => o.charAt(0) + o.slice(1).toLowerCase()}
+              format={shortDispositionWord}
               onPick={(v) => {
                 if (v) quickDispose(item.id, v as Disposition);
                 close();

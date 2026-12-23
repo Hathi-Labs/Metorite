@@ -92,6 +92,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Projects board column rendered the same grey while the Tasks board next door
    was colour-coded. **Do not add a second palette.** If you need a hue a shared
    module does not express, extend the shared module.
+   The **task words** a member reads ("To sort", "Sort now", "Maybe later") have
+   one source too: `src/app/tasks/lib/viewTitles.ts`. No screen types one of them.
+   Stored ids keep their old names. Fences: `viewTitles.test.ts` and U16 of the UX lint.
    The **card chip** vocabulary is the same rule one level up: `src/lib/taskCard.ts`
    decides which chips a task earns and names their tone (`muted` · `danger` ·
    `accent` · `warning`), and `src/components/TaskMeta.tsx` is the ONLY file that
@@ -729,7 +732,7 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    step in the required job.
 
    **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
-   U11 and the judgement lines, each with its rank and fence. The rig runs
+   U16 and the judgement lines, each with its rank and fence. The rig runs
    the UX lint on each capture. A reviewer who did not build the change
    scores the captures, and a P0 or P1 finding blocks. Write the result on a
    "UX review:" line of the PR body. The "UX review line" step warns in build

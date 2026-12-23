@@ -22,7 +22,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *   4. Shift+Enter opens the review of the AI split, files nothing before the
  *      member confirms, and then files through the batch route.
  *      Mutation: make Shift+Enter call `file()` (it posts one create).
- *   5. "Inbox N · Clarify" goes to the Inbox.
+ *   5. "N to sort · Sort now" goes to the Inbox.
  *      Mutation: point the button at "/people".
  *   6. On a phone, the box fits 390 px, and the AI split button works by touch.
  *      Mutation: give the wrapper of the Input `min-w-[480px]`.
@@ -144,7 +144,7 @@ async function setup(page: Page): Promise<Store> {
   return store;
 }
 
-const box = (page: Page) => page.getByRole("textbox", { name: "Capture to my Inbox" });
+const box = (page: Page) => page.getByRole("textbox", { name: "Capture to To sort" });
 const clarify = (page: Page) => page.getByTestId("my-day-clarify");
 
 /** The browser clock stops at 10:00 on 7 Nov 2026, so "3 pm" is later today. */
@@ -159,17 +159,17 @@ test.describe("My Day capture, desktop", () => {
     const store = await setup(page);
     await morning(page);
     await page.goto("/");
-    await expect(clarify(page)).toHaveText("Inbox 5 · Clarify");
+    await expect(clarify(page)).toHaveText("5 to sort · Sort now");
     await box(page).fill("Order printer paper");
     await box(page).press("Enter");
-    await expect(page.getByText("Filed to your Inbox")).toBeVisible();
+    await expect(page.getByText("Added to To sort")).toBeVisible();
     await expect(box(page)).toHaveValue("");
     expect(store.creates).toHaveLength(1);
     expect(store.creates[0]).toMatchObject({ title: "Order printer paper" });
     // A capture states no disposition: the route files it as INBOX (D170).
     expect(store.creates[0].disposition ?? "INBOX").toBe("INBOX");
     expect(store.reminders).toHaveLength(0);
-    await expect(clarify(page)).toHaveText("Inbox 6 · Clarify");
+    await expect(clarify(page)).toHaveText("6 to sort · Sort now");
   });
 
   test("a named time also sets one reminder today, and Undo drops it and trashes the item", async ({ page }) => {
@@ -188,7 +188,7 @@ test.describe("My Day capture, desktop", () => {
     await expect(page.getByText("Undone")).toBeVisible();
     await expect.poll(() => store.resolves).toEqual([{ id: REMINDER_ID, body: { action: "drop" } }]);
     await expect.poll(() => store.trashed).toEqual([TASK_ID]);
-    await expect(clarify(page)).toHaveText("Inbox 5 · Clarify");
+    await expect(clarify(page)).toHaveText("5 to sort · Sort now");
   });
 
   test("a time that has passed, and a line with no time, set no reminder", async ({ page }) => {
@@ -197,7 +197,7 @@ test.describe("My Day capture, desktop", () => {
     await page.goto("/");
     await box(page).fill("call the bank at 9 am");
     await box(page).press("Enter");
-    await expect(page.getByText("Filed to your Inbox")).toBeVisible();
+    await expect(page.getByText("Added to To sort")).toBeVisible();
     // The member typed a time, so the toast says that nothing was set (verifier P2).
     await expect(page.getByText("No reminder was set. That time has passed today.")).toBeVisible();
     await expect(box(page)).toHaveValue("");
@@ -218,19 +218,19 @@ test.describe("My Day capture, desktop", () => {
     expect(store.creates).toHaveLength(0);
     expect(store.batches).toHaveLength(0);
 
-    await page.getByRole("button", { name: "Add 2 to my task inbox" }).click();
+    await page.getByRole("button", { name: "Add 2 to To sort" }).click();
     await expect.poll(() => store.batches).toEqual([{ items: [{ title: "Buy milk" }, { title: "Call the lab" }] }]);
-    await expect(page.getByText("Filed 2 items to your Inbox")).toBeVisible();
+    await expect(page.getByText("Added 2 items to To sort")).toBeVisible();
     await expect(box(page)).toHaveValue("");
     expect(store.creates).toHaveLength(0);
   });
 
-  test('"Inbox N · Clarify" goes to the Inbox', async ({ page }) => {
+  test('"N to sort · Sort now" goes to the Inbox', async ({ page }) => {
     await setup(page);
     await morning(page);
     await page.goto("/");
     await clarify(page).click();
-    // With the My work flag off, the Inbox is /tasks. With it on, it is the My task inbox of Projects.
+    // With the My work flag off, the Inbox is /tasks. With it on, it is the To sort list of Projects.
     await page.waitForURL(MY_WORK_ON ? /\/projects\?app=my-inbox/ : /\/(tasks|projects)/);
   });
 });

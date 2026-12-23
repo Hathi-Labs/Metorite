@@ -237,7 +237,7 @@ class TestEachKindGivesItsCard:
         assert (c["kind"], c["group"], c["why_key"]) == ("stale_next", "fyi", "no_change")
         assert c["why"] == "No change for 20 days."
         assert [(a["id"], a["label"], a["class"], a["way"]) for a in c["acts"]] == [
-            ("move-someday", "Move to Someday", "A", "open")]
+            ("move-someday", "Move to Maybe later", "A", "open")]
         assert c["score"] == 30
 
     def test_unblocked(self, answer):

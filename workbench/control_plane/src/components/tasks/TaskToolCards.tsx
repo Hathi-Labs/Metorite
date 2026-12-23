@@ -39,6 +39,7 @@ import { useDismissedToolCards, dismissToolCard } from "@/lib/dismissedTools";
 import { placementOf } from "@/lib/chatPlacement";
 import { memberLine } from "@/lib/receiptText";
 import { G_SETTLED, G_TINTED } from "@/components/glassCard";
+import { dispositionWord, VIEW_TITLES, type TitledView } from "@/app/tasks/lib/viewTitles";
 
 // ── Tool → card routing ───────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ const PLAN_META: Record<string, { label: string; kind: "plan-today" | "replan-to
 
 /** Read-only tools that return a titled text blob. */
 const INFO_META: Record<string, { icon: string; label: string }> = {
-  my_tasks_inbox_insights: { icon: "Inbox", label: "My task inbox health" },
+  my_tasks_inbox_insights: { icon: "Inbox", label: `${VIEW_TITLES.inbox} health` },
   my_tasks_day_digest: { icon: "CalendarDays", label: "Day summary" },
   my_tasks_estimate_stats: { icon: "Timer", label: "Estimate accuracy" },
   my_tasks_accounts: { icon: "Milestone", label: "No connected tool" },
@@ -112,14 +113,14 @@ const INFO_META: Record<string, { icon: string; label: string }> = {
   my_tasks_list_projects: { icon: "FolderKanban", label: "Projects" },
   my_tasks_subtasks: { icon: "ListTree", label: "Subtasks" },
   my_tasks_detail: { icon: "ClipboardList", label: "Task detail" },
-  my_tasks_clarify: { icon: "Sparkles", label: "Clarify proposal" },
+  my_tasks_clarify: { icon: "Sparkles", label: "Sort suggestion" },
 };
 const INFO_TOOLS = new Set(Object.keys(INFO_META));
 
 /** Friendly label + icon for the generic confirmation card (mutating tools). */
 const ACTION_META: Record<string, { icon: string; label: string; danger?: boolean }> = {
-  my_tasks_capture: { icon: "Inbox", label: "Captured to my task inbox" },
-  my_tasks_capture_many: { icon: "Inbox", label: "Captured to my task inbox" },
+  my_tasks_capture: { icon: "Inbox", label: `Added to ${VIEW_TITLES.inbox}` },
+  my_tasks_capture_many: { icon: "Inbox", label: `Added to ${VIEW_TITLES.inbox}` },
   my_tasks_organize: { icon: "ListChecks", label: "Organized" },
   my_tasks_update: { icon: "PenLine", label: "Task updated" },
   my_tasks_complete: { icon: "CheckCircle2", label: "Task completed" },
@@ -192,10 +193,13 @@ function parseListRows(result: string): TaskRow[] {
       .map((s) => s.trim())
       .filter((s) => s && !s.startsWith("id="));
     const tag = tagM?.[1] ?? "";
+    // The tool prints the stored id. The member reads its word.
+    const [disposition, ...source] = tag.split("·");
+    const shown = [dispositionWord(disposition), ...source].join("·");
     rows.push({
       id: m[1],
       title: title || "(untitled)",
-      meta: [tag, ...metaBits].filter(Boolean).join(" · "),
+      meta: [shown, ...metaBits].filter(Boolean).join(" · "),
       done: tag.startsWith("DONE"),
     });
   }
@@ -262,7 +266,7 @@ function TaskRowView({ row }: { row: TaskRow }) {
         className="flex-1 min-w-0 text-left px-1.5 py-1 rounded-md hover:bg-secondary/60 glass:rounded-[10px]"
         title="Open in My work"
       >
-        <span
+        <span data-ux="member"
           className={`block text-[11px] truncate ${
             done ? "line-through text-muted-foreground" : "text-foreground"
           }`}
@@ -306,8 +310,8 @@ function TaskListCard({ event: e }: { event: ToolEvent }) {
   const title =
     e.name === SCHEDULE_TOOL
       ? `Scheduled (${rows.length})`
-      : `My work${view ? ` · ${view}` : ""} (${rows.length})`;
-  // Nothing parseable (e.g. "No items in inbox.") → plain text info card.
+      : `My work${view ? ` · ${VIEW_TITLES[view as TitledView] ?? view}` : ""} (${rows.length})`;
+  // Nothing parseable (e.g. "No items in To sort.") → plain text info card.
   if (rows.length === 0) {
     return (
       <ToolCardShell

@@ -9,6 +9,8 @@
  * schedule, and the Inbox holds captures only, so a block waits for Clarify.
  */
 
+import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
+
 /** A clock time that a line names, as a moment today. */
 export interface NamedTime {
   /** The instant, in ms. */
@@ -81,7 +83,7 @@ export function skippedTimeReason(text: string): string | null {
   if (!timed) {
     return BARE_HOUR.test(text) ? "Add am or pm to set a reminder." : null;
   }
-  if (OTHER_DAY.test(text)) return "The line names another day. Plan it from your Inbox.";
+  if (OTHER_DAY.test(text)) return `The line names another day. Plan it from ${VIEW_TITLES.inbox}.`;
   if (/\bat\s+midnight\b/i.test(text)) return "Midnight names no time today.";
   // A real clock time on this day that is not ahead of now.
   const m = AMPM.exec(text);
@@ -101,8 +103,8 @@ export interface CaptureOutcome {
 
 /** The title and the description of the toast. Undo undoes everything it names. */
 export function captureToast(o: CaptureOutcome): { title: string; description?: string } {
-  if (o.reminder) return { title: "Filed to your Inbox", description: `A reminder is set for ${o.reminder.said} today.` };
-  if (o.reminderFailed) return { title: "Filed to your Inbox", description: `No reminder was set. ${o.reminderFailed}` };
-  if (o.reminderSkipped) return { title: "Filed to your Inbox", description: `No reminder was set. ${o.reminderSkipped}` };
-  return { title: "Filed to your Inbox" };
+  if (o.reminder) return { title: `Added to ${VIEW_TITLES.inbox}`, description: `A reminder is set for ${o.reminder.said} today.` };
+  if (o.reminderFailed) return { title: `Added to ${VIEW_TITLES.inbox}`, description: `No reminder was set. ${o.reminderFailed}` };
+  if (o.reminderSkipped) return { title: `Added to ${VIEW_TITLES.inbox}`, description: `No reminder was set. ${o.reminderSkipped}` };
+  return { title: `Added to ${VIEW_TITLES.inbox}` };
 }
