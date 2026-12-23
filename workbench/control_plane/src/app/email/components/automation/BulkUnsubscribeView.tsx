@@ -18,8 +18,10 @@ import {
   cleanOlderMailSince,
   cleanOlderMailTitle,
 } from "../../lib/cleanOlderMail";
+import { keptSendersTitle } from "../../lib/keptSenders";
 import { FixDialog } from "./ai-settings/fixDialog";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { useToast } from "@/components/ui/Toast";
 import { productName } from "@/lib/brand";
 
 interface BulkUnsubscribeViewProps {
@@ -133,6 +135,7 @@ export function BulkUnsubscribeView({
   onArchived,
 }: BulkUnsubscribeViewProps) {
   const { isMobile } = useViewMode();
+  const toast = useToast();
   const labelColors = useEmailStore((s) => s.labelColors);
   const [senders, setSenders] = useState<SenderStat[]>([]);
   // Distinct senders in the mailbox; > senders.length means the list is capped.
@@ -357,17 +360,28 @@ export function BulkUnsubscribeView({
     );
   };
 
+  // Keep moves no mail, so it says what the decision means in THE toast. The
+  // line at the top is easy to miss from a row far down the list (task 28).
+  const sayDone = (done: SenderStat[], status: NewsletterStatus) => {
+    const names = done.map((s) => s.name || s.email);
+    if (status === "APPROVED") {
+      toast.show({ key: "email-cleaner-keep", title: keptSendersTitle(names) });
+    } else {
+      setNotice(
+        names.length === 1
+          ? `Auto-archiving future mail from ${names[0]}.`
+          : `Auto-archiving ${names.length} senders.`
+      );
+    }
+  };
+
   // Approve / auto-archive — a plain disposition set (the backend also creates a
   // provider auto-archive filter for AUTO_ARCHIVED).
   const act = async (s: SenderStat, status: NewsletterStatus) => {
     setBusy(s.email);
     try {
       await persist(s, status);
-      setNotice(
-        status === "AUTO_ARCHIVED"
-          ? `Auto-archiving future mail from ${s.name || s.email}.`
-          : `Keeping ${s.name || s.email}.`
-      );
+      sayDone([s], status);
     } catch (e) {
       setError((e as Error).message || "Action failed");
     } finally {
@@ -458,10 +472,7 @@ export function BulkUnsubscribeView({
     try {
       for (const s of targets) await persist(s, status);
       clearSelection();
-      setNotice(
-        `${status === "AUTO_ARCHIVED" ? "Auto-archiving" : "Keeping"} ` +
-          `${targets.length} sender${targets.length > 1 ? "s" : ""}.`
-      );
+      sayDone(targets, status);
     } catch (e) {
       setError((e as Error).message || "Bulk action failed");
     } finally {
