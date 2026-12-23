@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from uuid import uuid4
 
 import httpx
@@ -88,6 +88,7 @@ from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.provider_errors import gmail_draft_error
 from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import (
+    SIGNATURE_KINDS,
     SignatureForms,
     append_signature_text,
     html_holds_a_form,
@@ -129,7 +130,8 @@ def draft_form(
     """THE form of a stored draft: the one that its send adds, its backstop
     adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
 
-    A draft row holds no kind until SG-5b, so the kind is ``new``.
+    A draft row records its kind (``draft_kind``), but no code reads it until
+    SG-5b part 2, so the kind is ``new``.
     ``SignatureForms.for_body`` keeps a form that the text holds, so a draft
     that holds the compact form keeps it. ``/drafts/send``,
     ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
@@ -3339,8 +3341,22 @@ async def compose_assist_stream(
     )
 
 
+def _put_draft_kind(req: DraftUpsertRequest) -> str | None:
+    """The ``draft_kind`` that one ``PUT /email/drafts`` writes (SG-5b).
+
+    An explicit ``kind`` wins. A save with ``reply_to_message_id`` is a
+    reply. An update by ``draft_id`` with neither gives None, so the row keeps
+    its kind (``edit_draft``, the held card). Each other save is new mail."""
+    if req.kind:
+        return req.kind
+    if req.reply_to_message_id:
+        return "reply"
+    return None if req.draft_id else "new"
+
+
 async def _upsert_local_draft(
     db: Any, account_id: str, provider_message_id: str, *,
+    kind: str | None,
     thread_id: str | None, owner_email: str, to_email: str,
     subject: str, body: str,
     cc: list[str] | None = None, bcc: list[str] | None = None,
@@ -3366,7 +3382,15 @@ async def _upsert_local_draft(
     D-G3a-f7-8). Only the upsert route passes it, and only for a Gmail save
     with no ``keep_html``. A text save then leaves no stale HTML for the
     signed send. Each other caller writes the SQL of before. The clear
-    stores no HTML, so it agrees with EM-S3 (§14.4.3)."""
+    stores no HTML, so it agrees with EM-S3 (§14.4.3).
+
+    ``kind`` is ``new``, ``reply`` or ``forward``, and it has no default, so
+    each caller names it (SG-5b, §23.3.6 decision 4). None keeps the stored
+    kind. No code reads the column yet. Fences:
+    ``tests/unit/test_email_draft_kind_r8.py`` and
+    ``tests/unit/test_email_draft_kind_calls.py``."""
+    if kind is not None and kind not in SIGNATURE_KINDS:
+        raise ValueError(f"unknown draft kind: {kind!r}")
     to_list = (to_addresses if to_addresses is not None
                else [to_email] if to_email else [])
     clear = "body_html = NULL,\n             " if clear_html else ""
@@ -3376,12 +3400,13 @@ async def _upsert_local_draft(
               from_address, to_addresses, cc_addresses, bcc_addresses,
               subject, body_text, snippet,
               is_read, is_starred, is_flagged, has_attachments,
-              received_at, synced_at)
+              draft_kind, received_at, synced_at)
            VALUES (:id, :aid, :pmid, :tid, 'drafts',
               :from_addr, :to_addrs, :cc_addrs, :bcc_addrs,
               :subject, :body, :snippet,
-              true, false, false, :has_att, now(), now())
+              true, false, false, :has_att, :kind, now(), now())
            ON CONFLICT (account_id, provider_message_id) DO UPDATE SET
+             draft_kind = COALESCE(EXCLUDED.draft_kind, email_messages.draft_kind),
              thread_id = COALESCE(EXCLUDED.thread_id, email_messages.thread_id),
              to_addresses = EXCLUDED.to_addresses,
              cc_addresses = EXCLUDED.cc_addresses,
@@ -3411,6 +3436,7 @@ async def _upsert_local_draft(
             [{"name": "", "email": a} for a in (bcc or []) if a]),
         "subject": subject or "", "body": body or "",
         "snippet": (body or "")[:200], "has_att": has_attachments,
+        "kind": kind,
     })
     rid = res.fetchone()
     return str(rid.id) if rid else ""
@@ -3811,9 +3837,9 @@ async def _upsert_reply_draft(
     try:
         async with _savepoint(db):
             local_id = await _upsert_local_draft(
-                db, account_id, provider_id, thread_id=thread_id or None,
-                owner_email=owner_email, to_email=(to[0] if to else ""),
-                to_addresses=to or None, cc=cc_list or None,
+                db, account_id, provider_id, kind="reply",
+                thread_id=thread_id or None, owner_email=owner_email,
+                to_email=(to[0] if to else ""), to_addresses=to or None, cc=cc_list or None,
                 bcc=bcc_list or None, subject=subject, body=body,
             )
     except Exception as exc:  # the provider holds the draft
@@ -4002,6 +4028,10 @@ class DraftUpsertRequest(BaseModel):
     # whose digest differs now gets 412 and no write. None, the default, is
     # the save of before, so the Email app's composer does not change.
     expect_digest: str | None = Field(default=None, max_length=64)
+    # SG-5b (``email_app_master_plan.md`` §23.3.6 decision 6): what the draft
+    # is. ``_put_draft_kind`` gives the kind of a save that names none. It
+    # changes the stored ``draft_kind`` only, never the signature.
+    kind: Literal["new", "reply", "forward"] | None = None
 
 
 #: HRD-10d-1: the most characters of the text in the ``current`` of a 412.
@@ -4335,7 +4365,8 @@ async def upsert_draft(
             # ``keep_html`` sent the text only, so the row keeps no stale HTML
             # (D-G3a-f7-8).
             local_id = await _upsert_local_draft(
-                db, req.account_id, provider_id, thread_id=thread_id,
+                db, req.account_id, provider_id, kind=_put_draft_kind(req),
+                thread_id=thread_id,
                 owner_email=sess.owner_email, to_email=(to[0] if to else ""),
                 subject=subject, body=body, cc=cc, bcc=bcc,
                 has_attachments=bool(atts), to_addresses=to,
@@ -4372,7 +4403,8 @@ async def save_chat_draft(
     account_id = str(fields.get("account_id") or "")
 
     async def put(body: dict[str, Any]) -> Any:
-        return await save(DraftUpsertRequest(**body), user)
+        # SG-5b: this seam saves new mail only (``act`` ``new_mail``).
+        return await save(DraftUpsertRequest(**{"kind": "new", **body}), user)
 
     async def read(draft_id: str) -> dict[str, Any] | None:
         async with _tenant_session() as db:
@@ -4833,8 +4865,8 @@ async def send_draft_endpoint(
             # thread-aware fresh send.
             from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
             # WS-17 SG-2 (D-EM-66): the resolver gives the signature. The
-            # draft row holds no kind field, so the send asks for ``new``, as
-            # each draft path does (SG-5b adds the kind of the draft). SG-5a:
+            # send does not read the ``draft_kind`` of the row until SG-5b
+            # part 2, so it asks for ``new``, as each draft path does. SG-5a:
             # the send keeps the form that the text holds above the quote, and
             # the seal check, the two seal routes and the signing all use this
             # one form (``draft_form``, decision 9).

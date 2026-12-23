@@ -206,6 +206,9 @@ _ON_CONFLICT_UPDATE = "".join((
 # the same transaction, then writes the new mail and keeps nothing. Only a mail
 # with ``provider_id_reusable`` comes here, so Gmail and Outlook never do.
 #
+# `draft_kind` goes too (SG-5b): it says what the old draft was. The sync never
+# writes it otherwise, so it is not in `_SYNCED_COLUMNS` or in the INSERT.
+#
 # ⚠️ `rules_processed_at` stays. Without it, the rules run again on each mail
 # of the rebuilt folder, and a rule can send mail out. Fence: the R8 tests of
 # tests/unit/test_email_row_of_another_mail_r8.py.
@@ -217,7 +220,8 @@ _EMPTY_OTHER_MAIL = """UPDATE email_messages
    SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
        categories = '{}', snoozed_until = NULL, invite_tries = NULL,
-       insights_at = NULL, insights_tries = 0, insights_busy_since = NULL
+       insights_at = NULL, insights_tries = 0, insights_busy_since = NULL,
+       draft_kind = NULL
  WHERE account_id = :account_id AND provider_message_id = :provider_id
    AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
  RETURNING id"""

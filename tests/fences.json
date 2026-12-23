@@ -535,6 +535,7 @@
       "tests/unit/test_email_attach_shared_agent_r8.py",
       "tests/unit/test_email_attachment_texts_r8.py",
       "tests/unit/test_email_card_precondition.py",
+      "tests/unit/test_email_draft_kind_r8.py",
       "tests/unit/test_email_history_extend_r8.py",
       "tests/unit/test_email_history_pool_r8.py",
       "tests/unit/test_email_import_estimate.py",

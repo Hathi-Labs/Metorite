@@ -788,7 +788,7 @@ async def _apply_rule_actions(
                 # The From is the sending mailbox (MB-14, EM-T8e-1).
                 if draft_pid and account_id:
                     await _upsert_local_draft(
-                        db, account_id, draft_pid,
+                        db, account_id, draft_pid, kind="reply",
                         thread_id=email.get("thread_id") or None,
                         owner_email=await _draft_from_address(
                             db, account_id, None if tmpl else draft_email, email),
@@ -835,7 +835,7 @@ async def _apply_rule_actions(
                 )
                 if fwd_pid and account_id:
                     await _upsert_local_draft(
-                        db, account_id, fwd_pid, thread_id=None,
+                        db, account_id, fwd_pid, kind="forward", thread_id=None,
                         owner_email=await _draft_from_address(
                             db, account_id, email),
                         to_email=a["to_address"],
