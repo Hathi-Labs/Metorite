@@ -364,3 +364,152 @@ def test_an_error_with_no_cancel_is_still_skipped(world) -> None:
     world.packages = [package("p1", ["note"])]
     world.fail = {"p1": RuntimeError("db down")}
     assert find() == []
+
+
+# --- BRAIN-6: an app that says nothing about search ---------------------------------------------
+
+DEFAULT_FLAGS = ("studio_search_default_orgs", "studio_field_sensitivity_orgs")
+
+
+@pytest.fixture()
+def quiet(world, monkeypatch) -> World:
+    """The world with the default of BRAIN-6 on."""
+    for key in DEFAULT_FLAGS:
+        monkeypatch.setattr(get_settings(), key, ORG, raising=False)
+    return world
+
+
+def _obj(name: str, *fields: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"name": name, "fields": list(fields) or [{"key": "title", "type": "text"}], **more}
+
+
+def _doc(*objects: dict[str, Any], reads: list[str] | None = None, **more: Any) -> dict[str, Any]:
+    """A manifest with no ``shell`` and a list action on each object."""
+    named = [o["name"] for o in objects] if reads is None else reads
+    return {"name": "Quiet", "objects": list(objects),
+            "actions": [{"id": f"l_{n}", "uses": f"object:{n}.list"} for n in named], **more}
+
+
+def _own(pid: str, manifest: dict[str, Any]) -> Any:
+    return SimpleNamespace(id=pid, name=f"App {pid}", paused_at=None, manifest=manifest)
+
+
+def _hit_row(world: World, *pids: str, key: str = "note", n: int = 1) -> None:
+    for pid in pids:
+        world.rows[(pid, key, "title")] = [
+            record(f"r-{pid}-{i}", {"title": "Acme"}) for i in range(n)]
+
+
+def test_an_app_that_says_nothing_joins_only_with_the_three_flags(quiet, monkeypatch) -> None:
+    """Mutation: drop one flag of ``search_default_allowed``."""
+    quiet.packages = [_own("p1", _doc(_obj("note")))]
+    _hit_row(quiet, "p1")
+    assert [h.id for h in find()] == ["p1/note/r-p1-0"]
+    for key in (*DEFAULT_FLAGS, "studio_search_orgs"):
+        quiet.queries.clear()
+        for value in ("", "other-org"):
+            monkeypatch.setattr(get_settings(), key, value)
+            assert find() == [] and quiet.queries == [], key
+        monkeypatch.setattr(get_settings(), key, ORG)
+
+
+@pytest.mark.parametrize("shell,joins", [
+    (None, True), ({}, True), ({"jobs": []}, True), ({"search": []}, False),
+    ({"search": None}, False), ({"search": "note"}, False), ({"search": [7]}, False),
+    ("note", False), ([], False)])
+def test_only_an_absent_key_says_nothing(quiet, shell, joins) -> None:
+    """An empty list is a no. Mutation: ask ``not search_objects(manifest)``."""
+    quiet.packages = [_own("p1", _doc(_obj("note"), shell=shell))]
+    _hit_row(quiet, "p1")
+    assert bool(find()) is joins and bool(quiet.queries) is joins
+
+
+def test_the_default_reads_the_first_three_objects_with_a_text_and_a_read(quiet) -> None:
+    """For the owner too. Mutations: drop the read test, the ``notes_of`` test,
+    the ``many`` test or the cut."""
+    text = {"key": "title", "type": "text"}
+    objects = [
+        _obj("count", {"key": "n", "type": "number"}), _obj("mail", {"key": "m", "type": "email"}),
+        _obj("essay", {"key": "e", "type": "longText"}), _obj("tags", {**text, "many": True}),
+        _obj("closed"), _obj("talk", text, notes_of="one"),
+        _obj("one"), _obj("two"), _obj("three"), _obj("four")]
+    names = [o["name"] for o in objects if o["name"] != "closed"]
+    doc = _doc(*objects, reads=names)
+    doc["actions"].append({"id": "c", "uses": "object:closed.create"})
+    doc["actions"] = [a for a in doc["actions"] if a["id"] != "l_two"]
+    doc["actions"].append({"id": "g", "uses": "object:two.get"})
+    quiet.packages = [_own("p1", doc)]
+    find()
+    assert quiet.objects_read == ["one", "two", "three"]
+
+
+def test_the_default_asks_single_text_and_email_fields_only_and_at_most_four(quiet) -> None:
+    """Mutation: add a type to ``TEXT_TYPES``, or drop the cut of the fields."""
+    quiet.fields["note"] = [
+        field("essay", "longText"), field("page", "richText"), field("scan", "file"),
+        parse_field_spec({"key": "tags", "type": "text", "many": True}),
+        field("title"), field("mail", "email"), field("c"), field("d"), field("e")]
+    quiet.packages = [_own("p1", _doc(_obj("note")))]
+    find()
+    assert [q["filter"][0]["field"] for q in quiet.queries] == ["title", "mail", "c", "d"]
+
+
+def test_a_level_changes_neither_the_objects_nor_the_fields_of_the_default(quiet) -> None:
+    """A sensitive field keeps its place, so a miss of the next one tells no level.
+    Mutation: leave a field with a ``sensitivity`` out of the choice."""
+    def docs(level: dict[str, str]) -> dict[str, Any]:
+        secret = {"key": "title", "type": "text", **level}
+        return _doc(_obj("one", secret), _obj("two"), _obj("three"), _obj("four"))
+    asked = []
+    for level in ({}, {"sensitivity": "restricted"}):
+        quiet.objects_read.clear()
+        quiet.queries.clear()
+        quiet.fields["one"] = [parse_field_spec({"key": k, "type": "text", **level})
+                               for k in "abcd"] + [field("e")]
+        quiet.packages = [_own("p1", docs(level))]
+        find()
+        asked.append((list(quiet.objects_read),
+                      [q["filter"][0]["field"] for q in quiet.queries]))
+    assert asked[0] == asked[1] == (["one", "two", "three"], ["a", "b", "c", "d"])
+
+
+def test_an_app_with_a_list_comes_before_an_app_that_says_nothing(quiet, monkeypatch) -> None:
+    """The newest apps say nothing here, and each app with a list still answers
+    first. Mutation: put both kinds in one list."""
+    silent = [f"s{i}" for i in range(12)]
+    named = [f"n{i}" for i in range(3)]
+    quiet.packages = [_own(p, _doc(_obj("note"))) for p in silent] + [
+        package(p, ["note"]) for p in named]
+    _installed_world(quiet, monkeypatch, [
+        _install("in0", {**_manifest(["object:note.list"]), "shell": None}),
+        _install("in1", _manifest(["object:note.list"]))])
+    _hit_row(quiet, *silent, *named, "in0", "in1")
+    ids = [h.id.split("/")[0] for h in find(k=100)]
+    # Four named apps, then six places: one for the quiet install, five for the owner.
+    assert ids == [*named, "in1", *silent[:5], "in0"]
+    _hit_row(quiet, *silent, *named, "in0", "in1", n=9)
+    assert [h.id.split("/")[0] for h in find(k=20)][::5] == [*named, "in1"]
+
+
+def test_ten_apps_with_a_list_leave_no_place_for_the_default(quiet, monkeypatch) -> None:
+    named = [f"n{i}" for i in range(10)]
+    quiet.packages = [_own("s", _doc(_obj("note"))), *(package(p, ["note"]) for p in named)]
+    _hit_row(quiet, "s", *named)
+    on = [h.id for h in find(k=100)]
+    monkeypatch.setattr(get_settings(), "studio_search_default_orgs", "")
+    assert on == [h.id for h in find(k=100)] and len(on) == 10
+
+
+@pytest.mark.parametrize("own,apps,places,want", [
+    (12, 12, 10, (6, 4)), (12, 2, 10, (8, 2)), (1, 12, 10, (1, 9)), (12, 0, 10, (10, 0)),
+    (12, 12, 3, (2, 1)), (12, 12, 1, (1, 0)), (0, 12, 1, (0, 1)), (12, 12, 0, (0, 0))])
+def test_the_places_of_the_owner_and_of_the_installs(own, apps, places, want) -> None:
+    got = search._share(list(range(own)), list(range(apps)), places)
+    assert (sum(not v for _p, v in got), sum(v for _p, v in got)) == want
+
+
+def test_the_graph_rule_never_learns_the_default(quiet) -> None:
+    """BRAIN-7 asks ``search_objects``. Mutation: put the default in it."""
+    assert search.search_objects(_doc(_obj("note"))) == []
+    assert search._names(_doc(_obj("note"))) == []
+    assert search._names(_doc(_obj("note")), True) == ["note"]

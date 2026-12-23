@@ -1,15 +1,47 @@
 # BRAIN-6
 
+🔨 **BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539).** The default is empty, and the slice has no migration.
+
 Tier: HIGH
 
-Gate: AGENT-SAFE. After C9
+Gate: AGENT-SAFE, flip OWNER-GATE. After C9
 
 Task: 6539
 
 ## What
 
-**Search, part 1.** An app with a text field joins the `studio` search source with no `shell.search` in its manifest, for an org on a new flag. An explicit empty list says no. It extends the one source (`retrieval/sources.py`, C5a). **It waits for C9** (lane stu-share, task 6530), because a default that shows each text field must know which field is sensitive
+**Search, part 1.** An app joins the `studio` search source (C5a) with no `shell.search` in its manifest. The code is `gateway/studio/search.py`, and `retrieval/sources.py` does not change.
+
+1. **The flag.** `STUDIO_SEARCH_DEFAULT_ORGS` has one reader, `routes/studio/flags.search_default_allowed`. The org also needs `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and `STUDIO_FIELD_SENSITIVITY_ORGS`. With it off, the search answers as before.
+2. **Who joins.** An app whose manifest has no `shell.search` key. An empty list is the author's no. A value that is not a list gives no hit.
+3. **The objects.** The first 3 objects of the manifest that have a single `text` field and a declared `list` or `get`. The owner needs the declared read too. An object with `notes_of` is left out. A draft save gives an object with no action its default actions, and a read is one of them.
+4. **The fields.** The single `text` and `email` fields of the object, at most 4. No `longText`, no `richText` and no file name. The title is the first of these values that is not empty.
+5. **The order.** An app with a list takes its place first, by the caps of C5a. The other apps take only the places that are left, and they answer after it. At most half of the places that are left are kept for installs, and never more than 4.
+6. **The version.** An install reads the objects and the fields of its installed version.
+7. **A sensitive field.** The store refuses the filter and leaves the value out, for the owner too (SHARE-2c-1). The choice of the objects and of the fields never reads the level. So a sensitive field keeps its place, and no hit, miss or count tells its level.
+8. **The graph.** `search_objects` does not change, and BRAIN-7 asks only it. So the graph opens no record of an app that says nothing.
+
+## Not in scope
+
+- A link to a record. A hit opens the app, as in C5a.
+- A text index. The search reads at query time.
+- Long text (`longText` and `richText`) and file names.
+- The graph.
+
+## Before the flip
+
+`STUDIO_FIELD_SENSITIVITY_ORGS` must be on first, and it waits for SHARE-2c-2. An app that is live now can hold a personal field with no `sensitivity`. The default shows that field to each member who reads the record. So its author must set the level, or publish `"shell": {"search": []}`.
 
 ## Done when
 
 An app with no `shell.search` gives a hit. A field with a sensitivity gives no hit and no snippet. An empty list gives no hit
+
+## Verify with
+
+```text
+export METORITE_SCRATCH_SLOT=<slot>
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -q tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_kg_studio_records_r8.py tests/unit/test_flag_reload.py
+```
+
+Fences (R7): `test_studio_search.py`, `test_studio_search_r8.py` (R8, two orgs) and `test_kg_studio_records_r8.py` (R8, the graph).

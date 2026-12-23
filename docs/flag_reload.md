@@ -2757,6 +2757,18 @@ The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
 page reads the fact `studio_screen_click_writes` at the next shell read. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SEARCH_DEFAULT_ORGS` lets company search read a Studio app that says
+nothing about search (`ai_studio_rows/BRAIN-6.md`, task 6539). For each listed
+org, an app with no `shell.search` key joins with its first 3 objects that have
+a text field and a declared read. An empty list in the manifest still says no.
+
+For `STUDIO_SEARCH_DEFAULT_ORGS`, `*` lists every org, and the default is
+empty. Its one reader is
+`gateway.routes.studio.flags.search_default_allowed`, and each search asks it.
+The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

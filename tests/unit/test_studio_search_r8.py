@@ -428,3 +428,173 @@ def test_r8_a_slow_or_failing_package_keeps_the_hits_and_the_session(
     assert {end for _, end in seen} <= ends[failure], seen
     assert len(after) == 2  # the session pool is healthy, and both packages answer
 
+
+# --- BRAIN-6: an app that says nothing about search ---------------------------------------------
+
+SECRET = f"secret{TAG}"
+
+
+@pytest.fixture
+def quiet(world, monkeypatch):
+    """The world with the default of BRAIN-6 on, and a budget that a slow box meets."""
+    for key in ("studio_search_default_orgs", "studio_field_sensitivity_orgs"):
+        monkeypatch.setattr(get_settings(), key, "*")
+    monkeypatch.setattr(search, "BUDGET_S", 30.0)
+    return world
+
+
+def _quiet_doc(mid: str, shell: dict[str, Any] | None = None, more: bool = False,
+               vault: bool = False) -> dict[str, Any]:
+    """An app with no ``shell`` key. With *more*, version 2 of it. With *vault*, an
+    object whose role ``hr`` may see a ``restricted`` field in the app."""
+    title = {"key": "title", "type": "text"}
+    doc: dict[str, Any] = {
+        "studio": 1, "id": mid, "name": "Quiet", "purpose": "Keep claims.",
+        "objects": [
+            {"name": "claim", "fields": [
+                {"key": "nick", "type": "text", "sensitivity": "personal"},
+                {"key": "mail", "type": "email", "sensitivity": "personal"},
+                title, *([{"key": "memo", "type": "text"}] if more else [])]},
+            {"name": "slip", "fields": [title, {"key": "employee", "type": "person", "hot": True}]},
+            # A draft save gives `shut` its default actions, so `extra` comes before it.
+            *([{"name": "extra", "fields": [title]}] if more else []),
+            {"name": "shut", "fields": [title]}],
+        "actions": [{"id": f"l_{n}", "uses": f"object:{n}.list"}
+                    for n in ("claim", "slip", *(["extra"] if more else []))],
+    }
+    if shell is not None:
+        doc["shell"] = shell
+    if vault:
+        doc["roles"] = ["hr"]
+        doc["objects"].append({
+            "name": "vault",
+            "fields": [{"key": "iban", "type": "text", "sensitivity": "restricted"}, title],
+            "access": [{"role": "hr", "read": "all", "reveal": ["iban"]}]})
+        doc["actions"].append({"id": "l_vault", "uses": "object:vault.list"})
+    return doc
+
+
+async def _quiet_app(org: str, owner: str, shell: dict[str, Any] | None = None,
+                     vault: bool = False) -> str:
+    mid = f"c5a{TAG}-app{next(_COUNTER)}"
+    status, got = await _call("create_package", org, owner,
+                              payload=_quiet_doc(mid, shell, vault=vault))
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    _MIDS[pid] = mid
+    status, got = await _call("publish", org, owner, pid, payload={})
+    assert status == 200, got
+    return pid
+
+
+async def _install_ops(org: str, owner: str, pid: str) -> None:
+    status, got = await _call("install_package", org, owner, pid,
+                              payload={"scope": OPS}, grants=PUBLISHER)
+    assert status == 201, got
+
+
+async def _publish_doc(org: str, owner: str, pid: str, doc: dict[str, Any]) -> None:
+    status, got = await _call("save_draft", org, owner, pid, payload=doc)
+    assert status == 200, got
+    status, got = await _call("publish", org, owner, pid, payload={})
+    assert status == 200, got
+
+
+def test_r8_an_app_that_says_nothing_answers_the_owner_and_the_viewer_of_its_org(
+        quiet, monkeypatch) -> None:
+    """Mutations: drop the default, or give an empty list the default."""
+    async def go() -> Any:
+        pid = await _quiet_app(quiet.a, OWEN)
+        no = await _quiet_app(quiet.a, OWEN, {"search": []})
+        other = await _quiet_app(quiet.b, ZED)
+        for p in (pid, no):
+            await _install_ops(quiet.a, OWEN, p)
+        rid = await _write(quiet.a, OWEN, pid, "claim", {"title": f"Roof {WORD}"})
+        await _write(quiet.a, OWEN, pid, "shut", {"title": f"No read {WORD}"})
+        await _write(quiet.a, OWEN, no, "claim", {"title": f"No {WORD}"})
+        rid_b = await _write(quiet.b, ZED, other, "claim", {"title": f"B {WORD}"})
+        on = [await _search(o, m) for o, m in (
+            (quiet.a, OWEN), (quiet.a, ANA), (quiet.a, BEN), (quiet.b, ZED))]
+        monkeypatch.setattr(get_settings(), "studio_search_default_orgs", quiet.b)
+        return pid, rid, rid_b, on, await _search(quiet.a, OWEN), await _search(quiet.a, ANA)
+
+    pid, rid, rid_b, (owen, ana, ben, zed), off, off_viewer = _run(quiet, go)
+    assert [h.id for h in owen] == [h.id for h in ana] == [f"{pid}/claim/{rid}"]
+    assert owen[0].title == f"Roof {WORD}" and owen[0].snippet == ""
+    assert ben == [] and _ids(zed) == {rid_b}
+    assert off == [] and off_viewer == []
+
+
+def test_r8_a_sensitive_field_of_a_quiet_app_gives_no_hit_no_title_and_no_snippet(
+        quiet, monkeypatch) -> None:
+    """Personal and restricted fields come first, and Ana may see the restricted one
+    in the app. Mutation: a viewer with the surface ``app``."""
+    from gateway.package_host import store as host_store
+
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", quiet.a)
+
+    async def go() -> Any:
+        pid = await _quiet_app(quiet.a, OWEN, vault=True)
+        await _install_ops(quiet.a, OWEN, pid)
+        async with tenant_session(quiet.a) as db:
+            found = await host_store.install_at_scope(
+                db, app_id=pid, scope_kind="group", scope_subject=OPS)
+            assert found is not None
+            await host_store.set_role_map(db, install_id=found.id, role_map={"hr": [ANA]})
+        both = await _write(quiet.a, OWEN, pid, "claim", {
+            "title": f"Roof {WORD}", "nick": SECRET, "mail": f"{SECRET}@c5a.test"})
+        await _write(quiet.a, OWEN, pid, "claim", {"nick": f"{SECRET} {WORD}"})
+        safe = await _write(quiet.a, OWEN, pid, "vault",
+                            {"iban": SECRET, "title": f"Safe {WORD}"})
+        await _write(quiet.a, OWEN, pid, "vault", {"iban": f"{SECRET} {WORD}"})
+        return both, safe, [(await _search(quiet.a, m, SECRET), await _search(quiet.a, m))
+                            for m in (OWEN, ANA)]
+
+    both, safe, seen = _run(quiet, go)
+    for secret, word in seen:
+        assert secret == []
+        # A record with the word in a sensitive field only never shows.
+        assert [(h.id.rsplit("/", 1)[1], h.title, h.snippet) for h in word] == [
+            (both, f"Roof {WORD}", ""), (safe, f"Safe {WORD}", "")]
+        assert SECRET not in repr(word)
+
+
+def test_r8_a_row_rule_hides_a_record_of_a_quiet_app(quiet) -> None:
+    """Mutation: read each package as its owner."""
+    async def go() -> Any:
+        pid = await _quiet_app(quiet.a, OWEN)
+        async with tenant_session(quiet.a) as db:
+            obj = await objects_store.get_object_by_name(db, "slip", package_id=pid)
+            assert obj is not None
+            assert await objects_store.set_access(db, obj.id, [
+                {"role": "hr", "read": "all"},
+                {"role": "employee", "read": {"where": "employee = $me"}},
+            ], package_id=pid)
+        slip = await _write(quiet.a, OWEN, pid, "slip", {"title": f"Pay {WORD}", "employee": BEN})
+        claim = await _write(quiet.a, OWEN, pid, "claim", {"title": f"Roof {WORD}"})
+        await _install_ops(quiet.a, OWEN, pid)
+        return slip, claim, await _search(quiet.a, OWEN), await _search(quiet.a, ANA)
+
+    slip, claim, owner, viewer = _run(quiet, go)
+    assert _ids(owner) == {slip, claim} and _ids(viewer) == {claim}
+
+
+def test_r8_an_install_of_a_quiet_app_reads_its_installed_version_only(quiet) -> None:
+    """Version 2 adds an object and a field, and version 2 of the second app drops
+    its no. Mutation: drop both ``package.project`` and ``package.project_record``.
+    Each one alone holds the fields."""
+    async def go() -> Any:
+        grown = await _quiet_app(quiet.a, OWEN)
+        said_no = await _quiet_app(quiet.a, OWEN, {"search": []})
+        for pid in (grown, said_no):
+            await _install_ops(quiet.a, OWEN, pid)
+            await _publish_doc(quiet.a, OWEN, pid, _quiet_doc(_MIDS[pid], more=True))
+        claim = await _write(quiet.a, OWEN, grown, "claim",
+                             {"title": f"Roof {WORD}", "memo": "NEW-MEMO"})
+        extra = await _write(quiet.a, OWEN, grown, "extra", {"title": f"New {WORD}"})
+        late = await _write(quiet.a, OWEN, said_no, "claim", {"title": f"Late {WORD}"})
+        return claim, extra, late, await _search(quiet.a, OWEN), await _search(quiet.a, ANA)
+
+    claim, extra, late, owner, viewer = _run(quiet, go)
+    assert _ids(owner) == {claim, extra, late} and "NEW-MEMO" in repr(owner)
+    assert _ids(viewer) == {claim} and "NEW-MEMO" not in repr(viewer)
