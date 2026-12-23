@@ -33,6 +33,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import orchestrator.executor  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]

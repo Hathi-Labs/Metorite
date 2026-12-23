@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import agent_edge.app  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]

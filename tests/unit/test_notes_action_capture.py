@@ -20,6 +20,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import gateway.routes.projects.similar  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from gateway.routes.notes import actions, dispatch
 from gateway.routes.tasks import item_source as seam

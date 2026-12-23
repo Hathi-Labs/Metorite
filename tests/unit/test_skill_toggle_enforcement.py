@@ -24,6 +24,7 @@ import types
 from typing import Any
 
 import orchestrator._tool_injection as ti
+import orchestrator.executor  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_skills import skill_families as sf
 

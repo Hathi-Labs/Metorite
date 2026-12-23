@@ -105,6 +105,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import gateway.main  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_llm.key_store import ProviderKeyStore
 

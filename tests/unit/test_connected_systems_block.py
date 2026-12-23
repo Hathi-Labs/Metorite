@@ -19,6 +19,7 @@ from acb_skills import server_brief as sb
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
 
+import acb_auth.access  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 from orchestrator import _maf_mcp, _tool_injection, executor
 
 

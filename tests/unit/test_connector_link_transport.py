@@ -73,6 +73,7 @@ from tests.unit.test_connector_link_door import (
 )
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
+import acb_common.mcp_health  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 
 REPO = Path(__file__).resolve().parents[2]
 REAL_CLIENT = httpx.AsyncClient

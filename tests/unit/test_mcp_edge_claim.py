@@ -82,6 +82,7 @@ from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 
+import gateway.routes.email  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 from acb_auth import agent_signing, agent_tokens
 from acb_common import get_settings
 from agent_edge import gateway_client, tools

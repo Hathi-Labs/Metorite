@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import orchestrator._tool_injection  # noqa: F401 (before any patch, tests/_kept_fakes.py)
 import pytest
 from acb_common import assistant_profile as ap
 from acb_skills import ask_tools as _ask_tools
