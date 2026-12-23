@@ -376,3 +376,37 @@ def test_r8_each_share_writes_one_audit_row_with_no_value(world) -> None:
     assert detail == {"op": "package.share", "install_id": world.install, "count": 2,
                       "people": [ANA_LOW, BEN]}
     assert "Site visits" not in json.dumps(detail)
+
+
+# ── SHARE-1d. An unshare takes the role of the person ──────────────────────
+
+
+@pytest.mark.parametrize("row_went", [True, False])
+def test_r8_an_unshare_then_a_new_share_gives_no_role(world, row_went: bool) -> None:
+    """The person leaves the map of this install only, also with no share row.
+    Mutation: drop ``clear_role_subject`` from ``unshare_person``."""
+    async def go() -> dict[str, Any]:
+        assert (await _share(world.a, OWEN, world.pid, [ANA, BEN]))[0] == 200
+        async with tenant_session(world.a) as db:
+            made = await store.install(db, app_id=world.pid, version=1, scope_subject=PAM,
+                                       scope_kind="private", installed_by=PAM, ends_at=None,
+                                       contributions=[])
+            for one in (world.install, made.id):
+                await store.set_role_map(db, install_id=one, role_map={"+editor": [ANA, BEN]})
+        if not row_went:
+            _admin(world, "DELETE FROM app_grants WHERE app_id = CAST(:p AS uuid) "
+                   "AND subject = :s", p=world.pid, s=ANA_LOW)
+        token = bind_tenant(world.a)
+        try:
+            gone = await packages.unshare_package(
+                package_id=world.pid, email=ANA, user=_user(world.a, OWEN, PUBLISHER))
+        finally:
+            release_tenant(token)
+        assert gone == {"removed": row_went}
+        assert (await _share(world.a, OWEN, world.pid, [ANA]))[0] == 200
+        async with tenant_session(world.a) as db:
+            return {name: (await store.read_role_map(db, install_id=one)).role_map
+                    for name, one in (("this", world.install), ("pam", made.id))}
+
+    got = _run(world, go)
+    assert got == {"this": {"+editor": (BEN,)}, "pam": {"+editor": (ANA_LOW, BEN)}}

@@ -330,3 +330,83 @@ def test_a_suspend_and_a_purge_of_one_member_never_deadlock(both, monkeypatch) -
     # The member is gone, so the suspend writes no row. It never ends as a
     # database error.
     assert suspended is None or getattr(suspended, "status_code", 0) == 404, suspended
+
+
+@pytest.mark.parametrize("door", ["delete", "purge"])
+@pytest.mark.parametrize("first", ["put", "removal"])
+def test_a_removal_and_a_save_of_the_roles_leave_no_leaver(
+        both, monkeypatch, first: str, door: str) -> None:
+    """SHARE-1d. One holds the org lock with its change not committed, and the
+    other waits. No deadlock, and no leaver in the map after both."""
+    from acb_common import get_settings
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+    from gateway.routes.studio import packages
+
+    from tests.unit.test_studio_run_as_r8 import PUBLISHER, _Request
+
+    async def no_keys(org: str, email: str) -> int:
+        return 0
+
+    monkeypatch.setattr(questions, "forget_member_keys", no_keys)
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", both.a)
+    body = {"scope": OPS, "role_map": {"+editor": [OPS, MIA]}}
+
+    async def go() -> list[Any]:
+        holds = asyncio.Event()
+
+        def hold(real: Any) -> Any:
+            """Hold the open transaction until the other side waits for its lock."""
+            async def held(*a: Any, **k: Any) -> Any:
+                got = await real(*a, **k)
+                holds.set()
+                for _ in range(100):
+                    async with tenant_session(both.a) as db:
+                        if (await db.execute(text(
+                                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                                "AND NOT granted AND database = (SELECT oid FROM pg_database "
+                                "WHERE datname = current_database())"))).scalar_one():
+                            return got
+                    await asyncio.sleep(0.05)
+                raise AssertionError("the other side never waited for the org lock")
+            return held
+
+        if first == "put":
+            monkeypatch.setattr(packages, "record_app_audit_in",
+                                hold(packages.record_app_audit_in))
+        else:
+            monkeypatch.setattr(_run_as, "drop_app_roles", hold(_run_as.drop_app_roles))
+
+        async def put() -> Any:
+            if first != "put":
+                await holds.wait()
+            token = bind_tenant(both.a)
+            try:
+                return await packages.set_install_roles(
+                    package_id=both.pid, request=_Request(body),
+                    user=_user(both.a, OWEN, PUBLISHER))
+            finally:
+                release_tenant(token)
+
+        async def remove() -> Any:
+            if first == "put":
+                await holds.wait()
+            if door == "delete":
+                return await _act(both, members.remove_member, MIA)
+            async with tenant_session(both.a) as db:
+                return await members.purge_member_rows(
+                    db, both.a, await get_member(db, both.a, MIA), actor_email=OWEN)
+
+        return await asyncio.wait_for(asyncio.gather(put(), remove(), return_exceptions=True), 30)
+
+    saved, removed = _run(both, go)
+    assert not isinstance(removed, BaseException), removed
+    if first == "put":
+        assert saved["role_map"] == {"+editor": sorted([OPS, MIA_LOW])}, saved
+    else:
+        assert getattr(saved, "status_code", 0) == 422, saved
+        assert saved.detail["code"] == "not_a_member"
+    with both.p.admin_engine.connect() as c:
+        left = c.execute(text("SELECT role_map FROM package_install WHERE id = CAST(:i AS uuid)"),
+                         {"i": both.ops}).scalar_one()
+    assert left == ({"+editor": [OPS]} if first == "put" else None)
