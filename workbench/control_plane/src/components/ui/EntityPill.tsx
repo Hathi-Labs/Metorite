@@ -179,7 +179,7 @@ function PillBody({
       {number && (
         <span className={`shrink-0 ${linked ? LINKED_ACCENT : "text-muted-foreground"}`}>{number}</span>
       )}
-      <span data-ux="member" className={`min-w-0 truncate ${linked ? LINKED_LABEL : ""}`}>{label}</span>
+      <span className={`min-w-0 truncate ${linked ? LINKED_LABEL : ""}`}>{label}</span>
       {dot && (
         <>
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot.dot}`} aria-hidden />

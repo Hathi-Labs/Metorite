@@ -399,7 +399,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               value={value}
               onChange={(e) => onCaptureChange(e.target.value)}
               onKeyDown={onKeyDown}
-              placeholder={`What's on your mind? ${TASK_WORDS.captureLine} Type # for a project.`}
+              placeholder="What's on your mind? (# for a project)"
               aria-label="Capture a task"
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
@@ -657,6 +657,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                   <button
                     type="button"
                     onClick={() => setShowTickler((v) => !v)}
+                    title={TASK_WORDS.comesBack}
+                    aria-label={`${TASK_WORDS.comesBack} ${tickler.length}`}
                     className={[
                       "tech-transition inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium",
                       showTickler
@@ -665,7 +667,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     ].join(" ")}
                   >
                     <AppIcon name="CalendarClock" className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">{TASK_WORDS.comesBack}&nbsp;</span>
+                    <span className="hidden min-[1400px]:inline">{TASK_WORDS.comesBack}&nbsp;</span>
                     {tickler.length}
                   </button>
                 )}
