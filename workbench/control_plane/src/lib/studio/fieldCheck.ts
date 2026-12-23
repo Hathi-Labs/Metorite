@@ -542,6 +542,24 @@ export type RecordResult =
   | { ok: false; problems: Problem[]; notObject?: true };
 
 /**
+ * The data of a CREATE with each blank text of an optional field left out (task 6674). The twin of
+ * `drop_blank_texts` in `studio_fields.py`: a form gives "" for each empty input, and on a create no value is stored
+ * yet, so a blank text means "no value". A required field keeps its "" and refuses it as before. An update does not
+ * use this.
+ */
+export function dropBlankTexts(fields: readonly FieldSpec[], data: unknown): unknown {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return data;
+  // A sensitive field (SHARE-2b) keeps its "", as the store keeps it.
+  const optional = new Set(fields.filter((f) => !f.required && !f.lines && (!f.sensitivity || f.sensitivity === "normal")).map((f) => f.key));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (optional.has(k) && typeof v === "string" && isBlank(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
  * Every problem of a record, in the order of the Python check: an unknown
  * key first, then each field in its order. `validateRecord` keeps the first.
  * The form shows all of them, so a member fixes every field in one pass.

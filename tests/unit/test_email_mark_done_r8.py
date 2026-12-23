@@ -4655,3 +4655,36 @@ async def test_a_repair_never_waits_long_for_the_mailbox_row(db, monkeypatch):
         assert got is False
         assert await stale_labels._put_back(w.box, w.thread, stamp) is True
     assert _labels(db, w.mail) == {"Needs Reply", "Newsletter"}
+
+
+@pytest.mark.parametrize("open_before", [False, True])
+async def test_the_later_label_job_of_a_busy_fix_ends_the_act(
+    db, monkeypatch, open_before,
+):
+    """(6501 and 6488) Another writer holds a message row, so the Fix answers
+    first and its label job runs later. That push ends the act too. On top of
+    an act that a message refused it proves nothing, and the act stays open."""
+    from fastapi import BackgroundTasks
+    from gateway.routes.email.automation import label_settle, replyzero
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    monkeypatch.setattr(label_settle, "_MEMBER_FIRST_DELAYS", (0,))
+    other = _pmid(db, w.others[0])
+    async with _as_member(db, db.org_b):
+        if open_before:
+            w.server.refuse_pmids = {other}
+            await w.fix("AWAITING_REPLY")
+            w.server.refuse_pmids = set()
+        jobs = BackgroundTasks()
+        with db.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            got = await replyzero.apply_thread_status_correction(
+                w.box, w.thread, "REPLY", background=jobs)
+            tx.rollback()
+        assert got["label_later"] is True
+        assert w.opinion()[1] is False
+        await jobs()
+    assert w.state() == _FIXED
+    assert w.opinion()[1] is not open_before
