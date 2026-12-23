@@ -5402,7 +5402,7 @@ Owner directive, 2026-11-03, in chat. Board: **WS-PT**, owner `specs/one_project
 
 The agent showed the cause. The inbox added every company task assigned to the member that the member had not planned, under "From Projects". The owner then chose from three options.
 
-1. **The inbox holds captures only.** A capture is a task that the member made through chat, quick capture, email, a meeting or a reminder. A capture filed to a company project stays in the inbox until the member plans it.
+1. **The inbox holds captures only.** A capture is a task that the member made through chat, quick capture, email, a meeting or a reminder. A capture filed to a company project stays in the inbox until the member plans it. *(Amended by D274: Enter on a visible project files the task and plans it.)*
 2. **Assigned work goes to My tasks.** A company task that another person or an agent assigns to the member shows in My tasks with a "New" mark and a count. Nothing shows twice, and nothing is lost.
 3. **The chat tools show the same inbox as the app.** `my_work(view="inbox")` and `my_tasks_list("inbox")` return exactly the inbox rows.
 4. **No auto-archive.** Done tasks stay until the member archives them. The member selects many tasks and archives them at once, with Undo, and finds them in one Archive view.
@@ -7402,6 +7402,25 @@ The owner accepted six recommendations:
 **What stays open.** Q-USAGE-1 to Q-USAGE-3 of the spec (§12.9). Each flip of `MEMBER_USAGE_ORGS` stays an owner act.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D273 entries exist. Each slice of §12.8 names its own fences. **Re-check this number at merge.** Four open `wa-*` branches held D272 on 2026-12-12.
+
+### D274 — Enter on a visible project files the task, and it does not wait in To sort. The screens drop the GTD words. It amends D170 item 1 (DECIDED, owner, 2026-12-23)
+
+D274 (2026-12-23, owner, in chat, recorded on task 6559). Owning spec: **`specs/one_projects_app.md` §9f**. Board: epic 6575.
+
+```text
+"Philosophy should be the minimum: the fastest, easiest, low-friction workflow possible, from capturing a task to adding it and processing it into a particular project, and then eventually working on it and completing it."
+"Approve this flow, write the spec and make the build tasks"
+```
+
+The owner approved a clickable mock. It sets three rules.
+
+1. **Plain words.** No screen shows a GTD word. §9f.4 holds the table. The stored dispositions do not change.
+2. **Enter on a visible project plans the task.** When the capture box names a project and the member presses Enter, the task goes to that project. It does not stay in To sort. D170 item 1 said that a capture filed to a company project stays in the inbox until the member plans it. That sentence no longer holds for this path.
+3. **The app guesses, and the member confirms.** The app never files a task with no Enter.
+
+**What does not change.** To sort still holds only captures (D170). An email, a meeting or a chat capture with no confirmed project still goes there. The letter keys stay out (owner, 2026-10-13), although the mock had them. D53, D62 and D12 stand.
+
+Fence: the R8 test of PF-3, named in §9f.9. Advisory until PF-3 builds.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
