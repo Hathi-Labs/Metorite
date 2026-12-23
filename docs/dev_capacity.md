@@ -274,7 +274,7 @@ and give it the runners. Then give it the lanes, and keep their number at the
 | `model:` in `.claude/agents/*.md` | The repo | The model of each named sub-agent. |
 | Dynamic workflow size | `/config` | How many agents one workflow may start. |
 | `metorite-nightly-release.timer` | Exactly one machine | Which machine starts the releases. |
-| `metorite-release-backup.timer` | One other machine that is always on | Which machine starts a slot that has no run 10 minutes after its start. |
+| `metorite-release-backup.timer` | One other machine that is always on | Which machine starts a slot that has no run 10 or 25 minutes after its start. |
 
 ---
 

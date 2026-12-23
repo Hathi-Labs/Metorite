@@ -296,7 +296,12 @@ def test_the_backup_starts_a_slot_with_no_run(tmp_path: pathlib.Path, now: str, 
     assert call.startswith("workflow run deploy.yml -R Hathi-Labs/Metorite --ref main -f nightly=true "
                            "-f reason=slot backup (")
     assert f"no run started for the slot of {since}" in done.stdout
-    assert any(f"--created >={since}" in c for c in calls)
+    [ask] = [c for c in calls if "--created" in c]
+    # The fake gh ignores the options, so the call itself is the fence. A short
+    # list can hide the slot run behind newer push runs, and with no
+    # `conclusion` the log cannot name a run that died.
+    assert f"--created >={since} --limit 100 " in ask
+    assert ask.endswith("--json url,createdAt,displayTitle,event,conclusion")
 
 
 @needs_bash
