@@ -23,7 +23,7 @@ const SORT_CHIP: Record<SortBucket, string> = {
 };
 
 /** MW-1. The pinned Done column. Opaque, on the surface the table sits on. */
-const PINNED = "sticky right-0 bg-grouped md:bg-card";
+const PINNED = "sticky right-0 bg-background glass:bg-grouped md:bg-card glass:md:bg-card";
 
 // Dense Notion-style list view for the inbox: one row per task with the
 // attributes that matter at triage time as columns — far more items on
