@@ -1952,10 +1952,25 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
-| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
-| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
-| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
+| **SHARE-1c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
+| **SHARE-1e** | open, PR 4850 waits for a check on production | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
+| **SHARE-1f** | open, the server half is BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
+| **SHARE-1g** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
+| **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
+| **SHARE-2c** | open, 2c-2b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
+| **SHARE-3a** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3a-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
+| **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
+| **SHARE-3a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
+| **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
+| **SHARE-3b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-2.md) |
 | **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
 | **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
 | **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |

@@ -2,12 +2,19 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-1b. UI gate, D145 preview first
+Gate: AGENT-SAFE. After SHARE-1g
 
 ## What
 
-**"Who can use this app" (task 6554, covers ORG-3, task 5698).** One control with Everyone, Teams and People. It writes the install rows (`org`, `group:<slug>`) and the people shares that exist. It adds no second grant table. Everyone and Teams need `studio:publish` and the approval of J2b. The app page and Admin, Apps show the audience in plain words.
+**"Who can use this app" (task 6554, covers ORG-3, task 5698).** The audit of 2026-12-23 split this row in four. Build from the parts.
+
+- [SHARE-3a-1](SHARE-3a-1.md): one read of the audience, with plain words. No screen.
+- [SHARE-3a-2](SHARE-3a-2.md): the control on the app page. It needs the owner preview.
+- [SHARE-3a-3](SHARE-3a-3.md): the chat twin. It takes over J2b-3b (task 3090).
+- **SHARE-3a-4, waits:** an admin who does not own the app installs an approved version for a team or for everyone. D180.3 gives this act to the owner of the app today, so the owner of Metorite must decide first.
+
+The routes exist: the install, the share and their undo. No part adds a second grant table.
 
 ## Done when
 
-A member outside the audience cannot open the app, list it in All apps, find it in search or load its chat skill. A change writes an audit row. R8 covers two orgs
+SHARE-3a-1, SHARE-3a-2 and SHARE-3a-3 are on main. A member outside the audience cannot open, list, find or load the app
