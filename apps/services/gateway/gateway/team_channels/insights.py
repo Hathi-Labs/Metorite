@@ -106,7 +106,8 @@ UPDATE team_channel_insights
 _READ_SQL = f"""
 SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on, i.sure, i.state,
        m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label, m.sender_address,
-       left(m.body, {EXCERPT}) AS body, m.media_name, m.edited
+       left(m.body, {EXCERPT}) AS body, m.media_name, m.edited,
+       m.voice_state
   FROM team_channel_insights i
   JOIN team_channel_messages m
     ON m.organization_id = i.organization_id
@@ -126,7 +127,7 @@ _DAY_SQL = f"""
 SELECT *
   FROM (SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on, i.sure,
                i.state, m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label,
-               m.sender_address, left(m.body, {EXCERPT}) AS body, m.media_name, m.edited,
+               m.sender_address, left(m.body, {EXCERPT}) AS body, m.media_name, m.edited, m.voice_state,
                row_number() OVER (PARTITION BY i.channel_id
                                   ORDER BY m.sent_at DESC NULLS LAST, m.seq DESC, i.kind) AS place
           FROM team_channel_insights i

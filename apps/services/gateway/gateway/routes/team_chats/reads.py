@@ -70,7 +70,7 @@ def _no_message() -> HTTPException:
 
 def _row(m: ChatMessage) -> dict[str, Any]:
     return {"id": m.id, "sent_at": m.sent_at, "kind": m.kind, "sender": m.sender,
-            "body": m.body, "media_name": m.media_name, "edited": m.edited}
+            "body": m.body, "media_name": m.media_name, "voice": m.voice, "edited": m.edited}
 
 
 @router.get("", summary="The team chats that you see")

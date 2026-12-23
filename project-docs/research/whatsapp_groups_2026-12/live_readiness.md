@@ -70,7 +70,7 @@ Each row was checked against the code on `origin/main` (`f9facba532`) and not ag
 
 | # | Case | State | Proof | Task |
 |---|---|---|---|---|
-| 6.1 | "What happened" runs after each import and bills the company | covered | The member of the newest import pays (D-TCH-11), feature `team_chats.insights` | |
+| 6.1 | "What happened" runs after each import and bills the company | covered | The active member of the newest import pays, else the active member who linked the group (D-TCH-11), feature `team_chats.insights` | |
 | 6.2 | A company with no credits left | covered | The refused payment moves no cursor and counts no try. A later seed tries again. `test_dw11_a_refused_payment_moves_no_cursor` | |
 | 6.3 | The daily cap | covered | 100 calls for each company each day, about 0.20 US dollars at most. `test_dw11_the_cap_of_the_day_stops_the_calls` | |
 | 6.4 | A switch for each group to turn "What happened" off | decided: not now | The cap bounds the cost to about 5 credits a day for a company. A company with no credits pays nothing. An admin who does not want it can remove the group. A switch needs a migration and a new setting. Build it when a customer asks | |

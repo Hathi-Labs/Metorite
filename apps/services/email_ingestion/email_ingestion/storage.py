@@ -146,6 +146,8 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
     "internet_message_id",
     # WS-65 SM-1: the author of a local draft of a shared mailbox.
     "drafted_by",
+    # SG-5b (migration 801): the kind of a local draft. Other mail holds NULL.
+    "draft_kind",
 )
 #: The columns of variable length that the meter does NOT count. Each one is
 #: derived search data, like an index, and the meter counts no index. KG-3a

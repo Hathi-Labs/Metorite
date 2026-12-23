@@ -22,4 +22,6 @@ seal_test.go
 state.go
 store.go
 store_test.go
+voice.go
+voice_test.go
 whatsapp.go

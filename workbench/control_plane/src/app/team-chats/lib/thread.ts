@@ -44,10 +44,26 @@ function thingOfFile(name: string): Thing {
   return [`File “${name}”`, "FileText"];
 }
 
+/**
+ * What a voice note says of itself (team_chats.md §7.11 item 9). A note that
+ * nobody read, and one whose reading never ended, keep the first label.
+ */
+const VOICE_LINES: Readonly<Record<string, string>> = {
+  done: "Voice note",
+  empty: "Voice note, no words in it",
+  no_credits: "Voice note. Your organization is out of AI credits.",
+  too_long: "Voice note, too long to read",
+  failed: "Voice note, could not be read",
+};
+
+function voiceLine(state: string | null | undefined): string {
+  return state && Object.hasOwn(VOICE_LINES, state) ? VOICE_LINES[state] : "Voice note, not brought in";
+}
+
 export function messageView(m: ChatMessage): MessageView {
   if (m.kind === "deleted") return { quiet: "Deleted", icon: null, text: "" };
   if (m.kind === "voice") {
-    return { quiet: "Voice note, not brought in", icon: "Mic", text: m.body.trim() };
+    return { quiet: voiceLine(m.voice), icon: "Mic", text: m.body.trim() };
   }
   if (m.kind !== "media") return { quiet: null, icon: null, text: m.body };
 

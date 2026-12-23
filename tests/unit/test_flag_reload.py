@@ -407,7 +407,11 @@ _READERS = {
     "TEAM_CHATS_CONNECT_ORGS": (
         "gateway.team_channels.flags", "team_chats_connect_allowed",
     ),
+    "TEAM_CHATS_DAY_PUSH_ORGS": (
+        "gateway.team_channels.flags", "team_chats_day_push_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
+    "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
@@ -435,6 +439,8 @@ _NEEDS = {
     ),
     "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
 
 
