@@ -2323,7 +2323,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                           and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
-    core: bool | None = None
+    writes = False
     if ref.source == "object":
         # F10b-2a: the set of THIS manifest, read at each run of the check.
         declared_set = entry.get("set")
@@ -2333,10 +2333,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         out.set_values = dict(declared_set) if declared_set else None
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
         # BRAIN-8b: one answer for the door, the upload and ``can``. Only a write asks it.
-        writes = False
-        if installed is not None and out.cls in ("B", "C"):
-            core = await _viewer.core_app(db, installed)
-            writes = _viewer.may_save(_row_viewer(member, installed, org), str(ref.object), core)
+        writes = installed is not None and out.cls in ("B", "C") and await _viewer.door_saves(
+            db, installed, _row_viewer(member, installed, org), str(ref.object))
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
                                   documents=flags.documents_allowed(org),
@@ -2354,7 +2352,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
-            and (await _viewer.core_app(db, package) if core is None else core)):
+            and not writes and await _viewer.core_app(db, package)):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
         # CRM records or tasks as the viewer never saves for that viewer. A
         # saved copy would reach the owner of the app. BRAIN-8b: each version
