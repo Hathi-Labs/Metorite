@@ -480,14 +480,11 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     stamp, refused = None, 0
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
-            # No read with the flag of task 6501 off.
-            hide: frozenset[str] = frozenset()
             if stale_labels.stale_label_on():
-                stamp, hide = await stale_labels.settle_open(
+                stamp, state = await stale_labels.settle_open(
                     db, account_id, thread_id)
-            state = await _mirror_state(db, account_id, thread_id)
-        if hide:
-            state = {pmid: labels - hide for pmid, labels in state.items()}
+            else:  # the one read of before task 6501
+                state = await _mirror_state(db, account_id, thread_id)
         if state == sent:
             break
         refused = await _push_state(provider, state)

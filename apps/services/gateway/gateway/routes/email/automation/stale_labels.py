@@ -37,7 +37,14 @@ started before its end. So a third label always wins, and so does the old label
 in a sync that started after the push. A stale label teaches nothing. The local
 labels go right again, and the mail server hears nothing from here.
 
-Each time is the ``now()`` of the database, so no process clock takes part.
+A cleanup label that is GONE, and that ``labels_before`` names, teaches nothing
+either. The act took it off, so its absence is no news. That holds after any
+later write and with no end: nothing stored tells it from a later act of the
+member, and a false exclude would hide a sender.
+
+Each stored time is the ``now()`` of the database. The start of the read is one
+too, plus a DURATION that the process measured (``scheduler._start_of_read``).
+No time of a process clock is compared with a time of the database.
 
 ⚠️ ``mark_done`` and ``replyzero`` import this module, so this module imports
 ``mark_done`` inside its functions only.
@@ -71,8 +78,9 @@ _MARK_LOCK_MS = 2000
 #: local repair. The sync holds its mailbox lock meanwhile, so they are short.
 _REPAIR_DELAYS: tuple[float, ...] = (0, 0.2, 0.5, 1)
 
-#: The longest time, in seconds, of all local repairs of ONE sync. A thread
-#: after that keeps the label of the read in the app. It still teaches nothing.
+#: No local repair of ONE sync starts later than this, in seconds. The last one
+#: ends its own try, which can wait for a connection. A thread after that keeps
+#: the label of the read in the app. It still teaches nothing.
 _REPAIR_TOTAL_S = 5.0
 
 _CLEANUP_LOWER = frozenset(lab.lower() for lab in CLEANUP_CATEGORIES)
@@ -139,6 +147,8 @@ class Memory:
     #: open. A label job that sends a difference knows no message that refused
     #: that act, so it can prove nothing. Only ``mark_done.converge`` can, for
     #: it sends each message each label.
+    #: ⚠️ Open does not mean refused. The push of the earlier act can still
+    #: run, and end whole. Nothing stored says so, so this act stays open too.
     written_at: Any = None
 
 
@@ -287,22 +297,50 @@ async def mark_pushed(
 
 # ── The verdict of a sync ────────────────────────────────────────────────────
 
-#: The rows whose LAST write is an act with labels, and whose push did not
-#: finish, or finished after ``:started``. A read with no known start counts as
-#: a new one.
+#: The rows of ``:tids`` with an act. ``late``: the LAST write is that act, and
+#: its push did not finish, or finished after ``:started``. A read with no known
+#: start counts as a new one.
 _OPEN_SQL = """
-    SELECT s.thread_id, s.status, s.classified_at, s.labels_before
+    SELECT s.thread_id, s.status, s.classified_at, s.labels_before,
+           COALESCE(s.labels_pushed_at >= s.classified_at
+                AND (s.labels_pushed_at = s.classified_at
+                     OR CAST(:started AS timestamptz) < s.labels_pushed_at),
+                false) AS late
       FROM email_thread_status s
      WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = ANY(:tids)
        AND s.labels_before IS NOT NULL
-       AND s.labels_pushed_at >= s.classified_at
-       AND (s.labels_pushed_at = s.classified_at
-            OR CAST(:started AS timestamptz) < s.labels_pushed_at)
 """
 
 
 def _low(labels: Iterable[Any] | None) -> set[str]:
     return {str(lab).strip().lower() for lab in (labels or [])}
+
+
+def _without(
+    changes: list, whole: dict[str, set[str]], hidden: dict[str, set[str]],
+    shed: dict[str, set[str]],
+) -> list:
+    """*changes* as the learner may see them, for :func:`settle_stale`, which
+    names the three dicts. A pair with no difference left goes."""
+    out = []
+    for message, old in changes:
+        tid = getattr(message, "thread_id", None)
+        now, had = getattr(message, "categories", None) or [], list(old or [])
+        if gone := shed.get(tid, set()) - _low(now):
+            had = [c for c in had if not _low([c]) & gone]
+        if tid in whole:
+            # The same labels on both sides make no difference to learn from.
+            mute = whole[tid]
+            had = [*(c for c in had if not _low([c]) & mute),
+                   *(c for c in now if _low([c]) & mute)]
+        elif tid in hidden:
+            # Only what THIS message wears. A label that it does not wear
+            # would read as one that the member took off it.
+            had += [c for c in now
+                    if _low([c]) & hidden[tid] and not _low([c]) & _low(old)]
+        if _low(had) != _low(now):
+            out.append((message, had))
+    return out
 
 
 async def settle_stale(
@@ -317,6 +355,9 @@ async def settle_stale(
     - Else the pairs lose their conversation labels, and the local labels go
       right again (:func:`_put_back`). A cleanup label that the act did not
       replace, such as a Newsletter that the member added, still teaches.
+    - A cleanup label that the last act took off, and that is gone, teaches no
+      exclude. This holds for each thread, also when nothing came back. A
+      thread with no local repair needs it at the next sync.
 
     The label of the status now is never in ``labels_before``. A fault of the
     read leaves the learner as before."""
@@ -328,9 +369,9 @@ async def settle_stale(
     came: dict[str, set[str]] = {}
     for message, old in changes:
         thread_id = getattr(message, "thread_id", None)
-        back = ((_low(getattr(message, "categories", None)) - _low(old))
-                & (talk | _CLEANUP_LOWER))
-        if thread_id and back:
+        now, had = _low(getattr(message, "categories", None)), _low(old)
+        back = (now - had) & (talk | _CLEANUP_LOWER)
+        if thread_id and (back or (had - now) & _CLEANUP_LOWER):
             came.setdefault(thread_id, set()).update(back)
     if not came:
         return changes
@@ -347,11 +388,14 @@ async def settle_stale(
     #: ``{thread: the labels that teach nothing}``.
     whole: dict[str, set[str]] = {}
     hidden: dict[str, set[str]] = {}
+    #: ``{thread: the cleanup labels that its last act took off}``.
+    shed: dict[str, set[str]] = {}
     deadline = time.monotonic() + _REPAIR_TOTAL_S
     left = 0
     for row in rows:
+        shed[row.thread_id] = _low(row.labels_before) & _CLEANUP_LOWER
         stale = came[row.thread_id] & _low(row.labels_before)
-        if not stale:
+        if not stale or not row.late:
             continue
         # The label of the status now is no news, and "Follow-up" names no
         # status. So neither is a choice of a third label.
@@ -369,24 +413,7 @@ async def settle_stale(
         _log.info("email.stale_labels", account_id=account_id,
                   threads=len(whole), beside_a_new_one=len(hidden),
                   not_repaired=left)
-    out = []
-    for message, old in changes:
-        tid = getattr(message, "thread_id", None)
-        now, had = getattr(message, "categories", None) or [], list(old or [])
-        if tid in whole:
-            # The same labels on both sides make no difference to learn from.
-            mute = whole[tid]
-            had = [*(c for c in had if not _low([c]) & mute),
-                   *(c for c in now if _low([c]) & mute)]
-            if _low(had) == _low(now):
-                continue
-        elif tid in hidden:
-            # Only what THIS message wears. A label that it does not wear
-            # would read as one that the member took off it.
-            had += [c for c in now
-                    if _low([c]) & hidden[tid] and not _low([c]) & _low(old)]
-        out.append((message, had))
-    return out
+    return _without(changes, whole, hidden, shed)
 
 
 #: The act of a thread, for a repair of its local labels.
@@ -428,32 +455,35 @@ async def _repair(db: Any, account_id: str, thread_id: str, act: Any) -> None:
 
 async def settle_open(
     db: Any, account_id: str, thread_id: str,
-) -> tuple[Any, frozenset[str]]:
-    """For ``mark_done.converge``, before it reads what it sends. A late sync
+) -> tuple[Any, dict[str, frozenset[str]]]:
+    """What ``mark_done.converge`` sends, with the flag on. A late sync
     can write the label that an OPEN act replaced over the local rows, and
     ``converge`` would then send it to the mail server. This puts the labels of
-    the act back first. Only call it with the flag on.
+    the act back first.
 
-    Returns the stamp for :func:`mark_pushed`, and the labels that must not go
-    out: another writer held a message row, so the repair could not run. The
-    stamp is then None, because that push is not the act."""
+    Returns the stamp for :func:`mark_pushed`, and the labels of each message
+    (``mark_done._mirror_state``). They are the ones that it checked, or that
+    it read while it held the rows, so no sync can write between the two.
+    When another writer holds a message row, no repair runs. The labels that
+    the act replaced are then left out, and the stamp is None, because that
+    push is not the act."""
     from gateway.routes.email.automation import mark_done
 
     act = await _act_of(db, account_id, thread_id)
-    if act is None or not act.open:
-        return getattr(act, "classified_at", None), frozenset()
-    before = frozenset(act.labels_before or ()) & {
-        *mark_done._CONVERSATION_LABELS}
     worn = await mark_done._mirror_state(db, account_id, thread_id)
+    if act is None or not act.open:
+        return getattr(act, "classified_at", None), worn
+    before = frozenset(act.labels_before or ())
     if not before & set().union(*worn.values()):
-        return act.classified_at, frozenset()
+        return act.classified_at, worn
     if not await mark_done._take_thread_rows(db, account_id, thread_id):
-        return None, before
+        return None, {pmid: labs - before for pmid, labs in worn.items()}
     # A newer act can commit before this block has the rows.
     act = await _act_of(db, account_id, thread_id)
     if act is not None and act.open:
         await _repair(db, account_id, thread_id, act)
-    return getattr(act, "classified_at", None), frozenset()
+    return (getattr(act, "classified_at", None),
+            await mark_done._mirror_state(db, account_id, thread_id))
 
 
 async def _put_back(

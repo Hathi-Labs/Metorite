@@ -752,13 +752,21 @@ after the push. A stale label teaches nothing, and the local labels go right aga
 A cleanup label that the act did not replace still teaches, and it stays. The
 verdict sends nothing to the mail server.
 
+A cleanup label that is gone, and that `labels_before` names, teaches no exclude.
+The last act took it off, so its absence is no news. That holds after a later write
+of a rule too, and it needs no label that came back.
+
 Limits that stay:
 
 - ⚠️ When the push never came, the mail server keeps the old label. The status and
   the app are right. The old label can then not be set again from the mail client,
   until a third label, or a later status of a rule. A restart, or a flip off, between
-  a whole push and its mark has the same end. So has an act on top of an open one,
-  and a rule that keeps the Done while the push still runs.
+  a whole push and its mark has the same end. So has a rule that keeps the Done
+  while the push still runs.
+- **An act can stay open although nobody refused it.** Two acts come quickly, with
+  `EMAIL_MARK_DONE_ORGS` off. The push of the first one still runs when the second
+  one commits. Both pushes end whole, and the second act stays open. The end of the
+  first push cannot say so, because nothing stored tells if the second one ended.
   **So the flag waits for part 2b**, which pushes again.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
@@ -770,12 +778,33 @@ Limits that stay:
 - A whole act ends when a rule writes the status and keeps the Done. A sync that
   read the mail before the push can then still undo the Done. The other choice hides
   a label that the member set after the push.
+- An open act ends when a rule writes a status that keeps no Done. A later sync can
+  then learn the old label as the choice of the member.
+- The Fix took a Newsletter off. The member adds one later and takes it off again. The
+  add teaches, and that removal teaches nothing.
 - `converge` sends no cleanup label. The mail server keeps a Newsletter that a Done
   took off in the app, and the next sync learns it as a new one. Main does that too.
 - A label that a RULE could not remove at the mail server is on no list of an act.
 - The label in the app can be wrong for the moment between the write of the sync and
   the verdict. It stays wrong when another writer holds the rows for 1.7 s,
-  or when the repairs of one sync took 5 s already. Its status stands in both cases.
+  or when the repairs of one sync took 5 s already. The last repair that started
+  before that ends its own try. The status stands in both cases.
+
+**Part 2b, the sweep that pushes again.** Not built. Its rules:
+
+- Open does not mean refused. Take only an act that is older than the longest label
+  job.
+- Read the stamp before the labels in each round. A newer act wins. Do not write
+  `classified_at`.
+- Repair the local rows first, under `_take_thread_rows`. When the rows are busy, do
+  not mark. After a whole act, do not trust the local row.
+- Send each message its whole state, not a difference. Send the removal of the
+  cleanup labels of `labels_before` too. Leave a Newsletter that the member added
+  later.
+- Hold no session across a provider call. Limit the threads of one cycle. Back off,
+  and give up at some point.
+- Each flip of an Outlook label counts in `changed`, and it starts the pipeline for
+  new mail.
 
 **Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
 the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of

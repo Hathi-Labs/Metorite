@@ -3479,3 +3479,103 @@ async def test_the_repairs_of_one_sync_have_a_time_limit(db, monkeypatch):
             took = time.monotonic() - began
             tx.rollback()
     assert took < 0.2 + 0.5
+
+
+@pytest.mark.parametrize("rule_writes", [False, True])
+@pytest.mark.parametrize("why", ["spent", "busy"])
+async def test_a_thread_with_no_repair_teaches_no_exclude(
+    db, monkeypatch, why, rule_writes,
+):
+    """(6501, 4 and 9) The Fix takes "FYI" and "Newsletter" off. A sync that
+    read the mail before writes both back, and no repair runs: the time is
+    spent, or another writer holds the row. The next sync reads the mail
+    without Newsletter. The Fix took it off, so its sender gets no exclude,
+    also when a rule wrote the status between the two syncs."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    repair = stale_labels._put_back
+
+    async def busy(*a) -> None:
+        with db.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            await repair(*a)
+            tx.rollback()
+
+    if why == "spent":
+        monkeypatch.setattr(stale_labels, "_REPAIR_TOTAL_S", 0)
+    else:
+        monkeypatch.setattr(stale_labels, "_put_back", busy)
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await _fix_inside_a_read(w)
+        assert w.state() == (
+            "NEEDS_REPLY", {"FYI", "Newsletter"}, {"Needs Reply"})
+        if rule_writes:
+            await _write_automated(db, w, "NEEDS_REPLY")
+        await w.sync()
+    assert w.state() == _FIXED
+    assert _patterns(db, w.box) == set()
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_newsletter_that_the_member_takes_off_teaches(
+    db, monkeypatch, taken,
+):
+    """(6501, 4) After a Fix, the member adds "Newsletter" in the mail client,
+    and later takes it off. Both teach. A KNOWN LIMIT with *taken*: the Fix had
+    taken one off before, so nothing tells the two removals apart, and the
+    second one teaches nothing."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    worn = {"FYI", "Newsletter"} if taken else {"FYI"}
+    _set_labels(db, w.mail, sorted(worn))
+    w.server.remote[w.pmid] = set(worn)
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await w.fix()
+        await w.sync()
+        w.server.remote[w.pmid] = {"Needs Reply", "Newsletter"}
+        await w.sync()
+        added = {("LABEL_ADDED", THEM, False)}
+        assert _patterns(db, w.box) == added
+        w.server.remote[w.pmid] = {"Needs Reply"}
+        await w.sync()
+    assert _patterns(db, w.box) == (
+        added if taken else {("LABEL_REMOVED", THEM, True)})
+
+
+async def test_a_sync_between_two_reads_of_converge_sends_no_old_label(
+    db, monkeypatch,
+):
+    """(6501, 6) The job of a reopen reads clean labels. A late sync writes
+    "Done" right after that read. The job sends what it checked, so "Done"
+    never goes out, and the next round repairs the row."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    read, hits = mark_done._mirror_state, []
+
+    async def then_a_sync(*a):
+        state = await read(*a)
+        if not hits:
+            hits.append(1)
+            _set_labels(db, w.mail, ["Done"])
+        return state
+
+    async with _as_member(db, db.org_b):
+        await _resolve(db, w.box, w.thread)
+        _got, jobs = await _resolve(
+            db, w.box, w.thread, done=False, run_jobs=False)
+        w.server.calls.clear()
+        monkeypatch.setattr(mark_done, "_mirror_state", then_a_sync)
+        await jobs()
+    assert hits
+    assert not [c for c in w.server.calls if "Done" in (c[1] or ())]
+    assert w.state() == _FIXED
+    assert w.opinion() == (["Done"], True)
