@@ -57,7 +57,7 @@ class Asset:
     stamp: str
 
 
-def _open(raw: bytes):  # noqa: ANN202 - a PIL image
+def _open(raw: bytes):
     if not isinstance(raw, bytes | bytearray) or not raw:
         raise AssetRefused("Choose an image file.")
     if len(raw) > MAX_UPLOAD_BYTES:
