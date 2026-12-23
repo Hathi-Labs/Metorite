@@ -80,6 +80,9 @@ describe("MembersWait", () => {
     const html = renderToStaticMarkup(<MembersWait error="No connection." onRetry={vi.fn()} />);
     expect(html).toContain("The members did not load. No connection.");
     expect(html).toContain("Try again");
+    const old = renderToStaticMarkup(<MembersWait error="No connection." onRetry={vi.fn()} stale />);
+    expect(old).toContain("This list may be old.");
+    expect(source("app/projects/components/MembersDialog.tsx")).toContain("{read && readError ?");
     expect(renderToStaticMarkup(<MembersWait error={null} onRetry={vi.fn()} />)).toContain('role="status"');
   });
 });

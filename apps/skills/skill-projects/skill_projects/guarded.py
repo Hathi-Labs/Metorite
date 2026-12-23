@@ -2238,36 +2238,38 @@ def _role_or_refusal(
 
 #: The clauses of a change from project admin to member (PJM-2, review 1).
 LOWER_ROLE_IMPACT = (
-    "they can no longer add or remove people, or archive or delete the project. "
-    "They still work on every task"
+    "they can no longer add or remove people, or archive or delete the project, "
+    "unless they are an admin of the company. They still work on every task"
 )
 OWN_ROLE_CLAUSE = "This takes your own project admin role."
 
 
 async def _member_rows(pid: str) -> list[dict[str, Any]]:
-    """The rows of the members read, with ``last_admin`` and ``source``."""
+    """The rows of the members read, with ``last_admin`` and ``stays_admin``."""
     pid = uuid_of(pid, "project_id")
     return ((await get(f"/projects/nodes/{pid}/members")) or {}).get("rows") or []
 
 
-async def _stays_admin(pid: str, node: dict[str, Any], subject: str) -> str:
-    """Why a lower role here changes nothing for *subject*, or ``""``.
+_STAYS_ADMIN = {
+    "lead": "this person leads the project. Choose another lead first",
+    "above": "of a role on a project above it. Change it there",
+    "group": "of a group that is a project admin here. Change the group",
+}
 
-    The project lead is a project admin by the lead (rule 3), and an admin of a
-    project above is one here too. A card that says otherwise tells a lie.
+
+def _stays_admin(pid: str, node: dict[str, Any], row: dict[str, Any]) -> str:
+    """Why a lower role here changes nothing for this person, or ``""``.
+
+    The members read says it (``members.stays_admin``), so the tool holds no
+    copy of rule 3. A card that says otherwise tells a lie.
     """
-    rows = [r for r in await _member_rows(pid)
-            if str(r.get("subject") or "").lower() == subject and r.get("role") == "admin"]
-    who = subject_words(subject)
-    if any(r.get("lead") for r in rows):
-        why = "leads the project. Choose another lead first"
-    elif any(r.get("source") for r in rows):
-        why = "is a project admin of a project above it. Change the role there"
-    else:
+    why = _STAYS_ADMIN.get(str(row.get("stays_admin") or ""))
+    if not why:
         return ""
     return (
-        f"{who} stays a project admin of {data(node.get('name'))}, because this person or "
-        f"group {why}. Nothing changed.\n  project_id: {uuid_of(pid, 'project_id')}"
+        f"{subject_words(str(row.get('subject') or ''))} stays a project admin of "
+        f"{data(node.get('name'))}, because {why}. Nothing changed."
+        f"\n  project_id: {uuid_of(pid, 'project_id')}"
     )
 
 
@@ -2276,9 +2278,14 @@ async def _change_role(
 ) -> str:
     """One card for a new role of a person or a group that has a grant."""
     pid = uuid_of(pid, "project_id")
+    row = next((r for r in await _member_rows(pid)
+                if str(r.get("grant_id")) == str(now.get("id"))), {})
+    kept = _stays_admin(pid, node, row) if role == "member" else ""
+    if kept:
+        return kept
     path, who = await _project_path(node), subject_words(subject)
     impact = _ROLE_IMPACT[role] if role == "admin" else LOWER_ROLE_IMPACT
-    own = f"{OWN_ROLE_CLAUSE} " if role == "member" and now.get("yours") is True else ""
+    own = f"{OWN_ROLE_CLAUSE} " if role == "member" and row.get("last_admin") else ""
     if not await _confirm(
         title="Change the role of this member?",
         detail=f"{path} · {who}: {_ROLE_WORDS[role]}",
@@ -2290,10 +2297,10 @@ async def _change_role(
         ),
     ):
         return _not_confirmed()
-    row = (await post(f"/projects/nodes/{pid}/grants", {"subject": subject, "role": role})) or {}
+    made = (await post(f"/projects/nodes/{pid}/grants", {"subject": subject, "role": role})) or {}
     return (
         f"{who} is now a {_ROLE_WORDS[role].lower()} of {path}."
-        f"\n  project_id: {pid}\n  grant_id: {row.get('id')}"
+        f"\n  project_id: {pid}\n  grant_id: {made.get('id')}"
     )
 
 
@@ -2391,10 +2398,6 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
     held = grants.get("rows") or []
     now = next((g for g in held if str(g.get("subject") or "").lower() == clean), None)
     if now is not None and wanted and wanted != (now.get("role") or "member"):
-        if wanted == "member":
-            kept = await _stays_admin(pid, node, clean)
-            if kept:
-                return kept
         return await _change_role(pid, node, now, clean, wanted)
     if now is not None:
         return (

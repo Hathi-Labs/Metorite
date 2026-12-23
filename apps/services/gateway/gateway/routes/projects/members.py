@@ -17,7 +17,8 @@ hold the organization, and then it is the only key. Else:
   ``lead``, ``you``, ``active``, ``people`` (the active people of a group) and
   ``grant_id``. The lead reads as ``admin``, with or without a grant. A row
   of a project above has ``grant_id: null``, because it
-  does not change here, and ``source`` names that project.
+  does not change here, and ``source`` names that project. ``stays_admin``
+  says what keeps the subject a project admin without this grant.
 * ``open_here`` is the id of the ``org`` grant of the project, or null.
   ``open_above`` is the project above that opens it to everyone, or null.
 * ``may_write`` and ``refusal`` are the answer of
@@ -63,7 +64,7 @@ from sqlalchemy import text
 #: walk is the one of ``authority.py``, so a stray grant on a personal tree and
 #: a grant above a sealed project do not show. ``people`` counts the active
 #: people of a group. ``active`` is the state of a person. ``mine`` is true for
-#: a grant that lets the caller in.
+#: a grant that lets the caller in. ``in_groups`` names the groups of a person.
 _MEMBERS_SQL = f"""
 WITH RECURSIVE {MEMBERS_UP_SQL}
 SELECT g.id AS grant_id, g.subject, g.role, up.id AS project_id, up.name AS project_name,
@@ -79,7 +80,12 @@ SELECT g.id AS grant_id, g.subject, g.role, up.id AS project_id, up.name AS proj
        (g.subject = 'org' OR lower(g.subject) = :me OR EXISTS (
          SELECT 1 FROM org_group_member mm JOIN app_user mu ON mu.id = mm.user_id
           WHERE mm.group_id = og.id AND lower(mu.email) = :me AND mu.status = 'active'
-            AND mu.organization_id = CAST(:org AS uuid))) AS mine
+            AND mu.organization_id = CAST(:org AS uuid))) AS mine,
+       ARRAY(SELECT 'group:' || hg.slug FROM org_group_member hm
+          JOIN app_user hu ON hu.id = hm.user_id JOIN org_group hg ON hg.id = hm.group_id
+         WHERE lower(hu.email) = lower(g.subject) AND hu.status = 'active'
+           AND hu.organization_id = CAST(:org AS uuid)
+           AND hg.organization_id = CAST(:org AS uuid)) AS in_groups
 FROM pm_project_grants g
 JOIN up ON up.id = g.project_id
 LEFT JOIN org_group og ON 'group:' || og.slug = g.subject
@@ -125,6 +131,24 @@ def what_goes(grants: list[Any], g: Any, *, sees_all: bool, runs_all: bool) -> d
         "last_admin": bool(g.mine) and g.role == "admin" and not runs_all
         and not any(o.role == "admin" for o in others),
     }
+
+
+def stays_admin(grants: list[Any], leads: list[Any], g: Any) -> str | None:
+    """What keeps the subject of *g* a project admin when *g* gives no role.
+
+    ``lead``, ``above`` or ``group``, else ``None``. It reads each grant and
+    each lead, and never the merged rows: the merge drops a second admin row.
+    A right of the whole company (``projects:settings:write``) is not here.
+    """
+    who = str(g.subject).lower()
+    if any(r.lead == who and not r.depth for r in leads):
+        return "lead"
+    others = [o for o in grants if o.role == "admin" and o.grant_id != g.grant_id]
+    if any(r.lead == who for r in leads) or any(
+        str(o.subject).lower() == who for o in others
+    ):
+        return "above"
+    return "group" if {str(o.subject) for o in others} & set(g.in_groups or ()) else None
 
 
 @router.get("/nodes/{project_id}/members")
@@ -188,6 +212,7 @@ async def list_members(
                 "active": bool(group or g.active),
                 "people": int(g.people or 0) if group else None,
                 "source": source(g),
+                "stays_admin": stays_admin(grants, leads, g),
                 **what_goes(grants, g, **keeps),
             })
         shown = {r["subject"].lower() for r in answer["rows"] if r["role"] == "admin"}
@@ -201,7 +226,8 @@ async def list_members(
                 "grant_id": None, "subject": r.lead, "kind": "person",
                 "name": names.get(r.lead), "role": "admin", "lead": True,
                 "you": r.lead == me, "active": True, "people": None,
-                "source": source(r), "last_sight": False, "last_admin": False,
+                "source": source(r), "stays_admin": "above" if r.depth else "lead",
+                "last_sight": False, "last_admin": False,
             })
         for g in grants:
             if g.subject != "org":
