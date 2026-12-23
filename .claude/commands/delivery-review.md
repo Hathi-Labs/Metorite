@@ -99,8 +99,8 @@ The script prints one JSON object. Its keys:
   first) and `oldest_days`.
 - `delta`: this week minus last week, for every number. It exists only with
   `--compare`.
-- `truncated`: a note for each list that a limit cut short, with the time from
-  which it is complete.
+- `truncated`: a note for each list that a limit cut short. The note of a run
+  list gives the time from which it is complete.
 - `errors`: the calls that failed. Their metrics are `null`.
 
 ### 2. Measure the Metorite items

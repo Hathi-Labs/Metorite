@@ -40,7 +40,12 @@ MAX_RUNS = 5000         # a safety limit per run list, not a sample size
 LIST_LIMIT = 1000       # GitHub serves no more results for one query
 JOBS_SAMPLE = 300       # pr-check runs whose jobs are read, spread over the window
 JOBS_WORKERS = 6
-JOBS_BUDGET_S = 240     # per group of jobs reads: the weekly session stops a command at 10 min
+# The weekly session stops a command after 10 minutes, and then it has no JSON at
+# all. So the script ends by itself: no jobs read starts after JOBS_END_S, and
+# every read ends by END_S.
+JOBS_END_S = 400
+END_S = 540
+COPIED_JOB_S = 60       # a rerun copies the jobs that passed: they start before they are created
 RED = ("failure", "timed_out")
 DONE = ("success", "failure", "timed_out")
 
@@ -56,14 +61,32 @@ def gh_json(path: str, timeout: float = CALL_TIMEOUT_S):
     return json.loads(res.stdout)
 
 
-def _read(gh, path):
-    """One read, with one more try and a longer limit. The busiest hour of the
-    week is also the hour in which GitHub is slow, so a first timeout must not
-    drop that hour from the numbers (task 5755)."""
-    try:
-        return gh(path)
-    except Exception:
-        return gh(path, timeout=RETRY_TIMEOUT_S)
+class OutOfTime(RuntimeError):
+    """The time of the script ended before this read."""
+
+
+class Reader:
+    """Every read of `collect` goes through here: one more try with a longer
+    limit, and no read past the end. The busiest hour of the week is also the
+    hour in which GitHub is slow, so a first timeout must not drop that hour
+    from the numbers (task 5755)."""
+
+    def __init__(self, gh):
+        self.gh, self.begin = gh, time.monotonic()
+
+    def left(self, end):
+        return self.begin + end - time.monotonic()
+
+    def __call__(self, path):
+        for limit in (CALL_TIMEOUT_S, RETRY_TIMEOUT_S):
+            left = self.left(END_S)
+            if left <= 0:
+                raise OutOfTime(f"not read, the script ends after {END_S} s")
+            try:
+                return self.gh(path, timeout=min(limit, left))
+            except Exception as e:
+                last = e
+        raise last
 
 
 def _t(s):
@@ -85,43 +108,48 @@ def _run_minutes(run):
     return (_t(run["updated_at"]) - _t(run["run_started_at"])).total_seconds() / 60
 
 
-LIVE_RUNS = 30  # queued and in-progress runs read for the queue wait, per state
+LIVE_RUNS = 30  # queued and in-progress runs whose jobs are read for the queue wait, per state
 
 
 def _iso(t):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _fetch_runs(gh, workflow, extra, start, now, max_runs, status="completed", trunc=None):
-    """The runs of one workflow from `start` to `now`, newest first, and the time
-    from which the list is complete.
+def _fetch_runs(gh, workflow, extra, start, now, max_runs, trunc=None):
+    """The runs of one workflow from `start` to `now`, newest first, in every
+    status, and the time from which the list is complete.
 
     One list for each day, because GitHub serves at most LIST_LIMIT results for
-    one query. `status=completed` is part of the query, so a CI backlog
-    (hundreds of queued runs) cannot fill the cap and leave no finished run
-    (verifier finding, 2026-11-07). A list that stops early adds a note to
-    `trunc`, and the returned time is then later than `start`."""
+    one query. No `status` in the query: `status=completed` left out 2 of 105
+    finished batches (task 5755). `max_runs` counts the finished runs only, so a
+    backlog of queued runs cannot fill it (verifier finding, 2026-11-07). A list
+    that stops early adds a note to `trunc`, and the returned time is then later
+    than `start`."""
     runs, end = {}, now
     while end > start:
         begin = max(start, end - timedelta(days=1))
         page, served = 1, 0
         while True:
-            batch = _read(gh, f"repos/{REPO}/actions/workflows/{workflow}/runs?per_page=100"
-                              f"&created={_iso(begin)}..{_iso(end)}&status={status}&page={page}{extra}"
-                          ).get("workflow_runs", [])
+            batch = gh(f"repos/{REPO}/actions/workflows/{workflow}/runs?per_page=100"
+                       f"&created={_iso(begin)}..{_iso(end)}&page={page}{extra}").get("workflow_runs", [])
             for r in batch:
                 runs.setdefault(r["id"], r)  # two days share the second between them
             served += len(batch)
-            full = len(runs) >= max_runs
+            full = sum(r.get("status") == "completed" for r in runs.values()) >= max_runs
             if full or served >= LIST_LIMIT or len(batch) < 100:
                 break
             page += 1
         if full or served >= LIST_LIMIT:
-            out = list(runs.values())[:max_runs]
+            out, done = [], 0
+            for r in runs.values():
+                out.append(r)
+                done += r.get("status") == "completed"
+                if done == max_runs:
+                    break
             since = max(start, min(_t(r["created_at"]) for r in out))
             if trunc is not None:
-                why = f"at least {max_runs} runs" if full else f"{LIST_LIMIT} runs in one day"
-                trunc.append(f"{workflow} {status}: {why} in the window, read from {_iso(since)} only")
+                why = f"at least {max_runs} finished runs" if full else f"{LIST_LIMIT} runs in one day"
+                trunc.append(f"{workflow}: {why} in the window, read from {_iso(since)} only")
             return out, since
         end = begin
     return list(runs.values()), start
@@ -143,18 +171,19 @@ def _finished(runs):
             and r.get("conclusion") in DONE and r.get("run_started_at")]
 
 
-def _jobs(gh, runs, errors):
+def _jobs(gh, runs, errors, what):
     """One jobs call per run, JOBS_WORKERS at a time. A run whose two tries
-    fail is logged and skipped. After JOBS_BUDGET_S no new read starts, so a
-    slow GitHub ends the run with a note and not with a killed script."""
-    end = time.monotonic() + JOBS_BUDGET_S
+    fail is logged and skipped. After JOBS_END_S no new read starts, and one
+    note says how many runs of `what` are missing."""
 
     def read(r):
-        if time.monotonic() > end:
+        if gh.left(JOBS_END_S) <= 0:
             return None, "late"
         try:
             path = f"repos/{REPO}/actions/runs/{r['id']}/jobs?per_page=100"
-            return _read(gh, path).get("jobs", []), None
+            return gh(path).get("jobs", []), None
+        except OutOfTime:
+            return None, "late"
         except Exception as e:
             return None, f"jobs of run {r['id']}: {e}"
 
@@ -168,7 +197,7 @@ def _jobs(gh, runs, errors):
             else:
                 out[r["id"]] = jobs
     if late:
-        errors.append(f"jobs: {late} of {len(runs)} runs not read, the {JOBS_BUDGET_S} s budget ended")
+        errors.append(f"jobs of {what}: {late} of {len(runs)} runs not read, the time ended")
     return out
 
 
@@ -192,7 +221,8 @@ def _pr_check(pr_runs, jobs):
 def _queue_wait(jobs, now=None):
     """Seconds from job creation to start. A job that has not started yet waits
     until `now`: the longest waits are the ones still in the queue, and leaving
-    them out would bias the p90 low. A negative value counts as 0."""
+    them out would bias the p90 low. A small negative value is clock skew and
+    counts as 0. A large one is a job that a rerun copied, and it is left out."""
     now = now or datetime.now(UTC)
     waits = []
     for js in jobs.values():
@@ -201,6 +231,8 @@ def _queue_wait(jobs, now=None):
                 continue
             if j.get("started_at"):
                 end = _t(j["started_at"])
+                if (_t(j["created_at"]) - end).total_seconds() > COPIED_JOB_S:
+                    continue  # it ran in an earlier attempt, so it did not wait here
             elif j.get("status") in ("queued", "waiting", "pending"):
                 end = now
             else:
@@ -228,7 +260,7 @@ def _batch_green(run):
 
 def _with_verdicts(gh, runs, errors):
     """Put the unit batch verdict on each run. A failed jobs read gives None."""
-    jobs = _jobs(gh, runs, errors)
+    jobs = _jobs(gh, runs, errors, "the main batches")
     for r in runs:
         r[UNIT_BATCH] = batch_verdict(jobs[r["id"]]) if r["id"] in jobs else None
     return runs
@@ -340,7 +372,7 @@ def _in_slot(run):
 
 def _hotfix_ids(gh, start, now, max_runs, trunc):
     runs, _ = _fetch_runs(gh, BATCH_WORKFLOW, "&event=workflow_dispatch", start, now, max_runs, trunc=trunc)
-    return [r["id"] for r in runs if r.get("run_started_at") and not _in_slot(r)]
+    return [r["id"] for r in runs if r.get("status") == "completed" and r.get("run_started_at") and not _in_slot(r)]
 
 
 def _slowest(path):
@@ -384,6 +416,7 @@ def _built_not_live(gh, now):
 
 def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
     now = now or datetime.now(UTC)
+    gh = Reader(gh)
     start = now - timedelta(days=days)
     errors: list[str] = []
     out: dict = {"generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "days": days}
@@ -397,38 +430,7 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
             errors.append(f"{label or key}: {e}")
 
     trunc: list[str] = []
-    pr_runs = None
-    try:
-        pr_runs, pr_since = _fetch_runs(gh, PR_WORKFLOW, "&event=pull_request", start, now, max_runs, trunc=trunc)
-        pr_runs = _finished(pr_runs)
-    except Exception as e:
-        errors.append(f"pr_check runs: {e}")
-    jobs = {}
-    if pr_runs is not None:
-        # The jobs calls are the slow part. The queue wait takes an even sample
-        # of the whole window, and never extra red runs: they would bias it.
-        # The failing jobs take an even sample of the red runs.
-        sample = _sample(pr_runs, JOBS_SAMPLE)
-        red = _sample([r for r in pr_runs if r["conclusion"] in RED], JOBS_SAMPLE)
-        seen = {r["id"] for r in sample}
-        all_jobs = _jobs(gh, sample + [r for r in red if r["id"] not in seen], errors)
-        jobs = {i: j for i, j in all_jobs.items() if i in seen}
-        red_jobs = {r["id"]: all_jobs[r["id"]] for r in red if r["id"] in all_jobs}
-        guard("pr_check", lambda: {**_pr_check(pr_runs, red_jobs), "red_runs_read": len(red_jobs),
-                                   **_span(pr_since, now)})
-        # Runs that wait or run now: their queued jobs are the longest waits.
-        live = []
-        for st in ("queued", "in_progress"):
-            try:
-                live += _fetch_runs(gh, PR_WORKFLOW, "&event=pull_request", start, now, LIVE_RUNS, status=st)[0]
-            except Exception as e:
-                errors.append(f"queue_wait {st} runs: {e}")
-        live_jobs = _jobs(gh, [r for r in live if r["id"] not in all_jobs], errors)
-        guard("queue_wait", lambda: {**_queue_wait({**jobs, **live_jobs}, now),
-                                     "runs_read": len(jobs) + len(live_jobs), **_span(pr_since, now)})
-    else:
-        out["pr_check"] = out["queue_wait"] = None
-
+    # The batches first: when the time ends, the red time of main must be whole.
     batch = None
     try:
         batch, batch_since = _fetch_runs(gh, BATCH_WORKFLOW, "&event=push&branch=main", start, now, max_runs,
@@ -440,6 +442,35 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
         guard("batch_main", lambda: {**_batch_main(batch), **_span(batch_since, now)})
     else:
         out["batch_main"] = None
+
+    pr_runs = None
+    try:
+        pr_all, pr_since = _fetch_runs(gh, PR_WORKFLOW, "&event=pull_request", start, now, max_runs, trunc=trunc)
+        pr_runs = _finished(pr_all)
+    except Exception as e:
+        errors.append(f"pr_check runs: {e}")
+    jobs = {}
+    if pr_runs is not None:
+        # The jobs calls are the slow part. The queue wait takes an even sample
+        # of the whole window, and never extra red runs: they would bias it.
+        # The failing jobs take an even sample of the red runs.
+        sample = _sample(pr_runs, JOBS_SAMPLE)
+        red = _sample([r for r in pr_runs if r["conclusion"] in RED], JOBS_SAMPLE)
+        seen = {r["id"] for r in sample}
+        all_jobs = _jobs(gh, sample + [r for r in red if r["id"] not in seen], errors, "pr-check")
+        jobs = {i: j for i, j in all_jobs.items() if i in seen}
+        red_jobs = {r["id"]: all_jobs[r["id"]] for r in red if r["id"] in all_jobs}
+        guard("pr_check", lambda: {**_pr_check(pr_runs, red_jobs), "red_runs_read": len(red_jobs),
+                                   **_span(pr_since, now)})
+        # Runs that wait or run now: their queued jobs are the longest waits.
+        live = []
+        for st in ("queued", "in_progress"):
+            live += [r for r in pr_all if r.get("status") == st][:LIVE_RUNS]
+        live_jobs = _jobs(gh, live, errors, "the pr-check runs that wait or run")
+        guard("queue_wait", lambda: {**_queue_wait({**jobs, **live_jobs}, now),
+                                     "runs_read": len(jobs) + len(live_jobs), **_span(pr_since, now)})
+    else:
+        out["pr_check"] = out["queue_wait"] = None
 
     guard("slowest_tests", lambda: _slowest(durations or DURATIONS))
     guard("open_prs_older_than_2d", lambda: _old_prs(gh, now))

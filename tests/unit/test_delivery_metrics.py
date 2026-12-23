@@ -3,6 +3,7 @@
 A fake gh_json serves canned run and job JSON, so no network is used.
 """
 
+import contextlib
 import importlib.util
 import json
 import re
@@ -344,7 +345,7 @@ def test_a_backlog_of_queued_runs_does_not_hide_the_finished_ones(dm, tmp_path):
     out = dm.collect(gh, days=7, max_runs=20, now=NOW, durations=_durations_file(tmp_path, {}))
     assert out["pr_check"]["runs"] == 3
     assert out["pr_check"]["median_min"] == 10.0
-    assert any("status=completed" in c for c in gh.calls)
+    assert not any("status=" in c for c in gh.calls)  # GitHub leaves finished runs out of that list
 
 
 def test_a_job_that_still_waits_counts_until_now(dm, tmp_path):
@@ -362,31 +363,31 @@ def test_the_cap_is_reported_as_truncated(dm, tmp_path):
     runs = [_run(i, 10, "success") for i in range(1, 31)]
     out = dm.collect(FakeGh(runs, {}), days=7, max_runs=7, now=NOW,
                      durations=_durations_file(tmp_path, {}))
-    assert out["truncated"] and "at least 7 runs" in out["truncated"][0]
+    assert out["truncated"] and "at least 7 finished runs" in out["truncated"][0]
 
 
 # CIV-10, task 5755: the metrics read the whole week.
 class PagedGh(FakeGh):
     """Serves the run lists as GitHub does: by `created` window, newest first,
-    100 a page. `slow` runs time out on the first jobs read only."""
+    100 a page. A read with a part of `slow` in its path times out on the first
+    try. One with a part of `dead` times out always."""
 
     def __init__(self, *args, slow=(), dead=(), **kw):
         super().__init__(*args, **kw)
-        self.slow, self.dead, self.timeouts = set(slow), set(dead), []
+        self.slow, self.dead, self.timeouts = slow, dead, []
 
     def __call__(self, path, timeout=None):
-        m = re.search(r"actions/runs/(\d+)/jobs", path)
-        if m and (int(m.group(1)) in self.dead or (int(m.group(1)) in self.slow and timeout is None)):
+        self.timeouts.append((path, timeout))
+        tries = sum(1 for p, _ in self.timeouts if p == path)
+        if any(x in path for x in self.dead) or (tries == 1 and any(x in path for x in self.slow)):
             raise subprocess.TimeoutExpired("gh", timeout or 60)
-        if m and timeout is not None:
-            self.timeouts.append(timeout)
-        m = re.search(r"workflows/([\w.-]+)/runs.*created=(\S+?)\.\.(\S+?)&status=(\w+)&page=(\d+)", path)
+        m = re.search(r"workflows/([\w.-]+)/runs.*created=(\S+?)\.\.(\S+?)&page=(\d+)", path)
         if not m or "workflow_dispatch" in path:
             return super().__call__(path, timeout)
         self.calls.append(path)
-        name, lo, hi, status, page = m.groups()
+        name, lo, hi, page = m.groups()
         runs = self.pr_runs if name == "pr-check.yml" else self.batch_runs
-        hit = sorted((r for r in runs if lo <= r["created_at"] <= hi and r["status"] == status),
+        hit = sorted((r for r in runs if lo <= r["created_at"] <= hi),
                      key=lambda r: r["created_at"], reverse=True)[:1000]
         return {"workflow_runs": hit[(int(page) - 1) * 100:int(page) * 100]}
 
@@ -450,11 +451,12 @@ def test_red_minutes_are_per_day_of_the_span_that_was_read(dm, tmp_path):
 def test_a_slow_jobs_read_gets_a_second_longer_try(dm, tmp_path):
     runs = [_run(1, 10, "success"), _run(2, 10, "success"), _run(3, 10, "success")]
     jobs = {1: [_job("a", "success", 60)], 2: [_job("a", "success", 600)], 3: [_job("a", "success", 60)]}
-    gh = PagedGh(runs, jobs, slow=(2,), dead=(3,))
+    gh = PagedGh(runs, jobs, slow=("runs/2/jobs",), dead=("runs/3/jobs",))
     out = _collect(dm, gh, tmp_path)
     assert out["queue_wait"]["max_min"] == 10.0  # the busy hour is in the numbers
     assert out["queue_wait"]["runs_read"] == 2
-    assert gh.timeouts == [dm.RETRY_TIMEOUT_S] and dm.RETRY_TIMEOUT_S > dm.CALL_TIMEOUT_S
+    tries = [t for p, t in gh.timeouts if "runs/2/jobs" in p]
+    assert tries == [dm.CALL_TIMEOUT_S, dm.RETRY_TIMEOUT_S] and tries[1] > tries[0]
     assert [e for e in out["errors"] if "run 3" in e] and not [e for e in out["errors"] if "run 2" in e]
 
 
@@ -472,11 +474,50 @@ def test_the_jobs_sample_is_even_and_red_runs_do_not_bias_the_queue_wait(dm, tmp
     assert out["queue_wait"]["median_min"] == 5.5  # 2 of the 4 sampled runs are red, not 4 of 6
 
 
-def test_a_slow_github_ends_with_a_note(dm, monkeypatch):
-    monkeypatch.setattr(dm, "JOBS_BUDGET_S", -1)
-    errors: list[str] = []
-    assert dm._jobs(PagedGh([], {}), _spread(3), errors) == {}
-    assert errors == ["jobs: 3 of 3 runs not read, the -1 s budget ended"]
+@pytest.mark.parametrize("part", ["workflows/pr-check.yml", "workflows/deploy.yml", "pulls?state=closed",
+                                  "pulls?state=open", "commits/"])
+def test_every_kind_of_read_gets_a_second_try(dm, tmp_path, part):
+    batch = [_push(302, NOW - timedelta(hours=10), 0, "failure")]
+    gh = PagedGh(_spread(3), _jobs_like_the_run(batch), batch_runs=batch, slow=(part,))
+    out = _collect(dm, gh, tmp_path)
+    assert any(part in p for p, _ in gh.timeouts)
+    assert out["errors"] == []
+
+
+def test_no_jobs_read_starts_late_and_the_note_names_the_group(dm, tmp_path, monkeypatch):
+    """A slow GitHub: the script ends by itself with its JSON, before the session kills it."""
+    monkeypatch.setattr(dm, "JOBS_END_S", -1)
+    batch = [_push(302, NOW - timedelta(hours=10), 0, "failure")]
+    out = _collect(dm, PagedGh(_spread(3), {}, batch_runs=batch), tmp_path)
+    assert "jobs of the main batches: 1 of 1 runs not read, the time ended" in out["errors"]
+    assert "jobs of pr-check: 3 of 3 runs not read, the time ended" in out["errors"]
+    assert out["pr_check"]["runs"] == 3 and out["batch_main"]["no_verdict"] == 1
+
+
+def test_no_read_passes_the_end_of_the_script(dm, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(dm.time, "monotonic", lambda: clock[0])
+    seen: list[float] = []
+
+    def gh(path, timeout):
+        seen.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired("gh", timeout)
+
+    read = dm.Reader(gh)
+    clock[0] = dm.END_S - 100.0
+    with pytest.raises(dm.OutOfTime):
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                read("x")
+    assert seen == [60, 40.0] and clock[0] == dm.END_S < 600
+
+
+def test_a_job_that_a_rerun_copied_is_no_wait(dm):
+    copied = {"created_at": "2026-11-07T10:30:00Z", "started_at": "2026-11-07T10:00:00Z", "status": "completed"}
+    real = {"created_at": "2026-11-07T10:30:00Z", "started_at": "2026-11-07T10:32:00Z", "status": "completed"}
+    out = dm._queue_wait({1: [copied, real]}, NOW)
+    assert out["jobs"] == 1 and out["median_min"] == 2.0
 
 
 def test_a_negative_wait_counts_as_zero(dm):

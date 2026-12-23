@@ -1552,12 +1552,14 @@ no tested launcher. The first run is manual:
 **Known limits.** A selection miss is matched through `commits/<sha>/pulls`,
 because a squash merge gives main a new sha. A red batch with no PR run in the
 window is not counted. Run time is `updated_at` minus `run_started_at`, so a
-rerun adds to it.
+rerun counts with its last try only. A red run that a rerun turned green
+counts as green.
 
 **The whole week (task 5755).** The script reads the run lists day by day, with
 no cap below 5,000 runs. It reads the jobs of an even sample of 300 pr-check
-runs, and of up to 300 red ones. A failed read gets one more try with a longer
-limit. Each metric says which span it covers.
+runs, and of up to 300 red ones. Every failed read gets one more try with a
+longer limit, and the script ends by itself after 9 minutes. The CI metrics say
+which span they cover.
 
 Until 2026-12-23 it read only the newest 200 runs, so a busy week looked like
 its last 14 hours. Numbers from before that date do not compare with later ones.
