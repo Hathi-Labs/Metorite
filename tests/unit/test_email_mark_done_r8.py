@@ -601,7 +601,7 @@ async def test_a_held_thread_asks_no_model_and_runs_no_rule(
         # The raw match, as Process past gives it.
         await runner._apply_matches(
             s, provider, message, {"email": THEM}, {}, [reply_rule],
-            apply=True, dry_run=False, about="", signature="",
+            apply=True, dry_run=False, about="", forms=runner.SignatureForms("", ""),
             account_user=ME, account_id=box, cold_blocker="LABEL")
 
     assert provider.calls == []
@@ -1074,7 +1074,7 @@ async def test_a_hold_that_begins_during_a_rule_apply_ends_done(
         async with _session(db) as s:
             await runner._apply_matches(
                 s, provider, row, {"email": THEM}, {"subject": "s", "from": THEM},
-                [rule], apply=True, dry_run=False, about="", signature="",
+                [rule], apply=True, dry_run=False, about="", forms=runner.SignatureForms("", ""),
                 account_user=ME, account_id=box, cold_blocker="OFF")
 
     async with _as_member(db, db.org_b):

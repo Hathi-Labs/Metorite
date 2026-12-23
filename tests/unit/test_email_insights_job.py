@@ -409,7 +409,8 @@ class TestTheOverdueAnswer:
                 body = await insights_route.list_insights(
                     user=SimpleNamespace(email=box.owner), account_id=None,
                     domain="finance", fact_type="invoice", window="overdue",
-                    counterpart=None, state="open", limit=20, offset=0)
+                    counterpart=None, state="open", limit=20, offset=0,
+                    since=None, until=None)
             assert body["enabled"] is True
             assert [r["ref"] for r in body["rows"]] == ["INV-9"]
             assert body["rows"][0]["due_on"] == "2025-03-03"
