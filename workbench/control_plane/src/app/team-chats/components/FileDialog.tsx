@@ -21,7 +21,15 @@ import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 
 import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
-import { dialogStep, mayClose, missing, ranOutOfTime, startDialog, stepNumber } from "../lib/dialog";
+import {
+  dialogStep,
+  mayClose,
+  missing,
+  ranOutOfTime,
+  startDialog,
+  startShared,
+  stepNumber,
+} from "../lib/dialog";
 import { MAX_NAME, refuseFile } from "../lib/fileName";
 import {
   KEEP_CHOICES,
@@ -44,6 +52,7 @@ const BRINGING = dialogStep(false);
 export default function FileDialog({
   chat,
   me,
+  shared,
   onClose,
   onSaved,
   onOpen,
@@ -51,6 +60,8 @@ export default function FileDialog({
   /** The group that gets a newer file, or null to add a group. */
   chat: TeamChat | null;
   me: Person;
+  /** The file of the share sheet (TC-L7), or null when it did not arrive. */
+  shared?: File | null;
   onClose: () => void;
   /** The messages are in. `added` is the new group, and `isNew` says if any message is new. */
   onSaved: (added: TeamChat | null, isNew: boolean) => void;
@@ -58,8 +69,11 @@ export default function FileDialog({
   onOpen: (chatId: string) => void;
 }) {
   const adding = chat === null;
-  const [state, dispatch] = useReducer(adding ? ADDING : BRINGING, me, startDialog);
-  const [file, setFile] = useState<File | null>(null);
+  const sharedCode = shared ? refuseFile(shared) : "share_lost";
+  const [state, dispatch] = useReducer(adding ? ADDING : BRINGING, me, (first) =>
+    shared === undefined ? startDialog(first) : startShared(adding, first, shared?.name ?? "", sharedCode),
+  );
+  const [file, setFile] = useState<File | null>(sharedCode === null ? (shared ?? null) : null);
   const sending = useRef(false);
 
   // My name comes from the directory, after the dialog opens.
