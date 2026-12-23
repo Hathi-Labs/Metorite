@@ -139,7 +139,7 @@ export default function GraphicsSheet({ open, phone, onClose, pkg, manifest, onC
                 <li key={g.name} data-graphic={g.name} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-2">
                   {/* eslint-disable-next-line @next/next/no-img-element -- the bytes come from the signed BFF route */}
                   <img src={artUrl(pkg, g)} alt="" className="h-12 w-12 shrink-0 rounded-md bg-secondary object-contain" />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-28 flex-1">
                     <p className="truncate text-xs font-medium text-foreground" title={g.name}>{g.name}</p>
                     <p className="text-[11px] text-muted-foreground">{ART_KIND_LABELS[g.kind]}</p>
                   </div>
