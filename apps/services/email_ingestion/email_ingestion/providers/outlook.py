@@ -2034,6 +2034,20 @@ class OutlookProvider(BaseEmailProvider):
             out.append({"name": name, "color": color if is_preset(color) else None})
         return sorted(out, key=lambda x: (x["name"] or "").lower())
 
+    async def label_names_now(self) -> set[str] | None:
+        """See the base. The names of the master categories. None when Graph
+        refused the list (403 on some personal accounts) or did not answer."""
+        try:
+            client = await self._get_client()
+            resp = await client.get("/me/outlook/masterCategories")
+            resp.raise_for_status()
+            listed = resp.json()["value"]
+            return {c["displayName"] for c in listed if c.get("displayName")}
+        except Exception as exc:
+            logger.warning("outlook.category_list_failed error=%s",
+                           type(exc).__name__)
+            return None
+
     async def _ensure_categories(self, names: list[str]) -> None:
         """Create any missing Outlook master categories so an applied category is
         a real, coloured category (matches Gmail's label-on-apply behaviour).
@@ -3027,7 +3041,8 @@ class OutlookProvider(BaseEmailProvider):
         # Categories (Outlook user categories, e.g. "Red category"). Graph
         # returns the full category list on every message, and set_labels writes
         # back to the same field, so this genuinely round-trips — an empty list
-        # means the user cleared them, not that we failed to look.
+        # means the user cleared them, not that we failed to look. An item with
+        # no list at all says nothing about them (task 6640, point 4).
         categories = raw.get("categories", []) or []
 
         # Flag status
@@ -3087,7 +3102,7 @@ class OutlookProvider(BaseEmailProvider):
             is_flagged=is_flagged,
             importance=importance,
             categories=categories,
-            categories_authoritative=True,
+            categories_authoritative=isinstance(raw.get("categories"), list),
             unsubscribe_link=unsubscribe_link,
             received_at=received_at,
             received_at_estimated=estimated,

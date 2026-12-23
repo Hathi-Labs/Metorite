@@ -1,6 +1,15 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** BUILT, NOT MERGED, on branch `mt-a24105e5-imap-learner`. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner saw a label that the member removed. It stored an EXCLUDE pattern, and the rule stopped for that sender.
+> **Dated 2026-12-23, a missing label teaches only when the member took it from that mail (task 6640, item 2.1).** BUILT, NOT MERGED, on branch `mt-5290bc76-label-removal`. No flag and no migration. It closes cases 1, 3 and 4. Case 2 stays open.
+
+> 1. **A label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. An id that stays unknown makes `categories_authoritative` False, and `persist` keeps the stored labels. A system id is never unknown.
+> 2. **OPEN: a label that Metorite wrote.** A sync that read the mail before our push, or after a failed push, sees no label. The learner still takes that as a removal.
+> 3. **A label that the member deleted or renamed.** After a sync in which a mail lost a label, the scheduler reads the label list once (`label_names_now`, `_teaching_changes`). A mail teaches nothing when one of its lost labels is not in that list, or when there is no list. An Outlook mailbox that refuses its category list (403) therefore teaches no removal.
+> 4. **An empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
+
+> The stored copy of a mail follows the next honest read of that mail. So a deleted label leaves our copy when the sync reads the mail again. For Gmail, that is when its history names the mail, or at a resync. A deleted Outlook category stays on a mail for as long as Graph still sends it. Fences: section 6c of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_gmail_parse.py`.
+
+> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** Merged, PR #4867. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner took the missing labels as a removal by the member. It stored an EXCLUDE pattern, and the rule stopped for that sender.
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
@@ -25904,7 +25913,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 - **The order.** The check runs after the `update_only` branch, so an Outlook stub keeps its read and flag write (task 5248). It runs before the reclaim, so a refused shell never re-keys a row and never writes an attachment.
 - **The result.** A refusal returns False, never None, because the scheduler counts `is not False`. It raises nothing, writes nothing and marks no invite. So one bad message never stops a batch.
 - **The log.** Each refusal writes `email.upsert_refused account=<id> class=empty_shell`. Each write of the scheduler with a refusal writes one `email.sync_refused account=<id> count=<n>`. A line holds no subject, address, id value or body. `upsert_message` takes no provider parameter.
-- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one.
+- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one. `scheduler._teaching_changes` then takes out each message that lost a label which the mailbox no longer lists (task 6640).
 - **The counts.** `scheduler._storable` leaves out a refused message, so the cycle count, the import count and the import mark leave it out. `scheduler._write_messages` keeps it in the list that it returns, because the reconcile reads the listed set. The folder backfill (`transport/folders.py`) does not count it in `synced`.
 - **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
 - **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.

@@ -70,7 +70,7 @@ from email_ingestion.auth_failure import (
     SIGN_IN_FAILED_ERROR,
     auth_wait_left,
 )
-from email_ingestion.persist import refusal_class, upsert_message
+from email_ingestion.persist import _canon_categories, refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
     run_hook,
@@ -1092,6 +1092,34 @@ async def _write_kept(
                 and refusal_class(msg) is None):
             label_changes.append((msg, old_categories))
     return label_changes, changed
+
+
+async def _teaching_changes(
+    provider: Any, changes: list[tuple[Any, list[Any]]],
+) -> list[tuple[Any, list[Any]]]:
+    """The label *changes* of a sync that may teach the label learner.
+
+    A label leaves each of its mails when the member deletes or renames it
+    in the mail client. That judges no sender (task 6640, point 3). So a
+    mail that lost a label teaches only when the mailbox still lists that
+    label. When it does not, the whole mail teaches nothing, because an added
+    label beside it can be the new name of the old one.
+
+    The list is read AFTER the mail, with no session open, so a label that
+    went during the sync is not in it. It is ONE read for the sync, and only
+    when a mail lost a label. No list means no proof, so no such mail
+    teaches. The names compare as ``persist`` stores them."""
+    def _names(raw: Any) -> set[str]:
+        return {str(c).strip().lower() for c in _canon_categories(raw)}
+
+    lost = [_names(old) - _names(getattr(msg, "categories", None))
+            for msg, old in changes]
+    if not any(lost):
+        return changes
+    ask = getattr(provider, "label_names_now", None)
+    listed = _names(await ask() or ()) if ask is not None else set()
+    return [change for change, gone in zip(changes, lost, strict=True)
+            if gone <= listed]
 
 
 def _catch_up_watermark(row: Any) -> datetime | None:
@@ -2440,7 +2468,8 @@ async def _sync_cycle(
         # failure never fails the sync. The hook opens its own session.
         try:
             await run_label_learn_hook(
-                hooks.learn_label_changes, account_id, label_changes)
+                hooks.learn_label_changes, account_id,
+                await _teaching_changes(provider, label_changes))
         except Exception as exc:  # noqa: BLE001
             logger.warning("sync.label_learn_failed account=%s err=%s",
                            account_id, str(exc)[:160])

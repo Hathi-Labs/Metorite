@@ -1870,7 +1870,16 @@ async def test_an_imap_cycle_with_a_cursor_reads_no_mail_again(
         assert w.patterns() == set()
 
 
-_GMAIL_LABELS = {"Label_1": "Newsletter", "Label_2": "Needs Reply"}
+_GMAIL_LABELS = {"Label_1": "Newsletter", "Label_2": "Needs Reply",
+                 "Label_3": "FYI"}
+
+
+def _serve(p: Any, answer: Any) -> None:
+    """Send each request of provider *p* to the function *answer*."""
+    import httpx
+
+    p._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url="https://mail.test")
 
 
 def _labelled_mailbox(kind: str, mails: dict[str, dict], *,
@@ -1918,6 +1927,8 @@ def _labelled_mailbox(kind: str, mails: dict[str, dict], *,
         from email_ingestion.providers.outlook import OutlookProvider
 
         p = OutlookProvider({"access_token": "x", "refresh_token": "y"})
+        _serve(p, lambda _request: httpx.Response(200, json={"value": [
+            {"displayName": n} for n in _GMAIL_LABELS.values()]}))
 
         def _parse(pid: str, m: dict) -> Any:
             return p._parse_graph_message({
@@ -1994,6 +2005,305 @@ async def test_an_honest_label_list_still_teaches(
     assert (_labels(db, removed), _labels(db, added)) == (set(), {"Newsletter"})
     row = _row(db, w.box, mails[pid]["thread"])
     assert (row.status, row.reason) == ("NEEDS_REPLY", "Fix correction")
+
+
+# ── 6c. A missing label is not always a removal (task 6640) ─────────────────
+#
+# Real here too: ``GmailProvider.sync_messages`` with its history read, its
+# message fetch and its label list. ``_GmailServer`` answers the HTTP calls.
+
+
+class _GmailServer:
+    """The Gmail REST answers of one mailbox.
+
+    ``lists`` holds the answer of each read of the label list, in order, and
+    the last one repeats. An answer is ``{label id: name}``, a raw JSON body
+    (``{"body": ...}``) or a status code. ``mails`` maps a provider id to
+    ``(thread, sender, label ids)``, and the history names each of them."""
+
+    def __init__(self, *lists: Any) -> None:
+        self.lists = list(lists)
+        self.mails: dict[str, tuple[str, str, list[str]]] = {}
+        self.calls: list[str] = []
+
+    def label_reads(self) -> int:
+        return sum(path.endswith("/labels") for path in self.calls)
+
+    def answer(self, request: Any) -> Any:
+        import httpx
+
+        path = request.url.path
+        self.calls.append(path)
+        if path.endswith("/labels"):
+            got = self.lists.pop(0) if len(self.lists) > 1 else self.lists[0]
+            if isinstance(got, int):
+                return httpx.Response(got)
+            if "body" in got:
+                return httpx.Response(200, json=got["body"])
+            return httpx.Response(200, json={"labels": [
+                {"id": "INBOX", "name": "INBOX", "type": "system"},
+                *({"id": i, "name": n, "type": "user"} for i, n in got.items())]})
+        if path.endswith("/history"):
+            return httpx.Response(200, json={"historyId": "900", "history": [
+                {"id": str(200 + n), "messages": [{"id": pid}],
+                 "labelsRemoved": [{"message": {"id": pid}, "labelIds": []}]}
+                for n, pid in enumerate(self.mails)]})
+        thread, sender, ids = self.mails[path.rsplit("/", 1)[1]]
+        return httpx.Response(200, json={
+            "id": path.rsplit("/", 1)[1], "threadId": thread, "snippet": "b",
+            "labelIds": ids, "internalDate": str(int(
+                (NOW - timedelta(days=1)).timestamp() * 1000)),
+            "payload": {"mimeType": "text/plain", "body": {"data": "Yg"},
+                        "headers": [{"name": "From", "value": sender},
+                                    {"name": "Subject", "value": "s"}]}})
+
+    def provider(self) -> Any:
+        from email_ingestion.providers.gmail import GmailProvider
+
+        async def _yes() -> bool:
+            return True
+
+        p = GmailProvider({"access_token": "x", "refresh_token": "y"})
+        p.authenticate = _yes  # type: ignore[method-assign]
+        _serve(p, self.answer)
+        return p
+
+
+def _gmail_world(db, monkeypatch, server: _GmailServer) -> Any:
+    """:func:`_label_world` over *server*, with a history cursor. Each sync
+    gets its own provider object, as in production."""
+    import email_ingestion.scheduler as sched
+
+    w = _label_world(db, monkeypatch, "gmail", None)
+    monkeypatch.setattr(sched, "build_provider", lambda *_a: server.provider())
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_accounts SET last_history_id = '100' "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": w.box})
+
+    def mail(labels: list[str], remote: list[str], sender: str = _SENDER) -> str:
+        """A stored mail with the names *labels*. Gmail has the ids *remote*."""
+        thread = f"lb-{uuid.uuid4().hex[:8]}"
+        mid = _mail(db, w.box, thread, days_ago=1, sender=sender,
+                    categories=labels)
+        server.mails[_pmid(db, mid)] = (thread, sender, remote)
+        return mid
+
+    w.mail = mail
+    return w
+
+
+_NEWS = {"Label_1": "Newsletter"}
+_REMOVED = {("LABEL_REMOVED", _SENDER, True)}
+
+
+async def test_a_label_newer_than_the_cached_list_is_read_again(
+    db, monkeypatch, provider,
+):
+    """(6640, 1) The label came after the sync read the list. The sync reads
+    the list ONE more time for three mails, and it then knows the name."""
+    server = _GmailServer({"Label_7": "Other"}, {"Label_7": "Other", **_NEWS})
+    w = _gmail_world(db, monkeypatch, server)
+    mids = [w.mail(["Newsletter"], ["INBOX", "Label_1"]) for _ in range(3)]
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert [_labels(db, m) for m in mids] == [{"Newsletter"}] * 3
+    assert server.label_reads() == 2
+
+
+@pytest.mark.parametrize("second", [{"Label_7": "Other"}, 503, {"body": {}}])
+async def test_a_label_id_that_stays_unknown_teaches_nothing(
+    db, monkeypatch, provider, second,
+):
+    """(6640, 1) The second read of the list does not know the id, or it
+    fails. The mail then says nothing about its labels, and the sync asks no
+    third time. A mail with known labels beside it still teaches."""
+    server = _GmailServer({"Label_7": "Other", **_NEWS}, second,
+                          {"Label_7": "Other", **_NEWS})
+    w = _gmail_world(db, monkeypatch, server)
+    mids = [w.mail(["Newsletter"], ["INBOX", "Label_9"]) for _ in range(3)]
+    tips = w.mail([], ["INBOX", "Label_7"], "tips@example.com")
+    _rule(db, w.box, "Other", "Other", None)
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == {("LABEL_ADDED", "tips@example.com", False)}
+        assert await w.next_mail_matches()
+    assert [_labels(db, m) for m in mids] == [{"Newsletter"}] * 3
+    assert _labels(db, tips) == {"Other"}
+    assert server.label_reads() == 2
+
+
+async def test_a_sync_with_no_unknown_label_reads_the_list_once(
+    db, monkeypatch, provider,
+):
+    """(6640) The count of calls is the count of main: one list, one history
+    page and one read for each mail. A system id is never unknown, also when
+    the list does not name it."""
+    server = _GmailServer(_NEWS)
+    w = _gmail_world(db, monkeypatch, server)
+    w.mail(["Newsletter"], ["INBOX", "UNREAD", "IMPORTANT", "Label_1"])
+    w.mail([], ["CATEGORY_UPDATES", "SENT", "STARRED", "YELLOW_STAR"])
+    w.mail([], ["Label_1"], "tips@example.com")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == {("LABEL_ADDED", "tips@example.com", False)}
+    assert sorted(p.rsplit("/", 1)[1][:2] for p in server.calls) == [
+        "hi", "la", "pm", "pm", "pm"]
+
+
+@pytest.mark.parametrize("mails", [1, 3])
+async def test_a_label_that_the_member_removes_in_gmail_still_teaches(
+    db, monkeypatch, provider, mails,
+):
+    """(6640, 3) The label is still in the list. One more read of the list
+    proves it, for one mail and for several. The system ids of the mail hide
+    no removal."""
+    server = _GmailServer(_NEWS)
+    w = _gmail_world(db, monkeypatch, server)
+    mids = [w.mail(["Newsletter"], ["INBOX", "CATEGORY_UPDATES", "YELLOW_STAR"])
+            for _ in range(mails)]
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == _REMOVED
+        assert not await w.next_mail_matches()
+    assert [_labels(db, m) for m in mids] == [set()] * mails
+    assert server.label_reads() == 2
+
+
+@pytest.mark.parametrize(("then", "remote", "stored"), [
+    pytest.param([{"Label_7": "Other"}], [], set(), id="deleted"),
+    pytest.param([_NEWS, {"Label_7": "Other"}], [], set(),
+                 id="deleted_after_the_first_list"),
+    pytest.param([{"Label_1": "Marketing"}], ["Label_1"], {"Marketing"},
+                 id="renamed"),
+    pytest.param([_NEWS, 503], [], set(), id="the_second_list_fails"),
+    pytest.param([_NEWS, {"body": {}}], [], set(),
+                 id="the_second_list_is_empty"),
+])
+async def test_a_label_that_left_the_gmail_list_teaches_nothing(
+    db, monkeypatch, provider, then, remote, stored,
+):
+    """(6640, 3) The member deleted or renamed the label for the whole
+    mailbox, so nobody judged one sender. Our copy follows the read."""
+    server = _GmailServer(*then)
+    w = _gmail_world(db, monkeypatch, server)
+    _rule(db, w.box, "Marketing", "Marketing", None)
+    mids = [w.mail(["Newsletter"], ["INBOX", *remote]) for _ in range(2)]
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert [_labels(db, m) for m in mids] == [stored] * 2
+
+
+@pytest.mark.parametrize("body", [{}, {"labels": []}, {"labels": None}])
+async def test_an_empty_answer_for_the_gmail_list_teaches_nothing(
+    db, monkeypatch, provider, body,
+):
+    """(6640, 4) Gmail answered 200 with no label. Its list always names
+    INBOX, so this is no list. The stored labels stay."""
+    server = _GmailServer({"body": body})
+    w = _gmail_world(db, monkeypatch, server)
+    known = w.mail(["Newsletter"], ["INBOX", "Label_1"])
+    plain = w.mail(["Newsletter"], ["INBOX"])
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert _labels(db, known) == _labels(db, plain) == {"Newsletter"}
+    assert server.label_reads() == 2, "one for the sync, one for Label_1"
+
+
+def _outlook_world(db, monkeypatch, answer: Any) -> Any:
+    """:func:`_label_world` over Outlook. ``answer`` is the list of category
+    names, a status code or a raw body. ``reads`` counts the list reads."""
+    import httpx
+
+    def _list(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/masterCategories"), request.url
+        reads.append(1)
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        return httpx.Response(200, json=answer if isinstance(answer, dict) else {
+            "value": [{"displayName": n} for n in answer]})
+
+    mails: dict[str, dict] = {}
+    reads: list[int] = []
+    p = _labelled_mailbox("microsoft", mails)
+    _serve(p, _list)
+    w = _label_world(db, monkeypatch, "microsoft", p)
+    w.mails, w.reads, w.provider = mails, reads, p
+    return w
+
+
+@pytest.mark.parametrize(("answer", "remote", "want"), [
+    pytest.param(["Newsletter"], [], _REMOVED, id="removed"),
+    pytest.param(["Other"], [], set(), id="deleted"),
+    pytest.param(["Marketing"], ["Marketing"], set(), id="renamed"),
+    pytest.param(403, [], set(), id="no_access_to_the_list"),
+    pytest.param(503, [], set(), id="no_answer"),
+    pytest.param({}, [], set(), id="empty_answer"),
+])
+async def test_an_outlook_category_teaches_only_while_the_list_names_it(
+    db, monkeypatch, provider, answer, remote, want,
+):
+    """(6640, 3) Outlook has the same rule, over its master categories. Our
+    copy follows the read in each case. One list read covers two mails."""
+    w = _outlook_world(db, monkeypatch, answer)
+    _rule(db, w.box, "Marketing", "Marketing", None)
+    mids = []
+    for _ in range(2):
+        mid, pid, w.mails[pid] = _stored(
+            db, w.box, sender=_SENDER, labels=["Newsletter"], remote=remote)
+        mids.append(mid)
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == want
+        assert await w.next_mail_matches() is (want == set())
+    assert [_labels(db, m) for m in mids] == [set(remote)] * 2
+    assert len(w.reads) == 1
+
+
+async def test_an_outlook_sync_with_no_removal_reads_no_category_list(
+    db, monkeypatch, provider,
+):
+    """(6640) An unchanged mail and an added label cost no call. An old name
+    of a label ("To Reply") is no removal of its new name."""
+    w = _outlook_world(db, monkeypatch, ["Newsletter"])
+    for sender, labels, remote in (
+            (_SENDER, ["Newsletter"], ["Newsletter"]),
+            ("buyer@example.com", ["Needs Reply"], ["To Reply"]),
+            ("tips@example.com", [], ["Newsletter"])):
+        _, pid, w.mails[pid] = _stored(
+            db, w.box, sender=sender, labels=labels, remote=remote)
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == {("LABEL_ADDED", "tips@example.com", False)}
+    assert w.reads == []
+
+
+@pytest.mark.parametrize("null", [False, True])
+async def test_an_outlook_item_with_no_categories_key_teaches_nothing(
+    db, monkeypatch, provider, null,
+):
+    """(6640, 4) Graph sent the item without ``categories``. The item says
+    nothing about its labels, so the stored ones stay."""
+    w = _outlook_world(db, monkeypatch, ["Newsletter"])
+    mid, pid, w.mails[pid] = _stored(
+        db, w.box, sender=_SENDER, labels=["Newsletter"], remote=[])
+    parse = w.provider._parse_graph_message
+
+    def _no_key(raw: dict) -> Any:
+        raw.pop("categories")
+        return parse({**raw, "categories": None} if null else raw)
+
+    w.provider._parse_graph_message = _no_key
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert _labels(db, mid) == {"Newsletter"}
 
 
 # ── 7. The locks of the click and the sweep (N5, N4) ────────────────────────

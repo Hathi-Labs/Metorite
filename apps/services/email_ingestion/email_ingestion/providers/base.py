@@ -807,6 +807,9 @@ class EmailMessage:
     # its label-name map existed) silently erased every label the rule engine had
     # applied on the next re-sync — and since ``rules_processed_at`` was already
     # stamped, the rules never re-applied them. See persist._ON_CONFLICT_UPDATE.
+    # Task 6640: False too when one label of the mail has an id that Gmail does
+    # not list, when the list answer was empty, and when an Outlook item has no
+    # ``categories`` key.
     categories_authoritative: bool = False
     # Best unsubscribe target parsed from the List-Unsubscribe header (https
     # one-click preferred, else mailto:). Powers bulk unsubscribe.
@@ -1303,6 +1306,15 @@ class BaseEmailProvider(ABC):
         IMAP, which has no label concept) returns nothing.
         """
         return []
+
+    async def label_names_now(self) -> set[str] | None:
+        """The label names of the mailbox, from ONE read of its list now.
+
+        None when the provider has no list or gave no honest answer. The
+        scheduler asks after a sync that saw a label go (task 6640), so an
+        answer from a cache would be wrong here. It never raises.
+        """
+        return None
 
     async def set_labels(
         self,

@@ -92,8 +92,15 @@ async def _learn_from_label_changes(
     a FROM include/exclude classification pattern for the matching rule —
     inbox-zero's LABEL_ADDED / LABEL_REMOVED learning. Best-effort.
 
-    Our own rule-applied labels are written to local categories synchronously, so
-    a sync delta here reflects only changes the *user* made in their client.
+    The caller proves the delta first, because a label can go missing with no act
+    of the user on this mail. The scheduler sends no mail whose label list is not
+    honest (task 6635). It sends no mail that lost a label which the mailbox no
+    longer lists, because the user deleted or renamed it (task 6640).
+
+    ⚠️ One case is still open: a label that Metorite wrote itself. Our write
+    lands in the local categories first and at the provider later. A sync that
+    read the mail before the push, or after a failed push, sees no label. This
+    learner then takes it as a removal (task 6640, point 2).
 
     Conversation-status rules (Reply / Awaiting / FYI / Done) are NEVER
     sender-pinned: a person's mail flows between those states per-thread, so a

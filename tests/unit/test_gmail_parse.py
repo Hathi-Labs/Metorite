@@ -463,6 +463,42 @@ async def test_a_user_label_never_sets_the_folder() -> None:
     assert (msg.folder, msg.categories) == ("archive", ["Archive"])
 
 
+async def test_each_new_unknown_label_id_reads_the_list_one_time() -> None:
+    """Task 6640. The list grows while one provider object reads mail. Each
+    new unknown id reads it again one time, and an id that stays unknown
+    makes only its own mail non-authoritative. A known id reads nothing."""
+    raws: dict[str, dict[str, Any]] = {}
+    for mid, ids in {"m1": ["INBOX", "CATEGORY_PROMOTIONS", "YELLOW_STAR"],
+                     "m2": ["Label_new1"], "m3": ["Label_new1", "Label_lost"],
+                     "m4": ["Label_lost"], "m5": ["Label_new2"],
+                     "m6": ["Label_new1", "Label_new2"]}.items():
+        raws[mid] = {**_fixture("f_user_label_only.json"), "id": mid,
+                     "labelIds": ids}
+    grow = [{"id": f"Label_new{n}", "name": f"New {n}", "type": "user"}
+            for n in (1, 2)]
+    lists = [_LABELS, [*_LABELS, grow[0]], [*_LABELS, grow[0]],
+             [*_LABELS, *grow]]
+    fake, reads = _FakeGmail(raws), []
+    plain = fake.get
+
+    async def get(path: str, params: dict[str, Any] | None = None):
+        if path == "/users/me/labels":
+            reads.append(path)
+            return _Resp({"labels": lists[len(reads) - 1]})
+        return await plain(path, params)
+
+    fake.get = get  # type: ignore[method-assign]
+    provider = _provider(fake)
+    got = {}
+    for mid in raws:
+        msg = await provider.get_message(mid)
+        got[mid] = (msg.categories, msg.categories_authoritative, len(reads))
+    assert got == {"m1": ([], True, 1), "m2": (["New 1"], True, 2),
+                   "m3": (["New 1"], False, 3), "m4": ([], False, 3),
+                   "m5": (["New 2"], True, 4),
+                   "m6": (["New 1", "New 2"], True, 4)}
+
+
 async def test_a_label_page_keeps_the_folder_of_the_parse() -> None:
     """GM-7, item 8. "Load older" in a user-label view sends the folder key
     of the view as ``canonical_override``. The old ``list_messages`` filed
