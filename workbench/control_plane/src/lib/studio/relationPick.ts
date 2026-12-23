@@ -21,7 +21,7 @@ import { type CorePickTarget, corePickFailed, corePickTarget, searchCore } from 
 import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
-import { fieldSpecs, recordTitle, titleKeyOf } from "./packagePreview";
+import { fieldSpecs, isSensitive, recordTitle, titleKeyOf } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
 
@@ -126,11 +126,11 @@ export function samplePicker(to: string, label: string): Picker {
   };
 }
 
-/** True when the title field of the target takes `contains`. */
+/** The title field of the target when it takes `contains`. A sensitive one names no record (SHARE-2b). */
 function searchable(target: RelationTarget): string | null {
   const key = titleKeyOf(target.fields);
   const f = target.fields.find((x) => x.key === key);
-  return f && (f.type === "text" || f.type === "email") && !f.many ? f.key : null;
+  return f && (f.type === "text" || f.type === "email") && !f.many && !isSensitive(f) ? f.key : null;
 }
 
 /** The list read of one search. An empty query reads the first records. */

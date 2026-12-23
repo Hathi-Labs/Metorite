@@ -9,6 +9,7 @@ that a manifest alone can show. ``draftProblems.test.ts`` reads the same table.
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from acb_common.studio_fields import (
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
 from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels
+from gateway.studio import objects_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "tests/fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"]
@@ -38,7 +40,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, "objects": case["objects"]})
+    found = validate_manifest({**HEAD, "objects": case["objects"],
+                               "exports": case.get("exports", [])})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -87,16 +90,202 @@ def test_two_accesses_that_differ_in_reveal_are_not_the_same() -> None:
     assert not sa.same_access(parse(["a"]), parse(None))
 
 
-def test_reveal_gives_no_right_yet() -> None:
-    """Until SHARE-2b, a scope with ``reveal`` answers as the scope without it. A key that a
-    grant hides and reveals stays hidden. SHARE-2b changes this test on purpose."""
+def test_a_grant_hides_each_sensitive_key_that_it_does_not_reveal() -> None:
+    """SHARE-2b. The right is a part of the ``hide`` keys, so each method of a scope follows it."""
     viewer = sa.Viewer("m@pay.test", frozenset({"hr"}))
-    with_it, without = (sa.scope_for(sa.parse_access([_of(r, ["iban"])]), viewer, owner=False)
-                        for r in (["iban"], None))
-    data = {"iban": "x", "note": "y"}
-    assert with_it.hidden_for(data) == without.hidden_for(data) == {"iban"}
-    assert with_it.maybe_hidden() == without.maybe_hidden() == {"iban"}
-    assert not with_it.shows_all(["iban"]) and with_it.unwritable(data) == without.unwritable(data)
+    data, keys = {"iban": "x", "note": "y"}, ("iban",)
+
+    def scope(reveal: Any, hide: Any = None, *, sensitive: Any = keys, write: Any = "all") -> sa.Scope:
+        grant = {**_of(reveal, hide), "write": write}
+        return sa.scope_for(sa.parse_access([grant]), viewer, owner=False, sensitive=sensitive)
+
+    for no_right in (scope(None), scope(["note"]), scope(["iban"], ["iban"])):
+        assert no_right.hidden_for(data) == no_right.maybe_hidden() == no_right.unwritable(data) == {"iban"}
+        assert not no_right.shows_all(["iban"]) and no_right.shows_all(["note"])
+    # A reveal never lifts a `hide`, also beside another sensitive key.
+    assert scope(["iban"], ["iban"], sensitive=("iban", "note")).maybe_hidden() == {"iban", "note"}
+    for with_right in (scope(["iban"]), scope(None, sensitive=())):
+        assert not with_right.hidden_for(data) | with_right.maybe_hidden() | with_right.unwritable(data)
+        assert with_right.shows_all(["iban"])
+    # With no sensitive key, the grants are the parsed ones, unchanged.
+    grants = sa.parse_access([_of(["iban"], ["note"])])
+    assert grants is not None
+    assert sa.scope_for(grants, viewer, owner=False).grants[0] is grants[0]
+    assert sa.scope_for(grants, viewer, owner=True, sensitive=keys).open
+
+
+OPEN_LEVELS = {"iban": "restricted", "mail": "personal"}
+
+
+@pytest.mark.parametrize(("surface", "is_open", "absent", "marked"), [
+    ("app", False, set(), set()), ("app", True, set(), set()),
+    ("chat", False, set(), {"iban"}), ("chat", True, {"iban", "mail"}, set()),
+    *((s, o, {"iban", "mail"}, set()) for s in ("search", "export", "logic", None) for o in (True, False))])
+def test_the_surface_table(surface: Any, is_open: bool, absent: set[str], marked: set[str]) -> None:
+    """SHARE-2c. The table of the spec, for a viewer who has the right, the owner too."""
+    for owner in (True, False):
+        left = sa.withheld_keys(OPEN_LEVELS, surface, owner=owner, is_open=is_open)
+        marks = sa.marked_keys(OPEN_LEVELS, surface, is_open=is_open)
+        assert marks == marked and marks <= left
+        # An open object holds no restricted field. A level that this code does not know fails closed.
+        assert left - marks == ({"iban"} if surface == "app" and is_open and not owner else absent)
+        assert not sa.withheld_keys({}, surface, owner=owner, is_open=is_open)
+    assert sa.quiet_keys(OPEN_LEVELS, surface) == (set() if surface == "app" else set(OPEN_LEVELS))
+
+
+def test_a_viewer_has_no_surface_until_a_caller_names_one() -> None:
+    assert sa.Viewer("m@pay.test").surface is None
+    for bad in ("App", "", "web"):
+        with pytest.raises(ValueError, match="surface"):
+            sa.Viewer("m@pay.test", surface=bad)
+
+
+def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
+    for sent in (sa.MARK, f" {sa.MARK} ", ["a", sa.MARK], {"id": sa.MARK}, [{"minor": 1, "x": [sa.MARK]}]):
+        assert sa.holds_mark(sent), sent
+    for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
+        assert not sa.holds_mark(sent), sent
+
+
+#: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
+#: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
+GATEWAY = "apps/services/gateway/gateway"
+VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
+    ("routes/crm/form_module.py", ""): ["none"],
+    ("routes/crm/own_modules.py", "_viewer"): ["none"],
+    ("routes/crm/products.py", "_viewer"): ["none"],
+    ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
+    ("routes/studio/files.py", "_read"): ["none"],
+    ("routes/studio/invoke.py", "_check"): ["none"],
+    ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
+    ("routes/studio/invoke.py", "_plan_title"): ["none"],
+    ("routes/studio/invoke.py", "_record_before"): ["SURFACE_CHAT"],
+    ("routes/studio/invoke.py", "_record_unmoved"): ["none", "none"],
+    ("routes/studio/invoke.py", "_render_read"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_render_store"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_row_viewer"): ["surface", "surface"],
+    ("routes/studio/invoke.py", "_run_as_session"): ["none"],
+    ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
+    ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
+    ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
+    ("studio/graph_records.py", "open_records"): ["none"],
+    ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
+    ("studio/objects_store.py", "_check_cross_relations"): ["none"],
+    ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
+    **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
+    ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
+    ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
+}
+#: The places that may name the surface `app`.
+APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+#: A call that builds a viewer, and the place of its positional surface.
+_BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
+
+
+def _surface_sites(words: str) -> tuple[dict[str, list[str]], set[str]]:
+    """The surfaces that each top-level function of *words* names, and the functions that name `app`."""
+    tree, sites, app = ast.parse(words), {}, set()
+    for top in tree.body:
+        name = getattr(top, "name", "")
+        for n in ast.walk(top):
+            if isinstance(n, ast.ImportFrom) and any(a.name in _BUILDERS and a.asname for a in n.names):
+                sites.setdefault(name, []).append("an alias of a builder")
+            if isinstance(n, (ast.Name, ast.Attribute)) and ast.unparse(n).endswith("SURFACE_APP"):
+                app.add(name)
+            if isinstance(n, ast.Attribute) and n.attr == "surface" and isinstance(n.ctx, ast.Store):
+                sites.setdefault(f"{name} sets", []).append(ast.unparse(n))
+            if not isinstance(n, ast.Call):
+                continue
+            call = ast.unparse(n.func).rpartition(".")[2]
+            named = [ast.unparse(k.value) for k in n.keywords if k.arg in ("surface", None)]
+            if call in _BUILDERS:
+                at = _BUILDERS[call]
+                place = [ast.unparse(n.args[at])] if at is not None and len(n.args) > at else []
+                sites.setdefault(name, []).append((named or place or ["none"])[0])
+                if "'app'" in (named or place):
+                    app.add(name)
+            elif any(k.arg == "surface" for k in n.keywords) or (
+                    call == "setattr" and len(n.args) > 1 and ast.unparse(n.args[1]) == "'surface'"):
+                # Any callee can carry the surface to a viewer, as `_Outcome` does.
+                value = named or [ast.unparse(n.args[2])]
+                sites.setdefault(name, []).append(f"{call} {value[0]}")
+                if "'app'" in value:
+                    app.add(name)
+    return sites, app
+
+
+def _all_sites() -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
+    root, sites, app = Path(__file__).resolve().parents[2], {}, set()
+    for part in ("apps", "packages", "scripts"):
+        for path in (root / part).rglob("*.py"):
+            if "node_modules" in path.parts or path.name == "studio_access.py" or ".venv" in path.parts:
+                continue
+            words = path.read_text(encoding="utf-8")
+            if not any(b in words for b in ("Viewer(", "row_viewer", "SURFACE_APP", "surface=")):
+                continue
+            rel = path.relative_to(root).as_posix().removeprefix(f"{GATEWAY}/")
+            found, places = _surface_sites(words)
+            if "studio" not in rel and "studio_access" not in words:
+                # The keyword `surface` of another domain. The literal `app` still counts there.
+                found = {k: kept for k, v in found.items() if (kept := [s for s in v if " " not in s])}
+            sites.update({(rel, k): sorted(v) for k, v in found.items()})
+            app |= {(rel, k) for k in places}
+    return sites, app
+
+
+def test_each_place_that_builds_a_viewer_names_its_surface_here() -> None:
+    """R7. A new reader of values fails here until this table names its surface."""
+    sites, _ = _all_sites()
+    assert sites.pop(("routes/studio/invoke.py", "invoke_action sets")) == ["out.surface"]
+    assert sites == {k: sorted(v) for k, v in VIEWERS.items()}
+
+
+def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof() -> None:
+    """R7. `app` shows each sensitive value, so the direct proof of the BFF decides it."""
+    assert _all_sites()[1] == APP_PLACES
+    routes = Path(store.__file__).parents[1] / "routes/studio"
+    door = next(n for n in ast.parse((routes / "invoke.py").read_text(encoding="utf-8")).body
+                if getattr(n, "name", "") == "invoke_action")
+    said = {ast.unparse(t): ast.unparse(n.value) for n in ast.walk(door) if isinstance(n, ast.Assign)
+            for t in n.targets}
+    assert said["direct"] == "_is_direct(request, user)"
+    assert said["out.surface"] == "SURFACE_APP if direct else SURFACE_CHAT"
+    csv = ast.parse((routes / "csv_import.py").read_text(encoding="utf-8"))
+    callers = {n.name: ast.unparse(n) for n in csv.body if isinstance(n, ast.AsyncFunctionDef)
+               and "_run_chunk(" in ast.unparse(n) and n.name != "_run_chunk"}
+    assert set(callers) == {"run_import"}
+    proof = callers["run_import"].index("if not _is_direct(request, user):\n        raise HTTPException(")
+    assert proof < callers["run_import"].index("_run_chunk(")
+
+
+@pytest.mark.parametrize("bad", [
+    "async def peek(db): return Viewer('a@b.c')", "x = _viewer.row_viewer(m, p, o, surface='app')",
+    "def f(m): return Viewer(m, frozenset(), None, 'app')", "def f(v): return replace(v, surface='app')",
+    "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V",
+    "def f(): return _Outcome(action='x', surface='app')", "def f(out): setattr(out, 'surface', 'app')",
+    "async def f(db): await _run_read(db, m, p, r, b'', _Outcome(action='x', surface='app'))"])
+def test_the_scan_sees_a_new_place(bad: str) -> None:
+    sites, app = _surface_sites(bad)
+    assert sites and ("app" not in bad.lower() or app)
+
+
+@pytest.mark.parametrize("call", ["scope_for", "source_scope", "_View", "withheld_keys", "stored_level"])
+def test_one_place_of_the_store_decides_the_right(call: str) -> None:
+    """R7. Each scope that reads or writes a value takes the stored levels. The two calls with none
+    ask for the row rule only. No other gateway file builds a scope or a view, or reads a level."""
+    home = Path(store.__file__)
+    # `mcp_actions.py` has a class `_View` of its own.
+    found = [(path, n) for path in ([home] if call == "_View" else home.parents[1].rglob("*.py"))
+             if call in (words := path.read_text(encoding="utf-8")) for n in ast.walk(ast.parse(words))
+             if isinstance(n, ast.Call) and ast.unparse(n.func).rpartition(".")[2] == call]
+    assert found and {path for path, _ in found} == {home}
+    if call in ("scope_for", "source_scope"):
+        bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
+        assert len(bare) == (2 if call == "scope_for" else 0), bare
+    if call == "_View":
+        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
 
 
 def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:
@@ -217,3 +406,18 @@ def test_the_consent_lists_a_computed_field_and_never_raises() -> None:
                 None, {}, {"key": []}, {"key": "a", "sensitivity": level}, {"key": "a"}]}
             got = consent({**HEAD, "objects": [odd, odd, 3]})["sensitive_fields"]
             assert {"object": "pay", "field": "a"} in got
+
+
+def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
+    """The title rule of the client reads it (``packagePreview.ts::isSensitive``). A normal
+    field keeps the answer of before. The app of a viewer (``viewer.project``) gets it too."""
+    from datetime import UTC, datetime
+
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "pay", None, "a@b.test", now, now,
+                             (_field("a", "personal"), _field("b"), _field("c", "restricted")))
+    a, b, c = _object_out(obj)["fields"]
+    assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
+    assert list(a) == [*b, "sensitivity"]

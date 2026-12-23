@@ -1933,12 +1933,15 @@ class FlagRegistry(BaseSettings):
     # the route is as before. Only the storage meter reads the empty table.
     # The job also needs `JOB_QUEUE`. The flag also opens the operator script
     # `scripts/backfill_email_attachment_texts.py`, the pass over the files of
-    # older mail (§5.2, MIQ-3), which reads it at its start only.
+    # older mail (§5.2, MIQ-3), which reads it at its start only. The facts
+    # job reads the stored text first too (MIQ-9f), so a scan gives facts.
     # The one reader is
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
     # with no restart. A value on a box is an `enforcement-flip`, and it
-    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). It also waits for
+    # task 6595 (a wrong total from a scan) and for task 6500 (a body with no
+    # number and a scan with a number count twice). Fence:
     # tests/unit/test_email_attachment_texts_r8.py.
     email_attachment_text_orgs: str = ""
 
@@ -3149,6 +3152,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
+    # a Studio app reads the records that another Studio app exports
+    # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
+    # it. `*` opens every org. Empty, the default, opens none: the catalog
+    # holds no export, and the door answers `not_in_catalog`. Reader:
+    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
+    # declares such a read saves no record for a member who is not its owner
+    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
+    studio_app_exports_orgs: str = ""
+
     # WS-STU BRAIN-1 (task 6533): STUDIO_APP_INDEX_ORGS lists the org ids where
     # each chat turn of Mira holds the index of the Studio apps that the member
     # can open, and where the package list shows the installed apps. `*` opens
@@ -3338,7 +3353,8 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c is on each box: until then no reader hides a value.
+    # before SHARE-2c-1 AND SHARE-2c-2 are on each box: older code gives a value
+    # to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
@@ -3463,9 +3479,10 @@ class FlagRegistry(BaseSettings):
     # records of a Studio app, and opens one record. `*` opens every org. Empty
     # opens none, and a call with a new argument reads nothing. Reader:
     # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
-    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # and the pack `studio-more`. BRAIN-2b: the action door reads it too, and a
+    # declared list then answers a sum. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md and BRAIN-2b.md.
     studio_record_sums_orgs: str = ""
 
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
@@ -3865,7 +3882,9 @@ class FlagRegistry(BaseSettings):
     # `channel.message` topic, byte for byte as before. On, rule 5a of
     # `routes/whatsapp/org_handover.py` starts each published workflow of
     # the org with the event trigger `whatsapp` / `channel.message`, with
-    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # four ids and no text. A run that waits at "Wait for a message" goes on
+    # with the next message of the same chat. The step is in the editor only
+    # for an org on this flag. A run also needs the org on WHATSAPP_BOTS_ORGS
     # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
     # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
     # reload applies a change (`gateway/flag_reload.py`). The flip is
@@ -4015,6 +4034,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
     proactive_kind_modes
+    project_members_orgs
     project_rules_orgs
     projects_decide_orgs
     projects_sprints_orgs

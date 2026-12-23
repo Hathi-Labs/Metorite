@@ -458,6 +458,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C",
               off_door=LATER),
         Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A", off_door=GRANT),
+        # WS-64 PJM-2: the members and their roles, with the projects above.
+        Route("GET", "/projects/nodes/{project_id}/members", "project_access", "A",
+              off_door=GRANT),
         # RX-1: who can see a project, for the card of a held chat.
         Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A",
               off_door=GRANT),
@@ -681,6 +684,8 @@ PROJECTS_DOOR = App(
         # `my_work` never reads it, and the route answers no row for a person.
         Route("GET", "/projects/agent-work/landing", "land_your_pr", "A", off_door=TYPED),
         Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER, sandbox=True),
+        # WS-64 PJM-3: "My projects | All projects" of the sidebar. A view state.
+        Route("PUT", "/projects/my/scope", "", "X", reason=_SCREEN),
         Route("POST", "/projects/my/project", "", "X", reason=_MY_PROJECT),
         Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER,
               sandbox_write=True),

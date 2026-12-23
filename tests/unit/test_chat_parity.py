@@ -770,6 +770,10 @@ MEMBER_ONLY_ROWS = {
     "POST /api/team-chats/whatsapp/connect": "team_chats",
     "POST /api/team-chats/whatsapp/cancel": "team_chats",
     "POST /api/team-chats/whatsapp/disconnect": "team_chats",
+    # CLD-3b (task 6562, metorite_forge.md section 19.5): the member's own Claude cloud
+    # place. The gateway refuses a signed agent on both.
+    "POST /api/agent-access/cloud-places": "integrations",
+    "DELETE /api/agent-access/cloud-places/{}": "integrations",
 }
 
 

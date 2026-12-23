@@ -629,8 +629,10 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # WF-2c adds the post of a web form to such a module: no member makes that
     # record, so the Viewer is one fixed address that no member has.
     # CRX 10f-1 (task 6199) adds the prices of a catalog product: each read,
-    # create, change and import passes a Viewer of the session member.
+    # create, change and import passes a Viewer of the session member. BRAIN-9a adds the
+    # read of an export of another app: each read passes the Viewer of that other app.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
+                       "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/form_module.py",
                        "apps/services/gateway/gateway/routes/crm/own_modules.py",
@@ -657,7 +659,8 @@ def test_the_door_builds_the_viewer_from_the_session_member_only() -> None:
     assert built, "the door builds no viewer"
     for call in built:
         assert [ast.unparse(a) for a in call.args] == ["member"], ast.unparse(call)
-        assert not call.keywords, ast.unparse(call)
+        # SHARE-2c: the surface adds no right. `test_studio_sensitivity.py` pins it.
+        assert {k.arg for k in call.keywords} <= {"surface"}, ast.unparse(call)
     source = inspect.getsource(invoke._run_executor)
     assert "member = str(user.email)" in source
 
@@ -1016,15 +1019,16 @@ def test_only_the_one_helper_builds_a_viewer_with_roles() -> None:
                 for call in ast.walk(fn):
                     name = getattr(getattr(call, "func", None), "id", None) or getattr(
                         getattr(call, "func", None), "attr", None)
-                    if name == "Viewer" and (len(call.args) > 1 or call.keywords):
+                    if name == "Viewer" and (len(call.args) > 1 or any(
+                            k.arg != "surface" for k in call.keywords)):
                         found.add((path.relative_to(_ROOT).as_posix(), fn.name))
     assert found == _VIEWERS_WITH_ROLES
-    # `dataclasses.replace(viewer, roles=...)` is the other way to add a role.
+    # `dataclasses.replace(viewer, roles=...)` is the other way to add a role, or a surface.
     for path in (_ROOT / "apps/services/gateway/gateway").rglob("*.py"):
         for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(
                     call.func, "id", "")) == "replace" and any(
-                    k.arg in ("installed", "roles") for k in call.keywords):
+                    k.arg in ("installed", "roles", "surface") for k in call.keywords):
                 raise AssertionError(f"{path}: {ast.unparse(call)}")
 
 

@@ -39,7 +39,7 @@ Run::
 * A6. ``G/tasks.py`` ``delete_task``: no ``assert_may_delete_task``. ``test_1_the_creator_deletes_and_a_viewer_gets_403``.
 * A7. ``G/tasks.py`` ``agent_delete_task``: no ``assert_may_delete_task``. ``test_6_one_answer_for_the_viewer_at_every_door``.
 * A8. ``G/tree.py`` ``delete_node``: no ``assert_may_delete_project``. ``test_4_the_creator_of_a_sub_project_deletes_it_with_its_tasks``.
-* A9. ``G/tree.py`` ``create_grant``: no ``assert_may_write_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
+* A9. ``G/tree.py`` ``create_grant``: no ``assert_may_add_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
 * A10. ``G/tree.py`` ``delete_grant``: no ``assert_may_write_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
 * A11. ``G/bulk.py`` ``bulk_edit``: no ``may_delete_task``. ``test_the_bulk_delete_fails_the_task_a_viewer_may_not_delete``.
 * A12. ``E/tools.py`` ``_delete_task``: no ``(403, TEXT_DELETE_NOT_ALLOWED)`` entry. ``test_6_one_answer_for_the_viewer_at_every_door``.
@@ -126,7 +126,7 @@ def test_every_door_calls_the_one_module() -> None:
         tasks.delete_task: "assert_may_delete_task(db, user, doomed)",
         tasks.agent_delete_task: "assert_may_delete_task(db, user, doomed)",
         tree.delete_node: "assert_may_delete_project(db, user, node)",
-        tree.create_grant: "assert_may_write_grant(db, user, node)",
+        tree.create_grant: "assert_may_add_grant(db, user, node, subject, payload.role)",
         tree.delete_grant: "assert_may_revoke_grant(db, user, node, found.subject)",
         bulk.bulk_edit: "may_delete_task(db, user, task, reach=reach)",
         tasks.get_task: 'attach_can_delete(db, user, [result], kind="task")',

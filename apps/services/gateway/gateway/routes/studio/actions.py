@@ -52,6 +52,12 @@ registry holds only tools with ``integration=None``.
    door, the skill check, publish and the tool gap never see one. Nothing
    runs the row, and ``_USES_RE`` does not take ``module:``.
 
+9. ``app_export`` (BRAIN-9a): a list and a get of each object that another app
+   exports, as ``app:<package uuid>.<object>.<op>``, class A. A row shows only
+   for an org on ``STUDIO_APP_EXPORTS_ORGS``, and only when the member reads
+   that app now. ``catalog_rows`` holds one only with *exports_for*, so the skill
+   check, the tool gap and the build of a user tool never see one.
+
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
 
 No row is class X. ``output_schema`` is null for every row until a later
@@ -118,7 +124,7 @@ from gateway.routes.agent_apps import args_schema
 from gateway.routes.studio import flags
 from gateway.routes.workflows.engine.tool_args import parse_args_schema
 from gateway.routes.workflows.tools import list_tools
-from gateway.studio import chat_tool_actions, packages_store
+from gateway.studio import app_exports, chat_tool_actions, packages_store
 from gateway.studio import logic as _logic
 from sqlalchemy import text
 
@@ -310,6 +316,17 @@ async def _mcp_rows(may_use: Callable[[str], bool] | None,
                                          link_filter=link_filter)
 
 
+async def _export_rows(member: str | None) -> list[dict[str, Any]]:
+    """BRAIN-9a. The exports of the other apps that *member* reads now, or no row
+    for no member or while ``STUDIO_APP_EXPORTS_ORGS`` does not hold the bound org.
+    It opens its own session."""
+    org = current_tenant()
+    if member is None or not flags.app_exports_allowed(org):
+        return []
+    async with _tenant_session() as db:
+        return await app_exports.export_rows(db, member=member, org=org)
+
+
 class CatalogRows(list):
     """The rows of :func:`catalog_rows`, a plain list with one more field.
 
@@ -325,6 +342,7 @@ class CatalogRows(list):
 async def catalog_rows(*, may_use: Callable[[str], bool] | None,
                        own_names_of: str | None = None,
                        link_filter: LinkFilter = "fresh",
+                       exports_for: str | None = None,
                        ) -> CatalogRows:
     """Every row of the catalog for ONE member: the door ops, the integration
     tools, the published workflows of the bound org, the logic modules (B4a),
@@ -345,6 +363,10 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     server only with a poll in the last 60 s. Only the catalog check of a
     skill sends ``"flag"``.
 
+    BRAIN-9a: *exports_for* is the session member. With it, the rows hold the
+    exports that this member can read now (:func:`_export_rows`). Only
+    :func:`list_actions` and the publish check of a package send it.
+
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
     read opens a session for the server list of the org."""
@@ -352,7 +374,8 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
     rows = CatalogRows([*_manifest_rows(current_tenant()), *_integration_rows(),
                         *await _workflow_rows(own_names_of),
-                        *_logic_rows(), *mcp, *_chat_tool_rows()])
+                        *_logic_rows(), *mcp, *_chat_tool_rows(),
+                        *await _export_rows(exports_for)])
     rows.stale = stale
     rows.servers = servers
     return rows
@@ -584,7 +607,8 @@ async def list_actions(
         except ValueError:
             raise HTTPException(status_code=422, detail="app must be a UUID") from None
     base = await catalog_rows(may_use=member_check(user),
-                              own_names_of=str(user.email) if own else None)
+                              own_names_of=str(user.email) if own else None,
+                              exports_for=str(user.email))
     mine = await package_rows(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:

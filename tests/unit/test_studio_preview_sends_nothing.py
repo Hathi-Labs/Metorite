@@ -210,9 +210,10 @@ SAMPLES = {
     "manifest": "knowledge.list_pages",
     "logic": "logic:totals",
     "mcp": "mcp:github.get_issue",
+    "app_export": f"app:{WORKFLOW}.visit.list",
 }
 
-SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp")
+SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp", "app_export")
 CLASSES = ("A", "B", "C", "X", None)
 
 
@@ -222,7 +223,7 @@ def test_a_new_source_needs_a_preview_decision():
     assert set(get_args(get_type_hints(UsesRef)["source"])) == set(SOURCES)
     assert set(SAMPLES) == set(SOURCES)
     assert set(_USES_RE.groupindex) == {"obj", "op", "integ", "wf", "app", "appop", "logic",
-                                        "mcp_server", "mcp_tool"}
+                                        "mcp_server", "mcp_tool", "xpkg", "xobj", "xop"}
     for source, uses in SAMPLES.items():
         ref = parse_uses(uses)
         assert ref is not None and ref.source == source
@@ -248,6 +249,11 @@ EXPECTED = {
     # class A with the switch (test_refusal_for_with_the_live_switch).
     ("mcp", "A"): "source_not_open", ("mcp", "B"): "source_not_open",
     ("mcp", "C"): "source_not_open", ("mcp", "X"): "class_x",
+    # BRAIN-9a: a read of the records of another app of this org. It is a database read
+    # as the member, so a preview runs it as it runs object:visit.list, and it sends
+    # nothing. The grammar holds a list and a get only, and the door sets class A only.
+    ("app_export", "A"): None, ("app_export", "B"): None,
+    ("app_export", "C"): None, ("app_export", "X"): "class_x",
 }
 
 
@@ -266,7 +272,9 @@ def test_refusal_for_in_a_preview_per_source_and_class(no_outbound, source, cls)
         assert got == "source_not_open"
     else:
         assert source == "object" and cls in ("B", "C")
-        assert got is None  # the object write runs inside the rollback SAVEPOINT
+        # SHARE-2c: the write runs inside the rollback SAVEPOINT, with the direct proof only.
+        assert got == "approval_required"
+        assert invoke.refusal_for(ref, cls, preview=True, direct=True) is None
     assert no_outbound == []
 
 
@@ -394,7 +402,9 @@ def pw(dw, no_outbound):  # noqa: F811
 
 
 def _post(c: Any, pid: str, action: str, body: Any) -> Any:
-    return c.post(f"/studio/apps/{pid}/actions/{action}", json=body, params={"preview": "1"})
+    from tests.unit.test_studio_action_door import _proof
+    return c.post(f"/studio/apps/{pid}/actions/{action}", json=body, params={"preview": "1"},
+                  headers=_proof(pid, action))
 
 
 def _pid(pw: Any) -> tuple[str, str]:
@@ -705,10 +715,11 @@ def test_a_logic_module_runs_in_a_preview_and_sends_nothing(no_outbound):
     """B4a. With ``STUDIO_LOGIC_ORGS`` open, a preview runs a logic module: its
     writes roll back with the batch and no record event fires. The module has
     no session and no network, so a preview needs no store of its own. The
-    ``refusal_for`` answer is None for a direct call and for a preview, and a
-    delegated call needs approval. A viewer stays read-only."""
+    ``refusal_for`` answer is None for a direct call, also in a preview. Each other
+    call needs approval (SHARE-2c). A viewer stays read-only."""
     ref = parse_uses(SAMPLES["logic"])
-    assert invoke.refusal_for(ref, "B", preview=True, logic=True) is None
+    assert invoke.refusal_for(ref, "B", preview=True, logic=True) == "approval_required"
+    assert invoke.refusal_for(ref, "B", preview=True, direct=True, logic=True) is None
     assert invoke.refusal_for(ref, "B", direct=True, logic=True) is None
     assert invoke.refusal_for(ref, "B", delegated=True, logic=True) == "approval_required"
     assert invoke.refusal_for(ref, "B", preview=True, logic=True, viewer=True) == "read_only"

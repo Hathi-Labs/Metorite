@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { type ConsentAnswer, parseConsent, sectionsOf as rawSectionsOf } from "./installConsent";
+import { type ConsentAnswer, namedApps, parseConsent, sectionsOf as rawSectionsOf } from "./installConsent";
 import {
   emptyLineOf, labelOf, nameWords, parsed, phraseOf, pluralOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel, wordsOf,
 } from "./installWords";
@@ -83,6 +83,10 @@ const CASES = JSON.parse(readFileSync(
   shows_web: Record<string, string>;
   core_reads: { consent: Record<string, unknown>; reads: string[]; sends: string[] };
   core_writes: { consent: Record<string, unknown>; reads: string[]; changes: string[]; sends: string[] };
+  exports: {
+    wire: { consent: Record<string, unknown>; widens: string[]; apps: unknown };
+    widens: string[]; reads: string[]; sees: string[]; detail: Record<string, string[]>; raw: [string, string, string][];
+  };
   support_desk_detail: Record<string, string[]>;
   support_desk_screen_off: [string, string | null, string][];
 };
@@ -108,6 +112,16 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(found.reads).toEqual(CASES.core_writes.reads);
     expect(found.changes).toEqual(CASES.core_writes.changes);
     expect(found.sends).toEqual(CASES.core_writes.sends);
+  });
+
+  it("says what the app reads of another app, and what other apps read of it (BRAIN-9a, the twin of `_wapp_reads`)", () => {
+    const { wire, widens, reads, sees, detail } = CASES.exports;
+    const read = namedApps(wire.consent, wire.widens, wire.apps);
+    expect(read.widens).toEqual(widens);
+    const found = rows(read.consent);
+    expect(found.reads).toEqual(reads);
+    expect(found.sees).toEqual(sees);
+    expect(Object.fromEntries(sectionsOf(read.consent).map((s) => [s.key, s.lines.map((l) => l.text)]))).toEqual(detail);
   });
 
   it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {

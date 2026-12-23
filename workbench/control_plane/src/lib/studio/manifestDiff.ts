@@ -72,6 +72,7 @@ const HANDLED = new Set(["studio", "kind", "id", "name", "purpose", "objects", "
 const PART_WORDS: Record<string, string> = {
   connections: "connections", team: "team", skill: "skill of the app", shell: "shell settings",
   contributes: "contributions", extends: "base app", slots: "slots", needs: "needs", overrides: "overrides", nav: "rail",
+  exports: "what other apps read",
 };
 
 /**
