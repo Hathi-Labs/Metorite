@@ -2537,8 +2537,7 @@ Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
 `gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
 `STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
 while the two files hold different values of that flag. A reload applies a change.
-Do not open it on a box that runs S3a-1 without S3a-2 (task 6507): only S3a-2
-holds back the value of a sensitive field.
+The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
 A flip to off deletes no backup: the daily loop deletes each one after its 30
 days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
 it, because the records of an app then leave Metorite.
