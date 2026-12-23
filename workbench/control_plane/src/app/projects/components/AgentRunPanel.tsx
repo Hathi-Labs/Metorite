@@ -108,8 +108,8 @@ import { goneAddressee } from "../lib/agentQuestions";
 import {
   canOpenSession,
   canSteer,
-  newestSteer,
   reachOf,
+  sentSteer,
   STEER_MAX,
   steerPayload,
 } from "../lib/agentReach";
@@ -861,7 +861,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // on. A missing key draws nothing new.
   const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
   const steering = canReply && canSteer(live) && isRunMember(live, me);
-  const lastSteer = steering ? newestSteer(live.steers) : null;
+  const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
   const openControl = canOpen ? (
     <AgentOpenSession
       phone={phone}
@@ -1022,8 +1022,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />
 
-        {/* "Steer not read" speaks for the same message, so only one line shows. */}
-        {lastSteer && !live.steer_unread ? (
+        {lastSteer ? (
           <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
             {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
           </p>

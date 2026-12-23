@@ -8,6 +8,8 @@
  * command must hold only safe characters. Else it does not show.
  */
 
+import { steerNotRead } from "./agentRuns";
+
 export interface AgentReach {
   session: string | null;
   url: string | null;
@@ -102,6 +104,15 @@ export function canSteer(run: {
 export function canOpenSession(reach: unknown, client: string): boolean {
   if (reach === undefined) return false;
   return reachOf(reach) !== null || /^(claude|box)\b/i.test(client);
+}
+
+/**
+ * The message that the "Your last message" line speaks of, or null. While the
+ * server counts an unread one, "Steer not read" speaks instead. `unread` is an
+ * object on the wire even with a count of 0, so read it with `steerNotRead`.
+ */
+export function sentSteer(steers: unknown, unread: unknown): SteerState | null {
+  return steerNotRead(unread) ? null : newestSteer(steers);
 }
 
 export interface AgentSteerBody {

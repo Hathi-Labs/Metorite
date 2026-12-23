@@ -1,5 +1,5 @@
 import { mergeRun, type AgentRun } from "./agentRuns";
-import { canOpenSession, canSteer } from "./agentReach";
+import { canOpenSession, canSteer, sentSteer } from "./agentReach";
 /**
  * FORGE-STEER (task 6527): the "Open session" values. A program typed each
  * one, so a bad link or a bad command must not show.
@@ -103,5 +103,17 @@ describe("which runs take a steer and show the button", () => {
     const held = { id: "r", reach: null, steers: [] } as unknown as AgentRun;
     const next = mergeRun(held, { id: "r" } as AgentRun);
     expect("reach" in next || "steers" in next).toBe(false);
+  });
+});
+
+describe("the sent line", () => {
+  const steers = [{ id: "n1", read: false }];
+
+  it("shows with the zero count that the server always sends", () => {
+    expect(sentSteer(steers, { count: 0, oldest_at: null })).toEqual({ id: "n1", read: false });
+  });
+
+  it("gives way to Steer not read", () => {
+    expect(sentSteer(steers, { count: 1, oldest_at: "2026-12-23T08:00:00Z" })).toBeNull();
   });
 });
