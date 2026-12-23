@@ -1868,11 +1868,11 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 ```
 
 1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt.
-2. **It answers only projects where the member may add a task.** The rule has three parts: `vis.project_clause`, no archived project or parent, and no space or folder (`core.assert_holds_tasks`). It binds the similar tasks too, because an assignee can see a task in a project that is closed to them. The organization comes from the session (R5). The `why` words come from the member's own text, so they show nothing about a hidden task.
+2. **It answers only projects where the member may add a task.** The rule has three parts: `vis.project_clause`, no archived project or parent, and no space or folder (`core.assert_holds_tasks`). The guess answers no personal project and no Area. The rule binds the similar tasks too, because an assignee can see a task in a project that is closed to them. The organization comes from the session (R5). The `why` words come from the member's own text, so they show nothing about a hidden task.
 3. **It makes no embed call.** It uses the text search only, so it costs nothing and does not wait. The target is 300 ms at p95.
 4. **A strong guess has a bar and a gap.** The first project must pass a score, and it must lead the second one by a margin. PF-2 sets both numbers from the eval, and states them in this section.
 5. **The eval comes before the screen.** It takes tasks that people filed on company boards, hides the project, and asks for it again. The new read takes a list of task ids to leave out, so a task never counts as its own similar task. It reports the share of strong guesses and the share of them that are right. The bar is 80% right. The script is `scripts/eval_project_guess.py` (new). It runs on the reduced production copy, and its report holds counts only.
-6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`.
+6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`.
 7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. PF-3 adds one line for each filing: kept, changed or none.
 
 ### 9f.6 The capture line (PF-3)
@@ -1880,12 +1880,12 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 One shared component draws the line under each capture box: To sort, My tasks, My Day (`MyDayCapture.tsx`) and Quick Capture. The interaction in one sentence: the member types, the line says where the task goes, and Enter files it there.
 
 1. **A strong guess.** "Goes to Website redesign · You · Tomorrow", then "Enter to add · Tab to change". Each part is a button that opens its own picker. The project picker is `WherePicker`.
-2. **A weak guess.** "Goes to To sort", with up to two projects to press. In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
+2. **A weak guess.** "Goes to To sort", with up to two projects to press. A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
 3. **What the words set.** `#` picks a project, as today. `@` picks a person. A date word sets the due date. "Ask", "tell" or "remind" before the name of one member sets that person. The app shows the person before Enter, and offers only people who can open the project. When two members match the name, the person stays "You".
 4. **Enter never waits.** The request starts 250 ms after the last key. When no answer has arrived, the line goes where a weak guess goes. The app does not move the task when the answer comes later.
 5. **The member's pick wins.** A guess that arrives after a pick changes nothing. An answer for an older text is dropped.
-6. **A filed task is planned (D274).** Enter on a visible project sets the disposition: Next for the member, Waiting for another person. So the task shows on the board and in My tasks, and not in To sort. The write is one call to `POST /projects/my/tasks/{id}/organize` with the kind, `project_id`, `assignee` and `due_at`. It is one transaction, so no half-filed task exists.
-7. **Undo.** The capture saves at once, so no text is lost. The filing waits 5 seconds in `schedulePromote`, and To sort hides the row in that time. Undo stops the filing, and the task shows in To sort. Nobody gets a notification before the 5 seconds end. When the tab closes in that time, the task stays in To sort.
+6. **A filed task is planned (D274).** Enter on a visible project sets the disposition: Next for the member, Waiting for another person. So the task shows on the board and in My tasks, and not in To sort. The write is one call to `POST /projects/my/tasks/{id}/organize` with the kind, `project_id`, `assignee` and `due_at`. It is one transaction, so no half-filed task exists. `next_action` is the title, because the route refuses a filing without it. `assignee` goes only for another person, as `{name, email}`, because the route reads any assignee as a hand-over.
+7. **Undo.** The capture saves at once, so no text is lost. The filing waits 5 seconds in `schedulePromote`, and To sort hides the row in that time. Undo stops the filing, and the task shows in To sort. Nobody gets a notification before the 5 seconds end. When the tab closes in that time, the task stays in To sort. A reminder that the line made stays with the task. For a capture that goes to To sort, the Undo of My Day keeps its act of today and removes the capture. `PromoteToast` and `PromoteHost` mount only in `/tasks` and `MyWorkHost.tsx` today. PF-3 mounts each one once for the whole app and removes the other mounts.
 8. **A required field.** When the project needs a field, Enter opens the existing `PromoteFields` for that field only.
 9. **Many lines.** A paste of several lines makes one row for each, at most 20. Each row shows its own guess, and one Enter files them all with one Undo. `schedulePromote` holds one task today, so this item adds a batch to it. Shift+Enter keeps its act of today, "AI split".
 10. **On a board,** the box of that project keeps its project. The guess does not run there.
@@ -1902,7 +1902,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 4. **Change** opens the project picker. "All details" in it opens the full panel, so no field is lost.
 5. **Done already** closes the task through the DONE path of MW-1. **Maybe later** sets Someday. **Not a task** offers "Keep as a note", which is the Reference of today, and "Delete".
 6. **The project comes from PF-2.** The steps and the rename still come from the clarify proposal. The card shows at once and does not wait for the proposal.
-7. **The keys** are Enter for the main button, the left and right arrows for back and skip, Escape, and Ctrl+Z for Undo, through `isUndoShortcut` (`src/lib/keyboard.ts`). The card lives in `app/tasks`, and it adds no letter key.
+7. **The keys** are Enter for the main button, the left and right arrows for back and skip, Escape, and Ctrl+Z for Undo of the last card, through `isUndoShortcut` (`src/lib/keyboard.ts`). The card lives in `app/tasks`, and it adds no letter key.
 8. **The end** says "All sorted", with one button to My tasks.
 9. **The phone.** The card fills the width. The main button is full width at the bottom, in reach of the thumb. The other acts wrap above it.
 
@@ -1914,7 +1914,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 | PF-2 The guess | 6577 | 2 | The R8 suite proves that no hidden, archived or foreign project shows, and no space or folder. The eval passes the 80% bar. p95 is 300 ms or less | HIGH. AGENT-SAFE. Dark |
 | PF-3 The capture line | 6578 | 2 | One Enter files a strong guess, and it is not in To sort. A slow guess never blocks Enter. Undo stops the filing, and nobody is notified | STANDARD UI. AGENT-SAFE. Dark |
 | The flip of `PLAIN_FLOW_ORGS` | 6580 | 2 | HathiLabs first. Every organization after seven days with 80% of strong guesses kept | OWNER-GATE (`enforcement-flip`) |
-| PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Each act has Undo | STANDARD UI. AGENT-SAFE. Dark |
+| PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Undo works on the last card | STANDARD UI. AGENT-SAFE. Dark |
 
 **The demos** are tasks 6581, 6582 and 6583, one for each rung. MW-1 (task 3753) is part of rung 1.
 
@@ -1936,6 +1936,8 @@ uv run pytest tests/unit/test_projects_guess_r8.py tests/unit/test_projects_plai
 cd workbench/control_plane && npx tsc --noEmit
 npx vitest run src/app/tasks src/app/projects src/lib/shell src/lib/theme/uxLint.test.ts
 ```
+
+The eval is `uv run python scripts/eval_project_guess.py` (new, PF-2). It prints the share of strong guesses, the share that is right, and p95. Run it on the reduced production copy.
 
 Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then run `visual-review` at four widths, in light mode, at compact density and under a changed accent.
 
