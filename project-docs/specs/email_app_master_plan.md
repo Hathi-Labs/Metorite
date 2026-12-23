@@ -18730,7 +18730,8 @@ run takes about 40 s with no window, so it is now a second timing case. H7 then 
    - Do not catch an error of `write_facts` inside a session and then commit that session
      (H-249). A failed statement aborts the transaction. Open a new session for the next message.
    - Write the body of a message LAST. `write_facts` sets `insights_at` at each call, so a file
-     that fails after the body leaves the message marked as read.
+     that fails after the body leaves the message marked as read. One exception: a file that OCR
+     read goes after the body, so its guess never takes the key (`mail_intelligence.md` §5.1).
    - The partial index `idx_email_messages_insights_pending` holds each row with `insights_at`
      NULL. While no mailbox opts in, that is every row of `email_messages`, and each insert of
      mail writes to it. Measure its size at the flip, and record the result here.
@@ -18770,7 +18771,9 @@ are the departures from the text above, and the reason for each.
 6. **The model.** `EMAIL_TASK_TIERS["insights"]` is `tier-fast` (the seam of D-EM-61). No
    `email_insights_model` setting is added. The call names the feature `insights_extract`.
 7. **Files.** At most 3 files for each mail (`insights_screen.FILE_LIMIT`), so the cap of 5 calls
-   holds. The job parses with no OCR, and it reads no image and no spreadsheet.
+   holds. The job parses with no OCR, and it reads no image and no spreadsheet. With
+   `EMAIL_ATTACHMENT_TEXT_ORGS` on, the job reads the stored text of a file first, and OCR can have
+   read that text (`mail_intelligence.md` §5.1, MIQ-9f).
    `fetch_attachment_for_account` and `_fetch_owned_attachment` share one inner fetch,
    `_bytes_of_row`, so the cache and its caps are one.
 8. **The opt-in.** `insights_store.opt_in_sql` is the one SQL text, and
@@ -19073,6 +19076,8 @@ week?", and the answer names the same rows and the same sum.
   that the text is in the mail. The card shows the sender address, and a first-time sender gets a
   mark. The cold filter removes a cold sender.
 - **A scanned PDF.** A PDF of images has no text, so it gives no fact. The reader does no OCR.
+  With `EMAIL_ATTACHMENT_TEXT_ORGS` on, a scan whose text OCR stored before the job reads the mail
+  does give facts, with confidence 0.3 (`mail_intelligence.md` §5.1, MIQ-9f).
 - **A relative date.** "Due in 30 days" gives no date. The fact still shows, with confidence 0.6.
 - **A false no of the screen.** A mail that the screen does not pass gives no fact, and nothing
   asks again. The bar of 0.3 and the recall bar of 95 % on the eval set bound this risk.

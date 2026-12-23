@@ -497,7 +497,7 @@ from acb_common.studio_fields import (
     core_kind_of,
     title_key_of,
 )
-from acb_common.studio_flags import connection_gate_on, live_preview_on
+from acb_common.studio_flags import connection_gate_on, live_preview_on, record_sums_on
 from acb_common.studio_manifest import (
     OBJECT_OP_CLASSES,
     RENDER_OP,
@@ -1034,6 +1034,11 @@ class _Outcome:
     core_pending: _CorePending | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
+    #: BRAIN-2b. True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, so an
+    #: aggregate gives the names of its relation groups. :func:`_run_executor` sets it.
+    sums: bool = False
+    #: BRAIN-2b. True when a declared list ran as an aggregate.
+    summed_list: bool = False
     #: One page of the history of a record (C4a-2).
     history: objects_store.ChangePage | None = None
     #: One page of the runs of a record (D22c-1). Typed loosely, because the
@@ -1869,8 +1874,36 @@ async def _run_object_aggregate(db: Any, package: _App, ref: UsesRef,
         return
     if result is None:
         out.object_missing = True
-    else:
-        out.aggregate = result
+        return
+    out.aggregate = result
+    if out.sums:
+        core = _CorePending() if out.core_names else None
+        out.names = await _relation_names(
+            db, package, obj, _group_records(body.get("group_by"), result), viewer, core=core) or None
+        out.core_pending = core
+
+
+def _group_records(group_by: Any, result: objects_store.AggregateResult) -> list[Any]:
+    """BRAIN-2b. The group keys of *result* as records with a cell for each
+    group field, so :func:`_relation_names` reads their names under the rules
+    of a list page. A key of a field that is no relation gives no name."""
+    specs = group_by if isinstance(group_by, list) else [group_by]
+    fields = [g["field"] for g in specs if isinstance(g, dict) and isinstance(g.get("field"), str)]
+    keys = ([(c.key, c.key2) for c in result.cells] if result.cells
+            else [(g.key,) for g in result.groups])
+    return [SimpleNamespace(data={f: {"id": k} for f, k in zip(fields, row, strict=False)})
+            for row in keys]
+
+
+def _wants_sums(ref: UsesRef, raw: bytes, out: _Outcome) -> bool:
+    """BRAIN-2b. True when a call of a declared list asks for an aggregate: the
+    flag holds the org, and the body has ``measures`` or ``group_by``. A list
+    gives the same rows under the same rules, so it needs no new right. Only
+    :func:`_run_read` of the door asks this, so a run with ``run_as`` never sums a list."""
+    if not out.sums or ref.op != "list" or not raw:
+        return False
+    body = _json_object(raw)
+    return body is not None and ("measures" in body or "group_by" in body)
 
 
 def _history_input(raw: bytes) -> tuple[str, int | None, int | None] | None:
@@ -4235,9 +4268,12 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
     """One read of an object. SHARE-1a: the grants of the newest publish that
     differ from the installed ones give a viewer 409 ``app_changed``. The error
     comes from a check of the store and not from a statement, so the session
-    stays usable."""
+    stays usable. BRAIN-2b: a sum on a declared list runs the aggregate with
+    the SAME viewer, so the roles of the install bind the sum too."""
+    out.summed_list = _wants_sums(ref, raw, out)
+    run = _run_object_aggregate if out.summed_list else _READS[str(ref.op)]
     try:
-        await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member, package, org))
+        await run(db, package, ref, raw, out, _row_viewer(member, package, org))
     except AccessChanged:
         out.fail = _access_changed()
 
@@ -4278,6 +4314,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # task, a person and a project) while the flag holds the org. Their names
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
+    out.sums = mode == "read" and record_sums_on(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
     reads = mode in ("read", DOOR_OP_MODE) and out.viewer
@@ -5027,6 +5064,8 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
                               "class": _cap(out.cls), "outcome": outcome}
     if out.preview:
         detail["preview"] = True
+    if out.summed_list:
+        detail["mode"] = "aggregate"  # BRAIN-2b: ``uses`` stays the declared list
     if reason is not None:
         detail["reason"] = reason
     if out.record_id is not None:
@@ -5176,7 +5215,7 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
     if out.page is not None:
         return {**dataclasses.asdict(out.page), **_names_of(out)}
     if out.aggregate is not None:
-        return _aggregate_answer(out.aggregate)
+        return {**_aggregate_answer(out.aggregate), **_names_of(out)}
     if out.tree is not None:
         return _tree_answer(out.tree)
     if out.history is not None:
@@ -5224,7 +5263,8 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
-    """REL-R1. The ``names`` key of a get or a list answer, or nothing."""
+    """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
+    answer, or nothing."""
     return {} if out.names is None else {"names": out.names}
 
 
