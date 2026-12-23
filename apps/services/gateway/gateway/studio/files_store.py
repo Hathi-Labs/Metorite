@@ -75,9 +75,10 @@ stays here, so one module still names the table.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -669,3 +670,44 @@ async def copy_files_to_backup(db: Any, package_id: str, backup_id: str) -> int:
     renders = await db.execute(text(_COPY_RENDERS_SQL), binds)
     uploads = await db.execute(text(_COPY_UPLOADS_SQL), binds)
     return int(renders.rowcount or 0) + int(uploads.rowcount or 0)
+
+
+#: STU-MCP S3b. A live file that the backup does not hold. A render makes no
+#: history row, so the mark of the data does not see it.
+_UNSAVED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM studio_record_files f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.package_id = CAST(:pid AS uuid) "
+    "AND f.record_id IS NOT NULL AND f.released_at IS NULL AND NOT EXISTS ("
+    f"SELECT 1 FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.id = f.id))"
+)
+_PUT_BACK_SQL = (
+    "INSERT INTO studio_record_files (package_id, id, object_id, record_id, field_key, name, "
+    "mime, size_bytes, content, created_by, created_at, app_version, source, object_key, sha256) "
+    "SELECT CAST(:pid AS uuid), b.id, x.oid, x.rid, x.key, b.name, b.mime, b.size_bytes, "
+    "b.content, b.created_by, b.created_at, b.app_version, b.source, b.object_key, b.sha256 "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, oid uuid, rid uuid, key text) "
+    f"JOIN studio_backup_files b ON b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.id = x.id"
+)
+
+
+async def has_unsaved_files(db: Any, package_id: str, backup_id: str) -> bool:
+    """STU-MCP S3b. True when a record of the package *package_id* holds a file
+    that the backup *backup_id* does not. The org lock is held, so no file comes."""
+    return bool((await db.execute(text(_UNSAVED_SQL), {
+        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})).scalar_one())
+
+
+async def put_back(db: Any, *, package_id: str, backup_id: str,
+                   places: Sequence[Mapping[str, str]]) -> int:
+    """STU-MCP S3b. Write files of the backup *backup_id* into the live table, and
+    answer the count. Each of *places* holds ``id``, ``oid``, ``rid`` and ``key``: the
+    file, and the table, the record and the field that hold it now. Each other
+    column is the column of the backup, so a render keeps its source and version."""
+    done = 0
+    for start in range(0, len(places), SWEEP_LIMIT):
+        done += int((await db.execute(text(_PUT_BACK_SQL), {
+            "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+            "rows": json.dumps([dict(p) for p in places[start:start + SWEEP_LIMIT]])})).rowcount or 0)
+    return done
