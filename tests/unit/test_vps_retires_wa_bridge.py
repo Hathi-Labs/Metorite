@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -200,3 +201,15 @@ def test_the_repo_ships_no_unit_that_a_later_step_installs_again() -> None:
     text = APPLY.read_text(encoding="utf-8")
     assert f"{KEY}=1" not in "\n".join(
         ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def test_an_old_binary_on_a_box_cannot_stop_the_sync() -> None:
+    """The deploy built ``apps/services/whatsapp_bridge/`` on the box, and Git
+    does not track that binary. Its folder can stay after the pull. With no
+    ``exclude`` line, uv reads the folder as a member with no pyproject.toml,
+    and ``uv sync`` fails before the retire block runs."""
+    assert not (ROOT / "apps" / "services" / "whatsapp_bridge").exists()
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    workspace = root["tool"]["uv"]["workspace"]
+    assert "apps/services/*" in workspace["members"]
+    assert "apps/services/whatsapp_bridge" in workspace["exclude"]
