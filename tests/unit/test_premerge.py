@@ -168,8 +168,8 @@ def test_a_run_with_no_red_test_leaves_no_logs(repo):
     _both_sides_change_shared(repo)
     res = _run(repo, PREMERGE_AFFECTED_CMD='echo "E   not a red run"')
     assert res.returncode == 0, res.stderr
-    # It fails when a log stays. A listing here would make the picker run this
-    # slow file on each Python change (affected_tests.py, _SCAN_IDIOM).
+    # It fails when a log stays. A listing here would make this slow file a
+    # scanner for the picker, over the budget of test_scanner_budget.py.
     _tmp(repo).rmdir()
     assert "logs of the test run stay" not in res.stdout + res.stderr
 

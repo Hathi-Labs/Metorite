@@ -16205,6 +16205,8 @@ REPORT_BOX_HEALTH = Tool(
 
 TEXT_MACHINES_OFF = TEXT_BOX_HEALTH_OFF
 _BOX_LEASE_KIND_RE = re.compile(agent_oauth.BOX_LEASE_KIND_PATTERN)
+#: CLI-3a. The key of a CLI, the shape of ``forge_checks.CLI_KEY_PATTERN``.
+_BOX_CLI_KEY_RE = re.compile(r"[a-z0-9][a-z0-9:_.-]{0,63}")
 _BOX_STATE_WORDS: dict[str, frozenset[str]] = {
     "sign_in_state": frozenset(agent_oauth.BOX_SIGN_IN_STATES),
     "account_state": frozenset(agent_oauth.BOX_ACCOUNT_STATES),
@@ -16288,12 +16290,19 @@ _MACHINE_SCHEMA = _object({
         "initial": _NULLABLE_STRING,
     })}]},
     "accounts_at": _NULLABLE_STRING,
+    # CLI-3a: the coding CLIs of the box and their versions, or null. The key
+    # and the version are text of the box, so each leaves as untrusted text.
+    "clis": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "agent": _UNTRUSTED_SCHEMA,
+        "version": _UNTRUSTED_OR_NULL,
+    })}]},
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
 # does not hold the org, so the key is not required. FLEET-8: a gateway from
-# before FLEET-8 sends no ``accounts``, so neither key is required.
+# before FLEET-8 sends no ``accounts``, so neither key is required. CLI-3a:
+# the gateway omits ``clis`` while ``FORGE_CLI_ORGS`` does not hold the org.
 _MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"]
-                               if k not in ("limits", "accounts", "accounts_at")]
+                               if k not in ("limits", "accounts", "accounts_at", "clis")]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -16414,6 +16423,24 @@ def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_ACCOUNTS_MAX]
 
 
+def _box_clis(value: Any) -> list[dict[str, Any]] | None:
+    """CLI-3a. The CLIs of a box with ``agent`` and ``version`` only, at most
+    ``FOREMAN_AGENTS_MAX``. An item with no key drops out. Both strings leave
+    as untrusted text, clipped, with no control or format character."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        key = item.get("agent") if isinstance(item, dict) else None
+        if not isinstance(key, str) or not _BOX_CLI_KEY_RE.fullmatch(key):
+            continue
+        raw = item.get("version")
+        version = agent_oauth.clean_agent_name(
+            raw, agent_oauth.FOREMAN_VERSION_MAX) if isinstance(raw, str) else None
+        out.append({"agent": untrusted(key), "version": untrusted(version)})
+    return out[:agent_oauth.FOREMAN_AGENTS_MAX]
+
+
 #: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
 _SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
 _SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
@@ -16486,6 +16513,8 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
+        # CLI-3a: the key only while FORGE_CLI_ORGS holds the org.
+        **({"clis": _box_clis(row.get("clis"))} if "clis" in row else {}),
     }
 
 
@@ -16524,7 +16553,8 @@ LIST_AGENT_MACHINES = Tool(
         " room_limit names the limit that binds: ram, cpu, disk, quota, offline"
         " or not_reported. room_for is null when the box sent no capacity."
         " last_switch is the newest account switch of the box that an agent of"
-        " its member reported, or null. offline is"
+        " its member reported, or null. clis names each coding CLI of the box"
+        " and its version, when the organization shows them. offline is"
         " true when the last report is older than 3 minutes. Each value is"
         " display data that the"
         " box sent. This changes nothing.") + _UNTRUSTED_NOTE
