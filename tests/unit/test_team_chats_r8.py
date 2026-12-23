@@ -1072,7 +1072,8 @@ async def test_dw6_a_member_who_is_removed_must_be_named_again(ns) -> None:
     made = await _make(ns, "asha", "ben")
     try:
         async with _as(ns) as db:
-            await remove_member_rows(db, ns.a, await get_member(db, ns.a, _email("ben")))
+            await remove_member_rows(db, ns.a, await get_member(db, ns.a, _email("ben")),
+                                     actor_email="admin@example.test")
         assert _of(ns, made.id)[1] == 1
         # The new invitation, and the first sign-in.
         _set_status(ns, "ben", "invited")

@@ -520,6 +520,7 @@ from gateway.package_host import promotion, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
+from gateway.routes.admin._run_as import holds_studio
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
 from gateway.routes.studio import actions, flags, invoke
@@ -3118,7 +3119,8 @@ async def set_install_run_as(
             # session. A purge that committed after may_run_as is seen here.
             # A purge that waits for the lock clears the value after our commit
             # (store.clear_run_as_of always takes the lock first).
-            if member is not None and not await _member_in_org(db, member, org):
+            if member is not None and not (
+                    await _member_in_org(db, member, org) and await holds_studio(db, member)):
                 raise _run_as_refused()
             if member is not None and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
@@ -3202,7 +3204,10 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
             if found is None:
                 raise _run_as_consent_refused()
-            if consent and not await _member_in_org(db, member, org):
+            # SHARE-4: the right again, under the lock. An admin who took it
+            # away after may_run_as committed first, so this read sees it.
+            if consent and not (
+                    await _member_in_org(db, member, org) and await holds_studio(db, member)):
                 raise _run_as_consent_refused()
             if consent and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
