@@ -165,7 +165,7 @@ def test_the_query_always_passes_the_session_viewer_and_contains(world) -> None:
     find()
     assert world.queries
     for q in world.queries:
-        assert q["viewer"] == Viewer("ana@customer.example")
+        assert q["viewer"] == Viewer("ana@customer.example", surface="search")
         assert q["filter"][0]["op"] == "contains" and q["filter"][0]["value"] == "acme"
 
 
