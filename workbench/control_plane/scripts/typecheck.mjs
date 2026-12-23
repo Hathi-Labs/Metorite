@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+/**
+ * The type check of the workbench, in parts (task 6684).
+ *
+ * `tsc --noEmit` needed 4.5 GB on 2026-12-23, and it grew by about 49 MB a day.
+ * It keeps each type that it finds until the end. This script makes the same
+ * program from the same tsconfig.json, checks a part of the files, throws the
+ * checker away and goes on with a new one. The files are read once. So the
+ * memory is the program plus the largest part, and not the program plus all.
+ *
+ * Measured on 2026-12-23, 4,363 files: 3.3 GB of process memory and 176 s, where
+ * tsc took 4.6 GB and 143 s. The program alone is 1.9 GB, and it still grows with
+ * the code.
+ *
+ * Each part sees the WHOLE program, so a file gets the same errors as with tsc.
+ * Exit codes: 0 no error, 2 a type error, as tsc.
+ *
+ * Usage: node scripts/typecheck.mjs [tsconfig.json]
+ */
+import path from "node:path";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const ts = createRequire(path.join(process.cwd(), "package.json"))("typescript");
+
+/** The syntax nodes of one part. Lower it for less memory and more time. */
+const PART_NODES = Number(process.env.TYPECHECK_PART_NODES || 900_000);
+/** Warn when the memory passes this share of the heap limit. */
+const WARN_SHARE = 0.8;
+
+v8.setFlagsFromString("--expose-gc");
+const gc = vm.runInNewContext("gc");
+const heapMb = () => Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+
+function main() {
+  const configPath = path.resolve(process.argv[2] || "tsconfig.json");
+  const config = ts.getParsedCommandLineOfConfigFile(
+    configPath,
+    { noEmit: true, incremental: false },
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (d) => { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, "\n")); } },
+  );
+  const host = ts.createCompilerHost(config.options, true);
+  const readFile = host.getSourceFile;
+  const files = new Map();
+  // One object for each file, so the next program does not read it again. It gets
+  // no link to the old program, because that link kept the old checker in memory.
+  host.getSourceFile = (name, ...rest) => {
+    if (!files.has(name)) files.set(name, readFile(name, ...rest));
+    return files.get(name);
+  };
+  const newProgram = () => ts.createProgram({
+    rootNames: config.fileNames, options: config.options, host,
+    configFileParsingDiagnostics: config.errors, projectReferences: config.projectReferences,
+  });
+
+  let program = newProgram();
+  const names = program.getSourceFiles().map((f) => f.fileName);
+  const parts = [[]];
+  let nodes = 0;
+  for (const f of program.getSourceFiles()) {
+    if (program.isSourceFileFromExternalLibrary(f) || program.isSourceFileDefaultLibrary(f)) continue;
+    if (nodes + f.nodeCount > PART_NODES && parts.at(-1).length) { parts.push([]); nodes = 0; }
+    parts.at(-1).push(f.fileName);
+    nodes += f.nodeCount;
+  }
+
+  const found = [...program.getConfigFileParsingDiagnostics(), ...program.getOptionsDiagnostics(), ...program.getSyntacticDiagnostics()];
+  let peak = 0;
+  let checked = 0;
+  parts.forEach((part, i) => {
+    if (i > 0) { program = null; gc(); program = newProgram(); }
+    for (const name of part) { found.push(...program.getSemanticDiagnostics(program.getSourceFile(name))); checked += 1; }
+    found.push(...program.getGlobalDiagnostics());
+    gc();
+    peak = Math.max(peak, heapMb());
+    console.log(`typecheck: part ${i + 1} of ${parts.length}, ${part.length} files, ${heapMb()} MB, ${Math.round(process.uptime())} s`);
+  });
+
+  const errors = ts.sortAndDeduplicateDiagnostics(found).filter((d) => d.category === ts.DiagnosticCategory.Error);
+  if (errors.length) {
+    console.log(ts.formatDiagnostics(errors, { getCurrentDirectory: () => process.cwd(), getCanonicalFileName: (f) => f, getNewLine: () => "\n" }));
+  }
+  const limit = Math.round(v8.getHeapStatistics().heap_size_limit / 1024 / 1024);
+  console.log(`typecheck: ${errors.length} errors, ${checked} of ${names.length} files checked, peak ${peak} MB of ${limit} MB, ${Math.round(process.uptime())} s`);
+  if (peak > Number(process.env.TYPECHECK_WARN_MB || limit * WARN_SHARE)) {
+    console.log(`::warning title=The type check is near its memory limit::It keeps ${peak} MB of ${limit} MB. Lower PART_NODES in scripts/typecheck.mjs, or find what grew (task 6684).`);
+  }
+  return errors.length ? 2 : 0;
+}
+
+process.exitCode = main();
