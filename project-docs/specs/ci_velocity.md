@@ -587,6 +587,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
 | 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Each shard takes its own files, as in 4e-4, and `--no-db-list` counts an R8 file at 5% of its time. Shard 2 had taken up to 41 of its 45 minutes. Fence: `test_deploy_pipeline.py`. |
+| 4g | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6477). The aggregate job of `unit-batch.yml` fails when a test file ran in no shard, or when one test ran in two shards. `ci_unit_guard.py batch-complete` compares the 8 reports with the tree. It asks pytest about a file with no test case, so a marker needs no list. Fence: `test_deploy_pipeline.py`, `test_ci_unit_guard.py`. |
 
 **Names that must stay stable.** A slice must not change these names:
 
