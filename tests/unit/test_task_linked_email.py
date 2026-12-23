@@ -228,7 +228,8 @@ class TestTheDoneHopSaysWhatItChanged:
         got = await email_link.propagate_task_done_to_thread(
             _Db(), task, closer_email=OWNER)
         # The third value is the stamp of the write. This session has no clock.
-        assert got == (ACCOUNT, THREAD, None)
+        # The fourth is the stamp of task 6501, and its flag is off.
+        assert got == (ACCOUNT, THREAD, None, None)
         assert isinstance(got, email_link.ThreadMarkedDone)
 
     async def test_the_hop_returns_none_when_the_thread_is_already_done(self):

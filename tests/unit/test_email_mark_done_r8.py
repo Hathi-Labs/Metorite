@@ -3167,6 +3167,22 @@ async def test_a_notification_does_not_end_an_open_tick(db, monkeypatch, flag):
     assert w.state() == ("DONE", {"Done"}, {"Needs Reply"})
 
 
+async def test_a_notification_that_opens_the_thread_ends_an_open_tick(
+    db, monkeypatch,
+):
+    """(6501, 1) The tick is open, and a rule then writes Needs Reply. That is
+    a new status and keeps no Done, so the act ends. An act that went on would
+    hide the old label when the member sets it for the new status."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await _act(db, w, "tick")[0]()
+        assert w.opinion() == (["FYI"], False)
+        await _write_automated(db, w, "NEEDS_REPLY")
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    assert w.opinion() == (None, False)
+
+
 async def test_a_notification_ends_a_whole_tick_known_limit(db, monkeypatch):
     """(6501, 1) A KNOWN LIMIT. The sync read the mail. Then the tick was
     whole, and a notification kept its Done. That write ends a whole act, so
@@ -3350,6 +3366,19 @@ async def test_a_newsletter_that_the_act_took_off_is_stale_too(
     assert w.state() == _FIXED
     assert _patterns(db, w.box) == set()
     assert w.opinion() == (worn, True)
+
+
+async def test_a_newsletter_that_converge_does_not_send_leaves_the_push_whole(
+    db, monkeypatch,
+):
+    """(6501, 4) A Done by hand takes "Newsletter" off in the app. Its label job
+    sends status labels only. The push is whole when those are right."""
+    w = _fix_world(db, monkeypatch, flag="on")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await _resolve(db, w.box, w.thread)
+    assert w.opinion() == (["FYI", "Newsletter"], True)
 
 
 async def test_a_label_that_the_member_set_during_an_import_wins(
