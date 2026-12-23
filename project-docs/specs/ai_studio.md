@@ -1919,7 +1919,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The door.** `cc.door.changes()` of the screen SDK answers `{left, card}`. `left` is the sum of the cards and the clicked saves that the page can still take. `card` is true while a card waits for the member. The dispatcher of the frame holds both counts. The two caps do not change (L1c D5, L1e D6).
 - **The kit.** `useChangesLeft(door, busy)` reads it at the start, after each write, and each second while a write waits. A preview, a test door and an old page have no limit.
 - **The apps.** No app holds a count. Each one warns when one change is left, and turns its buttons off at none. The words "Approve the change in the card" show only while a card waits.
-- **A late answer.** In Quote builder, Purchase requests and the Leave planner, New, Edit and the other records do not open while a change is on its way, and the open form is off. Each list says why. So the end of a save never replaces another form.
+- **A late answer.** In Quote builder, Purchase requests and the Leave planner, New, Edit and the other records do not open while a change is on its way, and the open form is off. Each list says why. So the end of a save never replaces another form. A record that loads slowly does not replace a form that opened after it.
 - **The limit.** When the 5 cards are used and clicked saves are left, a write that no click started is refused. The app then shows the words of the page, which say that the screen is busy.
 - **Fence.** `ccBridge.test.ts` holds the two counts. `changesLeft.test.ts` holds the times of the looks. `test_studio_templates.py` refuses a count in an app.
 

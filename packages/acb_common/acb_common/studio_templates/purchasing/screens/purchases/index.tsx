@@ -140,6 +140,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     formRun.current += 1;
+    const at = formRun.current;
     setTried(null);
     setNotice(null);
     if (isSampleId(row.id)) {
@@ -154,11 +155,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = await readRequest(door, record);
+      // Another request or a new one is open by now, so a late answer replaces nothing.
+      if (at !== formRun.current) return;
       if (!failed) lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
       setChoice(firstChoice(form, today));
     } catch {
-      setNotice({ tone: "error", title: "The request did not open", text: "Its items did not load. Check the connection, then try again." });
+      if (at === formRun.current) setNotice({ tone: "error", title: "The request did not open", text: "Its items did not load. Check the connection, then try again." });
     }
   };
 
@@ -684,8 +687,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             : (setOpen(null), setNotice(null))))}>
           {open.mode === "edit" && open.form.id ? "Back to the request" : page === "approvals" ? "All approvals" : "All requests"}
         </Button>
-        <span className="text-xs text-muted-foreground @[48rem]:hidden" role="status">
-          {slow ? "Approve the change in the card under the app" : ""}
+        {/* The header says it for the editor on a wide page. The view has no such line there. */}
+        <span className={open.mode === "edit" ? "text-xs text-muted-foreground @[48rem]:hidden" : "text-xs text-muted-foreground"} role="status">
+          {slow ? "Approve the change in the card under the app" : busy && open.mode === "view" ? "Saving the change" : ""}
         </span>
       </div>
       {leaving ? (

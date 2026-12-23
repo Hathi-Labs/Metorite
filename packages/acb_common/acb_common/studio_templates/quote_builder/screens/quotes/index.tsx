@@ -120,6 +120,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     setTried(false);
     formRun.current += 1;
+    const at = formRun.current;
     if (isSampleId(row.id)) {
       const form = sampleForm(row.id, today);
       if (form) setOpen({ mode, form, before: form });
@@ -129,10 +130,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = quoteFormOf(record, await readLines(door, row.id));
+      // Another quote or a new one is open by now, so a late answer replaces nothing.
+      if (at !== formRun.current) return;
       if (!failed) lost.current.delete(row.id);
       setOpen({ mode, form, before: form });
     } catch {
-      setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
+      if (at === formRun.current) setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
     }
   };
 
@@ -268,7 +271,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       </Button>
       {!sample && open.form.id && open.form.status === "draft" && !dirty ? (
         <>
-          {slow ? <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">Approve the change in the card under the app</span> : null}
           <Button variant="primary" size="sm" icon="Send" loading={saving} disabled={left <= 0} onClick={() => void markSent()}>Mark as sent</Button>
         </>
       ) : null}
@@ -544,8 +546,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => leave(() => { setOpen(null); setNotice(null); })}>All quotes</Button>
-        <span className="text-xs text-muted-foreground @[48rem]:hidden" role="status">
-          {slow ? "Approve the change in the card under the app" : ""}
+        {/* The header says it for the editor on a wide page. The view has no such line there. */}
+        <span className={open.mode === "edit" ? "text-xs text-muted-foreground @[48rem]:hidden" : "text-xs text-muted-foreground"} role="status">
+          {slow ? "Approve the change in the card under the app" : saving && open.mode === "view" ? "Saving the change" : ""}
         </span>
       </div>
       {leaving ? (

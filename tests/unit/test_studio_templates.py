@@ -435,6 +435,10 @@ def test_no_form_opens_while_a_change_is_on_its_way() -> None:
         assert "<fieldset disabled={busy}" in text
     assert re.search(r'icon="Pencil" disabled=\{saving\}', quotes["screens/quotes/index.tsx"])
     assert re.search(r'icon="Pencil" disabled=\{busy\}', buys["screens/purchases/index.tsx"])
+    forms = reg.get_template_files("leave-planner")["screens/leave/forms.tsx"]
+    assert "<fieldset disabled={sending}" in forms and "<fieldset disabled={saving}" in forms
+    for text in (quotes["screens/quotes/index.tsx"], buys["screens/purchases/index.tsx"]):
+        assert text.index("if (at !== formRun.current) return;") < text.index("const startNew")
     opens = [line for line in leave.splitlines() if "setEditing(p)" in line]
     assert len(opens) == 3, opens
     assert "disabled={busy} aria-label={`Edit ${row.name}`}" in leave and "p && !busy &&" in leave
