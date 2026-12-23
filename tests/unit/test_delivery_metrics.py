@@ -3,9 +3,11 @@
 A fake gh_json serves canned run and job JSON, so no network is used.
 """
 
+import contextlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -86,7 +88,7 @@ class FakeGh:
         self.fail = fail
         self.calls = []
 
-    def __call__(self, path):
+    def __call__(self, path, timeout=None):
         self.calls.append(path)
         for needle in self.fail:
             if needle in path:
@@ -343,7 +345,7 @@ def test_a_backlog_of_queued_runs_does_not_hide_the_finished_ones(dm, tmp_path):
     out = dm.collect(gh, days=7, max_runs=20, now=NOW, durations=_durations_file(tmp_path, {}))
     assert out["pr_check"]["runs"] == 3
     assert out["pr_check"]["median_min"] == 10.0
-    assert any("status=completed" in c for c in gh.calls)
+    assert not any("status=" in c for c in gh.calls)  # GitHub leaves finished runs out of that list
 
 
 def test_a_job_that_still_waits_counts_until_now(dm, tmp_path):
@@ -361,7 +363,245 @@ def test_the_cap_is_reported_as_truncated(dm, tmp_path):
     runs = [_run(i, 10, "success") for i in range(1, 31)]
     out = dm.collect(FakeGh(runs, {}), days=7, max_runs=7, now=NOW,
                      durations=_durations_file(tmp_path, {}))
-    assert out["truncated"] and "more than 7 runs" in out["truncated"][0]
+    assert out["truncated"] and "at least 7 finished runs" in out["truncated"][0]
+
+
+# CIV-10, task 5755: the metrics read the whole week.
+class PagedGh(FakeGh):
+    """Serves the run lists as GitHub does: by `created` window, newest first,
+    100 a page. A read with a part of `slow` in its path times out on the first
+    try. One with a part of `dead` times out always."""
+
+    def __init__(self, *args, slow=(), dead=(), **kw):
+        super().__init__(*args, **kw)
+        self.slow, self.dead, self.timeouts = slow, dead, []
+
+    def __call__(self, path, timeout=None):
+        self.timeouts.append((path, timeout))
+        tries = sum(1 for p, _ in self.timeouts if p == path)
+        if any(x in path for x in self.dead) or (tries == 1 and any(x in path for x in self.slow)):
+            raise subprocess.TimeoutExpired("gh", timeout or 60)
+        m = re.search(r"workflows/([\w.-]+)/runs.*created=(\S+?)\.\.(\S+?)&page=(\d+)", path)
+        if not m or "workflow_dispatch" in path:
+            return super().__call__(path, timeout)
+        self.calls.append(path)
+        name, lo, hi, page = m.groups()
+        runs = self.pr_runs if name == "pr-check.yml" else self.batch_runs
+        hit = sorted((r for r in runs if lo <= r["created_at"] <= hi),
+                     key=lambda r: r["created_at"], reverse=True)[:1000]
+        return {"workflow_runs": hit[(int(page) - 1) * 100:int(page) * 100]}
+
+
+def _spread(n, days=7, conclusion=lambda i: "success"):
+    """`n` pr-check runs, spread evenly over the window. Run 1 is the newest."""
+    out = []
+    for i in range(1, n + 1):
+        t = NOW - timedelta(days=days) * (i / (n + 1))
+        out.append({**_run(i, 10, conclusion(i)), "created_at": _iso(t), "run_started_at": _iso(t),
+                    "updated_at": _iso(t + timedelta(minutes=10))})
+    return out
+
+
+def _collect(dm, gh, tmp_path, **kw):
+    return dm.collect(gh, days=7, now=NOW, durations=_durations_file(tmp_path, {}), **kw)
+
+
+def test_250_runs_are_all_read_and_the_span_is_the_whole_week(dm, tmp_path):
+    out = _collect(dm, PagedGh(_spread(250), {}), tmp_path)
+    assert out["pr_check"]["runs"] == 250
+    assert out["truncated"] == []
+    for key in ("pr_check", "queue_wait"):
+        assert (out[key]["from"], out[key]["to"]) == (_iso(NOW - timedelta(days=7)), _iso(NOW)), key
+
+
+def test_a_busy_day_is_read_past_its_first_page_and_no_run_counts_twice(dm):
+    runs = _spread(450, days=2)
+    runs.append({**runs[0], "id": 999, "created_at": _iso(NOW - timedelta(days=1))})  # on the edge of two days
+    got, since = dm._fetch_runs(PagedGh(runs, {}), dm.PR_WORKFLOW, "", NOW - timedelta(days=7), NOW, 5000)
+    assert len(got) == 451 and len({r["id"] for r in got}) == 451
+    assert since == NOW - timedelta(days=7)
+
+
+def test_a_cut_list_says_from_when_it_is_complete(dm):
+    runs, trunc = _spread(250), []
+    got, since = dm._fetch_runs(PagedGh(runs, {}), dm.PR_WORKFLOW, "", NOW - timedelta(days=7), NOW, 200, trunc=trunc)
+    assert len(got) == 200 and _iso(since) == runs[199]["created_at"]
+    assert _iso(since) in trunc[0]
+
+
+def test_the_limit_of_github_for_one_query_is_reported(dm):
+    trunc: list[str] = []
+    got, since = dm._fetch_runs(PagedGh(_spread(1200, days=0.9), {}), dm.PR_WORKFLOW, "",
+                                NOW - timedelta(days=7), NOW, 5000, trunc=trunc)
+    assert len(got) == 1000 and since > NOW - timedelta(days=1)
+    assert "1000 runs in one day" in trunc[0]
+
+
+def test_red_minutes_are_per_day_of_the_span_that_was_read(dm, tmp_path):
+    """2 days read, 120 red minutes: 60 a day. Divided by the 7 days asked for, it was 17."""
+    batch = [_push(301, NOW - timedelta(days=2), 0, "success"),
+             _push(302, NOW - timedelta(hours=10), 0, "failure"),
+             _push(303, NOW - timedelta(hours=8), 0, "success"),
+             _push(304, NOW - timedelta(days=5), 0, "success")]
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path, max_runs=3)
+    assert out["batch_main"]["from"] == _iso(NOW - timedelta(days=2))
+    assert out["quality"]["red_main_minutes_per_day"] == 60.0
+
+
+def test_a_slow_jobs_read_gets_a_second_longer_try(dm, tmp_path):
+    runs = [_run(1, 10, "success"), _run(2, 10, "success"), _run(3, 10, "success")]
+    jobs = {1: [_job("a", "success", 60)], 2: [_job("a", "success", 600)], 3: [_job("a", "success", 60)]}
+    gh = PagedGh(runs, jobs, slow=("runs/2/jobs",), dead=("runs/3/jobs",))
+    out = _collect(dm, gh, tmp_path)
+    assert out["queue_wait"]["max_min"] == 10.0  # the busy hour is in the numbers
+    assert out["queue_wait"]["runs_read"] == 2
+    tries = [t for p, t in gh.timeouts if "runs/2/jobs" in p]
+    assert tries == [dm.CALL_TIMEOUT_S, dm.RETRY_TIMEOUT_S] and tries[1] > tries[0]
+    assert [e for e in out["errors"] if "run 3" in e] and not [e for e in out["errors"] if "run 2" in e]
+
+
+def test_the_jobs_sample_is_even_and_red_runs_do_not_bias_the_queue_wait(dm, tmp_path, monkeypatch):
+    """Runs 1 to 20: each second one is red and waited 10 min, the others waited 1 min."""
+    monkeypatch.setattr(dm, "JOBS_SAMPLE", 4)
+    runs = _spread(20, conclusion=lambda i: "failure" if i % 2 == 0 else "success")
+    jobs = {r["id"]: [_job("unit", r["conclusion"], 600 if r["conclusion"] == "failure" else 60)] for r in runs}
+    out = _collect(dm, PagedGh(runs, jobs), tmp_path)
+    assert out["pr_check"]["runs"] == 20 and out["pr_check"]["red_rate"] == 0.5
+    assert out["pr_check"]["red_runs_read"] == 4
+    assert out["pr_check"]["top_failing_jobs"] == [{"name": "unit", "count": 4}]
+    assert out["queue_wait"]["runs_read"] == 4
+    assert [r["id"] for r in dm._sample(runs, 4)] == [1, 6, 11, 16]
+    assert out["queue_wait"]["median_min"] == 5.5  # 2 of the 4 sampled runs are red, not 4 of 6
+
+
+@pytest.mark.parametrize("part", ["workflows/pr-check.yml", "workflows/deploy.yml", "pulls?state=closed",
+                                  "pulls?state=open", "commits/"])
+def test_every_kind_of_read_gets_a_second_try(dm, tmp_path, part):
+    batch = [_push(302, NOW - timedelta(hours=10), 0, "failure")]
+    gh = PagedGh(_spread(3), _jobs_like_the_run(batch), batch_runs=batch, slow=(part,))
+    out = _collect(dm, gh, tmp_path)
+    assert any(part in p for p, _ in gh.timeouts)
+    assert out["errors"] == []
+
+
+def test_no_jobs_read_starts_late_and_the_note_names_the_group(dm, tmp_path, monkeypatch):
+    """A slow GitHub: the script ends by itself with its JSON, before the session kills it."""
+    monkeypatch.setattr(dm, "JOBS_END_S", -1)
+    batch = [_push(302, NOW - timedelta(hours=10), 0, "failure")]
+    out = _collect(dm, PagedGh(_spread(3), {}, batch_runs=batch), tmp_path)
+    assert "jobs of the main batches: 1 of 1 runs not read, the time ended" in out["errors"]
+    assert "jobs of pr-check: 3 of 3 runs not read, the time ended" in out["errors"]
+    assert out["pr_check"]["runs"] == 3
+    # Nothing was read, so there is no number. A 0 would read as a quiet week.
+    assert out["batch_main"] is None and out["queue_wait"] is None
+    assert out["quality"]["red_main_minutes_per_day"] is None
+
+
+def _cut_after(dm, monkeypatch, reads):
+    """The time for jobs reads ends after `reads` of them. One worker, so the order is fixed."""
+    left = [reads]
+
+    def fake_left(self, end):
+        if end != dm.JOBS_END_S:
+            return 1000.0
+        left[0] -= 1
+        return 1.0 if left[0] >= 0 else -1.0
+
+    monkeypatch.setattr(dm.Reader, "left", fake_left)
+    monkeypatch.setattr(dm, "JOBS_WORKERS", 1)
+
+
+def test_batches_that_the_time_cut_leave_the_span(dm, tmp_path, monkeypatch):
+    """60 red minutes on each of 7 days. With 3 of 7 days read it is still 60 a day, not 26."""
+    batch = []
+    for d in range(7):
+        red = NOW - timedelta(days=d, hours=12)
+        batch += [_push(400 + 2 * d, red + timedelta(hours=1), 0, "success"), _push(401 + 2 * d, red, 0, "failure")]
+    whole = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path)
+    assert whole["quality"]["red_main_minutes_per_day"] == 60.0
+    _cut_after(dm, monkeypatch, 6)
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path)
+    assert "jobs of the main batches: 8 of 14 runs not read, the time ended" in out["errors"]
+    assert out["batch_main"]["runs"] == 6 and out["batch_main"]["no_verdict"] == 0
+    assert out["batch_main"]["from"] == _iso(NOW - timedelta(days=3, hours=11) + timedelta(seconds=1))
+    assert 50 < out["quality"]["red_main_minutes_per_day"] < 60
+
+
+@pytest.mark.parametrize("dead", [("runs/401/jobs",), ("runs/402/jobs",)])
+def test_one_unread_batch_leaves_no_red_time_and_no_miss_count(dm, tmp_path, dead):
+    """An unread red batch hides red time, and an unread green one makes it longer."""
+    batch = [_push(400, NOW - timedelta(hours=9), 0, "success"), _push(401, NOW - timedelta(hours=10), 0, "failure"),
+             _push(402, NOW - timedelta(hours=20), 0, "success"), _push(403, NOW - timedelta(hours=21), 0, "failure")]
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch, dead=dead), tmp_path)
+    assert out["quality"]["red_main_minutes_per_day"] is None and out["selection_misses"] is None
+    assert out["batch_main"]["runs"] == 4 and out["batch_main"]["no_verdict"] == 1
+    assert "quality.red_main_minutes_per_day: the jobs of 1 batch runs were not read" in out["errors"]
+
+
+def test_no_batch_that_could_be_read_is_no_data(dm, tmp_path):
+    batch = [_push(400, NOW - timedelta(hours=9), 0, "failure"), _push(401, NOW - timedelta(hours=10), 0, "failure")]
+    out = _collect(dm, PagedGh([], {}, batch_runs=batch, dead=("/jobs",)), tmp_path)
+    assert out["batch_main"] is None and out["selection_misses"] is None
+    assert out["quality"]["red_main_minutes_per_day"] is None
+
+
+def test_a_cut_sample_is_still_even_over_the_window(dm, tmp_path, monkeypatch):
+    _cut_after(dm, monkeypatch, 8)
+    runs = _spread(64)
+    gh = PagedGh(runs, {r["id"]: [_job("a", "success", 60)] for r in runs})
+    out = _collect(dm, gh, tmp_path)
+    read = sorted(int(m.group(1)) for c in gh.calls if (m := re.search(r"runs/(\d+)/jobs", c)))
+    assert out["queue_wait"]["runs_read"] == 8 == len(read)
+    assert read == [1, 9, 17, 25, 33, 41, 49, 57]
+    assert sorted(r["id"] for r in dm._spread_order(runs)) == [r["id"] for r in runs]
+
+
+def test_the_waiting_runs_are_read_first_and_at_most_live_runs_per_state(dm, tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "LIVE_RUNS", 2)
+    live = [{**r, "id": 900 + r["id"], "status": st, "conclusion": None}
+            for st, r in zip(["queued"] * 4 + ["in_progress"] * 4, _spread(8), strict=True)]
+    gh = PagedGh([*live, *_spread(3)], {})
+    _collect(dm, gh, tmp_path)
+    order = [int(m.group(1)) for c in gh.calls if (m := re.search(r"runs/(\d+)/jobs", c))]
+    assert sorted(order[:4]) == [901, 902, 905, 906] and sorted(order[4:]) == [1, 2, 3]
+
+
+def test_a_release_that_still_runs_is_no_hotfix_yet(dm):
+    run = {**_dispatch(12, NOW - timedelta(hours=3)), "status": "in_progress", "conclusion": None}
+    gh = FakeGh([], {}, dispatch_runs=[run])
+    assert dm._hotfix_ids(gh, NOW - timedelta(days=1), NOW, 100, []) == []
+    run["status"] = "completed"
+    assert dm._hotfix_ids(gh, NOW - timedelta(days=1), NOW, 100, []) == [12]
+
+
+def test_the_time_limits_fit_in_the_ten_minutes_of_the_session(dm):
+    assert 0 < dm.JOBS_END_S < dm.END_S < 600
+
+
+def test_no_read_passes_the_end_of_the_script(dm, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(dm.time, "monotonic", lambda: clock[0])
+    seen: list[float] = []
+
+    def gh(path, timeout):
+        seen.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired("gh", timeout)
+
+    read = dm.Reader(gh)
+    clock[0] = dm.END_S - 100.0
+    with pytest.raises(dm.OutOfTime):
+        for _ in range(5):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                read("x")
+    assert seen == [60, 40.0] and clock[0] == dm.END_S < 600
+
+
+def test_a_job_that_a_rerun_copied_is_no_wait(dm):
+    copied = {"created_at": "2026-11-07T10:30:00Z", "started_at": "2026-11-07T10:00:00Z", "status": "completed"}
+    real = {"created_at": "2026-11-07T10:30:00Z", "started_at": "2026-11-07T10:32:00Z", "status": "completed"}
+    out = dm._queue_wait({1: [copied, real]}, NOW)
+    assert out["jobs"] == 1 and out["median_min"] == 2.0
 
 
 def test_a_negative_wait_counts_as_zero(dm):
@@ -480,19 +720,19 @@ def test_the_single_suite_job_of_a_run_from_before_civ4d_counts(dm, tmp_path):
 
 
 def test_a_run_with_no_unit_batch_verdict_is_never_green(dm, tmp_path):
-    """Fail closed. Run 202 passed, but no suite job is in its jobs, and the
-    jobs read of run 203 failed. Neither ends the stretch. Run 204 does."""
+    """Fail closed. Runs 202 and 203 passed, but no suite job is in their jobs.
+    Neither ends the stretch. Run 204 does. A failed read is another case:
+    test_one_unread_batch_leaves_no_red_time_and_no_miss_count."""
     t = NOW - timedelta(days=2)
     runs = [_push(201, t, 10, "failure"), _push(202, t + timedelta(minutes=20), 10, "success"),
             _push(203, t + timedelta(minutes=40), 10, "success"),
             _push(204, t + timedelta(minutes=90), 10, "success")]
-    out = _quality(dm, tmp_path, batch_runs=runs, fail=("runs/203/jobs",),
-                   batch_jobs={202: [_job("Lint & type-check", "success", 0)]})
+    out = _quality(dm, tmp_path, batch_runs=runs,
+                   batch_jobs={202: [_job("Lint & type-check", "success", 0)], 203: []})
     assert out["quality"]["red_main_minutes_per_day"] == round(90 / 7, 2)
     bm = out["batch_main"]
     assert bm["runs"] == 4 and bm["no_verdict"] == 2
     assert bm["red_rate"] == 0.5
-    assert any("jobs of run 203" in e for e in out["errors"])
 
 
 def test_the_verdict_reads_only_the_suite_jobs(dm):

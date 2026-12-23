@@ -14,7 +14,7 @@
 --   two words. The second keeps 'admin' off the `org` grant, so "everyone" is
 --   never a project admin.
 --
--- Who writes it: `tree.create_grant`, while PROJECT_MEMBERS_ORGS holds the
+-- Who writes it: `tree.create_grant` and `authority.grant_lead`, while PROJECT_MEMBERS_ORGS holds the
 --   org. Who reads it: `authority.project_reach` and `authority.project_admins`,
 --   under the same flag. Flag off, the column changes nothing.
 --

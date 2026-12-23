@@ -197,6 +197,15 @@ GRANT_WRITE_REFUSED_MEMBERS = (
 )
 #: The 403 of a change of the lead, for an org with members.
 LEAD_WRITE_REFUSED_MEMBERS = "Only a project admin can change who leads this project."
+#: The 403 of a new project that names a lead under a parent, with members.
+LEAD_CREATE_REFUSED_MEMBERS = (
+    "Only a project admin of the parent project can name a lead here. Create "
+    "the project without a lead, or ask them."
+)
+#: The 403 of a guidance write, for an org with members.
+GUIDANCE_WRITE_REFUSED_MEMBERS = (
+    "Only a project admin can change the agent guidance of this project."
+)
 #: The 403 of a re-parent of a project, for an org with members.
 PROJECT_MOVE_REFUSED_MEMBERS = "Only a project admin can move this project to another place."
 #: The 403 of a folder that becomes a project, for an org with members.
@@ -810,7 +819,8 @@ async def assert_may_name_lead(
             return
         raise HTTPException(status_code=403, detail=LEAD_ROOT_REFUSED)
     if not await may_write_grant(db, user, parent):
-        raise HTTPException(status_code=403, detail=LEAD_CREATE_REFUSED)
+        raise HTTPException(status_code=403, detail=(
+            LEAD_CREATE_REFUSED_MEMBERS if members_on(user) else LEAD_CREATE_REFUSED))
 
 
 async def assert_may_delete_task(db: Any, user: Any, task: Any) -> None:
@@ -874,7 +884,7 @@ async def guidance_write_refusal(db: Any, user: Any, project: Any) -> str:
     if await in_personal_tree(db, project):
         return PERSONAL_GUIDANCE_REFUSED
     if not await may_write_grant(db, user, project):
-        return GUIDANCE_WRITE_REFUSED
+        return GUIDANCE_WRITE_REFUSED_MEMBERS if members_on(user) else GUIDANCE_WRITE_REFUSED
     return ""
 
 

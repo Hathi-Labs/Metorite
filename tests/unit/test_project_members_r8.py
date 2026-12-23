@@ -34,13 +34,25 @@ Run::
   ``test_a_member_changes_the_status_columns``.
 * M8. ``A`` ``assert_may_archive_project``: returns at once.
   ``test_the_archive_is_for_a_project_admin``.
-* M9. ``admin.py`` ``_assert_source_visible``: returns at once.
-  ``test_a_copy_of_a_hidden_set_is_a_404``.
+* M9. ``admin.py`` ``_resolve_set_choice``: no ``load_visible_project`` on
+  ``copy_from`` (task 6484 wrote it). ``test_a_copy_of_a_hidden_set_is_a_404``.
 * M10. ``A`` ``grant_lead``: returns at once. ``test_a_new_lead_can_open_the_project``.
+* M11. ``A`` ``lock_grants``: returns at once.
+  ``test_two_admins_who_leave_together_keep_one``.
+* M12. ``A`` ``PROJECT_ADMINS_SQL``: no ``au.status = 'active'``.
+  ``test_who_counts_as_a_project_admin``.
+* M13. ``A`` ``MEMBER_PROJECTS_SQL``: no ``au.status = 'active'``.
+  ``test_the_walk_down_stops_and_an_inactive_person_has_no_group``.
+* M14 and M15. ``A`` ``MEMBER_PROJECTS_SQL``, the arm that walks DOWN only: no
+  ``p.personal_owner`` line, then no ``p.sealed_at`` line. The same test. M2
+  and M3 drop the line from both arms.
+* M16. ``tree.py`` ``create_grant``: the lock after the right.
+  ``test_each_grant_write_locks_before_it_reads_the_right``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import uuid
 from pathlib import Path
@@ -102,7 +114,7 @@ def test_no_new_sentence_names_a_permission() -> None:
              if isinstance(v, str) and (k.endswith("_MEMBERS") or k in (
                  "STATUS_EDIT_REFUSED", "PROJECT_ARCHIVE_REFUSED",
                  "LAST_ADMIN_REFUSED", "ORG_ROLE_REFUSED"))]
-    assert len(words) == 11
+    assert len(words) == 13
     assert not [v for v in words if ":" in v or "permission" in v]
 
 
@@ -117,6 +129,15 @@ def test_every_status_door_asks_the_one_rule() -> None:
     assert "may_edit_statuses(db, user, " in inspect.getsource(admin.describe_status_set)
     assert "may_edit_statuses(db, user, project_id)" in inspect.getsource(
         templates._apply_statuses)
+
+
+def test_each_grant_write_locks_before_it_reads_the_right() -> None:
+    from gateway.routes.projects import tree
+
+    for fn, right in ((tree.create_grant, "assert_may_write_grant("),
+                      (tree.delete_grant, "assert_may_revoke_grant(")):
+        src = inspect.getsource(fn)
+        assert 0 < src.index("await lock_grants(") < src.index("await " + right), fn.__name__
 
 
 def test_the_migration_is_an_expand() -> None:
@@ -244,6 +265,21 @@ def _rows(world, project: str) -> dict[str, str | None]:
         return {r.subject: r.role for r in c.execute(text(
             "SELECT subject, role FROM pm_project_grants WHERE project_id ="
             " CAST(:p AS uuid)"), {"p": project})}
+
+
+async def _bound(world, work) -> Any:
+    """*work* with a session of the app role, bound to the organization."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.projects.core import _tenant_session
+
+    async def go() -> Any:
+        token = bind_tenant(world.org)
+        try:
+            async with _tenant_session() as db:
+                return await work(db)
+        finally:
+            release_tenant(token)
+    return await tw._in_scope(world, go)
 
 
 async def _as(world, who: str, method: str, path: str,
@@ -417,6 +453,44 @@ class TestTheGrants:
         r = await _as(on, ORGADMIN, "DELETE", f"{path}/{t.grants[MEMBER]}")
         assert r.status_code == 200, "an org admin may: " + r.text
 
+    async def test_two_admins_who_leave_together_keep_one(self, on):
+        """Each one reads the other as still there, unless a lock orders them."""
+        for _ in range(4):
+            t = _tree(on)
+            second = _grant(on, t.top, VIEWER, "admin")
+            path = f"/nodes/{t.top}/grants"
+            got = await asyncio.gather(
+                _as(on, PADMIN, "DELETE", f"{path}/{t.grants[PADMIN]}"),
+                _as(on, VIEWER, "DELETE", f"{path}/{second}"))
+            codes = sorted(r.status_code for r in got)
+            assert codes == [200, 409], [r.text for r in got]
+            assert list(_rows(on, t.top).values()).count("admin") == 1
+
+    async def test_who_counts_as_a_project_admin(self, on):
+        """An admin above counts, a group admin counts, an inactive one does not."""
+        t = _tree(on)
+        assert await self._admins(on, t.sub) == [PADMIN]
+        assert await self._admins(on, t.sub, granted_only=False) == sorted([LEAD, PADMIN])
+        on.seeder.one("UPDATE pm_project_grants SET role = 'admin' WHERE id ="
+                      " CAST(:g AS uuid) RETURNING id", g=t.grants["crew"])
+        assert await self._admins(on, t.sub) == sorted([GROUPIE, PADMIN])
+        self._status(on, "suspended", PADMIN, GROUPIE)
+        try:
+            assert await self._admins(on, t.sub) == []
+        finally:
+            self._status(on, "active", PADMIN, GROUPIE)
+
+    @staticmethod
+    def _status(world, status: str, *people: str) -> None:
+        with world.admin.begin() as c:
+            c.execute(text("UPDATE app_user SET status = :s WHERE email = ANY(:e)"),
+                      {"s": status, "e": list(people)})
+
+    @staticmethod
+    async def _admins(world, project: str, granted_only: bool = True) -> list[str]:
+        return await _bound(world, lambda db: _a().project_admins(
+            db, world.org, project, granted_only=granted_only))
+
     async def test_a_new_lead_can_open_the_project(self, on):
         t = _tree(on)
         on.seeder.one("DELETE FROM pm_project_grants WHERE id = CAST(:g AS uuid)"
@@ -461,6 +535,23 @@ class TestTheEdges:
         r = await _as(on, OWNER_P, "POST", f"/nodes/{area}/archive")
         assert r.status_code == 200, r.text
 
+    async def test_the_walk_down_stops_and_an_inactive_person_has_no_group(self, on):
+        """The top is open. A personal node and a sealed node below it are not."""
+        t = _tree(on)
+        private = _sub(on, "Private", t.top, OWNER_P, personal_owner=OWNER_P)
+        sealed = _sub(on, "Sealed", t.top)
+        on.seeder.one("UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:p AS uuid)"
+                      " RETURNING id", p=sealed)
+        for who in (PADMIN, GROUPIE):
+            reach = await self._reach(on, who)
+            assert {t.top, t.sub} <= reach.member, who
+            assert not {private, sealed} & (reach.member | reach.admin), who
+        TestTheGrants._status(on, "suspended", GROUPIE)
+        try:
+            assert not {t.top, t.sub} & (await self._reach(on, GROUPIE)).member
+        finally:
+            TestTheGrants._status(on, "active", GROUPIE)
+
     async def test_the_member_read_drops_a_sealed_tree_and_another_org(self, on):
         """Read as the owner role too, which bypasses RLS: the SQL's own tenant
         line must hold with no help."""
@@ -485,21 +576,9 @@ class TestTheEdges:
 
     @staticmethod
     async def _reach(world, who: str) -> Any:
-        from gateway.routes.projects.core import _tenant_session
-
         user = SimpleNamespace(email=who, organization_id=world.org,
                                has_permission=lambda _p: False)
-
-        async def go() -> Any:
-            from acb_common.db import bind_tenant, release_tenant
-
-            token = bind_tenant(world.org)
-            try:
-                async with _tenant_session() as db:
-                    return await _a().project_reach(db, user)
-            finally:
-                release_tenant(token)
-        return await tw._in_scope(world, go)
+        return await _bound(world, lambda db: _a().project_reach(db, user))
 
 
 @_DB_GATE
@@ -526,11 +605,15 @@ class TestFlagOff:
         for act in ("archive", "unarchive"):
             r = await _as(off, VIEWER, "POST", f"/nodes/{t.sub}/{act}")
             assert r.status_code == 200, r.text
-        # The body's role is not read, and the read names no admins.
+        # The body's role is not read, and the answers have the keys of before.
         r = await _as(off, LEAD, "POST", f"/nodes/{t.top}/grants",
                       {"subject": VIEWER, "role": "admin"})
         assert r.status_code == 201 and _rows(off, t.top)[VIEWER] is None, r.text
-        assert "admins" not in (await _as(off, LEAD, "GET", f"/nodes/{t.top}/grants")).json()
+        assert "role" not in r.json()
+        read = (await _as(off, LEAD, "GET", f"/nodes/{t.top}/grants")).json()
+        assert "admins" not in read and not [x for x in read["rows"] if "role" in x]
+        assert "may_switch" not in (
+            await _as(off, LEAD, "GET", f"/nodes/{t.top}/status-set")).json()
         r = await _as(off, LEAD, "PATCH", f"/nodes/{t.sub}", {"lead": VIEWER})
         assert r.status_code == 200 and VIEWER not in _rows(off, t.sub), r.text
 

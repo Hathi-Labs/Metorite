@@ -11925,7 +11925,7 @@ MOVE_TASKS = Tool(
         " default, every subtask moves along. A value with no field in the"
         " destination drops, and the timeline of the task keeps it. Only the"
         " person who created a task, the project lead or a Projects admin can"
-        " move it. A move that would show the tasks to more people is refused: a"
+        " move it, and a member of the project where project members are on. A move that would show the tasks to more people is refused: a"
         " person makes it in the Metorite app. Returns the moved task"
         " ids and the dropped fields.") + _UNTRUSTED_NOTE
     ),
