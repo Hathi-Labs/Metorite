@@ -25489,9 +25489,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   times keeps the other one, as in an earlier mail with no `>` marks.
 - **Known limit, as on main.** With one form, a From change also swaps a name inside a sentence, or
   a form in the quote (task 6608).
-- **Known limit.** With a layout, three forms stay: a name inside a sentence, a form in a `>` quote,
-  and a form beside other words under a pasted mail. The save then adds the signature of the new
-  mailbox, and the window does not show it.
+- **Known limit.** With a layout, a name inside a sentence stays, and so does a form in a `>` quote.
+  A form beside other words under a pasted mail stays too. The save then adds the signature of the
+  new mailbox, and the window does not show it.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
 - **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft
