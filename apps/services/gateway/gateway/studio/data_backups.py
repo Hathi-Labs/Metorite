@@ -36,12 +36,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import mark_background, release_background
+from acb_common.studio_fields import NORMAL, stored_level
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -225,6 +226,11 @@ _RECORDS_SQL = (
     "ORDER BY row_key LIMIT :n + 1) a) b "
     "WHERE n <= :n AND (n = 1 OR size <= :bytes) ORDER BY row_key"
 )
+_LEVELS_SQL = (
+    "SELECT row_key, body->'spec'->>'sensitivity' FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind = 'field' AND object_id = CAST(:oid AS uuid)"
+)
 _FILES_SQL = (
     "SELECT id::text, record_id::text, field_key, name, mime, size_bytes, "
     "count(*) OVER () FROM (SELECT * FROM studio_backup_files "
@@ -307,15 +313,29 @@ async def read(db: Any, package_id: str, backup_id: str) -> Backup | None:
     return _backup(row) if row is not None else None
 
 
+async def withheld_keys(db: Any, backup: Backup, object_id: str) -> list[str]:
+    """The fields of one object that no export gives: each one whose level is
+    not ``normal`` (SHARE-2), in the backup or in the app of now. So a level
+    that rises after the copy binds too. An unknown level is ``restricted``.
+    The backup itself keeps each value, because a restore needs it."""
+    rows = (await db.execute(text(_LEVELS_SQL), {"bid": backup.id, "oid": object_id})).all()
+    keys = {str(r[0]) for r in rows if (stored_level(r[1]) or NORMAL) != NORMAL}
+    live = await objects_store.get_object(db, object_id)
+    keys |= {f.key for f in live.fields if f.level != NORMAL} if live is not None else set()
+    return sorted(keys)
+
+
 async def list_records(db: Any, backup: Backup, object_id: str, *,
-                       after: str = "",
+                       withheld: Collection[str] = (), after: str = "",
                        limit: int = PAGE_RECORDS) -> tuple[list[dict[str, Any]], str | None]:
     """One page of the records of one object of *backup*, in id order, and the
-    cursor of the next page. A page holds at least one record."""
+    cursor of the next page. A page holds at least one record. No record holds a
+    key of *withheld* (:func:`withheld_keys`)."""
     rows = (await db.execute(text(_RECORDS_SQL), {
         "bid": backup.id, "oid": object_id, "after": after, "n": limit,
         "bytes": PAGE_BYTES})).all()
-    records = [{"id": str(r[0]), "data": r[1]["data"], "created_at": r[1]["created_at"],
+    records = [{"id": str(r[0]), "data": {k: v for k, v in r[1]["data"].items()
+                                          if k not in withheld}, "created_at": r[1]["created_at"],
                 "updated_at": r[1]["updated_at"]} for r in rows]
     # ``read`` counts one row past the page, so a row that is left shows here.
     return records, records[-1]["id"] if rows and int(rows[0][2]) > len(rows) else None

@@ -149,14 +149,18 @@ async def list_backup_records(
     user: UserContext = Depends(handover_user),
 ) -> dict[str, Any]:
     """One page of the records of one table of the backup, in id order: at most
-    500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page."""
+    500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page.
+    ``withheld`` names each sensitive field, whose values are in no record."""
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
         backup = await _ready(db, user, pid, bid)
+        oid = _object_id(backup, object)
+        withheld = await data_backups.withheld_keys(db, backup, oid)
         records, after = await data_backups.list_records(
-            db, backup, _object_id(backup, object), after=cursor or "", limit=limit)
+            db, backup, oid, withheld=withheld, after=cursor or "", limit=limit)
         await _audit(db, user, backup)
-    return {"backup_id": backup.id, "object": object, "records": records, "next_cursor": after}
+    return {"backup_id": backup.id, "object": object, "records": records, "withheld": withheld,
+            "next_cursor": after}
 
 
 @router.get("/packages/{package_id}/backups/{backup_id}/files")

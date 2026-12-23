@@ -247,6 +247,39 @@ def test_r8_a_backup_gives_a_file_that_the_app_lost(world, monkeypatch) -> None:
     _run(world, go)
 
 
+@pytest.mark.parametrize("level", ["personal", "restricted", "a level of a later release"])
+def test_r8_an_export_gives_no_value_of_a_sensitive_field(world, level) -> None:
+    """The rule of SHARE-2. The level of the backup binds, and one that the live
+    field gets after the copy binds too. The backup itself keeps each value."""
+    def put(value: str | None) -> None:
+        change = ("spec - 'sensitivity'" if value is None
+                  else "jsonb_set(spec, '{sensitivity}', to_jsonb(CAST(:v AS text)))")
+        _admin(world, f"UPDATE studio_object_fields SET spec = {change} WHERE object_id = "
+                      "CAST(:o AS uuid) AND key = :k RETURNING 1",
+               o=world.inv, k=key, **({"v": value} if value is not None else {}))
+
+    async def page(bid: str) -> Any:
+        return await _records(world, bid, "invoice", agent=True)
+
+    plain = _run(world, lambda: _export(world))["backup_id"]
+    before = _run(world, lambda: page(plain))
+    key = next(k for r in before["records"] for k, v in r["data"].items() if v is not None)
+    assert before["withheld"] == []
+    put(level)
+    marked = _run(world, lambda: _export(world))["backup_id"]
+    late = _run(world, lambda: page(plain))
+    put(None)
+    early = _run(world, lambda: page(marked))
+    for got in (late, early):
+        assert got["withheld"] == [key]
+        assert [r["id"] for r in got["records"]] == [r["id"] for r in before["records"]]
+        assert all(key not in r["data"] for r in got["records"])
+    held = _admin(world, "SELECT body->'data'->:k FROM studio_backup_rows WHERE kind = 'record' "
+                         "AND backup_id = CAST(:b AS uuid) AND object_id = CAST(:o AS uuid)",
+                  k=key, b=marked, o=world.inv)
+    assert any(r[0] is not None for r in held)
+
+
 def test_r8_a_delete_and_a_render_do_not_wait_for_the_copy_of_the_renders(
         world, monkeypatch) -> None:
     """Between the copy of the renders and the copy of the uploads, a member

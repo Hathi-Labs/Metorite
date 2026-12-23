@@ -10773,6 +10773,7 @@ _STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
             "id": {"type": "string"}, "data": _UNTRUSTED_SCHEMA,
             "created_at": {"type": ["string", "null"]},
             "updated_at": {"type": ["string", "null"]}})},
+        "withheld": {"type": "array", "items": _SHAPED_OR_NULL},
         "files": {"type": "array", "items": _object({
             "id": {"type": "string"}, "record_id": {"type": "string"},
             "field": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA,
@@ -10891,7 +10892,12 @@ async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, A
                                          separators=(",", ":"))),
             "created_at": _str_or_none(row.get("created_at")),
             "updated_at": _str_or_none(row.get("updated_at"))})
+    # A missing key must never read as an empty value, so the names always leave.
+    withheld = body.get("withheld")
+    if not isinstance(withheld, list):
+        raise ToolError(TEXT_BUSY)
     return {"backup_id": str(bid), "object": str(name), "records": records,
+            "withheld": [shaped(k, _OBJECT_NAME_RE) for k in withheld],
             "next_cursor": _id(body.get("next_cursor"))}
 
 
@@ -10906,7 +10912,9 @@ STUDIO_EXPORT_DATA = Tool(
         " running, send package_id and backup_id again after some seconds. When state"
         " is ready, objects lists each table with its fields and its counts. Then send"
         " object too, and follow next_cursor until it is null. Each data is the JSON"
-        " text of the values of one record. Metorite keeps a backup for 30 days, and at"
+        " text of the values of one record. withheld names each sensitive field: its"
+        " values are in the backup and not in data, so never read them as empty."
+        " Metorite keeps a backup for 30 days, and at"
         " most 5 unused ones of an app. For the files of a table, send"
         " files true too: each file has a link that works for 10 minutes. Run the curl"
         " command of download, or powershell on Windows, with link in place of LINK and id"
