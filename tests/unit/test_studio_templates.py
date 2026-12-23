@@ -435,6 +435,9 @@ def test_no_form_opens_while_a_change_is_on_its_way() -> None:
         assert "<fieldset disabled={busy}" in text
     assert re.search(r'icon="Pencil" disabled=\{saving\}', quotes["screens/quotes/index.tsx"])
     assert re.search(r'icon="Pencil" disabled=\{busy\}', buys["screens/purchases/index.tsx"])
+    # The PO goes to the vendor of the first press, so the page may not show another choice while the card waits.
+    view = buys["screens/purchases/view.tsx"]
+    assert "<fieldset disabled={props.busy}" in view and "disabled={busy} onClick={() => onChoose(q.key)}" in view
     forms = reg.get_template_files("leave-planner")["screens/leave/forms.tsx"]
     assert "<fieldset disabled={sending}" in forms and "<fieldset disabled={saving}" in forms
     for text in (quotes["screens/quotes/index.tsx"], buys["screens/purchases/index.tsx"]):
