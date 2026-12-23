@@ -372,6 +372,7 @@ export interface DoorAnswer extends ActionResult {
     state?: undefined;
     status: number;
     code?: string;
+    host?: string;
 }
 
 export interface Drag {
