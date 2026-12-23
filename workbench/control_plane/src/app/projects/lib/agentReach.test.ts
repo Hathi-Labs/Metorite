@@ -1,3 +1,5 @@
+import { mergeRun, type AgentRun } from "./agentRuns";
+import { canOpenSession, canSteer } from "./agentReach";
 /**
  * FORGE-STEER (task 6527): the "Open session" values. A program typed each
  * one, so a bad link or a bad command must not show.
@@ -75,5 +77,31 @@ describe("the message to the running agent", () => {
 
   it("sends a steer with its key", () => {
     expect(steerPayload(" go on ", "k1")).toEqual({ kind: "steer", body: "go on", idempotency_key: "k1" });
+  });
+});
+
+describe("which runs take a steer and show the button", () => {
+  const live = { status: "in_progress", state: "working", steers: [] };
+
+  it("steers only a run whose session still speaks", () => {
+    expect(canSteer(live)).toBe(true);
+    expect(canSteer({ ...live, state: "stale" })).toBe(false);
+    expect(canSteer({ ...live, stranded: { last_word_ms: 1 } })).toBe(false);
+    expect(canSteer({ ...live, status: "awaiting" })).toBe(false);
+    expect(canSteer({ ...live, steers: undefined })).toBe(false);
+  });
+
+  it("offers the Claude list only for Claude or a box", () => {
+    expect(canOpenSession(undefined, "Claude Code")).toBe(false);
+    expect(canOpenSession(null, "Claude Code")).toBe(true);
+    expect(canOpenSession(null, "Box metorite-home")).toBe(true);
+    expect(canOpenSession(null, "Cursor")).toBe(false);
+    expect(canOpenSession({ session: "0a1b2c3d" }, "Cursor")).toBe(true);
+  });
+
+  it("drops both keys when a fresh run has none", () => {
+    const held = { id: "r", reach: null, steers: [] } as unknown as AgentRun;
+    const next = mergeRun(held, { id: "r" } as AgentRun);
+    expect("reach" in next || "steers" in next).toBe(false);
   });
 });

@@ -105,7 +105,14 @@ import {
   newIdempotencyKey,
 } from "../lib/agentRuns";
 import { goneAddressee } from "../lib/agentQuestions";
-import { newestSteer, reachOf, STEER_MAX, steerPayload } from "../lib/agentReach";
+import {
+  canOpenSession,
+  canSteer,
+  newestSteer,
+  reachOf,
+  STEER_MAX,
+  steerPayload,
+} from "../lib/agentReach";
 import { AgentOpenSession } from "./AgentOpenSession";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
@@ -852,9 +859,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   // FORGE-STEER: the two keys come to the run's own member only, with the flag
   // on. A missing key draws nothing new.
-  const canOpen = live.reach !== undefined && isRunMember(live, me);
-  const steering =
-    canReply && live.steers !== undefined && live.status !== "awaiting" && isRunMember(live, me);
+  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  const steering = canReply && canSteer(live) && isRunMember(live, me);
   const lastSteer = steering ? newestSteer(live.steers) : null;
   const openControl = canOpen ? (
     <AgentOpenSession
@@ -1016,7 +1022,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />
 
-        {lastSteer ? (
+        {/* "Steer not read" speaks for the same message, so only one line shows. */}
+        {lastSteer && !live.steer_unread ? (
           <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
             {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
           </p>

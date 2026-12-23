@@ -79,6 +79,31 @@ export function newestSteer(value: unknown): SteerState | null {
   return row && id ? { id, read: row.read === true } : null;
 }
 
+/**
+ * A steer is a note that the live session reads at its next call. So it goes
+ * only to a run whose session still speaks. For a quiet or stranded run the box
+ * stays the reply, because a reply can wake a session and a note cannot.
+ */
+export function canSteer(run: {
+  status: string;
+  state?: string | null;
+  stranded?: unknown;
+  steers?: unknown;
+}): boolean {
+  return (
+    run.steers !== undefined && run.status === "in_progress" && run.state !== "stale" && !run.stranded
+  );
+}
+
+/**
+ * The Open button. With a report it always shows. With none it shows only for
+ * Claude or a box, because the fallback link is the Claude list of sessions.
+ */
+export function canOpenSession(reach: unknown, client: string): boolean {
+  if (reach === undefined) return false;
+  return reachOf(reach) !== null || /^(claude|box)\b/i.test(client);
+}
+
 export interface AgentSteerBody {
   kind: "steer";
   body: string;

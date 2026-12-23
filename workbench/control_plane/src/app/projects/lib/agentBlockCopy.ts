@@ -46,7 +46,7 @@ export const BLOCK_COPY = {
   sendMessage: "Send a message",
   message: "Message the running agent",
   messageSent: "Your last message: sent.",
-  messageRead: "Your last message: the agent read it.",
+  messageRead: "Your last message: the agent got it.",
   stopping: "Stopping…",
   waiting: (who: string) => `${who} waits`,
 

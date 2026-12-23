@@ -509,6 +509,9 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
   // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
   if (!("steer_unread" in fresh)) delete next.steer_unread;
+  // FORGE-STEER: the same for the two keys of a flag that can go off.
+  if (!("reach" in fresh)) delete next.reach;
+  if (!("steers" in fresh)) delete next.steers;
   return next;
 }
 
