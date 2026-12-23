@@ -13,6 +13,7 @@
  */
 import type { FieldSpec } from "./fieldCheck";
 import { tableBlock } from "./blocks";
+import type { StudioSource } from "./dataDoor";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
 import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
@@ -24,7 +25,7 @@ import {
 import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
-import { resolveMe } from "./meToken";
+import { hasMe, resolveMe } from "./meToken";
 import { rowActionsFor } from "./rowAction";
 import { bulkActionsFor } from "./bulkAction";
 import {
@@ -306,7 +307,16 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   if (view.block === "chart" || view.block === "stat") {
     const out = view.block === "chart" ? chartViewBlock(view, { actions: ctx.actions })
       : statViewBlock(view, { actions: ctx.actions });
-    return out.ok ? { kind: "node", node: out.node } : problem(out.reason);
+    if (!out.ok) return problem(out.reason);
+    // The aggregate read takes an email, and refuses the literal `me` (task 5149). So a tile resolves the token as
+    // a list does, and waits for the session email.
+    const source = out.node.props.source as StudioSource;
+    if (!hasMe(source)) return { kind: "node", node: out.node };
+    const read = ctx.objects.find((o) => o.name === viewObjectName(view, ctx.actions));
+    if (waitsForEmail({ source }, read?.fields, ctx.email)) return { kind: "loading" };
+    const filter = ownListArgs({ source }, read?.fields, ctx.email).filter;
+    const mine = { ...source, args: { ...source.args, filter } };
+    return { kind: "node", node: { ...out.node, props: { ...out.node.props, source: mine } } };
   }
 
   const name = viewObjectName(view, ctx.actions);

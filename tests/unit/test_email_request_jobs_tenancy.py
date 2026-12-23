@@ -317,6 +317,10 @@ _NO_TENANT_CALLS = {
     # ``_account_row`` and ``label_settle``.
     "settle_closed_task":
         lambda: replyzero_mod.settle_closed_task(_ACC, "t-1", None),
+    # Task 6488: the late label of a busy Fix. The same body.
+    "settle_busy_fix":
+        lambda: replyzero_mod.settle_busy_fix(
+            _ACC, "t-1", "AWAITING", "Awaiting Reply", None),
     "_create_block_filter":
         lambda: senders_mod._create_block_filter(_ACC, "spam@x.test"),
     "_remove_block_filter":
@@ -333,7 +337,7 @@ _MODULES = (drafting_mod, cleanup_mod, voice_mod, replyzero_mod, senders_mod,
 
 
 def test_every_job_has_a_no_tenant_case():
-    assert set(_NO_TENANT_CALLS) == {"settle_closed_task"} | {
+    assert set(_NO_TENANT_CALLS) == {"settle_closed_task", "settle_busy_fix"} | {
         n for names in THE_JOBS.values() for n in names}
 
 
@@ -447,6 +451,58 @@ def test_the_compose_stream_task_keeps_the_organization_of_its_request(
 
 
 # ── R8 helpers ──────────────────────────────────────────────────────────────
+
+
+def test_the_late_label_of_a_fix_keeps_the_organization_of_its_request(
+    identity, monkeypatch,  # noqa: F811
+):
+    """Task 6488. The Fix route gives its queue to the correction, and the step
+    runs after the answer under the organization of the member.
+
+    Sync on purpose: ``TestClient`` runs its own loop."""
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.main import TenantScopeMiddleware
+    from gateway.routes.email.automation import rules as rules_mod
+
+    ran_under: list[str | None] = []
+
+    @asynccontextmanager
+    async def _session():
+        yield AsyncMock()
+
+    async def _step() -> None:
+        ran_under.append(current_tenant())
+
+    async def _correct(*_a, background):
+        background.add_task(_step)
+        return {"ok": True}
+
+    monkeypatch.setattr(rules_mod, "_tenant_session", _session)
+    monkeypatch.setattr(rules_mod, "_assert_account_owner", AsyncMock())
+    monkeypatch.setattr(rules_mod, "_assert_thread_in_mailbox", AsyncMock())
+    monkeypatch.setattr(rules_mod, "_load_rules", AsyncMock(return_value=[
+        {"id": "r-1", "name": "FYI", "system_type": "FYI"}]))
+    monkeypatch.setattr(
+        replyzero_mod, "apply_thread_status_correction", _correct)
+
+    app = FastAPI()
+    app.post("/fix")(rules_mod.rule_feedback)
+    app.add_middleware(TenantScopeMiddleware)
+    token = clear_tenant()
+    try:
+        with TestClient(app) as client:
+            answer = client.post(
+                "/fix",
+                headers={"X-User-Email": _OWNER, "Authorization": "Bearer tok"},
+                json={"account_id": _ACC, "sender": "", "expected": "r-1",
+                      "thread_id": "t-1"})
+    finally:
+        release_tenant(token)
+    assert answer.status_code == 200, answer.text
+    assert ran_under == [ORG], "the step ran with no tenant, or did not run"
 
 
 class _JobProvider(_FakeProvider):
