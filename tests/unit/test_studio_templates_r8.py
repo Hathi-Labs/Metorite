@@ -880,8 +880,8 @@ def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatc
     """Ana presses, and her card waits. Ben moves the shipment. Then Ana approves. The card names `files`, so the door
     answers 409 ``record_changed``, and only the line of Ben is stored."""
     from fastapi.responses import JSONResponse
-    from gateway.routes.studio import invoke
     from gateway import app_requests
+    from gateway.routes.studio import invoke
 
     pid = _shipments(world, monkeypatch)
     monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
