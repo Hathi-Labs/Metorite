@@ -243,7 +243,7 @@ function OfferForm(props: CandidateProps) {
             <Input id="of-joins" type="date" min={today} value={d.joiningDate} onChange={(e) => set({ joiningDate: e.target.value })} {...errorProps("of-joins", problems.joiningDate)} />
           </Field>
           <div className="@[44rem]:col-span-2">
-            <Field id="of-note" label="Terms or a note" error={problems.note} hint="Optional. Each member who can open this app can read the offer. The lists do not show it.">
+            <Field id="of-note" label="Terms or a note" error={problems.note} hint="Optional. Each member who can open this app can read the offer. The lists show the joining date, but not the amount or the note.">
               <Textarea id="of-note" rows={2} value={d.note} onChange={(e) => set({ note: e.target.value })} {...errorProps("of-note", problems.note)} />
             </Field>
           </div>
