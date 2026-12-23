@@ -534,7 +534,8 @@ SELECT count(*) FROM changed"""
 _EDIT_SQL = f"""
 WITH changed AS (
 UPDATE team_channel_messages
-   SET body = CAST(:body AS text), media_name = CAST(:media AS text), edited = true
+   SET body = CAST(:body AS text), media_name = CAST(:media AS text), edited = true,
+       voice_state = NULL
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
    AND source = CAST(:source AS text)
@@ -551,7 +552,7 @@ RETURNING id
 _DELETE_SQL = f"""
 WITH changed AS (
 UPDATE team_channel_messages
-   SET kind = 'deleted', body = '', media_name = NULL
+   SET kind = 'deleted', body = '', media_name = NULL, voice_state = NULL
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
    AND source = CAST(:source AS text)
@@ -572,6 +573,41 @@ SELECT source_key
    AND source = CAST(:source AS text)
    AND source_key = ANY(CAST(:keys AS text[]))
 """
+
+#: The voice notes out of *keys* that nobody tried to read, and who sent each.
+_VOICE_WANTED_SQL = f"""
+SELECT source_key, sender_id, sender_address
+  FROM team_channel_messages
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND source = CAST(:source AS text)
+   AND source_key = ANY(CAST(:keys AS text[]))
+   AND kind = 'voice'
+   AND body = ''
+   AND NOT edited
+   AND voice_state IS NULL
+"""
+
+#: One step of a voice note (``team_chats.md`` §7.11 item 4). The row lock of
+#: the UPDATE lets one caller take a step, so a note is paid for once. An edit
+#: and a delete clear the state, so the words of the audio never follow them. An
+#: edited note never starts again: an edit to an empty text would else let its
+#: sender make the org pay for the same note twice.
+_VOICE_SQL = f"""
+UPDATE team_channel_messages
+   SET voice_state = CAST(:to AS text), body = CAST(:body AS text)
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND source = CAST(:source AS text)
+   AND source_key = CAST(:key AS text)
+   AND kind = 'voice'
+   AND body = ''
+   AND NOT edited
+   AND voice_state IS NOT DISTINCT FROM CAST(:was AS text)
+"""
+
+VOICE_STATES: tuple[str, ...] = (
+    "working", "done", "empty", "no_credits", "too_long", "failed")
 
 #: One hole for each active channel of the list, in the bound org. A repeat of
 #: the same hole changes nothing (``uq_team_channel_gaps_once``).
@@ -687,6 +723,39 @@ async def held_keys(db: Any, channel_id: Any, source: str, keys: Iterable[str]) 
         return set()
     rows = await _run(db, _HELD_KEYS_SQL, {"cid": cid, "source": source, "keys": wanted}, "held")
     return set(rows.scalars().all())
+
+
+async def voice_wanted(db: Any, channel_id: Any, source: str, keys: Iterable[str],
+                       ) -> dict[str, tuple[str | None, str | None]]:
+    """The voice notes of *keys* that nobody tried to read (TC-8b). Each one has
+    the id and the phone of its sender, because a key is no proof of a sender."""
+    wanted = [k for k in dict.fromkeys(keys) if k]
+    cid = _channel_uuid(channel_id)
+    if not wanted or cid is None:
+        return {}
+    rows = await _run(db, _VOICE_WANTED_SQL,
+                      {"cid": cid, "source": source, "keys": wanted}, "voice")
+    return {key: (sender_id, phone) for key, sender_id, phone in rows.all()}
+
+
+async def move_voice(db: Any, channel_id: Any, source: str, key: str, *,
+                     was: str | None, to: str, words: str = "") -> bool:
+    """Move the voice note *key* from the state *was* to *to*. True when this
+    call moved it.
+
+    ``None`` to ``working`` is the claim before the paid call. Only ``done``
+    carries *words*, and they become the body of the row. A note that a person
+    deleted or edited has left the state, so nothing changes.
+    """
+    if to not in VOICE_STATES or was not in (None, "working") or (to == "done") != bool(words):
+        raise TeamChannelError("bad_state", "unknown step of a voice note")
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return False
+    result = await _run(db, _VOICE_SQL, {
+        "cid": cid, "source": source, "key": key, "was": was, "to": to,
+        "body": clean_text(words, MAX_BODY)}, "voice")
+    return bool(result.rowcount)
 
 
 async def record_gaps(

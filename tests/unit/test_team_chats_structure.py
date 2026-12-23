@@ -64,10 +64,10 @@ def test_each_join_of_the_payer_names_the_org_of_the_group() -> None:
     foreign key holds no org. So each join of the payer names the org of the
     group, beside RLS. The R8 test cannot see a missing predicate, because RLS
     on ``app_user`` hides the member of another org there."""
-    from gateway.team_channels import insight_batch
+    from gateway.team_channels import payer
     from gateway.team_channels.store import _BOUND_ORG
 
-    sql = " ".join(insight_batch._GROUP.split())
+    sql = " ".join(payer.GROUP.split())
     for alias in ("i", "p", "l", "lu", "r"):
         assert f"{alias}.organization_id = c.organization_id" in sql, alias
     assert "a.organization_id = r.organization_id" in sql
@@ -93,6 +93,16 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
         assert not {n for n in named if n.rsplit(".", 1)[-1] in _READS}, path
         # And no SQL of their own on the two tables.
         assert "team_channel_insight" not in path.read_text(encoding="utf-8-sig"), path
+    # The one door for the morning push (TC-9d, D-TCH-13) gives integers only.
+    counts = next(n for n in ast.parse(
+        (_PACKAGE / "day_counts.py").read_text(encoding="utf-8")).body
+        if isinstance(n, ast.ClassDef) and n.name == "Counts")
+    assert [ast.unparse(f.annotation) for f in counts.body
+            if isinstance(f, ast.AnnAssign)] == ["int", "int", "int"]
+    push = {n for n in _imports(gateway / "reach" / "groups_push.py") if "team_channels" in n}
+    assert {n.split(".")[2] for n in push if n.count(".") > 1} == {"day_counts", "flags"}
+    assert {p.name for p, src in _sources() if "day_counts" in src} == {
+        "groups_push.py", "my_day.py"}
     # And of the whole platform, two routes and the job read one.
     users = {p for p, src in _sources() if p.parent != _PACKAGE and "team_channels" in src and any(
         n in ("gateway.team_channels.insights", "gateway.team_channels.my_day")

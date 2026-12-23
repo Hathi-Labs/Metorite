@@ -1931,7 +1931,9 @@ class FlagRegistry(BaseSettings):
     # (mail_intelligence.md §5.1). The text route reads the stored text first.
     # `*` lists each org. Empty means off, the default: no job and no row, and
     # the route is as before. Only the storage meter reads the empty table.
-    # The job also needs `JOB_QUEUE`.
+    # The job also needs `JOB_QUEUE`. The flag also opens the operator script
+    # `scripts/backfill_email_attachment_texts.py`, the pass over the files of
+    # older mail (§5.2, MIQ-3), which reads it at its start only.
     # The one reader is
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
@@ -3479,6 +3481,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_chats_connect_orgs: str = ""
 
+    # ── The morning push of the groups (TC-9d, task 6328) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and WEB_PUSH_ENABLED on too, a
+    # member who reads a group gets one push on a working morning, with the
+    # counts of yesterday. It holds no text and no name. The one reader is
+    # `gateway.team_channels.flags.team_chats_day_push_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it,
+    # because it reaches a real person (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_team_chats_day_push_r8.py, tests/unit/test_flag_reload.py.
+    team_chats_day_push_orgs: str = ""
+
     # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty closes no
@@ -3503,6 +3517,20 @@ class FlagRegistry(BaseSettings):
     # because it stores the words of real people and a model reads them.
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
+
+    # ── The voice notes of a linked group (TC-8b, task 6464) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway asks the link service for the audio of a voice note of
+    # a linked group, and a speech service turns it into text. The org pays.
+    # Off, no audio is asked for and the door of the audio answers a signed
+    # 404. The one reader is
+    # `gateway.team_channels.flags.team_chats_voice_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_team_chats_voice_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_voice_orgs: str = ""
 
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
@@ -3853,8 +3881,10 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_day_push_orgs
     team_chats_off_orgs
     team_chats_orgs
+    team_chats_voice_orgs
     teams_orgs
     today_rule_orgs
     tool_search_orgs

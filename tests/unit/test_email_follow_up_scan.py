@@ -22,19 +22,25 @@ import re
 
 from gateway.routes.email.automation import followups as rz
 
-_SRC_RAW = inspect.getsource(rz._maybe_send_follow_up_reminders)
-# Comments are stripped before the SQL-shape checks below: the code carries a
-# comment explaining the bug, and a guard that trips on its own explanation is
-# worse than no guard — the next person deletes the comment to make CI pass.
-_SRC = "\n".join(
-    ln for ln in _SRC_RAW.splitlines() if not ln.lstrip().startswith("#")
-)
+
+def _code(obj: object) -> str:
+    """The source of *obj* with no comment line. The code carries a comment
+    explaining the bug, and a guard that trips on its own explanation is worse
+    than no guard — the next person deletes the comment to make CI pass."""
+    return "\n".join(ln for ln in inspect.getsource(obj).splitlines()
+                     if not ln.lstrip().startswith("#"))
+
+
+# EM-T4a-3 item 4 split the scan. The selection is in the read block, and the
+# stamp is in a block of its own, so the shape checks read the whole module.
+_SRC = _code(rz._read_scan)
+_MODULE = _code(rz)
 
 
 def test_no_bare_parameter_null_test() -> None:
     """The exact construct that killed it. A bind parameter compared only to
     NULL has no type context, and asyncpg refuses to guess."""
-    assert not re.search(r":\w+\s+IS\s+(NOT\s+)?NULL", _SRC), (
+    assert not re.search(r":\w+\s+IS\s+(NOT\s+)?NULL", _MODULE), (
         "a bare ':param IS NULL' is back - this raises AmbiguousParameterError "
         "on asyncpg and the whole scan dies silently"
     )
@@ -98,6 +104,8 @@ def test_skipped_stale_threads_are_not_marked_reminded() -> None:
     means "we nudged this", and the column is re-armed by _upsert_thread_status
     when a thread changes hands — so a stale thread that comes back to life
     becomes eligible again on its own merits."""
-    assert "follow_up_reminded_at = now()" in _SRC  # only on the act path
+    # Only on the act path: one statement of the module, and not in the read.
+    assert "follow_up_reminded_at = now()" in rz._STAMP_SQL
     # The exclusion is a WHERE clause, not an UPDATE of the stale rows.
-    assert _SRC.count("follow_up_reminded_at = now()") == 1
+    assert _MODULE.count("follow_up_reminded_at = now()") == 1
+    assert "UPDATE" not in _SRC

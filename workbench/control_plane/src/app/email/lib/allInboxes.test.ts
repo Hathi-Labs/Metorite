@@ -355,7 +355,9 @@ describe("email-import-panel-each", () => {
 
   it("draws the panel of the mailbox in view on the page, named with two or more mailboxes", () => {
     const page = codeOnly(read("page.tsx"));
-    expect(page).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(page).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(page).toContain("key={importPanelAccount.id}");
     expect(page).toContain("mailbox={accounts.length > 1 ? importPanelAccount : undefined}");
     // No single pending mailbox is left on the page.
