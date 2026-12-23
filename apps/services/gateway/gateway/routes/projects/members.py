@@ -45,6 +45,7 @@ from gateway.routes.projects.authority import (
     MEMBERS_UP_SQL,
     grant_write_refusal,
     in_personal_tree,
+    leads_above,
     members_on,
     project_admins,
     project_reach,
@@ -87,13 +88,6 @@ LEFT JOIN org_group og ON 'group:' || og.slug = g.subject
 WHERE g.organization_id = CAST(:org AS uuid)
   AND (up.owned_by IS NULL OR lower(g.subject) = up.owned_by)
 ORDER BY up.depth, g.subject
-"""
-
-#: The lead of the project and of each project above it, nearest first.
-_LEADS_SQL = f"""
-WITH RECURSIVE {MEMBERS_UP_SQL}
-SELECT lower(btrim(lead)) AS lead, id AS project_id, name AS project_name, depth
-FROM up WHERE nullif(btrim(lead), '') IS NOT NULL ORDER BY depth
 """
 
 _COMPANY_SQL = "SELECT display_name FROM organization WHERE id = CAST(:org AS uuid)"
@@ -159,7 +153,7 @@ async def list_members(
         me = str(vis.email or "").lower()
         walk = {"pid": str(node.id), "org": org, "max_depth": APP_WALK_MAX_DEPTH}
         grants = (await db.execute(text(_MEMBERS_SQL), {**walk, "me": me})).fetchall()
-        leads = (await db.execute(text(_LEADS_SQL), walk)).fetchall()
+        leads = await leads_above(db, org, node.id)
         above = {str(g.project_id) for g in [*grants, *leads] if g.depth}
         seen = await visible_parent_ids(db, vis, above) if above else set()
 
