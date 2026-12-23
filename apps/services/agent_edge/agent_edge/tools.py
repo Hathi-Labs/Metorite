@@ -14856,7 +14856,7 @@ _REACH_INPUT: dict[str, Any] = {
     "properties": {
         "run_id": {**_RUN_ID_INPUT,
                    "description": "The open run that the session works for."},
-        "session": {"type": "string", "pattern": REACH_SESSION_PATTERN, "description": (
+        "session_id": {"type": "string", "pattern": REACH_SESSION_PATTERN, "description": (
             "The id of the background session, as `claude attach` takes it.")},
         "url": {"type": "string", "maxLength": 200, "pattern": REACH_URL_PATTERN,
                 "description": (
@@ -14880,7 +14880,10 @@ async def _report_session_reach(ctx: Context, args: dict[str, Any]) -> dict[str,
     :data:`REACH_KEYS` only. The gateway takes the member, the connection, the
     machine and the organization from the signed context."""
     _refuse_nul(args, ("name",))
-    payload = {key: str(args[key]) for key in REACH_KEYS if args.get(key) is not None}
+    # The tool input is `session_id`: `session` is the MCP session handle of
+    # the edge (:data:`SESSION_INPUT`). The body of the gateway says `session`.
+    given = {**args, "session": args.get("session_id")}
+    payload = {key: str(given[key]) for key in REACH_KEYS if given.get(key) is not None}
     _, body = await _write(
         ctx, "POST", RUN_REACH_ROUTE, TEXT_REACH_NOT_FOUND,
         path_params={"run_id": str(args["run_id"])}, json_body=payload,
@@ -14904,7 +14907,7 @@ REPORT_SESSION_REACH = Tool(
     input_schema=_REACH_INPUT,
     output_schema=_REACH_OUTPUT,
     route=RUN_REACH_ROUTE,
-    params={"run_id": "run_id", "session": "session", "url": "url",
+    params={"run_id": "run_id", "session_id": "session", "url": "url",
             "account": "account", "name": "name"},
     not_found=TEXT_REACH_NOT_FOUND,
     run=_report_session_reach,
