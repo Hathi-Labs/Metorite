@@ -25,6 +25,8 @@ CIV-33e are BUILT.
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
 unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
+**CIV-9e is BUILT on 2026-12-23** (task 6590, branch `civ-r8-workers`). Each R8 shard
+of a release runs 4 pytest-xdist workers too.
 **CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
 The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
@@ -1251,10 +1253,13 @@ its own two databases (`tests/conftest.py`), and both services keep their data i
 memory. The file list goes through `scripts/pytest_only_selected.py`. The list,
 the split, the guard and the 90-minute limit do not change.
 
-**Measured 2026-12-23** on commit `54d673e743`. The slowest shard took 26 minutes
-with four workers (trial run 51272487920) and 47 with one process (release run
-51256744738). The same 36,806 test ids ran with the same results, and no test
-needed a retry. The lowest free memory was 3.0 GB.
+**Measured 2026-12-23** on commit `54d673e743`. The test step of the slowest shard
+took 25 minutes with four workers (trial run 51272487920). It took 47 minutes with
+one process (release run 51256744738). The same 36,806 test ids ran with the same
+results. The trial needed no retry, and the release run needed one. The lowest free
+memory of the trial was 3.0 GB.
+
+A shard fails when its report holds no test. Its log gets a memory line each 30 s.
 
 Fence: `tests/unit/test_deploy_pipeline.py`.
 
