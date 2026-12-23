@@ -997,6 +997,7 @@ def _read_all(w: Any, run_id: str, email: str, tag: str = "A",
                     loop = asyncio.get_running_loop()
                     loop.call_later(0.05, service._hub_emit, run_id, step)
                     loop.call_later(0.1, service._hub_close, run_id)
+            assert step["output"] is live  # each reader of the hub shares the event
             return got, seen
         finally:
             service._HUBS.pop(run_id, None)
@@ -1019,7 +1020,6 @@ def test_r8_the_trigger_step_of_a_studio_run_is_short_on_both_routes(w, live) ->
     assert _outputs(events, "start") == [short] * (2 if live else 1)
     shown = json.dumps([got, events])
     assert not [x for x in (payload["record_id"], LEAD, "changed") if x in shown]
-    # The reader before the owner changed no shared event.
     got, events = _read_all(w, run_id, OWNER_A, live=hub)
     assert got["node_results"] == _steps(payload) and got["output"] == [payload, "end"]
     assert _outputs(events, "start") == [payload] * (2 if live else 1)
