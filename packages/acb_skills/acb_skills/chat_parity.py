@@ -1202,6 +1202,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The member picks an image on the device as the app logo. A model cannot hold the bytes.",
     ),
+    # STU-ART (task 6545): a graphic of an app, which `AppImage` draws in a screen. The tool that makes
+    # one comes with ART-3 (task 6546).
+    "GET /api/studio/packages/{}/assets": (
+        "download",
+        "The WebP of one graphic of an app, as the picture that a screen draws. It reads, and makes no change.",
+    ),
     # STORE-2 (task 5573): "Upload an app folder". The member picks a zip on the device, and the
     # browser sends its files. An outside agent has studio_check and studio_push for the same act.
     "POST /api/studio/folder/check": (

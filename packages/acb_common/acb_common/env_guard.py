@@ -566,6 +566,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # confirm and remove the links of an org. A tenant must not open it for
     # another org, so only the operator writes it.
     "GRAPH_REVIEW_ORGS",
+    # STU BRAIN-8a: STUDIO_CORE_READS_ORGS opens the CRM records and the project
+    # tasks of an org to its Studio apps. Only the operator writes it.
+    "STUDIO_CORE_READS_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
