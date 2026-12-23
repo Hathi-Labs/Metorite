@@ -8,8 +8,18 @@
  * composes `EmptyState` (the empty box, with its disabled arm) and `Skeleton` (the loading shape),
  * so it adds no colour, no control and no second empty state. Which state to draw, and each
  * sentence, come from `lib/studio/blockState.ts`. A preset never writes its own copy of them.
+ *
+ * **A wrapper too (task 6603).** A screen of a Studio app may wrap a whole view in it, the way
+ * Suspense works: `<StudioBlockState loading={loading} error={error} onRetry={load}>…</StudioBlockState>`.
+ * Then it draws the skeleton while the view loads, the error with Retry when the read fails, and
+ * its children otherwise. Round 5 of the Studio build eval found both Mira apps written so, and
+ * every view drew "No undefined yet." in place of its content. A block that counts its rows
+ * (`rows` given) keeps the old rule: no rows draws the empty state. The props go through
+ * `kitProps`, so a name that the block does not read logs one error, and the render check fails.
  * Fence: `StudioBlockState.test.ts`.
  */
+
+import type { ReactNode } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton, SkeletonBoard, SkeletonRows } from "@/components/ui/Skeleton";
@@ -20,22 +30,48 @@ import {
   type BlockStateInput,
   type BlockStateWords,
 } from "@/lib/studio/blockState";
+import { kitProps, type PartSpec } from "@/lib/studio/kit/kitProps";
 
 /** The shape of the block that loads, so nothing moves when the rows land. */
 export type BlockShape = "rows" | "board" | "stats" | "tile";
 
-export interface StudioBlockStateProps extends BlockStateInput, BlockStateWords {
+export interface StudioBlockStateProps extends Partial<BlockStateInput>, BlockStateWords {
   shape?: BlockShape;
   onCreate?: () => void;
   onClearFilters?: () => void;
   onRetry?: () => void;
+  /** The content that the block wraps. It draws when the block is not loading, failed or empty. */
+  children?: ReactNode;
 }
 
-/** Draws the state of a block, or nothing when the block has rows. */
-export default function StudioBlockState(props: StudioBlockStateProps) {
-  const { shape = "rows", onCreate, onClearFilters, onRetry } = props;
-  const kind = blockStateKind(props);
-  if (kind === null) return null;
+const BLOCK_STATE: PartSpec = {
+  known: [
+    "loading", "error", "forbidden", "retryable", "signedOut", "missing", "rows", "filtersActive",
+    "noun", "create", "askWho", "refusedHint", "errorWords", "period", "allClear",
+    "shape", "onCreate", "onClearFilters", "onRetry",
+  ],
+  aliases: { isLoading: "loading", count: "rows", filtered: "filtersActive", onReload: "onRetry", retry: "onRetry" },
+  hint: "StudioBlockState takes loading, error, rows (a count), noun, create, onRetry and onCreate, or wraps a view as its children.",
+};
+
+/** Draws the state of a block. With rows, it draws its children (or nothing). As a wrapper with no
+ * `rows`, it draws its children unless the block loads, failed or may not be read. */
+export default function StudioBlockState(raw: StudioBlockStateProps) {
+  const props = kitProps("StudioBlockState", raw, BLOCK_STATE);
+  const { shape = "rows", onCreate, onClearFilters, onRetry, children } = props;
+  const input: BlockStateInput = {
+    loading: Boolean(props.loading),
+    error: props.error ? String(props.error) : null,
+    forbidden: Boolean(props.forbidden),
+    retryable: props.retryable,
+    signedOut: props.signedOut,
+    missing: props.missing,
+    rows: typeof props.rows === "number" ? props.rows : 0,
+    filtersActive: Boolean(props.filtersActive),
+  };
+  const kind = blockStateKind(input);
+  const wraps = children !== undefined && children !== null && typeof props.rows !== "number";
+  if (kind === null || (wraps && (kind === "empty" || kind === "filtered"))) return <>{children ?? null}</>;
 
   if (kind === "loading") {
     const label = blockLoadingLabel(props.noun);
@@ -58,7 +94,7 @@ export default function StudioBlockState(props: StudioBlockStateProps) {
     return <SkeletonRows count={6} className="p-3" label={label} />;
   }
 
-  const copy = blockStateCopy(kind, props);
+  const copy = blockStateCopy(kind, { ...props, retryable: input.retryable, signedOut: input.signedOut });
   const run = kind === "empty" ? onCreate : kind === "filtered" ? onClearFilters : kind === "error" ? onRetry : undefined;
   return (
     <div role={kind === "error" ? "alert" : "status"} className="flex flex-1 flex-col">
