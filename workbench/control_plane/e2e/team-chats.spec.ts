@@ -314,3 +314,82 @@ test.describe("team chats", () => {
     expect(await main.innerText()).toBe(unknown);
   });
 });
+
+/**
+ * A file from the Android share sheet (TC-L7, §7.14). A form with a file sends
+ * the same POST as the share sheet. The real worker `share-worker.js` answers
+ * it here, so this is the one test of the whole path in a browser.
+ */
+test.describe("a file from the share sheet", () => {
+  test.setTimeout(90_000);
+
+  async function shareFile(page: Page, name: string, worker: boolean) {
+    if (worker) {
+      await page.evaluate(async () => {
+        const found = await navigator.serviceWorker.register("/share-worker.js", { scope: "/team-chats/share" });
+        const one = found.installing ?? found.waiting;
+        if (one && one.state !== "activated") {
+          await new Promise<void>((done) => {
+            one.addEventListener("statechange", () => one.state === "activated" && done());
+          });
+        }
+      });
+    }
+    await page.evaluate((fileName) => {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.enctype = "multipart/form-data";
+      form.action = "/team-chats/share";
+      const input = document.createElement("input");
+      input.type = "file";
+      input.name = "file";
+      const files = new DataTransfer();
+      files.items.add(new File(["09/12/26, 4:12 pm - Arun: hello"], fileName, { type: "text/plain" }));
+      input.files = files.files;
+      form.append(input);
+      document.body.append(form);
+      form.submit();
+    }, name);
+  }
+
+  test("opens the dialog with the file, and sends nothing before the admin does", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await shareFile(page, "WhatsApp Chat with Sales.txt", true);
+    const dialog = page.getByRole("dialog", { name: "Add a group" });
+    await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Sales", { timeout: 30_000 });
+    await expect(page).toHaveURL(/\/team-chats$/);
+    expect(world.sent).toEqual([]);
+    await dialog.getByRole("textbox", { name: "Name" }).press("Enter");
+    await expect(dialog.getByText("1 message brought in")).toBeVisible();
+    expect(world.sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST "]);
+    expect(world.sent[0].body).toContain("Arun: hello");
+
+    // The file is gone: the same address opens no file again.
+    await page.goto("/team-chats?shared=file");
+    await expect(page.getByText("The file did not arrive.")).toBeVisible({ timeout: 30_000 });
+  });
+
+  test("goes to the group that has the name of the file", async ({ page }) => {
+    await openTeamChats(page);
+    await shareFile(page, "WhatsApp Chat with Dispatch.txt", true);
+    await expect(page.getByRole("dialog", { name: "Bring in a newer file for Dispatch" })).toBeVisible({
+      timeout: 30_000,
+    });
+  });
+
+  test("asks for the share again when the phone has no worker yet", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await shareFile(page, "WhatsApp Chat with Sales.txt", false);
+    await expect(page.getByText("The file did not arrive.")).toBeVisible({ timeout: 30_000 });
+    expect(world.sent).toEqual([]);
+  });
+
+  test("tells a member who is no admin, and opens no dialog", async ({ page }) => {
+    const world = await openTeamChats(page);
+    world.list = { status: 200, body: { chats: [CHAT], can_manage: false } };
+    await shareFile(page, "WhatsApp Chat with Sales.txt", true);
+    await expect(page.getByText("Only an admin can do this.").first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("dialog", { name: "Add a group" })).toBeHidden();
+    expect(await page.evaluate(() => caches.has("shared-file"))).toBe(false);
+  });
+});
