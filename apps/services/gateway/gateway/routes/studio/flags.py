@@ -161,6 +161,11 @@ the list, the route answers 404 with no session and no body read.
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``, after
 MT-1g-2 (the bucket) and the sweep of removed files.
 
+``STUDIO_ART_ORGS`` (STU-ART, task 6523) has the same grammar and the same
+default. It opens the graphics of a Studio app: the asset routes and the pack
+``studio-art``. Each make buys one picture, so a flip is OWNER-ONLY.
+:func:`art_allowed` is its one reader, and it also needs ``STUDIO_ORGS``.
+
 ``STUDIO_LOGO_ORGS`` (STU-LOGO, task 5588, dark by STU-LAND, task 5554) has the
 same grammar and the same default. It opens the logo routes of a Studio app:
 the read, the make and the upload. Each make buys one picture. With the org off
@@ -416,6 +421,17 @@ def logo_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_logo_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def art_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_ART_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (STU-ART, task 6523). Default OFF. The one
+    reader of the setting. The org comes from the session or the bound tenant,
+    never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_art_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

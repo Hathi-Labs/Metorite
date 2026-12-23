@@ -11,8 +11,9 @@ count that the harness keeps (the 2026-11-15 pilot counted 1.5 times too little 
 
 The price of a call is the LiteLLM price when it is above 0. Else it is the rate of
 ``orchestrator.answer_limits._FALLBACK_RATES``, the one rate table of the repo. A model with
-neither is priced at the rate of gemini-4-hydrogen, the most costly model that the router
-names, and the line counts as unpriced. A run never reads an unknown price as 0.
+neither is priced at the highest input, output and cache-read rate of that table, the same
+ceiling that the router's budget cap uses, and the line counts as unpriced. A run never reads
+an unknown price as 0.
 
 Exit 0: under the budget. Exit 3: at or over the budget. ``--watch`` checks every 20 s and
 writes the stop file when the total reaches the budget (``build.cjs`` then presses Stop).
@@ -31,8 +32,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-#: The model that prices a call with no known rate: the most costly model of the router map.
-CEILING_MODEL = "gemini-4-hydrogen"
+
+def ceiling_of(rates: dict[str, tuple[float, float, float]]) -> tuple[float, float, float]:
+    """The highest input, output and cache-read rate of the table: the price of a call that
+    no table prices. scripts/dev_up/run_model_router.py counts its cap the same way."""
+    return (max(r[0] for r in rates.values()), max(r[1] for r in rates.values()),
+            max(r[2] for r in rates.values()))
 
 
 #: The file of the one rate table. It is READ, never imported: the import of the orchestrator
@@ -86,7 +91,7 @@ def price(row: dict, rates: dict[str, tuple[float, float, float]]) -> tuple[floa
         return float(given), True
     name = str(row.get("model") or "").rsplit("/", 1)[-1].strip().lower()
     known = name in rates
-    rate_in, rate_out, rate_cached = rates[name if known else CEILING_MODEL]
+    rate_in, rate_out, rate_cached = rates[name] if known else ceiling_of(rates)
     return (prompt - cached) * rate_in + cached * rate_cached + completion * rate_out, known
 
 

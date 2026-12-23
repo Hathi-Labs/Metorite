@@ -11,6 +11,11 @@ that writes a status, a role, an override or a group membership must call
 :data:`EXEMPT` must name it with a reason. A new writer is in neither place, so
 it fails here. A key holds the whole path, and a module constant is a writer of
 its own.
+
+SHARE-1d adds a second list. A writer that REMOVES a member or a group must also
+take it out of each app role map, through one of :data:`DROPS`. A suspend, a
+role edit and a group change must not. ``end_removed_member`` ends the consents
+too, so it counts as the call before the first write.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TREES = (ROOT / "apps" / "services" / "gateway" / "gateway", ROOT / "packages")
 CALL = "end_lost_run_as"
+DROPS = ("drop_app_roles", "end_removed_member", "purge_package_run_as")
 
 _TABLES = ("user_role", "user_permission_override", "org_role_permission",
            "org_group_member", "org_role", "org_group")
@@ -35,6 +41,12 @@ _WRITES = re.compile(
     rf"|UPDATE\s+{_NAME}app_user\b(?:(?!\bWHERE\b).)*?\bstatus\"?\s*="
     rf"|INSERT\s+INTO\s+{_NAME}app_user\b.*?\bDO\s+UPDATE\b.*?\bstatus\"?\s*="
     rf"|DELETE\s+FROM\s+{_NAME}app_user\b", re.I)
+#: SHARE-1d. A statement that can remove a member or a group. A bind or a CASE
+#: can hold ``removed``. A literal of another status cannot.
+_REMOVES = re.compile(
+    rf"UPDATE\s+{_NAME}app_user\b(?:(?!\bWHERE\b).)*?\bstatus\"?\s*="
+    rf"(?!\s*'(?:active|invited|suspended)')"
+    rf"|DELETE\s+FROM\s+{_NAME}(?:app_user|org_group)\b", re.I)
 #: A write whose table is a value. The scan cannot read the table.
 _DYNAMIC = re.compile(r"(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+(?:ONLY\s+)?\{\}", re.I)
 
@@ -98,6 +110,8 @@ class _Scan:
         self.writes: dict[str, list[int]] = {}
         self.dynamic: set[str] = set()
         self.calls: dict[str, list[int]] = {}
+        self.removes: set[str] = set()
+        self.drops: set[str] = set()
         self.set_roles: dict[str, list[int]] = {}
         module = ast.parse(source)
         skip = _docstrings(module)
@@ -113,13 +127,19 @@ class _Scan:
             if said is not None:
                 if _WRITES.search(said):
                     self.writes.setdefault(key, []).append(node.lineno)
+                if _REMOVES.search(said):
+                    self.removes.add(key)
                 if _DYNAMIC.search(said):
                     self.dynamic.add(key)
                 if isinstance(node, ast.JoinedStr):
                     return
             name = _called(node)
-            if name == CALL:
+            if key.endswith(f"::{name}"):
+                name = ""  # the helper that calls the store function of its name
+            if name in (CALL, "end_removed_member"):
                 self.calls.setdefault(key, []).append(node.lineno)
+            if name in DROPS:
+                self.drops.add(key)
             if name == "set_roles":
                 self.set_roles.setdefault(key, []).append(node.lineno)
             for child in ast.iter_child_nodes(node):
@@ -170,6 +190,51 @@ def test_the_scan_finds_the_writers_that_call_it():
         "members.py::set_member_roles", "members.py::set_member_overrides",
         "groups.py::add_group_member", "groups.py::remove_group_member",
         "roles.py::update_role", "_common.py::provision_member"}
+
+
+def test_each_writer_of_a_removal_drops_the_app_roles():
+    """SHARE-1d. Drop one call, or add a writer of ``removed`` with none, and
+    this test names it. The purge deletes through a value, so it is a name."""
+    removes = {k for s in _scans().values() for k in s.removes}
+    drops = {k for s in _scans().values() for k in s.drops}
+    admin = GW + "routes/admin/"
+    assert removes == {admin + "members.py::update_member",
+                       admin + "members.py::remove_member_rows",
+                       admin + "groups.py::delete_group"}
+    # The unshare removes a person from one install (``package_host/promotion.py``).
+    assert drops == removes | {admin + "members.py::purge_member_rows",
+                               GW + "package_host/promotion.py::unshare_person"}, (
+        f"each writer that removes a member, a group or a share calls one of {DROPS}, and no other")
+
+
+def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
+    source = (ROOT / GW / "package_host/store.py").read_text(encoding="utf-8")
+    save = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "set_role_map")
+    line = {_called(n): n.lineno for n in ast.walk(save) if _called(n)}
+    assert line["_lock_org"] < line["_check_map_people"]
+    # A role that bypasses RLS reads every org, so the statement names the org.
+    from gateway.package_host import store
+
+    assert store._BOUND_ORG in store._MEMBERS_SQL and store._BOUND_ORG in store._TAKE_OUT_SQL
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE app_user SET status = 'removed' WHERE id = :u",
+    "UPDATE public.app_user SET updated_at = now(), status = :status WHERE id = :u",
+    "DELETE FROM app_user WHERE id = :u",
+    "DELETE FROM org_group WHERE id = :g",
+])
+def test_a_new_writer_of_a_removal_is_seen(statement: str):
+    source = f"async def leave(db):\n    await db.execute({statement!r})\n"
+    assert _Scan(GW + "routes/x.py", source).removes
+
+
+def test_a_suspend_and_a_group_leave_are_no_removal():
+    for statement in ("UPDATE app_user SET status = 'suspended' WHERE id = :u",
+                      "UPDATE app_user SET name = :n WHERE status = 'removed'",
+                      "DELETE FROM org_group_member WHERE user_id = :u"):
+        source = f"async def leave(db):\n    await db.execute({statement!r})\n"
+        assert not _Scan(GW + "routes/x.py", source).removes
 
 
 def test_each_exemption_still_names_a_writer():

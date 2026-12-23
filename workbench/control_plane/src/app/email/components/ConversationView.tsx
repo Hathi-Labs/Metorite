@@ -21,7 +21,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, stripSignature } from "../lib/signature";
+import { getSignatureForms, NO_FORMS, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { draftRecipients, ownAddresses, replyRecipients } from "../lib/mailbox";
 import { TaskCaptureModal, type CommitmentContext } from "./TaskCaptureModal";
@@ -522,11 +522,11 @@ export function DraftCard({
   // The signature's plain text — it rides IN the stored draft body now (the
   // draft-write paths sign it), so the editor shows it as ordinary body text;
   // kept here to judge whether the user wrote anything beyond it.
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(draft.accountId || selectedAccountId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(draft.accountId || selectedAccountId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -932,7 +932,7 @@ export function DraftCard({
             instruction={aiInstruction}
             onInstruction={setAiInstruction}
             busy={ai.busy}
-            hasText={stripSignature(body, sigText).trim().length > 0}
+            hasText={stripSignature(body, sigForms).trim().length > 0}
             hasDraft={ai.hasDraft}
             steps={ai.steps}
             thinking={ai.thinking}

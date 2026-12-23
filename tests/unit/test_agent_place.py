@@ -208,6 +208,11 @@ class TestTheGroups:
             "e3": ("cloud", "claude_cloud", "waits"),
         }
 
+    def test_a_kind_with_no_host_still_picks_the_group(self) -> None:
+        uses = {"e1": [ap.RunUse(host=None, kind="cloud", newest=ago(hours=1))]}
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], uses, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["kind"]) == ("cloud", "claude_cloud")
+
     def test_an_editor_with_no_claim_is_a_computer(self) -> None:
         got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
         assert (got["e1"]["group"], got["e1"]["price"]) == ("computers", None)
@@ -300,5 +305,7 @@ class TestTheRoutes:
     async def test_the_change(self, monkeypatch, on: bool) -> None:
         user = self.stub(monkeypatch, on)
         answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
-        self.check(json.loads(answer.body)["place"], on)
+        place = json.loads(answer.body)["place"]
+        self.check(place, on)
+        assert place.get("group") == ("machines" if on else None)
 

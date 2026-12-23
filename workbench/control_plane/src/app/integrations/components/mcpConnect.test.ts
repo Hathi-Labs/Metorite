@@ -177,7 +177,7 @@ describe("the Connect dialog (§3.6.9)", () => {
     const c = connectDialogCopy(mcp({ acts_as: null }), ADMIN, "connect");
     expect(c.title).toBe("Connect Notion?");
     expect(c.body).toContain(`acts as ${ADMIN} at mcp.notion.com`);
-    expect(c.body).toContain(`The agents of every member in your organization use it as ${ADMIN}.`);
+    expect(c.body).toContain(`The assistant uses it as ${ADMIN} for every member in your organization.`);
     expect(c.confirmLabel).toBe("Open the sign-in");
   });
 
