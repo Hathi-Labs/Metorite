@@ -1,0 +1,12 @@
+# The backup starter of the release slots (task 5669). A user unit on a second,
+# always-on box. It starts a slot run only when the slot has none.
+# Install: bash scripts/home_server/nightly_release.sh install-backup
+# Logs:    journalctl --user -u metorite-release-backup.service
+[Unit]
+Description=Metorite release slots, backup: dispatch deploy.yml when the slot has no run
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/lib/metorite/nightly_release.sh backup
+TimeoutStartSec=300

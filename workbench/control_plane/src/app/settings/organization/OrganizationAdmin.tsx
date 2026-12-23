@@ -747,6 +747,9 @@ export default function OrganizationAdmin() {
             loading={usage.loading}
             error={usage.error}
             onRefresh={usage.refresh}
+            range={usage.range}
+            rangeError={usage.rangeError}
+            onRange={usage.setRange}
           />
         ) : shownTab === "seats" ? (
           // The seat tab reads the ROSTER (`members`) this page already loaded,
