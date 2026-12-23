@@ -11,6 +11,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
 
+/** A number that a test sets to shorten a wait. Only with FOREMAN_TEST=1. @param {string} name */
+export const testNumber = (name) => { const v = Number(process.env[name]); return testOn() && process.env[name] && Number.isFinite(v) ? v : null; };
+
 export const DEFAULTS = { maxRunning: 4, maxLogBytes: 2 * 1024 * 1024, maxLineBytes: 256 * 1024 };
 
 /** @returns {string} */
@@ -54,10 +57,15 @@ export function readJson(file, fallback = null) {
 
 export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n');
 
-/** `agentsFolder` is where the copies of a project go, or null: beside the project. @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null}} */
+/**
+ * `agentsFolder` is where the copies of a project go, or null: beside the project.
+ * `remoteControl` (FORGE-STEER) is off unless a person turns it on: a job of the watcher then
+ * starts as `claude --bg` with Remote Control, so a person can open it.
+ * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean}}
+ */
 export function settings() {
   const saved = readJson(path.join(homeDir(), 'settings.json'), {}) || {};
-  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null };
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -71,7 +79,13 @@ export function setSetting(key, value) {
     writeJson(at, { ...(readJson(at, {}) || {}), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder'].join(', ')}.`);
+  if (key === 'remoteControl') {
+    if (value !== 'on' && value !== 'off') throw new Error('The value for remoteControl must be on or off.');
+    const at = path.join(homeDir(), 'settings.json');
+    writeJson(at, { ...(readJson(at, {}) || {}), remoteControl: value === 'on' });
+    return;
+  }
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   const file = path.join(homeDir(), 'settings.json');
