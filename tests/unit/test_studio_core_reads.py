@@ -8,6 +8,7 @@ Spec: ``project-docs/specs/ai_studio_rows/BRAIN-8a.md``. Code:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,11 +177,14 @@ def test_reads_core_never_raises(bad):
 
 
 @pytest.mark.parametrize("verb", ["create", "update", "delete"])
-@pytest.mark.parametrize(("other", "viewer", "refusal"), [
-    ("crm.get_deal", True, invoke.READ_ONLY), ("projects.get_task", True, invoke.READ_ONLY),
-    ("knowledge.get_page", True, None), ("crm.get_deal", False, None)])
+@pytest.mark.parametrize(("other", "viewer", "ever", "refusal"), [
+    ("crm.get_deal", True, False, invoke.READ_ONLY),
+    ("projects.get_task", True, False, invoke.READ_ONLY),
+    ("knowledge.get_page", True, False, None), ("crm.get_deal", False, True, None),
+    # BRAIN-8b: another version of the app declares a core read.
+    ("knowledge.get_page", True, True, invoke.READ_ONLY)])
 async def test_a_viewer_never_saves_in_an_app_that_reads_the_core(
-        monkeypatch, verb, other, viewer, refusal):
+        monkeypatch, verb, other, viewer, ever, refusal):
     """``refusal_for`` opens the write here, as SHARE-1a does for a role. The
     rule still stops the viewer. The owner of the app keeps the write."""
     package = SimpleNamespace(id="p", version=1, paused_at=None,
@@ -198,6 +202,11 @@ async def test_a_viewer_never_saves_in_an_app_that_reads_the_core(
     async def _met(*_a, **_k):
         return None
 
+    async def _ever(_db, pid):
+        assert pid == "p"
+        return ever
+
+    monkeypatch.setattr(invoke.packages_store, "ever_reads_core", _ever)
     monkeypatch.setattr(invoke.packages_store, "get_package", _owned)
     monkeypatch.setattr(invoke, "live_package", _live)
     monkeypatch.setattr(invoke, "package_host_allowed", lambda _o: True)
@@ -292,3 +301,11 @@ async def test_mira_runs_a_core_read_through_the_door(monkeypatch):
 
 def test_only_the_operator_writes_the_flag():
     assert "STUDIO_CORE_READS_ORGS" in PLATFORM_ENV_NAMES
+
+
+def test_the_page_holds_the_same_ten_reads():
+    """BRAIN-8b: ``CORE_READS`` of ``doorVet.ts`` opens these reads to a screen."""
+    src = (ROOT / "workbench/control_plane/src/lib/studio/doorVet.ts").read_text(encoding="utf-8")
+    listed = re.search(r"CORE_READS: readonly string\[\] = \[(.*?)\];", src, re.DOTALL)
+    assert listed is not None
+    assert sorted(re.findall(r'"([^"]+)"', listed.group(1))) == sorted(EXPECTED)

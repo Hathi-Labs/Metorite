@@ -2295,10 +2295,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
-            and reads_core(package.manifest)):
+            and (reads_core(package.manifest)
+                 or await packages_store.ever_reads_core(db, str(package.id)))):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
         # CRM records or tasks as the viewer never saves for that viewer. A
-        # saved copy would reach the owner of the app.
+        # saved copy would reach the owner of the app. BRAIN-8b: each version
+        # counts, because an old tab can hold what an old version read.
         out.refusal = READ_ONLY
     return package, ref
 
