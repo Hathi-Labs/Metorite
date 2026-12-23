@@ -120,8 +120,9 @@ RECENT_HOURS = 24
 #: A message with no rules stamp waits this long for the rules (D-EM-76).
 RULES_GRACE_MINUTES = 60
 #: A mail with no text yet waits this long for it, from the day it was stored.
-#: Then the job reads its files alone, or ``gave_up`` counts it (MIQ-9h). The text fill reads 25 mails each 5 minutes, so 56,000 mails take
-#: about 8 days. An engineering default (``mail_intelligence.md`` §5.1a).
+#: Then the job reads its files alone, or ``gave_up`` counts it (MIQ-9h). The
+#: text fill reads 25 mails each 5 minutes, so 56,000 mails take about 8 days.
+#: An engineering default (``mail_intelligence.md`` §5.1a).
 TEXT_WAIT_DAYS = 14
 #: The share of the daily calls under which the job reads the backlog.
 BACKLOG_SHARE = 0.5

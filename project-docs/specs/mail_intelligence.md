@@ -237,6 +237,8 @@ FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
 
 **A text with no files.** The reply drafter and the draft of a rule fetch the body alone (`hydrate_message_body`, `BodyFetch`). They store the text or the HTML of an Outlook mail, and no row for its files. The mail then leaves the text fill, and the job reads it without its PDF. The text fill keeps the files only when one of them is inline.
 
+⚠️ When the stored part is HTML alone, the mail stays in the text fill, but the job does not wait. So it can read the mail before the fill brings the row of an inline PDF, and that file is lost. This case needs a body that the drafter or a follow-up fetched first.
+
 An open of the mail stores the body and all the files in one transaction. MIQ-9i (task 6695) owns the repair.
 
 **A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.

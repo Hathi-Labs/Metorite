@@ -1846,6 +1846,44 @@ class TestTheMailWaitsForItsText:
         assert w.model.screens == [] and w.model.calls == []
         assert await self._count(w) == (0, 1)
 
+    async def test_a_file_that_times_out_is_no_file_with_no_words(self, w, monkeypatch):
+        """A provider that does not answer says nothing about the file. The mail
+        keeps its tries, and its order comes when the provider answers."""
+        mid = self._expired(w)
+        fid = TestTheFiles()._file(w.a, org=w.org, mid=mid)
+        answers = att_mod._bytes_of_row
+
+        async def _slow(*_a, **_k):
+            raise TimeoutError
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _slow)
+        for _ in range(job.MAX_TRIES):
+            stats = await self._run(w)
+            assert (stats.read, stats.busy, stats.failed, stats.calls) == (1, 1, 0, 0)
+            assert self._state(w, mid) == (False, 0) and await self._count(w) == (1, 0)
+        assert w.model.screens == [] and w.model.calls == []
+        monkeypatch.setattr(att_mod, "_bytes_of_row", answers)
+        await self._run(w)
+        assert self._files_of(w) == [fid] and self._state(w, mid) == (True, 0)
+
+    async def test_html_that_the_drafter_stored_is_read_without_its_file(self, w):
+        """⚠️ What happens today, and not what is right: task 6695 (MIQ-9i)
+        changes it. The drafter stores the HTML of an Outlook mail with no row
+        for its inline PDF. The job reads the HTML at once. The row that the
+        fill brings later is read by nobody."""
+        mid = self._mail(w)
+        async with _as_app(w.p, w.org), email_core._tenant_session() as db:
+            await email_core._store_hydrated_body(db, mid, "", _HTML, stored_bytes=0)
+        await self._run(w)
+        assert self._files_of(w) == [None] and self._state(w, mid) == (True, 0)
+        inline = SimpleNamespace(filename="po.pdf", mime_type="application/pdf", size_bytes=9,
+                                 provider_attachment_id="A1", provider_part_id="A1",
+                                 inline=True)
+        assert await self._fill(w, body_html=_HTML, attachments=[inline]) == 1
+        with w.a.connect() as c:
+            assert c.execute(text("SELECT filename FROM email_attachments WHERE message_id = "
+                                  "CAST(:m AS uuid)"), {"m": mid}).scalar_one() == "po.pdf"
+        assert (await self._run(w)).read == 0 and self._files_of(w) == [None]
+
     async def test_a_file_with_no_words_takes_no_text_away(self, w):
         """The text is there, so the mail is read, also with a scan beside it."""
         mid = self._expired(w, body=_INVOICE)
