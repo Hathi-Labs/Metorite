@@ -236,6 +236,7 @@ def _stop_if_cancelled(exc: BaseException) -> None:
 async def search_records(user: Any, q: str, k: int) -> list[Found]:
     """The records that match *q* in the searched objects of the packages that
     *user* reads. Flag off, no member or no words: no read at all."""
+    from gateway.package_host.viewer import row_viewer
     from gateway.routes.studio.flags import search_allowed, studio_allowed
 
     org = getattr(user, "organization_id", None)
@@ -245,7 +246,6 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
     if not (studio_allowed(org) and search_allowed(org)) or "@" not in member \
             or not words or not total:
         return []
-    who = Viewer(member)
     deadline = time.monotonic() + BUDGET_S
     hits: list[Found] = []
     async with _tenant_session() as db:
@@ -261,7 +261,10 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
             if room <= 0 or deadline - time.monotonic() <= 0:
                 break
             try:
-                hits += await _read_package(db, package, is_viewer, who, words, room, deadline)
+                # SHARE-1a: the roles of a member belong to one install.
+                hits += await _read_package(db, package, is_viewer,
+                                            row_viewer(member, package, org), words, room,
+                                            deadline)
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)
                 _log.warning("studio.search.package_failed", package=str(package.id),
