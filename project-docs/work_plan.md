@@ -7773,6 +7773,15 @@ and one thing that cannot be written until a second person exists.
 > Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
 >
+> **Forge — `FORGE_CLI_ORGS`, the CLI versions on the machine row.**
+> *(Registered 2026-12-23 with CLI-3a, task 6676. Gate id `enforcement-flip`.)*
+> With the flag on, each row of `GET /agent-machines`, of `list_agent_machines`
+> and of the Machines panel names each coding CLI that the machine reported,
+> with its version. It adds no reader of a row. Off, the default, the read is as
+> before. The flip changes what each member of the org sees, so it is an owner
+> act under `specs/metorite_forge.md` §20.5, fenced by
+> `tests/unit/test_forge_cli_versions.py`.
+>
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
 > With the flag on, the "Where to run" picker shows the places in groups. A
