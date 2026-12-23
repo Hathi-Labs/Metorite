@@ -197,7 +197,7 @@ async def _apply_label_status_corrections(
 
 
 async def learn_from_label_change_events(
-    account_id: str, changes: list,
+    account_id: str, changes: list, started_at: datetime | None = None,
 ) -> None:
     """Learn FROM-classification patterns from ``(message, old_categories)``
     pairs captured during a sync's persist — the user's manual label add/removes,
@@ -217,6 +217,11 @@ async def learn_from_label_change_events(
     no ``commit()``, so they read the bound organization. The seam commits on
     exit. The status corrections run AFTER the block, because each one opens
     its own session and calls the provider.
+
+    *started_at* is the start of the sync, by the database clock. A label that
+    an act of the member replaced, in a sync that started before its push
+    ended, is stale and teaches nothing (``stale_labels.settle_stale``, task
+    6501, dark behind ``EMAIL_STALE_LABEL_ORGS``).
     """
     if not changes:
         return
@@ -229,6 +234,10 @@ async def learn_from_label_change_events(
     if owned:
         changes = [(msg, old) for msg, old in changes
                    if getattr(msg, "thread_id", None) not in owned]
+    from gateway.routes.email.automation import stale_labels
+    changes = await stale_labels.settle_stale(account_id, changes, started_at)
+    if not changes:
+        return
     status_corrections: dict[str, str] = {}
     async with _tenant_session() as db:
         label_rule_map, conv_rule_keys = await _build_label_rule_map(

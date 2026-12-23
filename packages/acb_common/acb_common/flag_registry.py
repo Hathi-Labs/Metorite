@@ -2082,6 +2082,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_signature_resolver.py.
     email_signature_templates_orgs: str = ""
 
+    # ── A label that a sync brings back late (task 6501) ────────────────────
+    #
+    # `email_stale_label_orgs` lists the organization ids whose label learner
+    # leaves alone an old label that a sync read before the label push of the
+    # member's own act ended, or `*` for each one. Empty means off, the
+    # default: the learner acts as before. Then no act reads or writes the
+    # two columns of the rule. The one reader is
+    # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
+    # no restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    email_stale_label_orgs: str = ""
+
     # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
     #
     # `email_thread_counterparts_orgs` lists the organization ids whose mail
@@ -2185,11 +2198,13 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*`. Empty, the default, is off:
     # `GET /agent-access/connections` gives each place as before. On, each
     # place also has `group`, `kind`, `state` and `price`, and the picker
-    # draws one heading for each group. It adds no start and no credential.
-    # The one reader is
+    # draws one heading for each group. CLD-3a: the same read then has the key
+    # `cloud_places`, and a member adds or removes the record of a Claude
+    # cloud place (`/agent-access/cloud-places`, else 404). The record holds
+    # no credential, and it opens no run. The one reader is
     # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
     # applies a change. The flip is owner-only (`enforcement-flip`).
-    # Fence: tests/unit/test_agent_place.py.
+    # Fences: tests/unit/test_agent_place.py, tests/unit/test_cloud_places_r8.py.
     forge_places_orgs: str = ""
 
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
@@ -3277,6 +3292,18 @@ class FlagRegistry(BaseSettings):
     # flip in production is the gate `enforcement-flip`. Spec:
     # ai_studio_rows/REL-R4a.md.
     studio_core_names_orgs: str = ""
+
+    # STU BRAIN-8a (task 6541): STUDIO_CORE_READS_ORGS lists the org ids where
+    # a Studio app reads CRM records and project tasks (`crm.<op>` and
+    # `projects.<op>`), as the member who uses it. `*` opens every org. Empty,
+    # the default, opens none, and the catalog and the door answer as before.
+    # The door also needs STUDIO_DOOR_OPS_ORGS. Reader:
+    # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip. An app
+    # that declares one saves no record for a member who is not its owner
+    # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
+    # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
+    studio_core_reads_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field

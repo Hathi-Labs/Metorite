@@ -89,6 +89,9 @@ The public half (metadata, ``token``, ``revoke``) is the edge unit
     token, a hash or a client id. The admin's pair of routes is
     ``routes/integrations_agents.py``, and it shares :func:`connection_out`
     and :func:`audit_revoke`. Fence: ``tests/unit/test_agent_connections_r8.py``.
+    CLD-3a: while ``FORGE_PLACES_ORGS`` holds the organization, the member's
+    list also has the key ``cloud_places``. ``routes/agent_cloud_places.py``
+    owns that record, its add and its delete.
 
 13. ⚠️ **First-party clients (D-EA-11, spec §10.7).** A client whose id is,
     string for string, on ``agent_first_party_client_ids`` is first-party.
@@ -968,6 +971,30 @@ class AgentConnectionsOut(BaseModel):
     quick_start: bool = False
 
 
+class CloudPlaceOut(BaseModel):
+    """CLD-3a (``metorite_forge.md`` §19.1). One cloud place of the member.
+    Made by :func:`gateway.agent_places.make_cloud_place`."""
+
+    cloud_place_id: str
+    name: str
+    detail: str
+    group: str
+    kind: str
+    state: str
+    starts: str
+    starts_text: str
+    price: str | None
+
+
+class MyAgentConnectionsOut(AgentConnectionsOut):
+    """The member's own list. The admin list has no ``cloud_places``."""
+
+    #: CLD-3a. A cloud place has no connection, so it is never a row of
+    #: ``connections``. The key is in the answer only while
+    #: ``FORGE_PLACES_ORGS`` holds the organization of the session.
+    cloud_places: list[CloudPlaceOut] = Field(default_factory=list)
+
+
 def connection_out(
     row: agent_tokens.ConnectionRow, place: dict[str, Any] | None = None,
 ) -> AgentConnectionOut:
@@ -1092,7 +1119,19 @@ async def _places_of(
     return agent_places.make_places(rows, uses, now, grouped=grouped)
 
 
-@router.get("/connections", response_model=AgentConnectionsOut)
+async def _cloud_places_of(email: str) -> list[dict[str, Any]]:
+    """CLD-3a. The cloud places of the member. A read that fails gives none,
+    so the list of the connections still answers."""
+    from gateway.routes import agent_cloud_places
+
+    try:
+        return await agent_cloud_places.list_cloud_places(email)
+    except Exception as exc:
+        _log.warning("agent_access.cloud_places_read_failed", error=type(exc).__name__)
+        return []
+
+
+@router.get("/connections", response_model=MyAgentConnectionsOut)
 async def list_my_connections(
     user: UserContext = Depends(get_current_user),
 ) -> JSONResponse:
@@ -1115,6 +1154,8 @@ async def list_my_connections(
     out = body.model_dump()
     for connection in out["connections"]:
         _as_before(connection, grouped)
+    if grouped:
+        out["cloud_places"] = await _cloud_places_of(email)
     return JSONResponse(out, headers=_NO_STORE)
 
 
