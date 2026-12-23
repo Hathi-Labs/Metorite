@@ -765,6 +765,30 @@ def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
     assert drop_unsaveable_blanks(fields, None) is None
     src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
         encoding="utf-8")
-    assert re.search(r"changes = dict\(drop_unsaveable_blanks\(held\.fields, step\.data or \{\}\)\)\s+"
-                     r"# The row rule before the change", src)
+    # The drop comes after the hidden-key and mark refusals, so a hidden key answers the same for every type
+    # (review of PR 4929), and before the other refusals and the merge.
+    assert re.search(r"_refuse_hidden_write\(held, changes\)\s+refuse_mark\(held\.fields, changes\)\s+(#[^\n]*\s+)*"
+                     r"changes = dict\(drop_unsaveable_blanks\(held\.fields, changes\)\)\s+"
+                     r"_refuse_autonumber_keys\(held, changes\)", src)
+
+
+def test_the_ask_card_names_no_file_removal_for_a_resent_blank_on_an_update() -> None:
+    """Review of PR 4929 (P1). The store reads ``photo: ""`` on an update as no change and keeps the file, so the
+    approval card must not say "Remove 1 file". Mutation: drop the drop_unsaveable_blanks call in _file_places ->
+    the update names the photo."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.studio.invoke import _file_places
+
+    obj = SimpleNamespace(fields=[FieldSpec("name", "text"), FieldSpec("photo", "file")])
+    package = SimpleNamespace(id="p1")
+    update = {"id": "r1", "data": {"name": "Visit", "photo": ""}}
+    assert asyncio.run(_file_places(None, package, obj, update, [])) == []
+    # A real new file still names the field, and a create keeps today's card.
+    real = {"id": "r1", "data": {"photo": ["11111111-1111-1111-1111-111111111111"]}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, real, []))[0].fields] == ["photo"]
+    create = {"data": {"name": "Visit", "photo": ""}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, create, []))[0].fields] == ["photo"]
 
