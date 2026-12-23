@@ -1049,6 +1049,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ Each miss is the one 404, and the audit row holds no reason. Do not add a code for a paused, an archived or a withdrawn app.
         - ⚠️ A filter and a sort take only an exported field that the member may read (`app_exports.list_page`). Check them before `query_records`, or a caller finds a hidden value by search.
         - ⚠️ `catalog_rows` holds an export only with `exports_for`. Send it only from the catalog route and the publish check of a package.
+        - ⚠️ A field with a level is not exported. The read asks the levels that the store holds now (`app_exports._levels_now`), and never only the installed version.
         - `studio_manifest.reads_core` counts such a read, so the app saves no record for a member who is not its owner.
         - Fences: `test_studio_exports.py`, `test_studio_exports_r8.py` (R8).
     - **B2c-1, the direct writes of the door** (`routes/studio/invoke.py`, `ai_studio.md` §14 B2c-1 and §20.4). `DIRECT_EXECUTORS` holds the object create, update and delete. `OPEN_EXECUTORS` holds the reads: get, list, aggregate and tree, and the door op of B2b-2b.

@@ -14,6 +14,11 @@ In this row, app A gives the records and app B reads them.
 
 - **The export.** The manifest of A has the key `exports: [{object, fields}]`. Each entry names one object of A and one or more of its fields. An object appears once. An app with no `exports` key gives nothing.
 - **Refused fields.** An export takes no relation, no lines and no file. A relation gives an id or a title of a second object, and a file needs its own read.
+- **Sensitive fields.** No export gives a field whose level is `personal` or `restricted` (SHARE-2). A formula, a roll-up or a lookup over such a field takes its level, so no export gives its target.
+  - The publish refuses it with one sentence that names the object and the field. The level comes from `studio_sensitivity.package_levels`. The store adds the stored levels, so a level that the manifest leaves out still binds.
+  - The read drops the same fields, from the levels that the store holds now. So a member on an older install loses a field at the next call after its level rises. A filter or a sort on it is refused. When no field is left, the answer is the one 404.
+  - The rule holds for the owner of A too, because app B is the reader. No role and no `reveal` opens it.
+  - The install card of A names only the fields that other apps can read.
 - **The read.** The manifest of B names the read as `app:<package id of A>.<object>.list` or `.get`. The id is the package id, because a name is not unique. An app cannot name itself.
 - **The person.** Each read runs as the member who calls B. The door first does each check of B. Then it finds A for the same member. The owner of A reads the live published version and never the draft. Each other member reads through an install of A. A role in B gives no right in A.
 - **The version.** The export of the version of A that the member sees decides. So a withdrawn export does not reach each member at once ("Before the flip").
@@ -35,8 +40,6 @@ In this row, app A gives the records and app B reads them.
 - A member with no access to A gets no row of A in B. The card of B does not name A to this member.
 - The approval card in the chat shows the package id of A and not its name.
 - A row cap and a reader slot limit the speed of a bulk read, and not its volume. The audit shows each read.
-- An export says nothing about how sensitive a field is. When SHARE-2a merges, the publish check must refuse a `personal` or `restricted` field. The one place is `studio_manifest._export_problem`. `exported_fields` must drop the same fields from a stored version.
-- That check reads the level from `acb_common.studio_sensitivity.package_levels` (PR 4862, not on this branch). The declared level alone is not enough. A formula, a roll-up or a lookup over a personal field counts too.
 
 ## Traps
 
@@ -60,7 +63,11 @@ In this row, app A gives the records and app B reads them.
 11. A workflow, a skill, a run with no viewer and an outside agent get no such read.
 12. With the flag off, the catalog has no such row and the door refuses the read.
 13. Each call writes one audit row that names the two apps and holds no record data.
-14. A member who leaves the group of A reads nothing at the next call. An app that reads B gets nothing of A through B.
+14. A publish refuses an export of a field with a level. The level can come from the store or from a formula.
+15. A level that comes after an install closes the field for that install. It closes each computed value too.
+16. A member who leaves the group of A reads nothing at the next call. An app that reads B gets nothing of A through B.
+
+The fences of points 14 and 15 are `test_studio_exports_r8.py`, `test_studio_sensitivity_r8.py` and `test_studio_exports.py`. The browser twin is `checkExports` in `draftProblems.ts`, and both twins read `tests/fixtures/studio_sensitivity_cases.json`.
 
 ## Before the flip
 
@@ -68,6 +75,7 @@ The owner approves the flip. First show the owner the two install cards. BRAIN-9
 
 The owner must know these points before the flip:
 
+- **A level is at once.** A publish that marks a field closes it for all members at the next call.
 - **A withdrawal is not at once.** The owner of A publishes a version with no export. The read then closes at the next call for the owner of A only. Each member on an older install reads on until that install is upgraded.
 - **A pause is at once.** A pause of A closes the read for all members at the next call. Use it to stop a read now.
 - **The card of B names the object and not the fields.** So when A exports more fields of that object, B gets them with no new consent of B. The new consent is that of A.
@@ -76,6 +84,7 @@ The owner must know these points before the flip:
 
 ```
 uv run pytest tests/unit/test_studio_exports.py tests/unit/test_studio_exports_r8.py
+uv run pytest tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py
 uv run pytest tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_consent.py
 uv run pytest tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_package_viewer_r8.py tests/unit/test_studio_core_reads.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio
