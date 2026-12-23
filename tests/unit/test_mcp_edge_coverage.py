@@ -448,6 +448,7 @@ NEVER_ON_THE_EDGE = (
     ("POST", "/studio/packages/{package_id}/install"),
     ("DELETE", "/studio/packages/{package_id}/install"),
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    ("PUT", "/studio/packages/{package_id}/install/roles"),
     ("POST", "/studio/packages/{package_id}/share"),
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),

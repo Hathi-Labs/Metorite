@@ -830,7 +830,7 @@ def test_r8_the_run_applies_the_row_rules_and_the_hides_of_its_member(world, rul
     asked: list[str] = []
     real = invoke._row_viewer
 
-    def row_viewer(member: str) -> Viewer:
+    def row_viewer(member: str, *_: Any) -> Viewer:
         asked.append(member)
         return Viewer(real(member).email, roles.get(member, frozenset()))
 
