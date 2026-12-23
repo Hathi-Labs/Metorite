@@ -1933,12 +1933,15 @@ class FlagRegistry(BaseSettings):
     # the route is as before. Only the storage meter reads the empty table.
     # The job also needs `JOB_QUEUE`. The flag also opens the operator script
     # `scripts/backfill_email_attachment_texts.py`, the pass over the files of
-    # older mail (§5.2, MIQ-3), which reads it at its start only.
+    # older mail (§5.2, MIQ-3), which reads it at its start only. The facts
+    # job reads the stored text first too (MIQ-9f), so a scan gives facts.
     # The one reader is
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
     # with no restart. A value on a box is an `enforcement-flip`, and it
-    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). It also waits for
+    # task 6595 (a wrong total from a scan) and for task 6500 (a body with no
+    # number and a scan with a number count twice). Fence:
     # tests/unit/test_email_attachment_texts_r8.py.
     email_attachment_text_orgs: str = ""
 
@@ -4005,6 +4008,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
     proactive_kind_modes
+    project_members_orgs
     project_rules_orgs
     projects_decide_orgs
     projects_sprints_orgs

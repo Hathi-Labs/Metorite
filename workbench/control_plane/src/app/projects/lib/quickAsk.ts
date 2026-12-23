@@ -8,7 +8,7 @@
  * (`agentBlock.ts`, FORGE-W5). This file adds none of its own.
  */
 
-import { type BlockPlace, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "./agentBlock";
+import { type PickPlace, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "./agentBlock";
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { newIdempotencyKey } from "./agentRuns";
 import { ProjectsApiError } from "./api";
@@ -87,11 +87,11 @@ export function keepPlaceOf(email: string, projectId: string, placeId: string): 
 }
 
 /** The machine on the line: the pick, else the last one, else by §11.4. */
-export function quickPlace(
-  places: readonly BlockPlace[],
+export function quickPlace<P extends PickPlace>(
+  places: readonly P[],
   picked: string | null,
   last: () => string | null,
-): BlockPlace | null {
+): P | null {
   return chooseStart(places, picked ?? last());
 }
 
@@ -101,7 +101,7 @@ export function quickPlace(
  */
 export function canSend(ask: {
   quick: boolean;
-  place: BlockPlace | null;
+  place: PickPlace | null;
   payload: AgentStartBody | null;
   overLimit: boolean;
 }): boolean {

@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { connectCommand } from './src/connect.mjs';
+import { liveText } from './src/clis.mjs';
+import { updateCli, updateText } from './src/cliupdate.mjs';
 import { redact } from './src/connection.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { allowFolder, allowedFolders, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
@@ -18,6 +20,7 @@ import { updateCommand } from './src/screen/update.mjs';
 import { offerApp } from './src/screen/offer.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
+foreman agents update claude            Update a native Claude Code with its own updater, check it, and go back when a check fails.
 foreman allow <folder> [--commands] | --list
                                         Allow agents to work in a folder, or list the folders. --commands lets them run commands too.
 foreman disallow <folder>               Remove a folder from the list.
@@ -91,8 +94,14 @@ export async function main(argv) {
     }
     case 'update': return updateCommand(values, out);
     case 'agents': {
+      if (rest[0] === 'update') {
+        if (rest.length > 2) throw new Error('Give one agent. Run: foreman agents update claude');
+        const u = await updateCli(rest[1], { say: (t) => { if (!values.json) console.log(t); } });
+        out(u, updateText(u, liveText));
+        return u.result === 'failed' ? 1 : 0;
+      }
       const r = agentsReport();
-      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}${a.found ? `\n             install: ${a.install}, program date: ${a.date || 'unknown'}${a.live ? `, running: ${Object.entries(a.live).map(([v, n]) => `${v} x${n}`).join(', ') || 'none'}` : ''}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
+      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}${a.found ? `\n             install: ${a.install}, program date: ${a.date || 'unknown'}${a.live ? `, running: ${liveText(a.live)}` : ''}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
       return 0;
     }
     case 'allow': case 'disallow': {

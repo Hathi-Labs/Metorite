@@ -1,4 +1,5 @@
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
@@ -2172,8 +2173,14 @@ export interface StatusSetInfo {
   can_inherit: boolean;
   /** A set it owned before, kept so switching back restores those lanes. */
   has_dormant_set: boolean;
-  /** Does the caller hold `projects:settings:write`? */
+  /** May the caller change these lanes? The server's own rule. */
   may_edit: boolean;
+  /**
+   * WS-64 PJM-2 — may the caller give THIS project its own set, or take the
+   * parent's? A member of a sub-project may, also when the lanes belong to a
+   * space above. Absent while projects have no members: then `may_edit` rules.
+   */
+  may_switch?: boolean;
 }
 
 export interface StatusSetChange {
@@ -2545,6 +2552,8 @@ export const projectsApi = {
       total: number;
       /** OP-3 — the caller's own personal tree, nested at every depth. Absent from an older gateway. */
       personal?: ProjectRow[];
+      /** WS-64 PJM-2 — projects have members here (`PROJECT_MEMBERS_ORGS`). */
+      members_on?: boolean;
     }>("tree"),
 
   /** The subtree roll-up behind every dashboard and every aggregate view. */
@@ -2675,6 +2684,25 @@ export const projectsApi = {
 
   grants: (projectId: string) =>
     call<{ rows: GrantRow[]; total: number }>(`nodes/${projectId}/grants`),
+
+  /** WS-64 PJM-2 (D-OP-18) — who is a member, and who may change that. */
+  members: (projectId: string) => call<MembersRead>(`nodes/${projectId}/members`),
+
+  /**
+   * WS-64 PJM-2 — add a person, a `group:` or `org`, or change a role. No role
+   * keeps the stored one. The server decides who may (`authority.py`).
+   */
+  grantAccess: (projectId: string, subject: string, role?: MemberRole) =>
+    call<GrantRow>(`nodes/${projectId}/grants`, {
+      method: "POST",
+      body: JSON.stringify(role ? { subject, role } : { subject }),
+    }),
+
+  /** WS-64 PJM-2 — remove one grant. */
+  revokeAccess: (projectId: string, grantId: string) =>
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}`, {
+      method: "DELETE",
+    }),
 
   /**
    * WS-39 SP-3a — the cycles of one node, newest first (`cycles.py`, SP-1).

@@ -738,7 +738,11 @@ async def get_tree(
     _attach_progress(roots, counts)
     personal_roots = _nest(personal)
     _attach_progress(personal_roots, counts)
-    return {"rows": roots, "total": len(nodes), "personal": personal_roots}
+    answer = {"rows": roots, "total": len(nodes), "personal": personal_roots}
+    if members_on(user):
+        # WS-64 PJM-2. The clients offer Share only where projects have members.
+        answer["members_on"] = True
+    return answer
 
 
 #: The categories that close a task WITHOUT delivering it.
