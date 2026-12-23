@@ -64,13 +64,20 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
-from acb_common.app_manifests import BadCall, Call, DoorOp, build_call
+from acb_common.app_manifests import (
+    BadCall,
+    Call,
+    DoorOp,
+    build_call,
+    path_params,
+    studio_read_op,
+)
 from fastapi import Request
 from fastapi.responses import Response
 
 __all__ = ["FORWARDED", "LIMIT_ARG", "LOOPBACK", "MAX_ANSWER_BYTES", "MAX_ROWS",
-           "STUDIO_PREFIX", "TIMEOUT_S", "Answer", "BadArgs", "call_of", "cut", "forwarded",
-           "repeated", "run"]
+           "STUDIO_PREFIX", "TIMEOUT_S", "Answer", "BadArgs", "by_number", "call_of", "cut",
+           "forwarded", "repeated", "run", "size_of"]
 
 _log = get_logger("gateway.studio.door_op")
 
@@ -139,6 +146,24 @@ class Answer:
     retry_after: str | None = None
 
 
+def by_number(door: DoorOp) -> bool:
+    """True when *door* pages with ``page`` and ``page_size``: a core read of a
+    list (BRAIN-8a). The answer of the app does not say it, so the door reads
+    it from the op. Fence: ``test_studio_core_reads.py`` holds this answer
+    against the real args of each op."""
+    return (studio_read_op(door.app.id, door.name) is not None
+            and not path_params(door.route.path))
+
+
+def size_of(door: DoorOp, call: Call) -> int | None:
+    """The rows of one page of *call*, or None when *door* does not page by
+    number. With no ``page_size``, both apps give :data:`MAX_ROWS` rows."""
+    if not by_number(door):
+        return None
+    sent = dict(call.query).get(PAGE_SIZE_ARG)
+    return int(sent) if sent is not None else MAX_ROWS
+
+
 def _page_size(value: Any) -> int:
     """The number of *value*, the size of a page (BRAIN-8a). Any spelling but a
     whole number or its digits is :class:`BadArgs`. The app reads ``" 100"``
@@ -157,7 +182,7 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     gives. A limit of another type goes on as it is, and the app refuses it."""
     page = door.route.page
     key = page.limit if page is not None else (
-        PAGE_SIZE_ARG if PAGE_SIZE_ARG in args else LIMIT_ARG)
+        PAGE_SIZE_ARG if by_number(door) else LIMIT_ARG)
     value = args.get(key)
     out = dict(args)
     if value is None:
@@ -292,15 +317,19 @@ def cut(result: Any) -> tuple[Any, bool]:
     return fitted, by_rows or by_size
 
 
-def _fits(body: Any, result: Any) -> int | None:
-    """The ``page_size`` that fits, when *result* lost rows of the page *body*
-    to the byte cap. None for an answer that is no page by number."""
-    if not isinstance(body, dict) or not isinstance(result, dict) \
-            or not isinstance(body.get(PAGE_SIZE_ARG), int):
+def _fits(body: Any, result: Any, size: int | None) -> int | None:
+    """The ``page_size`` that fits, when the byte cap cut rows of a page of
+    *size* rows. None when no row is lost, when the op does not page by number
+    (*size* is None), and when no smaller page exists: one row alone is then
+    over the cap, and the caller reads that record by its id."""
+    if size is None or not isinstance(body, dict) or not isinstance(result, dict):
         return None
     kept = [len(result[k]) for k, v in body.items()
             if isinstance(v, list) and len(result[k]) < min(len(v), MAX_ROWS)]
-    return max(1, min(kept)) if kept else None
+    if not kept:
+        return None
+    fits = max(1, min(kept))
+    return fits if fits < size else None
 
 
 def _full(result: Any) -> bool:
@@ -314,7 +343,8 @@ def _full(result: Any) -> bool:
     return False
 
 
-def _answer_of(reply: httpx.Response, lowered: bool = False) -> Answer:
+def _answer_of(reply: httpx.Response, lowered: bool = False,
+               size: int | None = None) -> Answer:
     status = reply.status_code
     retry = _retry_after(reply)
     if 200 <= status < 300:
@@ -325,7 +355,7 @@ def _answer_of(reply: httpx.Response, lowered: bool = False) -> Answer:
             return Answer(status, unavailable=True)
         result, truncated = cut(body)
         return Answer(status, result=result, truncated=truncated or (lowered and _full(result)),
-                      page_size_fits=_fits(body, result))
+                      page_size_fits=_fits(body, result, size))
     if 400 <= status < 500:
         headers = {"Retry-After": retry} if retry is not None else None
         return Answer(status, reply=Response(
@@ -335,10 +365,12 @@ def _answer_of(reply: httpx.Response, lowered: bool = False) -> Answer:
     return Answer(status, unavailable=True, retry_after=retry)
 
 
-async def run(request: Request, call: Call, lowered: bool = False) -> Answer:
+async def run(request: Request, call: Call, lowered: bool = False,
+              size: int | None = None) -> Answer:
     """Send *call* through ``request.app`` as the caller, in a new task, and
     read the answer. *lowered* says that :func:`call_of` lowered the row
-    limit. The caller holds no session during this await.
+    limit, and *size* is :func:`size_of`. The caller holds no session during
+    this await.
 
     A call past :data:`TIMEOUT_S`, and each error of the send (a header value
     that is not ASCII, for one), gives :attr:`Answer.unavailable`. The door
@@ -354,4 +386,4 @@ async def run(request: Request, call: Call, lowered: bool = False) -> Answer:
         _log.warning("studio.door_op.send_failed", template=call.template,
                      error=type(exc).__name__)
         return Answer(None, unavailable=True)
-    return _answer_of(reply, lowered)
+    return _answer_of(reply, lowered, size)

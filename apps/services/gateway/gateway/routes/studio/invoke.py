@@ -3923,7 +3923,7 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
         out.fail = _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
             "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": exc.field}))
         return
-    answer = await door_op.run(request, call, lowered)
+    answer = await door_op.run(request, call, lowered, door_op.size_of(door, call))
     out.door_status = answer.status
     if answer.reply is not None:
         out.door_reply = answer.reply

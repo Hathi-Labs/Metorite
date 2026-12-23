@@ -20,6 +20,8 @@ from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.studio_manifest import parse_uses, reads_core
 from acb_skills import studio_tools as st
 from gateway.routes.agent_apps import args_schema
+from gateway.routes.crm.core import ListResponse as CrmListResponse
+from gateway.routes.projects.tasks import TaskListResponse
 from gateway.routes.studio import actions, door_op, invoke, skills
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -218,17 +220,44 @@ def test_an_odd_spelling_of_the_page_size_is_refused(value):
     assert bad.value.field == "page_size"
 
 
-def _reply(rows: int, size: int, **more):
-    return httpx.Response(200, json={
-        "rows": [{"id": n, "text": "x" * size} for n in range(rows)], **more})
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_the_door_knows_which_read_pages_by_number(name):
+    app_id, op = name.split(".")
+    keys = args_schema(app_id, op, studio=True)["properties"]
+    assert door_op.by_number(m.studio_read_op(app_id, op)) is ("page_size" in keys)
 
 
-def test_a_page_that_the_byte_cap_cuts_names_the_size_that_fits():
-    cut = door_op._answer_of(_reply(50, 9000, page=1, page_size=50))
-    assert cut.truncated and cut.page_size_fits == len(cut.result["rows"]) < 50
-    again = door_op._answer_of(_reply(cut.page_size_fits, 9000, page=1, page_size=25))
+def test_a_read_of_knowledge_keeps_its_own_limit():
+    door = m.door_op("knowledge", "list_pages")
+    assert not door_op.by_number(door)
+    assert door_op._limited(door, {"limit": 200, "page_size": 20}) == (
+        {"limit": door_op.MAX_ROWS, "page_size": 20}, True)
+
+
+def _reply(model, rows: int, chars: int):
+    """The answer of the REAL list model of the app. It holds no page size."""
+    body = model(rows=[{"id": str(n), "text": "x" * chars} for n in range(rows)], total=rows)
+    return httpx.Response(200, json=body.model_dump(mode="json"))
+
+
+@pytest.mark.parametrize("model", [TaskListResponse, CrmListResponse])
+def test_a_page_that_the_byte_cap_cuts_names_the_size_that_fits(model):
+    cut = door_op._answer_of(_reply(model, 50, 9000), size=50)
+    assert cut.truncated and cut.page_size_fits == len(cut.result["rows"]) == 25
+    again = door_op._answer_of(_reply(model, 25, 9000), size=25)
     assert not again.truncated and again.page_size_fits is None
-    assert door_op._answer_of(_reply(50, 9000)).page_size_fits is None  # no page by number
+    assert door_op._answer_of(_reply(model, 50, 9000)).page_size_fits is None
+    # One row over the cap: no smaller page exists, so the door names none.
+    one = door_op._answer_of(_reply(model, 1, 300_000), size=1)
+    assert one.truncated and one.result["rows"] == [] and one.page_size_fits is None
+
+
+def test_the_size_of_a_page_comes_from_the_call_or_is_50():
+    door = m.studio_read_op("projects", "list_tasks")
+    for body, size in ((b"", 50), (b'{"page_size": 20}', 20), (b'{"page_size": 200}', 50)):
+        assert door_op.size_of(door, door_op.call_of(door, body)[0]) == size
+    one = m.studio_read_op("projects", "get_task")
+    assert door_op.size_of(one, door_op.call_of(one, json.dumps({"task_id": ORG}).encode())[0]) is None
 
 
 async def test_a_skill_cannot_name_a_core_read(on, monkeypatch):

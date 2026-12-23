@@ -45,7 +45,8 @@ from tests.unit.test_studio_draft_live_r8 import go_live
 pytestmark = _DB_GATE
 
 DOMAIN = "stubrain8.test"
-OWNER, VIEWER, NOCRM, STRANGER = (f"{n}@{DOMAIN}" for n in ("owner", "viewer", "nocrm", "stranger"))
+OWNER, VIEWER, NOCRM, STRANGER, LONG = (
+    f"{n}@{DOMAIN}" for n in ("owner", "viewer", "nocrm", "stranger", "long"))
 _ROLE, _PW = "acb_app_stubrain8", "stubrain8_scratch_pw"
 
 MANIFEST: dict[str, Any] = {
@@ -111,6 +112,7 @@ def world():
     full = ["feature:studio", "feature:crm", "feature:projects"]
     a.member(OWNER, full)
     a.member(VIEWER, full)
+    a.member(LONG, full)
     a.member(NOCRM, ["feature:studio", "feature:projects"])
     b.member(STRANGER, full)
     for s in (a, b):
@@ -122,6 +124,9 @@ def world():
                         viewer_task=_task(a, VIEWER, "Viewer private job", 9002))
     for n in range(60):
         _deal(a, f"Bulk {n:02d}")
+        long_task = _task(a, LONG, f"Long job {n:02d}", 9100 + n)
+        a.one("UPDATE pm_tasks SET description = repeat('x', 9000) WHERE id = CAST(:t AS uuid)"
+              " RETURNING id", t=long_task)
     w.app_dsn = admin_url.set(database=dedicated, username=_ROLE,
                               password=_PW).render_as_string(hide_password=False)
 
@@ -217,6 +222,22 @@ async def test_two_pages_of_a_long_list_skip_no_row(live):
         assert r.status_code == 200, r.text
         seen += [d["id"] for d in r.json()["result"]["rows"]]
     assert len(seen) == len(set(seen)) == 61
+
+
+@pytest.mark.parametrize("args", [{}, {"page_size": 200}])
+async def test_long_tasks_lose_no_row_when_the_caller_follows_the_answer(live, args):
+    """The real route, with descriptions that push one page over the byte cap."""
+    r = await _door(live, LONG, live.pkg, "tasks", {"q": "Long job", **args})
+    assert r.status_code == 200, r.text
+    fits = r.json()["page_size_fits"]
+    assert r.json()["truncated"] is True and 1 <= fits < 50
+    seen: list[str] = []
+    for page in range(1, 60 // fits + 2):
+        r = await _door(live, LONG, live.pkg, "tasks",
+                        {"q": "Long job", "page": page, "page_size": fits})
+        assert "page_size_fits" not in r.json()
+        seen += [t["id"] for t in r.json()["result"]["rows"]]
+    assert len(seen) == len(set(seen)) == 60
 
 
 async def test_with_the_flag_off_the_door_answers_as_before(live, monkeypatch):
