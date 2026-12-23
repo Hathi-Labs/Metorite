@@ -28,7 +28,7 @@ second by :data:`STRONG_LEAD`. ``scripts/eval_project_guess.py`` measures both
 numbers, and §9f.5 item 4 states them.
 
 **Dark by org.** :func:`require_plain_flow` reads ``PLAIN_FLOW_ORGS`` before
-the body is checked and before a session opens. The log line holds the
+the fields are checked and before a session opens. The log line holds the
 strength, the kind and the time, and no text (§9f.5 item 7).
 
 Fences: ``tests/unit/test_projects_guess_r8.py`` (R8) and
@@ -240,7 +240,9 @@ class GuessIn(BaseModel):
 
 async def require_plain_flow(user: UserContext = Depends(get_current_user)) -> None:
     """404 while ``PLAIN_FLOW_ORGS`` does not hold the org of the caller. It
-    runs before the body is checked, so a dark org gets a 404 and no SQL."""
+    runs before the fields are checked, so a dark org gets a 404 and no SQL.
+    FastAPI parses the JSON first, so a body that is not JSON gets a 422, also
+    with no SQL."""
     if not plain_flow_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
 
