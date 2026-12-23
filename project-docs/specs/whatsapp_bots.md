@@ -146,7 +146,7 @@ The driver is `BaseWhatsAppProvider`. WB-1 widens it, and it adds no second clas
 | Capabilities of a number | none | WB-1c: the class attribute `capabilities`. The Cloud API driver names `templates` and `interactive`. No column holds `groups` or `coexistence` yet, so no driver names them |
 | Number health | `quality_rating` column only | WB-3: quality, send limit, name status, token state |
 
-**One adapter for each provider.** The Cloud API adapter is the only product adapter. `providers/bridge.py` belongs to the retired bridge, and FO-70 decides its end (`front_office_apps.md` §2.7 TR9). The trial transport uses no part of this driver, because it has its own transport kind (D241.15).
+**One adapter for each provider.** The Cloud API adapter is the only product adapter. FO-70d deleted the driver of the retired bridge (`front_office_apps.md` §2.7 TR9). The trial transport uses no part of this driver, because it has its own transport kind (D241.15).
 
 **The capability test.** A send asks the capability first. A group send on a number with no `groups` capability fails with the reason `no_groups_capability`. `capabilities` is a `frozenset` of words, and it is empty by default. Each driver class names its own set, and `tests/unit/test_wa_send_function.py` checks it. A number fact, such as a group or coexistence, gets a word only when a column holds that fact (WB-3, FO-37).
 
@@ -647,7 +647,7 @@ The decisions of the WB-1a build:
 2. **No import on an org number.** A `history` or `smb_app_state_sync` change of an org number writes no message, no contact and no ledger row. It logs one line with no message text. FO-37 owns coexistence.
 3. **A sender with no phone.** A message that names only a business-scoped user id (`from_user_id` or `user_id`) keys its chat on that id. It writes no contact row, so a second message makes no second contact. A message that names no sender gets an `ignored` ledger row with `error_code` `no_sender`, and no message. The batch goes on. WB-1b adds `provider_user_id`.
 4. **Retention.** An hourly sweep lists every org in the `organization` table. It binds each one in turn and deletes its rows older than 14 days. WB-1b repeats the delete of one org until a batch deletes fewer rows than its size. So a `*` value, or an org that left the flag, keeps no row for ever. It needs no SECURITY DEFINER function.
-5. **An org row is a Cloud API row.** The CHECK `wa_accounts_owner_shape` also holds `provider = 'cloud_api'` for an org row. So the whatsmeow routes (the bridge and the calls) cannot reach an org row.
+5. **An org row is a Cloud API row.** The CHECK `wa_accounts_owner_shape` also holds `provider = 'cloud_api'` for an org row. FO-70d deleted the whatsmeow routes (the bridge and the calls), and the CHECK stays.
 
 **WB-1b. Account events.** ✅ Built dark, task 4634, migration 566. Files: a migration (expand), `routes/whatsapp/org_numbers.py` (new), `org_events.py`, `transport/webhook.py`, `transport/accounts.py`, `providers/webhook.py`, `routes/integrations_connections.py` and `tests/unit/_definer_lookups.py`.
 

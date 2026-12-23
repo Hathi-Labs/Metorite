@@ -216,7 +216,8 @@ epic 5541, the code-first Studio.)*
 | Spec | Why |
 |---|---|
 | `specs/drawio_integration.md` + `specs/drawio_diagram_svc_contract.md` | ⏸ PARKED by owner (D25.7) |
-| `specs/live_meeting_copilot.md` · `specs/whatsapp_calls_note_taker.md` | Future scope, no board row |
+| `specs/live_meeting_copilot.md` | Future scope, no board row |
+| `specs/whatsapp_calls_note_taker.md` | Historical. FO-70d deleted the WhatsApp Calls feature on 2026-12-23 (task 6492, `front_office_apps.md` §2.7 TR9) |
 | `specs/calendar_ai_review.md` · `specs/calendar_ux_review.md` | Calendar sub-docs — consult via `calendar_focus_os.md` §9 (ux_review is the sole home of the block-reminders item) |
 | `STAGING_SETUP_RUNBOOK.md` | Staging retired, D144 |
 | `specs/staging_and_daily_release.md` | Staging retired, D144. Only the daily release clock (D194) lives on |
