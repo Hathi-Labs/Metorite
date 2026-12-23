@@ -22,9 +22,9 @@ Rules that must stay true:
   because the same batch fails each time. A refused payment, the cap of the
   day and a call with no answer move nothing. Each one
   ends the job ``done``, and a later seed tries again.
-* **The member of the newest import pays** (``insight_batch``), when that
-  member is active. Else the active member who linked the group from Connect
-  WhatsApp pays (D-TCH-11a). With neither, or with no reader, no call runs.
+* **The member of the newest import whose member is active pays**
+  (``insight_batch``, D-TCH-11). Else the active member who linked the group
+  from Connect WhatsApp pays (D-TCH-11a). With neither, or with no reader, no call runs.
 * **The cap of the day bounds a live group.** A live group never ends, so the
   job calls the model each day for each busy group. At the cap the job ends
   with ``daily_cap``, before the call, and the cursor does not move.

@@ -14,7 +14,7 @@
  * or an error report.
  */
 
-import type { WaHole, WaState, WaStatus } from "./api";
+import type { Hole, WaState, WaStatus } from "./api";
 import { groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
@@ -118,9 +118,13 @@ export function lastMessageLine(iso: string | null, now: Date = new Date()): str
   return iso ? `Last message ${moment(iso, now)}.` : "No message yet.";
 }
 
-/** "Messages may be missing from 11 Dec, 05:00 to 11 Dec, 06:00." */
-export function holeLine(hole: WaHole, now: Date = new Date()): string {
-  return `Messages may be missing from ${moment(hole.from, now)} to ${moment(hole.to, now)}.`;
+/** "Messages may be missing from 11 Dec, 05:00 to 11 Dec, 06:00." More than one
+ * hole gives "Messages may be missing at 2 times between ... and ...". */
+export function holeLine(hole: Hole, now: Date = new Date(), times = 1): string {
+  const [from, to] = [moment(hole.from, now), moment(hole.to, now)];
+  if (from === to) return `Messages may be missing at ${from}.`;
+  if (times > 1) return `Messages may be missing at ${times.toLocaleString()} times between ${from} and ${to}.`;
+  return `Messages may be missing from ${from} to ${to}.`;
 }
 
 /** One line for each hole that the server shows, and a count of the others. */

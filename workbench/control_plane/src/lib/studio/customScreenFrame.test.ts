@@ -156,8 +156,11 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
     // MAPS-1a D4: `cc.maps` follows the map fact of the job too.
     // STU-MAPS MAPS-2 D6: the route marker follows the route fact of the frame job, which needs the map fact.
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute })");
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })");
     expect(SCREEN).toContain("const mapsRoute = maps && mapsRouteFact;");
+    // MAPS-3b D1: the place fact needs the maps, and never the routes. Each flip starts a new job.
+    expect(SCREEN).toContain("const mapsPlace = maps && mapsPlaceFact;");
+    expect(SCREEN.match(/maps, mapsRoute, mapsPlace, attempt/g)).toHaveLength(2);
     expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
     expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst, mapIcons)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
@@ -167,8 +170,9 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bkey=\{state\.html\}/);
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bonFrameLoad=\{onFrameLoad\}/);
     expect(SCREEN).toContain("createFrameWatch");
-    // The bridge reads the frame through getFrame. A dead frame is no frame, so it gets no answer.
-    expect(SCREEN).toMatch(/const getFrame = useCallback\(\(\) => \{[^}]*!watch\.isDead\(f\) \? f : null;/);
+    // The bridge reads the frame through getFrame. A dead frame is no frame, so it gets no answer. Nor is a frame that
+    // the shell moved with a plain move (task 5566): a fresh frame takes its place.
+    expect(SCREEN).toMatch(/const getFrame = useCallback\(\(\) => \{[^}]*!watch\.isDead\(f\) && f !== movedRef\.current \? f : null;/);
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
     expect(SCREEN).toContain('code: "frame_left"');
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
@@ -213,7 +217,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // STU-L1e: the click writes of the org reach the dispatcher, never a test door.
     // MAPS-1a D4: the map lane and the credit opener follow the map fact of the frame job.
     // STU-MAPS MAPS-2 D6: the route lane follows the route fact of the frame job.
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits, clickWrites, maps: frameJob\.maps, mapsRoute: frameJob\.mapsRoute \}\)/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits, clickWrites, maps: frameJob\.maps, mapsRoute: frameJob\.mapsRoute, mapsPlace: frameJob\.mapsPlace \}\)/);
     expect(SCREEN).toContain("const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);");
     expect(SCREEN).toMatch(/createFramePicker\(\{\s*input: \(\) => pickInput\.current,\s*open: openPicker,/);
     // Dark: the picker, its input and the file methods of the SDK are only for an org on both flags.
@@ -221,7 +225,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toContain("const uploads = codeFirst && fileUpload && !isTestDoor(door);");
     expect(SCREEN).toMatch(/const picker = uploads\s*\? createFramePicker/);
     expect(SCREEN).toMatch(/\{uploads \? <input ref=\{pickInput\}/);
-    expect(SCREEN).toContain("uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute })");
+    expect(SCREEN).toContain("uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })");
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);

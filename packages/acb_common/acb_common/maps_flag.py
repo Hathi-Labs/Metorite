@@ -4,7 +4,8 @@
 ``CRM_MAP_ORGS`` opens the map of the CRM (CRX 11d to 11g,
 ``crm_complete.md`` §18). ``MAPS_ROUTE_ORGS`` opens the road route of a
 Studio screen (MAPS-2 D1, task 6250). ``MAPS_PLACE_ORGS`` opens a place name
-in the chat (MAPS-3a D1, task 6251). Each is a comma list of organization ids. ``*``
+in the chat (MAPS-3a D1, task 6251) and in a Studio screen (MAPS-3b D1, task
+6452). Each is a comma list of organization ids. ``*``
 opens every org, and empty opens none. The default is OFF. The readers run on
 each call, so a reload of the settings (SIGHUP) takes effect with no restart
 (``docs/flag_reload.md``).
@@ -83,5 +84,7 @@ def place_on(organization_id: str | None) -> bool:
     A place name becomes a point from the PIN and city table of the gateway
     (``gateway.places_data``), so nothing leaves Metorite and the flip is not
     owner-only. ``POST /maps/place``, the pack filter of ``map_place`` and the
-    place form of ``show_map`` and ``map_route`` read it."""
+    place form of ``show_map`` and ``map_route`` read it. The shell fact
+    ``studio_maps_place``, the rule of Mira and the outside kit ask it beside
+    ``maps_on`` and ``code_first_on`` (MAPS-3b)."""
     return _listed("maps_place_orgs", organization_id) and tiles_on(organization_id)

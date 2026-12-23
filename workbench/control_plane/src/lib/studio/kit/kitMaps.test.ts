@@ -32,7 +32,7 @@ import { screenDispatcher } from "@/app/build/apps/lib/ccBridge";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { RouteRequest, RouteResult } from "@/lib/maps/types";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, REPLACED_RETRIES, REPLACED_RETRY_MS, RouteSummary, askAgain, askRoute, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
+import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, PlaceSearch, REPLACED_RETRIES, REPLACED_RETRY_MS, RouteSummary, askAgain, askRoute, laneBytes, laneError, laneTransport, mapLane, placeLane, placeMarker, routeLane, useRoute, type RouteState } from "./maps";
 
 const TILE: MapRequest = { kind: "tile", z: 1, x: 0, y: 0 };
 
@@ -252,3 +252,35 @@ describe("the road route of a screen (MAPS-2 D8)", () => {
     expect(calls).toBe(1);
   });
 });
+
+// MAPS-3b D6 (task 6452). The clicks have their fence in `e2e/studio-map-place.spec.ts`: a server render runs no event.
+describe("the place search of a screen (MAPS-3b D6)", () => {
+  it("draws a labelled field and one button, and no form, no choice and no credit before a search", () => {
+    const html = renderToStaticMarkup(h(PlaceSearch, { onPick: () => undefined, label: "Site" }));
+    const id = /<label for="([^"]+)"/.exec(html)?.[1];
+    expect(id).toBeTruthy();
+    expect(html).toContain(`id="${id}"`);
+    expect(html).toContain("Site</label>");
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toContain("Find place");
+    expect(html).not.toMatch(/<form|data-place-(choice|credit|error|picked)/);
+  });
+
+  it("placeLane calls cc.maps.place of the frame, and gives null off the fact", async () => {
+    const place = vi.fn(async () => ({ matches: [], exact: true, country_named: false, names: [], longer: [] }));
+    const base = { tile: async () => ({ status: 204 }), openCredit: async () => true };
+    vi.stubGlobal("window", { cc: { maps: { ...base, place } } });
+    await placeLane()!({ q: "Pune" });
+    expect(place).toHaveBeenCalledWith({ q: "Pune" });
+    vi.stubGlobal("window", { cc: { maps: { ...base, route: async () => RESULT_OFF } } });
+    expect(placeLane()).toBeNull();
+  });
+
+  it("the kit file gives the marker rule of the part, and it writes nothing", () => {
+    expect(placeMarker({ lat: 1, lng: 2, kind: "city" }).approximate).toBe(true);
+    const src = readFileSync(path.join(__dirname, "maps.tsx"), "utf8");
+    expect(src).not.toMatch(/door\.run|\.spend\(|\.ask\(/);
+  });
+});
+
+const RESULT_OFF = null;

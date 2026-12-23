@@ -2455,6 +2455,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
 
+    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
+    # drafts find their "how I write" Sent examples with the vector read of
+    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
+    # the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fence:
+    # tests/unit/test_email_sent_vector_read_r8.py.
+    mail_sent_vector_orgs: str = ""
+
     # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
     # whose Studio screens and chat may draw a map, with a comma between ids,
     # or `*`. Default empty means NO organization. With it and with
@@ -2468,8 +2478,9 @@ class FlagRegistry(BaseSettings):
     maps_orgs: str = ""
 
     # `maps_place_orgs` (STU-MAPS MAPS-3a D1, task 6251) lists the organization
-    # ids whose chat takes a place name on a map, with a comma between ids, or
-    # `*`. Default empty means NO organization. The one reader is
+    # ids whose chat and whose Studio screens take a place name, with a comma
+    # between ids, or `*`. The shell fact `studio_maps_place` (MAPS-3b, task
+    # 6452) also needs `maps_orgs` and `studio_code_first_orgs`. Default empty means NO organization. The one reader is
     # `acb_common.maps_flag.place_on`, which also needs `tiles_on`. Off,
     # `POST /maps/place` answers the one 404 body, and `map_place` is absent. A
     # name reads the table of the gateway, and nothing leaves Metorite, so a flip
@@ -3458,6 +3469,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_chats_connect_orgs: str = ""
 
+    # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty closes no
+    # org, the default. An org on this list has no Team chats and no Connect
+    # WhatsApp, also when TEAM_CHATS_ORGS is `*`. The data stays. The one
+    # reader is `gateway.team_channels.flags.team_chats_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner takes an
+    # org OFF this list, because that opens the history again (`work_plan.md`
+    # §6 D4). An `--add` closes, so it needs no answer. Fences:
+    # tests/unit/test_team_chats_off_orgs.py, tests/unit/test_flag_reload.py.
+    team_chats_off_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3820,6 +3843,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_off_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
