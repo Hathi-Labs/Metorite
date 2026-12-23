@@ -18,8 +18,9 @@
  *    rule of a sum would refuse each chunk. A paste of more rows waits on the batch of E8.
  */
 import { labelOf } from "./blocks";
+import { withheldWord } from "./fieldLevel";
 import {
-  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, addRow, cellValue, saveCount, withValue,
+  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, addRow, blankOverWithheld, cellValue, saveCount, withValue,
 } from "./sheetModel";
 
 /** Read tab-separated text into rows of cells. A trailing line break adds no row. */
@@ -140,6 +141,13 @@ export function pasteInto(
         ? (TRUE_WORDS.has(norm(raw)) ? true : FALSE_WORDS.has(norm(raw)) ? false : null)
         : raw;
       if (draft === null) return { ok: false, message: `Row ${r + 1 + offset}, ${label}: Enter true or false.` };
+      // SHARE-2c-2: a blank, or the word that the sheet itself shows for a withheld value, keeps that value.
+      const row = next.rows[pos];
+      const word = row.id === null ? null : withheldWord(field, row.base[field.key]);
+      if (blankOverWithheld(row, field, draft) || (word !== null && norm(raw) === norm(word))) {
+        next = withValue(next, uid, field.key, row.base[field.key]);
+        continue;
+      }
       const checked = cellValue(field, draft);
       if (!checked.ok) return { ok: false, message: `Row ${r + 1 + offset}, ${label}: ${checked.message}` };
       next = withValue(next, uid, field.key, checked.value);

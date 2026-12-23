@@ -9,8 +9,9 @@
  * (`blocks.ts`), so no second formatter exists. The move itself is in
  * `boardMove.ts`. Fence: `boardModel.test.ts`.
  */
-import { labelOf, parseFields } from "./blocks";
+import { cardTitleField, labelOf, parseFields } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
+import { HIDDEN_WORD, isWithheld } from "./fieldLevel";
 
 /** A lane shows this many cards unless the block says otherwise. */
 export const DEFAULT_MAX_CARDS = 50;
@@ -50,10 +51,8 @@ export function parseBoard(data: unknown): ParsedBoard {
     return { ok: false, reason: `This board groups by a select field. "${labelOf(group)}" is not one.` };
   }
   const byKey = (k: unknown) => (typeof k === "string" ? fields.find((f) => f.key === k) : undefined);
-  const titleField = byKey(d.titleField)
-    ?? fields.find((f) => f.key === "title")
-    ?? fields.find((f) => f.type === "text" && f.key !== group.key)
-    ?? null;
+  const titleField = cardTitleField(d.titleField, fields, () => fields.find((f) => f.key === "title")
+    ?? fields.find((f) => f.type === "text" && f.key !== group.key));
   const cardFields: FieldSpec[] = [];
   for (const k of Array.isArray(d.cardFields) ? d.cardFields : []) {
     const f = byKey(k);
@@ -101,7 +100,16 @@ export interface Lane {
   total: number;
   /** The cards that "Show more" would add. */
   hidden: number;
+  /** SHARE-2c-2. The lane of the cards whose lane value the server kept back. No card moves in or out. */
+  locked?: true;
 }
+
+/** The id of the locked lane. */
+export const LOCKED_LANE = "withheld";
+
+/** SHARE-2c-2. True for a card whose lane value the server kept back. A move would write over it. */
+export const laneWithheld = (config: BoardConfig, row: Record<string, unknown>): boolean =>
+  isWithheld(config.group, row[config.group.key]);
 
 /** The id of a record, or null when it has none (it cannot be moved). */
 export function rowId(row: Record<string, unknown>): string | null {
@@ -139,6 +147,7 @@ export function buildLanes(
   const options = [...new Set(config.group.options ?? [])];
   const buckets = new Map<string | null, Record<string, unknown>[]>(options.map((o) => [o, []]));
   const moved: Record<string, unknown>[] = [];
+  const withheld: Record<string, unknown>[] = [];
   const put = (row: Record<string, unknown>) => {
     const key = optionOf(config, row, opts.placed);
     const list = buckets.get(key) ?? [];
@@ -149,21 +158,20 @@ export function buildLanes(
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const id = rowId(row);
-    if (id !== null && id in placed) moved.push(row);
+    if (laneWithheld(config, row)) withheld.push(row);
+    else if (id !== null && id in placed) moved.push(row);
     else put(row);
   }
   for (const row of moved) put(row);
   const keys: (string | null)[] = [...options];
   if ((buckets.get(null) ?? []).length > 0) keys.push(null);
-  return keys.map((value) => {
-    const all = buckets.get(value) ?? [];
-    const id = laneId(value);
+  const lane = (id: string, value: string | null, title: string, all: Record<string, unknown>[]): Lane => {
     const shown = opts.expanded?.has(id) ? all : all.slice(0, config.maxCards);
-    return {
-      id, value, title: value === null ? NO_VALUE_TITLE : value,
-      rows: shown, total: all.length, hidden: all.length - shown.length,
-    };
-  });
+    return { id, value, title, rows: shown, total: all.length, hidden: all.length - shown.length };
+  };
+  const lanes = keys.map((value) => lane(laneId(value), value, value === null ? NO_VALUE_TITLE : value, buckets.get(value) ?? []));
+  if (withheld.length > 0) lanes.push({ ...lane(LOCKED_LANE, null, HIDDEN_WORD, withheld), locked: true });
+  return lanes;
 }
 
 // --- the keyboard path ---------------------------------------------------------

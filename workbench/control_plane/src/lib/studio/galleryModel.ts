@@ -13,7 +13,7 @@
  * (D19a). The real door has none until D24 serves the bytes of a file, so a live card draws its
  * placeholder.
  */
-import { labelOf, parseFields } from "./blocks";
+import { cardTitleField, labelOf, parseFields } from "./blocks";
 import { rowId } from "./boardModel";
 import type { FileAddress } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
@@ -74,10 +74,8 @@ export function parseGallery(data: unknown): ParsedGallery {
     coverFields = [named];
   }
 
-  const titleField = byKey(d.titleField)
-    ?? fields.find((f) => f.key === "title")
-    ?? fields.find((f) => f.type === "text")
-    ?? null;
+  const titleField = cardTitleField(d.titleField, fields, () => fields.find((f) => f.key === "title")
+    ?? fields.find((f) => f.type === "text"));
   const cardFields: FieldSpec[] = [];
   for (const k of Array.isArray(d.cardFields) ? d.cardFields : []) {
     const f = byKey(k);

@@ -33,19 +33,20 @@ import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import Button from "@/components/ui/Button";
 import ValueChip from "@/components/ValueChip";
 import { statusAccent } from "@/lib/statusAccent";
-import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
-import { buildLanes, keyStep, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
+import { type RelationNames, cardTitle, displayValue, labelOf } from "@/lib/studio/blocks";
+import { buildLanes, keyStep, laneWithheld, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
 import { createMover, type MoverState } from "@/lib/studio/boardMove";
 import { createScrollGate, keyCancelsHold, laneAfterCancel, laneMark, laneTabs, shownLane } from "@/lib/studio/laneSwitch";
 import { moreLine, rowsMeta, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { isWithheld } from "@/lib/studio/fieldLevel";
 
 /** The value of one card field: a chip for a select or a person, else the words. The Gallery draws with it too. */
 export function CardValue({ field, value, names }: { field: FieldSpec; value: unknown; names?: RelationNames }) {
   const text = displayValue(field, value, names);
   if (text === "") return null;
   const items = Array.isArray(value) ? value : [value];
-  const kind = field.type === "select" || field.type === "multiSelect" ? "tag"
+  const kind = isWithheld(field, value) ? null : field.type === "select" || field.type === "multiSelect" ? "tag"
     : field.type === "person" ? "person" : null;
   return (
     <span title={labelOf(field)} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
@@ -135,13 +136,13 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
   const send = (id: string, to: string | undefined, keyboard = false) => {
     const target = to ? laneById(to) : undefined;
     const row = rows.find((r) => rowId(r) === id);
-    if (!mover || !target || !row) return;
+    if (!mover || !target || target.locked || !row || laneWithheld(config, row)) return;
     void mover.move(id, optionOf(config, row, st.placed), target.value, target.title, { keyboard });
   };
 
   const onKey = (e: React.KeyboardEvent, id: string, lane: Lane) => {
-    if (!movable || st.pending.has(id) || e.target !== e.currentTarget.querySelector("[role=button]")) return;
-    const step = keyStep(hold, e.key, { id, lane: lane.id }, laneIds);
+    if (!movable || lane.locked || st.pending.has(id) || e.target !== e.currentTarget.querySelector("[role=button]")) return;
+    const step = keyStep(hold, e.key, { id, lane: lane.id }, lanes.filter((l) => !l.locked).map((l) => l.id));
     if (!step.handled) return;
     e.preventDefault();
     mover?.setHold(step.hold);
@@ -161,7 +162,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
     ? [
       { kind: "label", label: "Move to" },
       ...lanes
-        .filter((l) => l.value !== optionOf(config, menuRow, st.placed))
+        .filter((l) => !l.locked && l.value !== optionOf(config, menuRow, st.placed))
         .map((l): CtxItem => ({ kind: "item", label: l.title, onSelect: () => send(menu.id, l.id) })),
     ]
     : [];
@@ -225,7 +226,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                   {`Show more (${lane.hidden})`}
                 </Button>
               ) : undefined}
-              onDragOver={movable ? (e) => {
+              onDragOver={movable && !lane.locked ? (e) => {
                 if (mover?.dragOver(lane.id)) e.preventDefault();
               } : undefined}
               onDragLeave={movable ? (e) => {
@@ -243,7 +244,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                 const id = rowId(row);
                 const pending = id !== null && st.pending.has(id);
                 const held = id !== null && hold?.id === id;
-                const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key], names) : "";
+                const title = cardTitle(config.titleField, row, names);
                 const label = `${title || "Untitled"}, in ${lane.title}`;
                 return (
                   <li
@@ -254,7 +255,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                     className="list-none"
                   >
                     <TaskCardShell
-                      draggable={movable && id !== null && !pending}
+                      draggable={movable && !lane.locked && id !== null && !pending}
                       selected={held}
                       atCursor={false}
                       completed={pending}
@@ -277,7 +278,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                             </a>
                           ) : (title || "Untitled")}
                         </TaskCardTitle>
-                        {movable && id !== null && !pending ? (
+                        {movable && !lane.locked && id !== null && !pending ? (
                           <span className="ml-auto shrink-0">
                             <Button
                               variant="ghost" size="icon-xs" icon="ArrowRightLeft" aria-label={`Move ${title || "card"} to another lane`}

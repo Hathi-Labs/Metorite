@@ -21,7 +21,8 @@ import { type CorePickTarget, corePickFailed, corePickTarget, searchCore } from 
 import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
-import { fieldSpecs, isSensitive, recordTitle, titleKeyOf } from "./packagePreview";
+import { idHint, isSensitive } from "./fieldLevel";
+import { fieldSpecs, recordTitle, titleFieldOf } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
 
@@ -87,7 +88,7 @@ export const isRelatedPick = (t: PickTarget): t is RelatedPickTarget => "related
 /** What the one picker control needs: the label of a pick, the search, and the words of a failure. */
 export interface Picker {
   label: string;
-  search: (query: string, exclude: readonly string[]) => Promise<{ id: string; name: string }[]>;
+  search: (query: string, exclude: readonly string[]) => Promise<{ id: string; name: string; hint?: string }[]>;
   failed: (error: unknown) => string;
 }
 
@@ -128,8 +129,7 @@ export function samplePicker(to: string, label: string): Picker {
 
 /** The title field of the target when it takes `contains`. A sensitive one names no record (SHARE-2b). */
 function searchable(target: RelationTarget): string | null {
-  const key = titleKeyOf(target.fields);
-  const f = target.fields.find((x) => x.key === key);
+  const f = titleFieldOf(target.fields);
   return f && (f.type === "text" || f.type === "email") && !f.many && !isSensitive(f) ? f.key : null;
 }
 
@@ -154,18 +154,20 @@ export function hitName(target: RelationTarget, row: Row, rows: readonly Row[]):
  */
 export async function searchRecords(
   door: StudioDataDoor, to: string, target: RelationTarget, query: string, exclude: readonly string[] = [],
-): Promise<{ id: string; name: string }[]> {
+): Promise<{ id: string; name: string; hint?: string }[]> {
   const rows = await door.read(pickSource(to, target, query));
   const q = query.trim().toLowerCase();
   const local = !searchable(target) && q !== "";
   const skip = new Set(exclude);
-  const out: { id: string; name: string }[] = [];
+  const out: { id: string; name: string; hint?: string }[] = [];
   for (const row of rows) {
     const id = typeof row.id === "string" ? row.id : "";
     if (!id || skip.has(id)) continue;
     const name = hitName(target, row, rows);
-    if (local && !name.toLowerCase().includes(q)) continue;
-    out.push({ id, name });
+    // SHARE-2c-2: a sensitive title names no record, so each hit reads the same. The last marks of the id tell them apart.
+    const hint = idHint(titleFieldOf(target.fields), id);
+    if (local && !name.toLowerCase().includes(q) && !(hint && id.toLowerCase().includes(q))) continue;
+    out.push({ id, name, ...(hint ? { hint } : {}) });
     if (out.length >= PICK_PAGE) break;
   }
   return out;

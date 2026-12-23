@@ -23,13 +23,14 @@ import Button from "@/components/ui/Button";
 import { labelOf } from "@/lib/studio/blocks";
 import { type Row, type StudioDataDoor, gridData, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { isWithheld } from "@/lib/studio/fieldLevel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import { type LinesField, relatedArgs } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
 import {
-  EMPTY_BUFFER, MAX_SHEET_LINES, STATE_KEY, type SheetBuffer, addRow, isDirty, rollupTargets, rowState, saveCount,
-  saveSheet, setCell, sheetColumns, syncStored, valueOf,
+  EMPTY_BUFFER, MAX_SHEET_LINES, STATE_KEY, type SheetBuffer, addRow, cellOf, isDirty, rollupTargets, rowState, saveCount,
+  saveSheet, setCell, sheetColumns, syncStored,
 } from "@/lib/studio/sheetModel";
 import { type PasteFocus, pasteInto } from "@/lib/studio/sheetPaste";
 import { pressOnce } from "@/lib/studio/TypedActionButton";
@@ -91,8 +92,8 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
   const totals = useMemo(() => {
     const parentSpecs = fieldSpecs(parent);
     return rollupTargets(parent.rules, child.name, lines.back).map((key) => ({
-      key, label: labelOf(parentSpecs.find((f) => f.key === key) ?? { key, type: "number" }),
-    }));
+      key, field: parentSpecs.find((f) => f.key === key) ?? { key, type: "number" as const },
+    })).map((t) => ({ ...t, label: labelOf(t.field) }));
   }, [parent, child.name, lines.back]);
 
   const dirty = isDirty(buf);
@@ -100,7 +101,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
 
   const rows = useMemo(() => buf.rows.map((row) => {
     const values: Record<string, unknown> = {};
-    for (const c of columns) values[c.field.key] = valueOf(row, c.field.key);
+    for (const c of columns) values[c.field.key] = cellOf(row, c.field.key);
     const refused = rowErrors[row.uid];
     return { id: row.uid, ...values, [STATE_KEY]: refused ? `Refused: ${refused}` : STATE_WORDS[rowState(row)] };
   }), [buf.rows, columns, rowErrors]);
@@ -126,7 +127,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
         const c = at(index);
         const row = buf.rows.find((r) => r.uid === uid);
         if (!c || !row) return null;
-        const current = valueOf(row, c.field.key);
+        const current = cellOf(row, c.field.key);
         return cellEditor({
           field: c.field, current, busy: saving,
           editing: editing?.uid === uid && editing.key === c.field.key,
@@ -193,7 +194,9 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
   }
   const more = moreLine(stored.data);
   const count = saveCount(buf);
-  const shownTotals = totals.map((t) => ({ ...t, value: (answer ?? record)?.[t.key] }));
+  // SHARE-2c-2: a total that the server kept back does not show.
+  const shownTotals = totals.map((t) => ({ ...t, value: (answer ?? record)?.[t.key] }))
+    .filter((t) => !isWithheld(t.field, t.value));
   return (
     <section aria-label={lines.label} className="min-w-0 space-y-2" data-sheet={lines.key} onPaste={onPaste}>
       <div className="flex flex-wrap items-center justify-between gap-2">

@@ -15,6 +15,7 @@ import {
   type FieldSpec, type QuantityConversion, type QuantityFlag, type QuantityRange,
   checkValue, minorDigits, quantityFlag, ratingRange,
 } from "./fieldCheck";
+import { TITLE_IS_ID, isSensitive, isWithheld, withheldWord } from "./fieldLevel";
 import type { FieldType } from "./manifest";
 import type { BulkAction } from "./bulkAction";
 import type { RowAction } from "./rowAction";
@@ -112,6 +113,7 @@ export function parseFields(raw: unknown): FieldSpec[] {
       options: Array.isArray(r.options) ? r.options.filter((o): o is string => typeof o === "string") : undefined,
       to: typeof r.to === "string" ? r.to : undefined,
       ...extrasOf(r),
+      ...(typeof r.sensitivity === "string" ? { sensitivity: r.sensitivity } : {}),
     });
   }
   return out;
@@ -304,11 +306,30 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
 /**
  * The words of one stored value. The ONE formatter: a Table cell and the
  * Detail sheet both call it, and `blocks.test.ts` holds them to the same text.
- * `names` names the linked records of a relation (`relationText`).
+ * `names` names the linked records of a relation (`relationText`). SHARE-2c-2: a value that
+ * the server kept back reads "Hidden" or "Restricted", and never as empty (`withheldWord`).
  */
 export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): string {
+  const kept = withheldWord(f, v);
+  if (kept !== null) return kept;
   if (Array.isArray(v)) return v.map((x) => scalarText(f, x, names)).filter(Boolean).join(", ");
   return scalarText(f, v, names);
+}
+
+/**
+ * SHARE-2c-2. The ONE title of a card. A sensitive title field gives the id of the record, as
+ * `recordTitle` does. With no title field the title is empty, and the card reads "Untitled".
+ */
+export function cardTitle(field: FieldSpec | null, row: Record<string, unknown>, names?: RelationNames): string {
+  if (!field) return "";
+  return isSensitive(field) ? String(row.id ?? "") : displayValue(field, row[field.key], names);
+}
+
+/** The title field of a card block: the named one, or the record id (`TITLE_IS_ID`), else `fallback`. */
+export function cardTitleField(named: unknown, fields: readonly FieldSpec[], fallback: () => FieldSpec | undefined): FieldSpec | null {
+  const own = typeof named === "string" ? fields.find((f) => f.key === named) : undefined;
+  if (!own && named === TITLE_IS_ID) return { key: TITLE_IS_ID, type: "text" };
+  return own ?? fallback() ?? null;
 }
 
 /**
@@ -320,16 +341,21 @@ export function fieldGrid(
   fields: readonly FieldSpec[],
   rows: readonly Record<string, unknown>[],
   names?: RelationNames,
-): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[] }[] } {
+): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[]; muted?: number[] }[] } {
   return {
     columns: fields.map(labelOf),
     kinds: fields.map((f) => cellKindFor(f.type)),
     rows: rows
       .filter((r) => r && typeof r === "object")
-      .map((r) => ({
-        ...(r.id !== undefined ? { id: r.id } : {}),
-        cells: fields.map((f) => displayValue(f, r[f.key], names)),
-      })),
+      .map((r) => {
+        // A withheld value draws as a muted word, never as a chip.
+        const muted = fields.flatMap((f, i) => (isWithheld(f, r[f.key]) ? [i] : []));
+        return {
+          ...(r.id !== undefined ? { id: r.id } : {}),
+          cells: fields.map((f) => displayValue(f, r[f.key], names)),
+          ...(muted.length > 0 ? { muted } : {}),
+        };
+      }),
   };
 }
 
@@ -406,7 +432,7 @@ function scalarDraft(f: FieldSpec, v: unknown): string {
 
 /** The draft of a stored value, for an edit form. */
 export function valueToDraft(f: FieldSpec, v: unknown): Draft {
-  if (v === null || v === undefined) return emptyDraft(f);
+  if (v === null || v === undefined || isWithheld(f, v)) return emptyDraft(f);
   if (isLines(f)) return Array.isArray(v) ? v.map((x) => scalarDraft(f, x)).join("\n") : "";
   switch (f.type) {
     case "checkbox": return v === true;

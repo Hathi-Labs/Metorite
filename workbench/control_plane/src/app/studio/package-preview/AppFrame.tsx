@@ -92,10 +92,11 @@ import {
 import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
-import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
+import { type PreviewControls, boardGroupKeys, fieldSpecs, recordOption, recordTitle } from "@/lib/studio/packagePreview";
 import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
+import { secretsOf } from "@/lib/studio/heldState";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
@@ -149,7 +150,7 @@ function DetailCell({ model, door, selected, onPick }: {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Detail</h2>
         <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r, names) }))} onChange={onPick} />
+          options={all.map((r) => recordOption(model.fields, r, names))} onChange={onPick} />
       </div>
       {record ? <StudioDetail fields={model.fields} record={record} names={names} />
         : rows.error && rows.data === undefined
@@ -347,7 +348,9 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
   const built = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
-  const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
+  // SHARE-2c-2: a typed value of a sensitive field never goes into the page address.
+  const secrets = useMemo(() => secretsOf(detail.objects), [detail.objects]);
+  const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page, secrets);
 
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
   const { data: session } = useSession();

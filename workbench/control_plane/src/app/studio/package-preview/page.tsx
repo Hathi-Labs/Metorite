@@ -59,7 +59,7 @@ import { computedKeys } from "@/lib/studio/inlineEdit";
 import { relationTargets } from "@/lib/studio/relationPick";
 import {
   VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
-  previewControls, previewHref, recordTitle, tableFields,
+  previewControls, previewHref, recordOption, recordTitle, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
 import { DRAFT_PAGE_LINE, draftDoorFor, pageDoorFor } from "@/lib/studio/draftFrame";
@@ -289,7 +289,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Detail</h2>
               <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r, names) }))}
+                options={all.map((r) => recordOption(fields, r, names))}
                 onChange={(v) => { setPicked(v); setEditing(false); }} />
             </div>
             {record ? (

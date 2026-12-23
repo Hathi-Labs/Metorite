@@ -3329,8 +3329,8 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 AND SHARE-2c-2 are on each box: older code gives a value
-    # to the chat and the search, or titles a card with it.
+    # before SHARE-2c-1 AND both parts of SHARE-2c-2 are on each box: older code
+    # gives a value to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.

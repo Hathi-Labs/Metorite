@@ -23,6 +23,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, labelOf } from "./blocks";
 import { doorPrefix, type Row, type StudioDataDoor } from "./dataDoor";
 import { checkValue, type FieldSpec } from "./fieldCheck";
+import { isWithheld } from "./fieldLevel";
 import { isInlineEditable } from "./inlineEdit";
 import { MAX_TABLE_COLUMNS, tableFields } from "./packagePreview";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -144,6 +145,12 @@ export function valueOf(row: SheetRow, key: string): unknown {
   return key in row.edits ? row.edits[key] : row.base[key];
 }
 
+/**
+ * SHARE-2c-2. The value of a cell for the grid and its editor. A new row holds no stored value, so an
+ * empty sensitive cell there is empty (null) and never "Hidden".
+ */
+export const cellOf = (row: SheetRow, key: string): unknown => valueOf(row, key) ?? (row.id === null ? null : undefined);
+
 /** The state of a row for the status column. */
 export function rowState(row: SheetRow): "new" | "changed" | "saved" | "" {
   if (row.id === null) return row.saved ? "saved" : Object.keys(row.edits).length > 0 ? "new" : "";
@@ -195,12 +202,21 @@ export function withValue(buf: SheetBuffer, uid: string, key: string, value: unk
   };
 }
 
+/**
+ * SHARE-2c-2. Is this draft blank over a stored value that the server kept back? The cell then goes back to the
+ * stored value, so a save never clears a value that the member cannot see.
+ */
+export function blankOverWithheld(row: SheetRow | undefined, field: FieldSpec, draft: Draft): boolean {
+  return !!row && row.id !== null && isWithheld(field, row.base[field.key]) && draftToValue(field, draft) === undefined;
+}
+
 /** Commit the draft of one cell into the buffer. A bad value gives a sentence and leaves the buffer. */
 export function setCell(
   buf: SheetBuffer, uid: string, field: FieldSpec, draft: Draft,
 ): { buf: SheetBuffer; error: string | null } {
   const row = buf.rows.find((r) => r.uid === uid);
   if (!row) return { buf, error: null };
+  if (blankOverWithheld(row, field, draft)) return { buf: withValue(buf, uid, field.key, row.base[field.key]), error: null };
   const checked = cellValue(field, draft);
   if (!checked.ok) return { buf, error: `${labelOf(field)}: ${checked.message}` };
   return { buf: withValue(buf, uid, field.key, checked.value), error: null };

@@ -34,8 +34,9 @@ import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/
 import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { titleSlot } from "@/lib/studio/fieldLevel";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
-import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleKeyOf } from "@/lib/studio/packagePreview";
+import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleFieldOf } from "@/lib/studio/packagePreview";
 import {
   type RelatedList, activityReads, activityShown, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
 } from "@/lib/studio/recordPageModel";
@@ -212,7 +213,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
   const facts = useMemo(() => {
     if (!record) return [];
     const specs = fieldSpecs(object);
-    return recordFacts(detailFields(specs) as never, record, titleKeyOf(detailFields(specs)));
+    return recordFacts(detailFields(specs) as never, record, titleSlot(titleFieldOf(detailFields(specs))));
   }, [record, object]);
   const files = fileCount(fieldSpecs(object), record);
   return (

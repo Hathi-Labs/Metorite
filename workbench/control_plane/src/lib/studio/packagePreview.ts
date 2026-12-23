@@ -6,6 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
+import { idHint, isSensitive, titleSlot } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
@@ -133,7 +134,7 @@ export function objectBoardBlock(
 ): ReturnType<typeof boardBlock> | null {
   const groupBy = boardGroupKey(fields, computed, groupKey);
   if (!groupBy) return null;
-  const titleKey = titleKeyOf(fields.filter((f) => f.key !== groupBy));
+  const titleKey = titleSlot(titleFieldOf(fields.filter((f) => f.key !== groupBy)));
   const cardFields = fields
     .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true)
     .slice(0, MAX_CARD_FIELDS).map((f) => f.key);
@@ -154,11 +155,22 @@ export function missingObjectNote(
 
 /** The field that names a record: the first text field, else the first field. */
 export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
-  return (fields.find((f) => f.type === "text" && !f.many) ?? fields[0])?.key ?? null;
+  return titleFieldOf(fields)?.key ?? null;
 }
 
-/** SHARE-2b. True for a personal or a restricted field. The twin of `level != NORMAL` in `record_title`. */
-export const isSensitive = (f: FieldSpec | undefined): boolean => (f?.sensitivity ?? "normal") !== "normal";
+/** The field of `titleKeyOf`. It may be sensitive, and then it names no record (`titleSlot`). */
+export function titleFieldOf(fields: readonly FieldSpec[]): FieldSpec | undefined {
+  return fields.find((f) => f.type === "text" && !f.many) ?? fields[0];
+}
+
+/** The option of one record in a record select. SHARE-2c-2: a record that only its id names gets the last marks as a hint. */
+export function recordOption(
+  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
+): { value: string; label: string; hint?: string } {
+  const id = String(row.id);
+  const hint = idHint(titleFieldOf(fields), id);
+  return { value: id, label: recordTitle(fields, row, names), ...(hint ? { hint } : {}) };
+}
 
 /**
  * The words that name a record in a list or a dialog. A title never holds a sensitive value. A relation title reads the names of the
@@ -167,9 +179,8 @@ export const isSensitive = (f: FieldSpec | undefined): boolean => (f?.sensitivit
 export function recordTitle(
   fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
 ): string {
-  const key = titleKeyOf(fields);
-  const field = fields.find((f) => f.key === key);
-  const v = key && !isSensitive(field) ? row[key] : undefined;
+  const field = titleFieldOf(fields);
+  const v = field && !isSensitive(field) ? row[field.key] : undefined;
   const words = field?.type === "relation" ? displayValue(field, v, names) : typeof v === "string" ? v.trim() : "";
   return words || String(row.id ?? "");
 }

@@ -13,11 +13,18 @@
 import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
-import { type FieldSpec, validateRecord } from "./fieldCheck";
+import { type FieldSpec, isBlank, validateRecord } from "./fieldCheck";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
 export type Drafts = Record<string, Draft>;
+
+/**
+ * SHARE-2c-2. The draft of a tick that nobody pressed: not yes and not no. A sensitive tick starts with it when the
+ * server kept its value back, and on a new record that does not require it. So a save tells "not touched" from "No".
+ */
+const UNTOUCHED = "";
 
 /** A draft for each field, from the stored record when there is one. */
 export function initialDrafts(
@@ -25,7 +32,37 @@ export function initialDrafts(
   initial?: Record<string, unknown>,
 ): Drafts {
   const out: Drafts = {};
-  for (const f of fields) out[f.key] = initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  for (const f of fields) {
+    const open = initial ? isWithheld(f, initial[f.key]) : isSensitive(f) && !f.required;
+    out[f.key] = f.type === "checkbox" && open ? UNTOUCHED : initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  }
+  return out;
+}
+
+/** What `leaveOut` reads beside the drafts. */
+export interface LeaveOut {
+  /** The record as the form opened on it. A later read can show a value that was withheld at the open. */
+  opened?: Record<string, unknown>;
+  /** Keys that this member may not write. The form never checks them and never sends them (SHARE-1f). */
+  locked?: ReadonlySet<string>;
+}
+
+/**
+ * SHARE-2c-2. THE keys that a save leaves out: each locked key, and each sensitive field that the member did not
+ * type in while the server keeps its value back. A key that is left out gets no check, no "required" and no
+ * `null`, so the stored value stays. `checkForm` and `blurProblem` both ask it.
+ */
+export function leaveOut(
+  fields: readonly FieldSpec[], drafts: Drafts, initial?: Record<string, unknown>, opts: LeaveOut = {},
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const f of fields) {
+    const d = drafts[f.key];
+    const typed = d !== undefined && !(f.type === "checkbox" && d === UNTOUCHED) && !isBlank(draftToValue(f, d));
+    const kept = initial ? isWithheld(f, initial[f.key]) || (!!opts.opened && isWithheld(f, opts.opened[f.key]))
+      : f.type === "checkbox" && d === UNTOUCHED;
+    if (opts.locked?.has(f.key) || (kept && !typed)) out.add(f.key);
+  }
   return out;
 }
 
@@ -80,10 +117,12 @@ export function recordOf(
   return out;
 }
 
-/** The problem of one field on blur, or `null`. */
-export function blurProblem(fields: readonly FieldSpec[], drafts: Drafts, key: string): string | null {
+/** The problem of one field on blur, or `null`. A field that the save leaves out has none. */
+export function blurProblem(
+  fields: readonly FieldSpec[], drafts: Drafts, key: string, initial?: Record<string, unknown>, opts?: LeaveOut,
+): string | null {
   const f = fields.find((x) => x.key === key);
-  if (!f) return null;
+  if (!f || leaveOut([f], drafts, initial, opts).has(key)) return null;
   const r = validateRecord([f], recordOf([f], drafts));
   return r.ok ? null : r.problems[0].message;
 }
@@ -96,14 +135,16 @@ export type FormCheck =
  * Check the whole form. `first` is the first bad field in form order.
  * A field with no control (`manyUnsupported`) is skipped. With `initial` (an
  * edit), a field that held a value and is now blank is sent as `null`, so a
- * merge on the server clears it. An unchanged `file` field is left out (D13d).
+ * merge on the server clears it. An unchanged `file` field is left out (D13d), and so is each key of `leaveOut`.
  */
 export function checkForm(
   fields: readonly FieldSpec[],
   drafts: Drafts,
   initial?: Record<string, unknown>,
+  opts?: LeaveOut,
 ): FormCheck {
-  const drawn = fields.filter((f) => !manyUnsupported(f));
+  const left = leaveOut(fields, drafts, initial, opts);
+  const drawn = fields.filter((f) => !manyUnsupported(f) && !left.has(f.key));
   const r = validateRecord(drawn, recordOf(drawn, drafts, initial));
   if (r.ok) {
     const value = { ...r.value };
