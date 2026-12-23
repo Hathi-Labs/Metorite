@@ -567,9 +567,9 @@ MAX_INSTALL_BODY_BYTES = 4 * 1024
 MAX_APPROVE_BODY_BYTES = 1024
 #: The right of an org or a group install: the share verb (D180.3,
 #: ``package_host.md`` §6.1). The install, the uninstall, and the list,
-#: the approve and the reject of J2b-1 read it, and no other handler of
-#: ``routes/studio``. Fence:
-#: ``test_studio_route_gate.py::test_the_share_verb_is_read_by_the_install_only``.
+#: the approve and the reject of J2b-1 read it. SHARE-1a: the two roles routes
+#: read it in ``_roles_gate``. The fence lists each reader:
+#: ``test_studio_route_gate_scan.py::test_the_share_verb_is_read_by_the_install_only``.
 SHARE_RIGHT = "studio:publish"
 #: The right of the admin path of a delete (A5c-2): the right that manages the
 #: members of the org (``routes/admin/members.py``). Only ``_delete_mode``
@@ -3430,9 +3430,8 @@ async def _roles_install(db: Any, user: UserContext, pid: str,
 
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
-    """The switches, the id and the right of the two roles routes (D180.3)."""
-    if not flags.studio_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    """The two other switches, the id and the right of the roles routes (D180.3).
+    The handler checks ``STUDIO_ORGS`` first."""
     if not package_host_allowed(user.organization_id) or not app_roles_on(user.organization_id):
         raise _not_found()
     pid = _package_id(package_id)
@@ -3457,6 +3456,8 @@ async def read_install_roles(
     *scope* is ``org``, ``group:<slug>`` or ``private``. The answer holds the
     ``version`` of the install, the ``roles`` that a map may name, and the
     ``role_map``. A read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
         install, _kind, name = await _roles_install(db, user, pid, scope)
@@ -3478,6 +3479,8 @@ async def set_install_roles(
     {"<role>": ["<subject>", ...]} or null}``. A body never names the org or the
     caller (R5). 200 with the same answer as the GET. The audit row names the
     roles and the counts of their subjects, and no address."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     body = _parse_json(await _raw_body(request, MAX_ROLES_BODY_BYTES))
     if "role_map" not in body:

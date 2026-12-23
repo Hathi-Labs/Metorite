@@ -2281,6 +2281,19 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
+(`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
+app maps members and groups to roles with
+`PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
+then create, change and delete records of the app. `*` lists every org, and the
+default is empty. Empty means that each member who does not own the app only
+reads it, and that both roles routes answer 404.
+
+The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
+`acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
+the flag, the stored maps stay and give no role. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
@@ -2482,19 +2495,6 @@ the card lists the raw terms, as before. The approve card does not change.
 Its one reader is `acb_common.studio_flags.install_words_on`, and each install
 card asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
-
-`STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
-(`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
-app maps members and groups to roles with
-`PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
-then create, change and delete records of the app. `*` lists every org, and the
-default is empty. Empty means that each member who does not own the app only
-reads it, and that both roles routes answer 404.
-
-The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
-`acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
-the flag, the stored maps stay and give no role. A reload applies a change, and
-the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

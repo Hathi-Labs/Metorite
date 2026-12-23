@@ -3089,6 +3089,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # SHARE-1a (task 6550): STUDIO_APP_ROLES_ORGS lists the org ids where a
+    # Studio app gives a member the roles of its install. The owner maps
+    # members and groups to roles (`/studio/packages/{id}/install/roles`), and
+    # a role that writes opens the direct create, update and delete of the
+    # action door. `*` opens every org. Empty opens none: each member who does
+    # not own the app only reads it, and both routes answer 404. Reader:
+    # `acb_common.studio_flags.app_roles_on`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-1a.md.
+    studio_app_roles_orgs: str = ""
+
     # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
     # skill of an installed Studio app loads in the chat of a member who does
     # not own the app. The member must see an approved org install of the
@@ -3252,17 +3263,6 @@ class FlagRegistry(BaseSettings):
     # production is the gate `enforcement-flip`. Spec: ai_studio.md section
     # 14 J6.
     studio_install_words_orgs: str = ""
-
-    # SHARE-1a (task 6550): STUDIO_APP_ROLES_ORGS lists the org ids where a
-    # Studio app gives a member the roles of its install. The owner maps
-    # members and groups to roles (`/studio/packages/{id}/install/roles`), and
-    # a role that writes opens the direct create, update and delete of the
-    # action door. `*` opens every org. Empty opens none: each member who does
-    # not own the app only reads it, and both routes answer 404. Reader:
-    # `acb_common.studio_flags.app_roles_on`. A SIGHUP reload applies a change
-    # (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-1a.md.
-    studio_app_roles_orgs: str = ""
 
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
