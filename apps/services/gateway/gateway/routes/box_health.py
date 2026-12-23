@@ -162,10 +162,9 @@ from acb_common import get_logger
 from acb_common.brand import product_name
 from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
+from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects import limit_pause
 from gateway.routes.projects.notifications import deliverable, excerpt_of, notify
 from pydantic import (
@@ -199,37 +198,13 @@ async def require_box_health(user: UserContext = Depends(get_current_user)) -> N
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-#: FLEET-8. The keys of a 422 error item that this route sends back. The
-#: ``input`` and the ``ctx`` are left out, so a refused value (an account, a
-#: note) never comes back in the answer.
-_ERROR_KEYS: tuple[str, ...] = ("type", "loc", "msg")
-
-
-class _NoEchoRoute(APIRoute):
-    """FLEET-8. The route class of the write: a 422 of the body keeps
-    :data:`_ERROR_KEYS` only. The body stays a typed :class:`BoxHealthIn`,
-    so the docs and the edge fence of rule 4 still read its fields."""
-
-    def get_route_handler(self) -> Any:
-        handler = super().get_route_handler()
-
-        async def run(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                raise RequestValidationError([
-                    {key: error[key] for key in _ERROR_KEYS if key in error}
-                    for error in exc.errors()]) from None
-
-        return run
-
-
 #: The flag first, so a dark route answers 404 for every caller. Then the
 #: feature gate of the Projects router, as the other agent routes have.
 router = APIRouter(
     prefix=agent_oauth.BOX_HEALTH_ROUTE, tags=["agent-box-health"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
-    route_class=_NoEchoRoute,
+    # FLEET-8: a refused value (an account, a note) never comes back.
+    route_class=NoEchoRoute,
 )
 
 
@@ -952,7 +927,7 @@ async def report_box_health(
     payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Store the report of the calling box. 403 for any other caller. A 422
-    echoes no input (:class:`_NoEchoRoute`)."""
+    echoes no input (:class:`~gateway.no_echo.NoEchoRoute`)."""
     connection_id, member = _box_caller(user)
     reported_at = await store_report(payload, connection_id=connection_id, member=member)
     return {"reported_at": reported_at.isoformat()}

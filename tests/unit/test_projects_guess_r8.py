@@ -35,9 +35,12 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   body. ``test_r8_the_flag_off_is_404_with_no_sql`` goes red.
 * M6. ``guess.guess_my_project``: log the text, or drop ``hide_parameters``.
   ``test_r8_the_log_and_an_error_hold_no_text`` goes red.
+* M7. ``similar.shared_words_sql``: drop ``_agent_triage``.
+  ``test_r8_an_agent_never_sees_a_task_of_the_triage_lane`` goes red.
 """
 
-# ruff: noqa: F811 - the fixtures come in by import and are used as arguments
+# ruff: noqa: F811 - the fixtures come in by import and are used as arguments,
+# and the texts in other scripts are on purpose
 from __future__ import annotations
 
 import asyncio
@@ -356,6 +359,40 @@ def test_r8_the_one_read_of_the_projects_that_take_a_task(w: Any) -> None:
         w.pumps["id"], w.site["id"], inside["id"], mine["id"]}
 
 
+def test_r8_an_agent_never_sees_a_task_of_the_triage_lane(w: Any) -> None:
+    """The text of the triage lane comes from outside the company, so an agent
+    gets no project from it. The member does."""
+    tid = _task(w, w.pumps)
+    agent = _principal(M, w.p.org_a, unrestricted=False, agent_connection=str(uuid.uuid4()))
+    assert _ids(_guess(w, agent)) == [w.pumps["id"]], "the case is a real match"
+    lane = str(uuid.uuid4())
+    _exec(w.p, "INSERT INTO pm_task_statuses (id, organization_id, project_id, name, category, "
+               "position) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), CAST(:node AS uuid), "
+               "'Triage', 'triage', 5)", i=lane, o=w.p.org_a, node=w.space["id"])
+    _exec(w.p, "UPDATE pm_tasks SET status_id = CAST(:l AS uuid) WHERE id = CAST(:t AS uuid)",
+          l=lane, t=tid)
+    assert _guess(w, agent) == NOBODY
+    assert _ids(_guess(w)) == [w.pumps["id"]]
+
+
+@pytest.mark.parametrize("line", [
+    "कल का मौसम", "ग्राहक को बिल भेजो", "vitamin C or D", "東京都の件"])
+def test_r8_a_text_in_another_script_or_of_short_words_gives_no_wrong_guess(
+    w: Any, line: str,
+) -> None:
+    for name in ("काम", "बिक्री", "C D", "京都"):
+        _node(w, w.space, name)
+    _task(w, w.pumps, "बिक्री का काम")
+    assert _guess(w, line=line) == NOBODY
+
+
+def test_r8_a_like_task_in_hindi_is_found_by_its_whole_words(w: Any) -> None:
+    _task(w, w.pumps, "पानी टंकी मरम्मत करो")
+    answer = _guess(w, line="पानी टंकी मरम्मत")
+    assert answer["strength"] == "strong" and _ids(answer) == [w.pumps["id"]]
+    assert answer["why"] == {"kind": "similar", "words": ["पानी", "टंकी", "मरम्मत"]}
+
+
 # ── 3. The eval leaves a task out ───────────────────────────────────────────
 
 
@@ -458,12 +495,3 @@ def test_r8_the_eval_counts_and_prints_no_title_and_no_name(w: Any) -> None:
     said = "\n".join(lines).lower()
     for secret in ("quasar", "unicorn", "pump", "website", DOMAIN, w.pumps["id"], w.p.org_a):
         assert secret.lower() not in said
-
-
-def test_the_eval_refuses_a_database_on_another_host(monkeypatch, capsys) -> None:
-    from scripts import eval_project_guess as ev
-
-    monkeypatch.setattr(get_settings(), "database_url",
-                        "postgresql+psycopg://u:p@db.example.test/x", raising=False)
-    assert ev.main([]) == 2
-    assert "example" not in capsys.readouterr().out

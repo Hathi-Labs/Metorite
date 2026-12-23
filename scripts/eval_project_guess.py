@@ -12,7 +12,8 @@ reduced production copy, as the application role::
     uv run python scripts/eval_project_guess.py --sample 100 --seed 2
 
 ``DATABASE_URL`` names the copy. The host must be this machine: the script
-refuses any other host. Each transaction is READ ONLY, and it needs no flag.
+refuses any other host, and a URL whose query names a server. Each transaction
+is READ ONLY, and it needs no flag.
 
 It prints counts only: no title, no name, no address and no id. An error prints
 its class only. It stops after ``--seconds``, 60 by default.
@@ -27,7 +28,8 @@ one sample.
 little higher than on the day of the capture. A task that a person made on a
 board, and not in a capture box, counts as well.
 
-Fence: ``tests/unit/test_projects_guess_r8.py``.
+Fences: ``tests/unit/test_projects_guess_r8.py``, and
+``tests/unit/test_projects_guess.py`` for the host.
 """
 from __future__ import annotations
 
@@ -47,6 +49,8 @@ PASS_RIGHT = 0.8
 #: §9f.5 item 3: the time of one guess at p95.
 PASS_MS = 300
 LOCAL = frozenset({"localhost", "127.0.0.1", "::1"})
+#: The query keys of a URL that can name another server.
+SERVER_KEYS = frozenset({"host", "hostaddr", "service", "servicefile", "dsn"})
 #: The pairs of a bar and a lead that the last table compares.
 SCORES = (0.5, 0.6, 0.7, 0.75, 0.8, 0.9)
 LEADS = (0.0, 0.1, 0.25, 0.4)
@@ -175,11 +179,24 @@ def report(asked: Sequence[Asked], notes: Counter[str]) -> list[str]:
     return out
 
 
-def _host() -> str:
-    from acb_common import get_settings
-    from sqlalchemy.engine import make_url
+def _on_this_machine() -> bool:
+    """True when the engine will connect to this machine.
 
-    return str(make_url(get_settings().database_url).host or "")
+    It reads the URL that the engine takes (``DATABASE_URL`` of the
+    environment wins over the setting) and the arguments that the driver gets.
+    A query key that names a server is refused, also with a local value."""
+    from acb_common.db import async_database_url
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        url = make_url(async_database_url())
+        if {key.lower() for key in url.query} & SERVER_KEYS:
+            return False
+        _, sent = url.get_dialect()().create_connect_args(url)
+    except (SQLAlchemyError, ValueError):
+        return False
+    return url.host in LOCAL and sent.get("host") == url.host
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -190,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", default="1", help="another seed gives another sample")
     ap.add_argument("--seconds", type=float, default=SECONDS, help="the time limit of the run")
     args = ap.parse_args(argv)
-    if _host() not in LOCAL:
+    if not _on_this_machine():
         print("DATABASE_URL does not name this machine. Use the reduced production copy.")
         return 2
     try:

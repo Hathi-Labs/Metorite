@@ -1859,7 +1859,7 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 
 ### 9f.5 The guess (PF-2)
 
-`POST /projects/my/guess` takes `{text}`, at most 500 characters. It writes nothing. The answer is:
+`POST /projects/my/guess` takes `{text}`, at most 500 characters. A longer text gets a 422, and the route does not cut it. So a screen sends the first 500 characters. It writes nothing. The answer is:
 
 ```text
 { strength: "strong" | "weak" | "none",
@@ -1868,20 +1868,26 @@ The fewest steps from capture to done. The app shows a guess, and the member con
   others: [{id, name}] }          at most 2
 ```
 
-1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt.
+1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt. Four rules bind the words:
+   - **Title only.** A like task matches on its title, and not on its description. On synthetic data, a read of the descriptions took more than ten times as long.
+   - **Whole words in any script.** A vowel sign stays in its word, so Hindi and Tamil names work.
+   - **A short word needs the whole name.** A word below 3 characters counts only when the text holds the whole name as one phrase. "Vitamin C or D" does not find the project "C D". A name of one letter is never strong by itself.
+   - **A known limit.** Japanese, Chinese and Thai put no space between words. The guess finds a name there only when a space or a sign stands around it. A test of the letters alone gives wrong answers: the name of Tokyo (東京都) holds the name of Kyoto (京都). So the guess misses the project, and the screen shows "To sort".
 2. **It answers only projects where the member may add a task.** The rule has three parts: `vis.project_clause`, no archived project or parent, and no space or folder (`core.assert_holds_tasks`). The guess answers no personal project and no Area. The rule binds the similar tasks too, because an assignee can see a task in a project that is closed to them. The organization comes from the session (R5). The `why` words come from the member's own text, so they show nothing about a hidden task.
 3. **It makes no embed call.** It uses the text search only, so it costs nothing and does not wait. The target is 300 ms at p95.
 4. **A strong guess has a bar and a gap.** The first project must reach a score of **0.75**, and it must lead the second one by **0.25**. Both run from 0 to 1, and they are `STRONG_SCORE` and `STRONG_LEAD` in `guess.py`. ⚠️ **They are starting values.** The eval has not run, because no reduced production copy was on the build PC on 2026-12-23. With these values, the whole name of a project is strong. One shared word of a task title is never strong. Run the eval before PF-3 shows a guess. Then set both numbers from its last table, and write them here with the shares.
 5. **The eval comes before the screen.** It takes tasks that people filed on company boards, hides the project, and asks for it again. The new read takes a list of task ids to leave out, so a task never counts as its own similar task. It reports the share of strong guesses and the share of them that are right. The bar is 80% right. The script is `scripts/eval_project_guess.py` (new). It runs on the reduced production copy, and its report holds counts only.
-6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`.
-7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. PF-3 adds one line for each filing: kept, changed or none.
+6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`. A body that is not JSON gets a 422 while the flag is off, because the server reads the JSON first. It runs no SQL either.
+7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. Each refused body gets a 422 that holds none of its text (`gateway/no_echo.py`). Fence: `tests/unit/test_projects_guess_body.py`. PF-3 adds one line for each filing: kept, changed or none.
+8. **A weak guess fills `project` too.** `project` is the best one, and `others` holds at most two more. So a weak answer can hold three projects. A screen shows two: `project` first, then the first of `others`. It reads `strength` before it files, and it never files a weak guess.
+9. **The chat has no tool for it.** The route is class X in the manifest of Projects. The chat finds a project through its own tools and then files the task.
 
 ### 9f.6 The capture line (PF-3)
 
 One shared component draws the line under each capture box: To sort, My tasks, My Day (`MyDayCapture.tsx`) and Quick Capture. The interaction in one sentence: the member types, the line says where the task goes, and Enter files it there.
 
 1. **A strong guess.** "Goes to Website redesign · You · Tomorrow", then "Enter to add · Tab to change". Each part is a button that opens its own picker. The project picker is `WherePicker`.
-2. **A weak guess.** "Goes to To sort", with up to two projects to press. A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
+2. **A weak guess.** "Goes to To sort", with up to two projects to press: `project`, then the first of `others` (§9f.5 item 8). A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
 3. **What the words set.** `#` picks a project, as today. `@` picks a person. A date word sets the due date. "Ask", "tell" or "remind" before the name of one member sets that person. The app shows the person before Enter, and offers only people who can open the project. When two members match the name, the person stays "You".
 4. **Enter never waits.** The request starts 250 ms after the last key. When no answer has arrived, the line goes where a weak guess goes. The app does not move the task when the answer comes later.
 5. **The member's pick wins.** A guess that arrives after a pick changes nothing. An answer for an older text is dropped.

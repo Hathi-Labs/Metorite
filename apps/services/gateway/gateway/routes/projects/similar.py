@@ -104,6 +104,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
@@ -652,10 +653,42 @@ class SharedTask(NamedTuple):
     held: tuple[int, ...]
 
 
+#: The two marks that join letters inside a word of Hindi or Persian.
+_JOINERS = "\u200c\u200d"
+
+
+def word_spans(raw: str) -> list[tuple[int, int]]:
+    """The start and the end of each word of *raw*, in any script.
+
+    ``_WORD`` ends a word at a vowel sign, because a combining mark is no
+    letter. It cuts the Hindi word for "work" into two single letters. Here a
+    mark after a letter stays in the word. ``lexical_words`` keeps ``_WORD``,
+    so ``find_similar_tasks`` gives the answers of before."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, ch in enumerate(raw):
+        if ch.isalnum():
+            start = i if start is None else start
+        elif start is not None and not (
+                unicodedata.category(ch).startswith("M") or ch in _JOINERS):
+            spans.append((start, i))
+            start = None
+    if start is not None:
+        spans.append((start, len(raw)))
+    return spans
+
+
 def telling_words(raw: str | None) -> list[str]:
-    """:func:`lexical_words` of *raw* with no filler word of a title."""
-    return lexical_words(" ".join(
-        w for w in _WORD.findall(raw or "") if w.lower() not in _TITLE_STOPWORDS))
+    """The words of a guess: the first :data:`MAX_WORDS` distinct words of
+    :data:`MIN_WORD` characters or more, with no filler word of a title."""
+    seen: dict[str, str] = {}
+    for start, end in word_spans(raw or ""):
+        word = (raw or "")[start:end]
+        if len(word) >= MIN_WORD and word.lower() not in _TITLE_STOPWORDS:
+            seen.setdefault(word.lower(), word)
+        if len(seen) >= MAX_WORDS:
+            break
+    return list(seen.values())
 
 
 def shared_words_sql(vis: Any, count: int) -> str:
@@ -746,4 +779,5 @@ __all__ = [
     "title_overlap",
     "title_words",
     "vector_score",
+    "word_spans",
 ]

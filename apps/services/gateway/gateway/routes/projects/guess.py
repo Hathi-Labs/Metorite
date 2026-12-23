@@ -37,7 +37,6 @@ Fences: ``tests/unit/test_projects_guess_r8.py`` (R8) and
 
 from __future__ import annotations
 
-import re
 import time
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
@@ -46,6 +45,7 @@ from typing import Any, NamedTuple
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
+from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects.core import (
     Visibility,
     _tenant_session,
@@ -59,6 +59,7 @@ from gateway.routes.projects.similar import (
     SharedTask,
     tasks_that_share_words,
     telling_words,
+    word_spans,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import StatementError
@@ -80,11 +81,11 @@ WEAK_SCORE = 0.2
 #: name says more than a single word of a task title.
 ONE_NAME_WORD = 0.8
 ONE_TASK_WORD = 0.5
+#: A name of one letter, such as "C", is never strong by itself.
+ONE_LETTER = 0.5
 
 #: The most other projects in an answer.
 MAX_OTHERS = 2
-
-_WORD = re.compile(r"[^\W_]+")
 
 
 class Score(NamedTuple):
@@ -98,42 +99,72 @@ class Score(NamedTuple):
 # ── The two signals ─────────────────────────────────────────────────────────
 
 
+def _tokens(raw: str) -> list[tuple[str, str]]:
+    """Each word of *raw* with the characters before it. Spaces, one hyphen or
+    one low line between two words all count as nothing."""
+    out: list[tuple[str, str]] = []
+    last = 0
+    for start, end in word_spans(raw):
+        gap = raw[last:start]
+        out.append(("" if gap in ("-", "_") else "".join(gap.split()), raw[start:end]))
+        last = end
+    return out
+
+
+def _says_name(name: list[tuple[str, str]], text: list[tuple[str, str]]) -> bool:
+    """True when *text* holds the whole of *name* as one phrase. A short word
+    must stand as the name spells it."""
+    def same(a: str, b: str) -> bool:
+        return a.lower() == b.lower() if len(a) >= MIN_WORD else a == b
+
+    return bool(name) and any(
+        all(same(want, got) and (i == 0 or gap == found)
+            for i, ((gap, want), (found, got)) in enumerate(zip(name, text[at:], strict=False)))
+        for at in range(len(text) - len(name) + 1))
+
+
 def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
     """The share of the name of each project that *text* holds.
 
-    A word counts whole, in any case. A word shorter than ``MIN_WORD`` letters
-    counts only as the name spells it, so "it" never finds the project IT. A
-    word that many names hold weighs less. A filler word ("the", "email")
-    never counts. A part of a name needs one word of ``MIN_WORD`` letters."""
-    exact: dict[str, str] = {}
+    A word counts whole, in any case and in any place. A word shorter than
+    ``MIN_WORD`` characters counts only when the text holds the whole name as
+    one phrase. So "it" never finds the project IT, and "vitamin C or D" never
+    finds the project C D. A word that many names hold weighs less. A filler
+    word ("the", "email") never counts.
+
+    ⚠️ A script with no spaces, such as Japanese, gives one long word, so a
+    name inside it is missed. A test of the letters alone is wrong there: the
+    name of Tokyo holds the name of Kyoto (§9f.5 item 1)."""
+    said = _tokens(text)
     typed: dict[str, str] = {}
-    for word in _WORD.findall(text):
-        exact.setdefault(word, word)
+    for _, word in said:
         typed.setdefault(word.lower(), word)
     # `telling_words` drops the filler words and each short word. A short word
     # of the name comes back here, so "Phase 2" is not all of "Phase 3".
-    names: dict[str, list[str]] = {}
+    names: dict[str, tuple[list[tuple[str, str]], list[str]]] = {}
     for home in homes:
-        said = _WORD.findall(str(home.name or ""))
-        long_words = {w.lower() for w in telling_words(" ".join(said))}
-        if not long_words and any(len(w) >= MIN_WORD for w in said):
+        tokens = _tokens(str(home.name or ""))
+        long_words = {w.lower() for w in telling_words(" ".join(w for _, w in tokens))}
+        if not long_words and any(len(w) >= MIN_WORD for _, w in tokens):
             continue  # filler words only, such as "Email"
-        kept = [w for w in said if w.lower() in long_words or len(w) < MIN_WORD]
-        names[str(home.id)] = list({w.lower(): w for w in kept}.values())
-    spread = Counter(w.lower() for words in names.values() for w in words)
+        kept = [w for _, w in tokens if w.lower() in long_words or len(w) < MIN_WORD]
+        names[str(home.id)] = tokens, list({w.lower(): w for w in kept}.values())
+    spread = Counter(w.lower() for _, words in names.values() for w in words)
 
     out: dict[str, Score] = {}
-    for project_id, words in names.items():
-        held = [w for w in words
-                if (w.lower() in typed if len(w) >= MIN_WORD else w in exact)]
-        if not held or (len(held) < len(words) and all(len(w) < MIN_WORD for w in held)):
+    for project_id, (tokens, words) in names.items():
+        short = any(len(w) < MIN_WORD for w in words)
+        whole = short and _says_name(tokens, said)
+        held = [w for w in words if (w.lower() in typed if len(w) >= MIN_WORD else whole)]
+        if not held:
             continue
         weight = sum(1 / spread[w.lower()] for w in held)
-        share = weight / sum(1 / spread[w.lower()] for w in words)
+        value = weight / sum(1 / spread[w.lower()] for w in words)
+        if len(held) == 1:
+            letters = sum(ch.isalnum() for ch in held[0])
+            value *= ONE_LETTER if letters == 1 else ONE_NAME_WORD
         out[project_id] = Score(
-            share * (ONE_NAME_WORD if len(held) == 1 else 1.0),
-            tuple(typed[w.lower()] for w in held),
-        )
+            value, tuple(typed[w.lower()] if len(w) >= MIN_WORD else w for w in held))
     return out
 
 
@@ -242,12 +273,11 @@ async def require_plain_flow(user: UserContext = Depends(get_current_user)) -> N
     """404 while ``PLAIN_FLOW_ORGS`` does not hold the org of the caller. It
     runs before the fields are checked, so a dark org gets a 404 and no SQL.
     FastAPI parses the JSON first, so a body that is not JSON gets a 422, also
-    with no SQL."""
+    with no SQL. ``NoEchoRoute`` keeps the text out of each 422."""
     if not plain_flow_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-@router.post("/my/guess", dependencies=[Depends(require_plain_flow)])
 async def guess_my_project(
     payload: GuessIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -273,8 +303,16 @@ async def guess_my_project(
     return answer
 
 
+# The body holds what the member typed, so no error of it may come back or
+# reach a log (§9f.5 item 7).
+router.add_api_route(
+    "/my/guess", guess_my_project, methods=["POST"],
+    dependencies=[Depends(require_plain_flow)], route_class_override=NoEchoRoute)
+
+
 __all__ = [
     "MAX_OTHERS",
+    "ONE_LETTER",
     "ONE_NAME_WORD",
     "ONE_TASK_WORD",
     "STRONG_LEAD",
