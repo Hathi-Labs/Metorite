@@ -31,9 +31,10 @@
 > `move_node` refuses a move to the top level of a node with a hidden parent. No table and no flag.
 > 🟢 **Task 3885 (slice 2) MERGED 2026-12-23** (PR 4794, row HP-2 of §14.9). The gateway sends no id of a hidden parent.
 > The status set masks a hidden owner. No table and no flag. Verified against the code on 2026-12-23.
-> 🟢 **Task 6484 (row HP-3a of §14.9) BUILT 2026-12-23, not merged.** No node body names a hidden archive root. No list or
+> 🟢 **Task 6484 (row HP-3a of §14.9) MERGED 2026-12-23** (PR 4885). No node body names a hidden archive root. No list or
 > create echo of a type, a tag or a field names a hidden owner. No table and no flag.
-> 📋 **Task 6656 (row HP-3b of §14.9) SPEC 2026-12-23.** The same rule for the root of a task and of a move preview.
+> 🟢 **Task 6656 (row HP-3b of §14.9) BUILT 2026-12-24, not merged.** No task body and no move preview gives the id of a hidden root.
+> No table and no flag.
 > 🟢 **WS-39 task 2886, part 1 MERGED** (PR 2715, §14.9). No group may take the slug `all`.
 > `routes/admin/groups.py` refuses it with 400, and `RESERVED_GROUP_SLUGS` holds the word once. No table and no flag.
 > The T-1 team filter must import that set. Part 2, a hidden parent id in `/projects/tree` and `/projects/nodes`,
@@ -10367,7 +10368,13 @@ Task 6484 (HP-3) masks the echo of a status-set change in the same way (`owner_h
 
 **The two null ids of row HP-3a (task 6484).** `tree.attach_parent_hidden` nulls `archived_root_id` and stamps `archived_root_hidden`. A null id with no true flag means that the root is gone, because the foreign key is `SET NULL`. `core.attach_owner_hidden` nulls the `project_id` of a type, a tag or a field and stamps `owner_hidden`. A null `project_id` with no true flag means organization-wide. So each reader checks the flag first. The chat reads it in `writes._org_wide`, and the app in `lib/vocabOwner.ts`.
 
-**Two gaps that stay open after row HP-3a.** The first is a leak. A single move into a space with a missing required field answers 422. That body holds each missing field, with the `project_id` of the destination root (`custom_fields.assert_required_fields_present`). Row HP-3b takes it, because it is a move body. The second is a dead end. A member can still make a type, a tag or a field under a hidden root, and then cannot change it.
+**Two gaps that row HP-3a left.** The first was a leak. A single move into a space with a missing required field answers 422. That body held each missing field, with the `project_id` of the destination root (`custom_fields.assert_required_fields_present`). Row HP-3b closed it. The second is a dead end. A member can still make a type, a tag or a field under a hidden root, and then cannot change it.
+
+**The root of a task (task 6656, row HP-3b).** `core.mask_task_roots` nulls `root_project_id` and stamps `root_hidden` on a page of task rows, with one read (`core.visible_parent_ids`). `core.task_rows` and `core.task_row` build the wire row and mask it, so a route uses those. `core.require_task_precondition` builds the 412 body of a task, on the 412 path only. A feed whose reader uses no root drops the two keys (`core.drop_task_roots`), and it reads no visibility.
+
+The mask binds only what goes out. The apply of a move, the events, the workflows and each stored row keep the real root. The move preview nulls `source_root_id` and `destination_root_id`, and each has its own flag. The move answer carries `crosses_root`, because two hidden roots both read as null. The app reads that key before it offers Undo.
+
+A reader that needs the lanes, the fields or the tags of a task with no root asks its `project_id`. `GET /projects/search/refs?task=` resolves the numbers of one task in its real root. The rename of an organization tag names no hidden space. The chat refuses a required field under a hidden root before its card. Fences: `tests/unit/test_hidden_task_root_r8.py` (R8) and `tests/unit/test_task_root_mask_coverage.py`.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -10382,7 +10389,7 @@ Task 6484 (HP-3) masks the echo of a status-set change in the same way (`owner_h
 | **T-8** | 3758 | The access panel of a space or a project: who can see it, and a change to everyone, one or more teams, or named people. It uses the grants routes and D-OP-11, and it warns before the last grant goes (owner ask, 2026-11-18, `one_projects_app.md` §9d.2) | Later. A lead changes who sees a space from the panel, and the change shows in the team view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-3 |
 | **HP-2** | 3885 | Slice 2 of task 3852. No body of the scope names a hidden parent or a hidden status owner by its id. | The R8 test passes. A member who cannot see the parent gets no id of it. A member who sees it keeps the id. | `test_hidden_parent_flag_r8.py` (R8). `test_hidden_parent_flag.py`. | HIGH. AGENT-SAFE. Rung 0. | none | Slice 1 (PR 3092) in production. |
 | **HP-3a** | 6484 | No node body names a hidden archive root. No type, tag, field or reach body names a hidden owner. | A1 to A8 pass | `test_hidden_parent_flag_r8.py` (R8), `test_hidden_parent_flag.py`, `test_shared_vocab_reach_r8.py`, `archiveBar.test.ts`, `taskTypes.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-2 |
-| **HP-3b** | 6656 | No task body and no move preview names a hidden root. | B1 to B8 pass | `test_hidden_task_root_r8.py` (new, R8), `test_task_root_mask_coverage.py` (new), `taskRefs.test.ts`, `taskUndo.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-3a |
+| **HP-3b** | 6656 | No task body and no move preview names a hidden root. **Built 2026-12-24, not merged** | B1 to B8 pass | `test_hidden_task_root_r8.py` (new, R8), `test_task_root_mask_coverage.py` (new), `taskRefs.test.ts`, `taskUndo.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-3a |
 
 **Acceptance of HP-3a (task 6484).**
 

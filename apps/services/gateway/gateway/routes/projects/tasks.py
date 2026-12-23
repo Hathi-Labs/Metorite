@@ -92,7 +92,6 @@ from gateway.routes.projects.core import (
     ListResponse,
     Page,
     TaskIn,
-    TaskModel,
     TaskPatchIn,
     _tenant_session,
     acting_task_source,
@@ -135,14 +134,15 @@ from gateway.routes.projects.core import (
     remap_one_type,
     require_exact_version,
     require_goals,
-    require_precondition,
     require_row,
     require_status_in_project,
+    require_task_precondition,
     resolve_visibility,
     root_project_id,
     router,
-    row_to_dict,
     status_owner_id,
+    task_row,
+    task_rows,
     task_visibility_clause,
     touch_task,
     transient_as_409,
@@ -318,18 +318,6 @@ def _refuse_agent_values(user: UserContext, values: dict[str, Any]) -> None:
             status_code=422,
             detail="start_date is a calendar date, such as 2026-10-31.",
         )
-
-
-def _check_version(task: Any, if_match: str | None) -> None:
-    """``If-Match`` of the move and of the PUT of the assignees (MCP-G2).
-
-    The rule is ``core.require_precondition``, so ``precondition_holds``.
-    The 412 body (the row as ``TaskModel``) is built only when the caller
-    sent a header. An absent header passes (D-PM-20), so a call of the app,
-    which sends none, does exactly what it did before.
-    """
-    if isinstance(if_match, str):
-        require_precondition(task, if_match, row_to_dict(task, TaskModel))
 
 
 def _is_calendar_date(value: Any) -> bool:
@@ -1065,7 +1053,7 @@ async def list_tasks(
         # the single-task read. Without them a card cannot draw an owner, a
         # progress count or a blocked flag — and fetching any of the three per
         # card is N+1 across an imported workspace of hundreds.
-        page_rows = [row_to_dict(r, TaskModel) for r in rows]
+        page_rows = await task_rows(db, vis, rows)
         if not compact:
             await attach_assignees(db, page_rows)
             # WS-55 EA-12a — the agent pill, in one query for the page.
@@ -1314,7 +1302,7 @@ async def get_task(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         row = await load_visible_task(db, vis, task_id)
-        result = row_to_dict(row, TaskModel)
+        result = await task_row(db, vis, row)
         assignees = (await db.execute(
             text(
                 "SELECT assignee FROM pm_task_assignees "
@@ -1427,7 +1415,8 @@ async def create_task(
     )
 
     async with _tenant_session() as db:
-        made = await create_task_in(db, user, values, first_assignees)
+        vis = await resolve_visibility(db, user)
+        made = await create_task_in(db, user, values, first_assignees, vis=vis)
         row, assigned = made.row, made.assigned
         task_id = str(row.id)
         if contract is not None:
@@ -1435,7 +1424,7 @@ async def create_task(
             # task back. After the create, so a hidden project stays a 404.
             await assert_task_is_epic(db, getattr(row, "type_id", None))
             await save_contract(db, user, row, contract)
-        result = row_to_dict(row, TaskModel)
+        result = await task_row(db, vis, row)
 
     await emit("pm.task.created", {
         "task_id": task_id, "project_id": str(project_id), "title": title,
@@ -1756,7 +1745,7 @@ async def patch_task(
         # WS-27bi / D-PM-20. Checked HERE — after the visibility load, before any
         # write — so a caller who cannot see the task still gets 404 and never
         # learns from a 412 that it exists (R5: 404, never 403).
-        require_precondition(before, if_match, row_to_dict(before, TaskModel))
+        await require_task_precondition(db, vis, before, if_match)
         # SW-23. A new Check text clears its last result, in this same write.
         check_patch_values(before, values)
         # WM-5. The Goal of an epic, after the visibility load, before a write.
@@ -1877,7 +1866,7 @@ async def patch_task(
         # Fence: `test_alignment_findings.py`.
         await enqueue_triage(db, task_id, current_tenant(), row=after, before=before)
 
-        result = row_to_dict(after, TaskModel)
+        result = await task_row(db, vis, after)
         # WS-55 EA-12c — the pill survives an edit. The client merges this
         # row over its copy, so a null here would erase the pill (EA12-10).
         await attach_agent_state(db, [result])
@@ -1919,7 +1908,7 @@ async def patch_task(
 
 
 async def _cross_root_values(
-    db: Any, task: Any, new_root: str, answers: dict[str, Any] | None,
+    db: Any, vis: Any, task: Any, new_root: str, answers: dict[str, Any] | None,
     field_map: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """What a task's row owes when its ROOT changes: ``(values, dropped)``.
@@ -1943,7 +1932,7 @@ async def _cross_root_values(
         source_defs = await load_definitions(db, str(task.root_project_id))
         field_map, _orphans = resolve_field_map(source_defs, dest_defs)
     landed, dropped = await land_custom_fields(
-        db, task, dest_root=new_root, field_map=field_map,
+        db, vis, task, dest_root=new_root, field_map=field_map,
         dest_defs=dest_defs, answers=answers,
     )
     values: dict[str, Any] = {
@@ -1984,7 +1973,11 @@ async def move_task_in(
     runs here, because this IS the route minus the session and the event.
 
     ``task`` is the row ``load_visible_task`` returned. ``by`` is the actor.
-    Returns the wire task with ``notified`` and ``skipped`` attached.
+    Returns ``row``, the ``pm_tasks`` row after the move with its REAL root,
+    beside ``crosses_root``, ``notified`` and ``skipped``. The route makes the
+    wire task of it (``core.task_row``). So a carried subtask costs no read for
+    a mask (task 6656). ``crosses_root`` is true when the task, or a subtask
+    that it carried, took another root.
 
     ``field_map`` is the map the bulk move's card showed for this task's root
     (D-PM-38, S5). Absent, the automatic map for the task's own root applies,
@@ -2006,6 +1999,9 @@ async def move_task_in(
     #: D-PM-38 decision 4 — the descendants this move takes along, read and
     #: checked BEFORE any write. `None` when the caller did not ask.
     subtree: list[Any] | None = None
+    #: Task 6656 (B7). The client cannot compare two roots that it cannot see,
+    #: so the answer says it.
+    crosses_root = False
     #: WS-ALN ALN-1. True when this move takes the task out of a personal
     #: project into a team project.
     promoted = False
@@ -2074,9 +2070,10 @@ async def move_task_in(
             values.update(completion_correction(
                 task, await lane_category(db, values["status_id"]),
             ))
-        if new_root != str(task.root_project_id):
+        crosses_root = new_root != str(task.root_project_id)
+        if crosses_root:
             crossed, dropped = await _cross_root_values(
-                db, task, new_root, payload.custom_fields, field_map,
+                db, vis, task, new_root, payload.custom_fields, field_map,
             )
             values.update(crossed)
 
@@ -2093,7 +2090,7 @@ async def move_task_in(
         )
 
     if not values and payload.assignees is None:
-        unchanged = row_to_dict(task, TaskModel)
+        unchanged: dict[str, Any] = {"row": task, "crosses_root": False}
         if payload.include_subtasks:
             unchanged["subtasks_moved"] = 0
             unchanged["subtask_ids"] = []
@@ -2199,7 +2196,7 @@ async def move_task_in(
         for child in subtree:
             if str(child.project_id) == str(payload.project_id):
                 continue
-            await move_task_in(
+            carried = await move_task_in(
                 db, vis, child,
                 MoveTask(
                     project_id=str(payload.project_id),
@@ -2209,6 +2206,7 @@ async def move_task_in(
                 # Carried by the checked move above (D-OP-14).
                 user=None,
             )
+            crosses_root = crosses_root or carried["crosses_root"]
             moved_ids.append(str(child.id))
 
     # WS-ALN ALN-1 (`project_alignment.md` §5 item 3). A move out of a personal
@@ -2223,9 +2221,12 @@ async def move_task_in(
     # enqueues the vector job. Fence: `test_task_vectors.py`.
     await enqueue_embed(db, task_id, current_tenant(), row=row)
 
-    result = row_to_dict(row, TaskModel)
-    result["notified"] = notified["notified"]
-    result["skipped"] = notified["skipped"]
+    result: dict[str, Any] = {
+        "row": row,
+        "crosses_root": crosses_root,
+        "notified": notified["notified"],
+        "skipped": notified["skipped"],
+    }
     if payload.include_subtasks:
         result["subtasks_moved"] = len(moved_ids)
         result["subtask_ids"] = moved_ids
@@ -2267,10 +2268,11 @@ async def move_task(
             await check_parent(db, user, payload.parent_task_id, vis=vis)
         # After the visibility load, before any write: a caller who cannot
         # see the task gets 404 and never learns from a 412 that it exists.
-        _check_version(task, if_match)
-        result = await move_task_in(
+        await require_task_precondition(db, vis, task, if_match)
+        moved = await move_task_in(
             db, vis, task, payload, by=actor(user), user=user,
         )
+        result = {**await task_row(db, vis, moved.pop("row")), **moved}
         await attach_agent_state(db, [result])
 
     await emit("pm.task.moved", {"task_id": task_id})
@@ -2778,7 +2780,7 @@ async def archive_task_in(
     shelved = ([] if was_archived else [task_id]) + (cascade.ids if cascade else [])
     closed = await close_review_bells_many(db, shelved)
     runs_cleared = sorted({*runs_cleared, *closed})
-    result = row_to_dict(row, TaskModel)
+    result = await task_row(db, vis, row)
     await attach_agent_state(db, [result])
     return ArchiveOutcome(result, was_archived, cascade, tuple(runs_cleared))
 
@@ -2883,7 +2885,7 @@ async def unarchive_task(
     cascade reported, and nothing else.
 
     ``If-Match`` (one_assistant_context.md §9.4 WT-6a) is
-    :func:`_check_version`. The Undo of a chat receipt sends the version that
+    :func:`core.require_task_precondition`. The Undo of a chat receipt sends the version that
     the archive answered, so a change since answers 412 and restores nothing.
     An absent header passes (D-PM-20), so each app call is unchanged.
 
@@ -2897,10 +2899,10 @@ async def unarchive_task(
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
         # After the visibility load, so a hidden task stays a 404 (R5).
-        _check_version(task, if_match)
+        await require_task_precondition(db, vis, task, if_match)
         await assert_task_project_open(db, task)
         if getattr(task, "archived_at", None) is None:
-            return await _with_agent_state(db, row_to_dict(task, TaskModel))
+            return await _with_agent_state(db, await task_row(db, vis, task))
         # ⚠️ A MERGED task loses its pointer here, and it must: migration
         # 210's `pm_tasks_merged_is_archived` refuses a row that claims to be
         # merged while off the shelf, so clearing one without the other is a
@@ -2933,7 +2935,7 @@ async def unarchive_task(
         # wait. The wait asks again now, so its bell goes out again, once.
         bells = sorted({*bells, *await restore_review_bell(
             db, task_id, user=user, line=line)})
-        result = await _with_agent_state(db, row_to_dict(row, TaskModel))
+        result = await _with_agent_state(db, await task_row(db, vis, row))
 
     await _bump_closed_runs(user, bells)
     await emit("pm.task.unarchived", {"task_id": task_id})
@@ -3092,7 +3094,7 @@ async def set_assignees(
         await assert_task_project_open(db, task)
         # MCP-G2. After the visibility load, so a hidden task stays a 404.
         if not agent_call:
-            _check_version(task, if_match)
+            await require_task_precondition(db, vis, task, if_match)
         # WS-27aa / H4 — the tenant the dispatch sink will bind, read HERE:
         # inside the request's already-bound session, off the task's own
         # `organization_id` (NOT NULL since migration 161). It is a stored
@@ -3529,7 +3531,7 @@ async def claim_task(
         # wait, and the claim then reads the done.
         task = await lock_task(db, task_id)
         # 4. The version, on the locked row and before any row write.
-        require_precondition(task, if_match, row_to_dict(task, TaskModel))
+        await require_task_precondition(db, vis, task, if_match)
         # 5. The refusals. Each one raises inside the transaction, so the
         # keys of step 2 roll back and a refused claim writes nothing.
         if getattr(task, "archived_at", None) is not None:
@@ -3595,7 +3597,7 @@ async def claim_task(
             skip_note = None
 
         row = await load_visible_task(db, vis, task_id)
-        result = row_to_dict(row, TaskModel)
+        result = await task_row(db, vis, row)
         result["assignees"] = sorted(current | set(wanted))
         await attach_agent_state(db, [result])
         result["moved"] = moved is not None
