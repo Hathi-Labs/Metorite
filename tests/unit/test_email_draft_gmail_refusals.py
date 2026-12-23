@@ -73,6 +73,9 @@ def route(monkeypatch):
     async def _noop(*_a: Any, **_kw: Any) -> None:
         return None
 
+    async def _no_forms(*_a: Any, **_kw: Any) -> Any:
+        return drafting._NO_FORMS
+
     @asynccontextmanager
     async def _session():
         yield _Db()
@@ -86,7 +89,7 @@ def route(monkeypatch):
 
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _noop)
-    monkeypatch.setattr(drafting, "_account_forms", _noop)
+    monkeypatch.setattr(drafting, "_account_forms", _no_forms)
     monkeypatch.setattr(drafting, "_signed_draft", lambda _forms, body, *_a, **_k: body)
     monkeypatch.setattr(pe, "_log", SimpleNamespace(
         warning=lambda event, **kw: lines.append((event, kw))))

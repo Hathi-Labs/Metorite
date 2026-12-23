@@ -32,6 +32,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from acb_auth.roles import UserContext, UserRole
@@ -1759,3 +1760,34 @@ async def test_sg5b_the_composer_strip_finds_the_compact_form(
         await step.block_1(_Db(), req, _ME.email, None)
         assert step.signature == want
         assert sig.strip_signature_text(step.signature, body) == ""
+
+
+@pytest.mark.parametrize(("mode", "reads"), [("full", 0), ("short", 1), ("none", 1)])
+async def test_sg5b_the_put_reads_the_row_only_when_the_kind_changes_the_form(
+        mode: str, reads: int) -> None:
+    """With the flag off or no row, ``reply_mode`` is ``full``. The PUT then
+    runs the statements of main and no other. A kind of the request reads
+    nothing in any mode."""
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+        fetchone=lambda: SimpleNamespace(draft_kind="reply"))))
+    forms = sig.SignatureForms("", "", reply_mode=mode)
+    req = drafting.DraftUpsertRequest(account_id="a", draft_id="d", body="Hi.")
+    assert await drafting._put_sign_kind(db, req, forms) == ("reply" if reads else None)
+    assert db.execute.await_count == reads
+    named = req.model_copy(update={"kind": "new"})
+    assert await drafting._put_sign_kind(db, named, forms) == "new"
+    assert db.execute.await_count == reads
+
+
+@pytest.mark.parametrize("mode", ["full", "short", "none"])
+def test_sg5b_the_stored_draft_compare_drops_each_form(mode: str) -> None:
+    """``_live_is_stored_draft`` and the chat record compare texts with
+    ``_fold_own``. A draft that differs only by its form is the same draft, so
+    a card draft that the send signed never reads as edited by the member."""
+    forms = sig.SignatureForms(stored="", full=_FULL_TEXT, short=_SHORT_TEXT,
+                               reply_mode=mode, rendered=True)
+    bare = drafting._fold_own(forms, "Hi Ravi.")
+    assert bare
+    for form in (_FULL_TEXT, _SHORT_TEXT):
+        assert drafting._fold_own(forms, f"Hi Ravi.\n\n{form}") == bare
+    assert drafting._fold_own(forms, f"Hi Lee.\n\n{_SHORT_TEXT}") != bare
