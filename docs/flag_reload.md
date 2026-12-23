@@ -1648,12 +1648,27 @@ reads it. A reload applies a change. The flip stays OWNER-GATE
 as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
+`FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
+(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
+as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
 `PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
 reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
+
+`FORGE_STEER_ORGS` turns on the reach of a live session for each org
+(`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
+started a session reports how to reach it with `report_session_reach`. A member
+then sees "Open session" on their own run. The gateway and the edge both read
+it, so set it in both env files. The one reader is
+`acb_auth.agent_oauth.forge_steer_allowed`, and the default is empty. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
@@ -2290,6 +2305,23 @@ no turn runs the read. Its one reader is `acb_common.studio_flags.app_index_on`.
 The read of `STUDIO_APP_INDEX_ORGS` also needs `STUDIO_ORGS` and the pack
 `studio-more`. The installed half also needs `PACKAGE_HOST_ORGS`. A reload
 applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_APP_ROLES_ORGS` gives a member the roles of a Studio install
+(`ai_studio_rows/SHARE-1a.md`, task 6550). For each listed org, the owner of an
+app maps members and groups to roles with
+`PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
+then create, change and delete records of the app. `*` lists every org, and the
+default is empty. Empty means that each member who does not own the app only
+reads it, and that both roles routes answer 404.
+
+The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
+`acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
+the flag, the stored maps stay and give no role. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-1b is on production** (task 6551). SHARE-1b
+takes a leaver and an unshared person out of each map. It also keeps the address
+of a writer from the workflow of another member.
 
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that

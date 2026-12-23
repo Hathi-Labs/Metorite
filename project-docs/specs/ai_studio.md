@@ -1776,7 +1776,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
-| **SHARE-1a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
+| **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
@@ -2374,7 +2374,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. C8b adds the role map of an install. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 
