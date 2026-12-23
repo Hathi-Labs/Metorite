@@ -65,8 +65,8 @@ pytestmark = pytest.mark.skipif(
 
 _ROOT = Path(__file__).resolve().parents[2]
 _BUILD = _ROOT / "workbench" / "control_plane" / "src" / "lib" / "connectBoxBuild.mjs"
-_CONNECT = _ROOT / "scripts" / "box_connect.sh"
-_HELPER = _ROOT / "scripts" / "metorite_box_headers.sh"
+_CONNECT = _ROOT / "scripts/box_connect.sh"
+_HELPER = _ROOT / "scripts/metorite_box_headers.sh"
 _PROMPT = "does not show): "
 _INSTALL_PROMPT = "Nothing shows while you type: "
 

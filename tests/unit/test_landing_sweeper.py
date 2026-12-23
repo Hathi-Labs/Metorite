@@ -711,13 +711,13 @@ def test_no_freeze_leaves_the_actions(w):
 
 
 def test_protected_head_regex_mirrors_merge_bot():
-    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
+    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
     assert "PROTECTED_HEAD_RE='^(main|master|release|release/.*|green/.*|HEAD)$'" in src
     assert _load().PROTECTED_HEAD_RE.pattern == "^(main|master|release|release/.*|green/.*|HEAD)$"
 
 
 def test_check_rule_mirrors_merge_bot_py_checks():
-    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
+    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
     assert 'if not start and r.get("bucket") == "pending":' in src and 'return "9999"' in src
     m = _load()
     best = m.newest_check_rows([
@@ -740,7 +740,7 @@ def test_required_names_mirrors_merge_bot_py_required(answer):
     import re
     import subprocess
 
-    src = (_DIR / "merge_bot.sh").read_text(encoding="utf-8")
+    src = (_ROOT / "scripts/home_server/merge_bot.sh").read_text(encoding="utf-8")
     found = re.search(r"^PY_REQUIRED='\r?\n(.*?)^'\r?$", src, re.S | re.M)
     assert found, "merge_bot.sh no longer defines PY_REQUIRED='...'"
     out = subprocess.run(
@@ -754,13 +754,13 @@ def test_required_names_mirrors_merge_bot_py_required(answer):
 
 
 def test_units_timer_runs_every_two_hours():
-    timer = (_DIR / "metorite-landing-sweeper.timer").read_text(encoding="utf-8")
+    timer = (_ROOT / "scripts/home_server/metorite-landing-sweeper.timer").read_text(encoding="utf-8")
     assert "OnUnitActiveSec=2h" in timer
     assert "WantedBy=timers.target" in timer
 
 
 def test_units_service_reads_env_file_with_a_dash_and_holds_no_secret():
-    svc = (_DIR / "metorite-landing-sweeper.service").read_text(encoding="utf-8")
+    svc = (_ROOT / "scripts/home_server/metorite-landing-sweeper.service").read_text(encoding="utf-8")
     assert "EnvironmentFile=-%h/.config/metorite/landing-sweeper.env" in svc
     assert "Type=oneshot" in svc
     assert "ExecStart=/usr/bin/python3 %h/.local/lib/metorite/landing_sweeper.py" in svc

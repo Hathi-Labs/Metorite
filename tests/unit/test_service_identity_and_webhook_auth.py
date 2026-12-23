@@ -18,6 +18,7 @@ import functools
 import hashlib
 import hmac
 import re
+import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -692,7 +693,7 @@ _COPY_NAMES = frozenset({"_internal_token", "internal_token", "internal_service_
 
 
 #: The end of one string literal and the start of the next. Python joins them.
-_JOIN = re.compile(r"""["']+(?:\s|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+""")
+_JOIN = re.compile(r"""["']+(?:(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+)+""")
 #: An escape that can stand for a letter, a digit, ``_`` or ``-``.
 _LETTER_ESCAPE = re.compile(r"\\(?:x[2-7]|u00[2-7]|U0{6}[2-7]|N\{|[0-7]{2,3})")
 
@@ -701,12 +702,13 @@ def _may_hold(text: str, words: Iterable[str]) -> bool:
     """False when no name and no string of the Python *text* holds a word.
 
     A parse of each file took a minute (task 4037). Python joins two literals
-    that stand side by side, so the second look drops the quotes between them.
+    that stand side by side, so the second look drops the quotes between them. It
+    reads the letters as Python does, so a full-width letter hides nothing.
     An escape can hide a letter, so a text with one always gives True.
     """
     if any(word in text for word in words):
         return True
-    joined = _JOIN.sub("", text.replace("\\\n", ""))
+    joined = _JOIN.sub("", unicodedata.normalize("NFKC", text)).replace("\\\n", "")
     return any(word in joined for word in words) or bool(_LETTER_ESCAPE.search(text))
 
 
@@ -770,6 +772,9 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = ("GATEWAY_"  # it\'s a note\n  f"INTERNAL_TOKEN")',
     "x = 'GATEWAY_' \\\n  'INTERNAL_TOKEN'",
     'x = "GATEWAY_INTER\\\nNAL_TOKEN"',
+    'x = ("GATEWAY_INTER"  # a \\\n  "NAL_TOKEN")',
+    'x = "GATEWAY_INTER" "" f"" "NAL_TOKEN"',
+    "x = s.gateway_i\uff4eternal_token",
     'x = "GATEWAY\\x5fINTERNAL_TOKEN"',
     'x = "GATEWAY\\137INTERNAL_TOKEN"',
     'x = "GATEWAY\\N{LOW LINE}INTERNAL_TOKEN"',
@@ -779,7 +784,7 @@ def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
     import ast
 
     assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"
-    assert _may_hold(source, ("INTERNAL_TOKEN",))
+    assert _may_hold(source, ("INTERNAL_TOKEN", "internal_token"))
     assert not _may_hold('x = "GATEWAY" + key("NAL_TOKEN")\n', ("INTERNAL_TOKEN",))
 
 

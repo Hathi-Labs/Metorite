@@ -5,6 +5,10 @@ it cannot know what the file reads (``scanning_tests`` in
 ``scripts/affected_tests.py``). A test that lists only its own folder uses these
 functions, so the picker does not count it (task 4037). Each one refuses a folder
 of this repository, so a real scan cannot hide here.
+
+A test that uses them loses the runs on other changes too. So it spells the path
+of each script, unit and document that it reads in one string, because the picker
+looks for the full path in the text. ``test_own_files.py`` checks that.
 """
 
 from __future__ import annotations
