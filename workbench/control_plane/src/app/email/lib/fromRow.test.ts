@@ -161,17 +161,17 @@ describe("the From row", () => {
     expect(html).not.toMatch(/<select\b/);
   });
 
-  it("offers each mailbox by label, with the address as its hint", () => {
+  it("offers each mailbox by label, with the address below it", () => {
     expect(fromOptions(all, "home", {})).toEqual([
-      { value: "work", label: "Fracktal", hint: "vj@fracktal.in", keywords: "vj@fracktal.in", disabled: false },
-      { value: "home", label: "Personal", hint: "vj@outlook.com", keywords: "vj@outlook.com", disabled: false },
-      { value: "side", label: "Constellation", hint: "vj@constellation.io", keywords: "vj@constellation.io", disabled: false },
+      { value: "work", label: "Fracktal", description: "vj@fracktal.in", keywords: "vj@fracktal.in", disabled: false },
+      { value: "home", label: "Personal", description: "vj@outlook.com", keywords: "vj@outlook.com", disabled: false },
+      { value: "side", label: "Constellation", description: "vj@constellation.io", keywords: "vj@constellation.io", disabled: false },
     ]);
   });
 
   it("marks a mailbox that cannot send, and blocks it when it is the From", () => {
     const [w] = fromOptions(all, "home", { work: "401" });
-    expect(w).toMatchObject({ disabled: true, hint: "vj@fracktal.in · reconnect to send" });
+    expect(w).toMatchObject({ disabled: true, description: "vj@fracktal.in · reconnect to send" });
     // The current mailbox stays choosable, so the member can see why.
     expect(fromOptions(all, "work", { work: "401" })[0].disabled).toBe(false);
     expect(render(all, { home: "401" })).toContain("Reconnect Personal to send from it");

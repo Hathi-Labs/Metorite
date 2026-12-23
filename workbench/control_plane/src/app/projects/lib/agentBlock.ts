@@ -40,6 +40,8 @@ export interface BlockPlace {
   starts: PlaceStarts;
   startsText: string;
   order: number;
+  /** CLD-1: the group of the picker. Absent from a server with no groups. */
+  group?: string;
 }
 
 const STARTS: readonly PlaceStarts[] = ["now", "when_open", "offline"];
@@ -64,8 +66,31 @@ export function placesOf(rows: readonly AgentConnection[] | null | undefined): B
       starts: row.place ? startsOf(row.place.starts) : "when_open",
       startsText: view.startsText ?? "",
       order: index,
+      group: row.place?.group,
     };
   });
+}
+
+/** CLD-1: the groups of the picker, in the order of the screen (§19.1). */
+const GROUPS = ["computers", "machines", "cloud"] as const;
+
+export type PlaceGroup = (typeof GROUPS)[number];
+
+/**
+ * The places in their groups, each group in the server's order. An empty group
+ * is out. A server with no groups gives one section with no heading, so the
+ * list reads as before. A group that this page does not know reads as a
+ * computer.
+ */
+export function placeGroups(
+  places: readonly BlockPlace[],
+): { group: PlaceGroup | null; places: BlockPlace[] }[] {
+  if (!places.some((p) => p.group)) return [{ group: null, places: [...places] }];
+  const groupOf = (p: BlockPlace): PlaceGroup =>
+    GROUPS.includes(p.group as PlaceGroup) ? (p.group as PlaceGroup) : "computers";
+  return GROUPS.map((group) => ({ group, places: places.filter((p) => groupOf(p) === group) })).filter(
+    (section) => section.places.length > 0,
+  );
 }
 
 /**

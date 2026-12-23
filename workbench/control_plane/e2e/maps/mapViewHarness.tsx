@@ -465,6 +465,16 @@ const CARD_VALUES: Record<string, unknown> = {
     id: "card-goa", title: "Sales by district in Goa", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { "IN-GA-585": 42, "IN-GA-586": 17 }, region_names: { "IN-GA-585": "North Goa", "IN-GA-586": "South Goa" },
   },
+  // Districts of islands (task 6494): tiny land, and neighbours that share no border.
+  lakshadweep: {
+    id: "card-lakshadweep", title: "Sales by district in Lakshadweep", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-LD-587": 40 }, region_names: { "IN-LD-587": "Lakshadweep" },
+  },
+  andaman: {
+    id: "card-andaman", title: "Sales by district in the Andaman and Nicobar Islands", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-AN-640": 90, "IN-AN-639": 30, "IN-AN-638": 5 },
+    region_names: { "IN-AN-640": "South Andaman", "IN-AN-639": "North & Middle Andaman", "IN-AN-638": "Nicobar" },
+  },
   // An atoll country (task 6310): the card shows all of its atolls, not one.
   atolls: {
     id: "card-atolls", title: "Sales in the Maldives", basemap: "outline", entity: "", not_on_map: 0, markers: [],
