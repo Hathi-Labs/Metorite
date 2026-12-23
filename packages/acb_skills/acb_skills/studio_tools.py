@@ -8281,11 +8281,6 @@ _PLAIN_LABELS: dict[str, str] = {
     "does": "What it does", "reads": "What it reads", "changes": "What it changes",
     "sees": "Who sees it", "sends": "What it sends", "runs": "Where it runs",
 }
-_PLAIN_OPS: dict[str, str] = {
-    "list": "look through", "get": "open", "create": "add", "update": "edit", "delete": "remove",
-    "aggregate": "count", "tree": "look through", "history": "see the history of",
-    "render": "make a document from", "runs": "see the runs of",
-}
 #: How an operation reads in a sentence (``installConsent.ts`` ``OP_VERBS``).
 _PLAIN_VERBS: dict[str, str] = {
     "list": "looks through",
@@ -8294,7 +8289,7 @@ _PLAIN_VERBS: dict[str, str] = {
     "update": "edits",
     "delete": "removes",
     "aggregate": "counts",
-    "tree": "looks through",
+    "tree": "looks through the tree of",
     "history": "reads the history of",
     "render": "makes documents from",
     "runs": "reads the runs of",
@@ -8484,10 +8479,6 @@ def _pname(value: Any) -> str:
     return re.sub(r"[_-]+", " ", str(value)).strip()
 
 
-def _pop(op: str) -> str:
-    return _PLAIN_OPS.get(op, _pname(op))
-
-
 def _plist(value: Any) -> list[str]:
     return [x for x in value if isinstance(x, str) and x] if isinstance(value, list) else []
 
@@ -8635,12 +8626,607 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
             row("sends", out, "Nothing leaves this app."), row("runs", runs)]
 
 
+# ── STU-UX-1: the detail in words (owner decision 2026-12-23, "Detail in words") ──
+#
+# Every term of the answer stays on the card, in plain words: each field with its type, each
+# action with what it sets, each rule as a sentence, and no count, no key and no raw text. The
+# words are a pure function of the answer, so the hash binds what the member reads. Each leaf
+# value of the answer shows (a lossless read). A name loses its ``_``, ``.`` and camel humps
+# (``_wname``), and any other text shows as it is. The twin is ``sectionsOf`` in
+# ``installWords.ts``. Both fences read ``tests/fixtures/install_words_cases.json``.
+
+#: The words of an inner key of the answer (``installWords.ts`` ``KEY_WORDS``).
+_WORD_KEYS: dict[str, str] = {
+    "kind": "Type",
+    "packages": "Libraries",
+    "as": "Account",
+    "name": "Name",
+    "ops": "Allowed",
+    "roles": "Roles",
+    "open": "Open to everyone",
+    "restricted": "Some roles only",
+    "access": "Access",
+    "providers": "Services",
+    "mcp_servers": "Tool servers",
+    "needs": "Needs",
+    "unknown": "Not understood",
+    "contributes": "Adds",
+    "extends": "Builds on",
+    "slots": "Slots",
+    "overrides": "Replaces",
+    "integrations": "Sends through",
+    "mcp_tools": "Tools of other services",
+    "workflows": "Workflows",
+    "logic": "Logic",
+    "door_ops": "Actions of other apps",
+    "app_workflows": "Its own workflows",
+    "scopes": "Permissions",
+}
+#: A name of the answer: an identifier, or a path of them (``crm.deal``). A text, not a compiled
+#: pattern: ``re`` keeps its own cache (``test_studio_builder_tools.py`` bans a call of ``compile``).
+_W_IDENT = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+
+
+class _WNum(str):
+    """A number of a JSON value of the answer, as its own text (``1.0`` stays ``1.0``)."""
+
+
+def _wjson(value: Any) -> Any:
+    """A JSON text of the answer, parsed. A text that is not JSON stays a text, so it still
+    shows (``installWords.ts`` ``parsed``)."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value, parse_int=_WNum, parse_float=_WNum, parse_constant=_WNum)
+    except (ValueError, RecursionError):
+        return value
+
+
+def _wname(text: str) -> str:
+    """A name in words: ``ticket_reply`` gives ``ticket reply``, ``crm.deal`` gives
+    ``crm deal`` and ``multiSelect`` gives ``multi select``. Any other text shows as it is."""
+    if not re.fullmatch(_W_IDENT, text):
+        return text
+    humps = re.sub(r"([a-z0-9])([A-Z])", lambda m: f"{m.group(1)} {m.group(2).lower()}", text)
+    return re.sub(r"[._]+", " ", humps).strip() or text
+
+
+def _wkey(key: Any, table: bool = False) -> str:
+    """An inner key in words, for the middle of a sentence. Only a key of the consent answer
+    itself (*table*) takes the words of :data:`_WORD_KEYS`. A key that the author of the app
+    wrote, in a JSON text of the answer, shows by its own name: a field ``kind`` of an action
+    set must not read as a type, and ``open`` must not read as a right to see."""
+    if not table:
+        return _wname(str(key))
+    word = _WORD_KEYS.get(key) or _wname(str(key))
+    return (word[0].lower() + word[1:]) if word else word
+
+
+def _wval(value: Any, table: bool = False) -> str:
+    """One value in words, whole (``installWords.ts`` ``phraseOf``). *table*: the value is a
+    part of the consent answer itself, so its keys take the words of :data:`_WORD_KEYS`."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, str):
+        return value if isinstance(value, _WNum) else _wname(value)
+    if isinstance(value, list):
+        return _pand([f"({_wval(x, table)})" if isinstance(x, (dict, list)) and x
+                      else _wval(x, table) for x in value]) if value else "none"
+    if isinstance(value, dict):
+        return ", ".join(_wpair(k, x, table) for k, x in value.items()) if value else "nothing"
+    return str(value)
+
+
+def _wpair(key: Any, value: Any, table: bool) -> str:
+    """One key of a map and its value: a map inside goes in brackets."""
+    shown = f"({_wval(value, table)})" if isinstance(value, dict) and value else _wval(value, table)
+    return f"{_wkey(key, table)} {shown}"
+
+
+def _wsent(text: str) -> str:
+    """*text* as a sentence: a capital first and a full stop last."""
+    text = _pcap(text)
+    return text if text.endswith(".") else f"{text}."
+
+
+def _wrecords(name: Any) -> str:
+    """``ticket`` gives ``ticket records``, and ``crm.deal`` gives ``deal records of the crm app``."""
+    if not isinstance(name, str):
+        return f"records of {_wval(name)}"
+    if re.fullmatch(_W_IDENT, name) and "." in name:
+        app, rest = name.split(".", 1)
+        return f"{_wname(rest)} records of the {_wname(app)} app"
+    return f"{_wname(name)} records"
+
+
+def _wmany(names: list[Any]) -> str:
+    """``ticket and ticket reply records``: the records of many objects in one phrase."""
+    if all(isinstance(x, str) and "." not in x for x in names):
+        return f"{_pand([_wname(x) for x in names])} records"
+    return _pand([_wrecords(x) for x in names])
+
+
+def _wgeneric(value: Any) -> list[str]:
+    """The lines of a value that no table of words knows: one sentence for each item or key."""
+    if value is None or value == "" or value == [] or value == {}:
+        return []
+    if isinstance(value, list):
+        return [_wsent(_wval(x, True)) for x in value]
+    if isinstance(value, dict):
+        return [_wsent(_wpair(k, x, True)) for k, x in value.items()]
+    return [_wsent(_wval(value, True))]
+
+
+def _wrest(row: dict[str, Any], *known: str, table: bool = False) -> str:
+    """The keys of *row* that no sentence names, in words after a comma, or nothing. *table*:
+    *row* is a part of the consent answer itself."""
+    rest = {k: v for k, v in row.items() if k not in known}
+    return f", with {_wval(rest, table)}" if rest else ""
+
+
+def _wdoes(ops: Any) -> str:
+    """What a list of operations does, as verbs: ``get`` and ``list`` give ``opens and looks
+    through``. An operation that no verb names shows by its name."""
+    if not isinstance(ops, list):
+        return f"reaches, with the operations {_wval(ops)},"
+    verbs = [_PLAIN_VERBS[o] if isinstance(o, str) and o in _PLAIN_VERBS else f"runs {_wval(o)} on"
+             for o in ops]
+    return _pand(verbs) or "reaches"
+
+
+def _wops(rows: Any) -> list[str]:
+    """``reads`` and ``writes``: what the app does to the records of each object. Objects with
+    the same operations share one sentence, so a big app still fits on one card."""
+    if not isinstance(rows, list):
+        return _wgeneric(rows)
+    groups: dict[str, list[str]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or "object" not in row:
+            groups.setdefault(_wsent(_wval(row, True)), [])
+        elif set(row) == {"object", "ops"} and isinstance(row["object"], str):
+            groups.setdefault(_wdoes(row["ops"]), []).append(_wname(row["object"]))
+        else:
+            groups.setdefault(_wsent(f"{_wdoes(row.get('ops'))} {_wrecords(row['object'])}"
+                                     f"{_wrest(row, 'object', 'ops', table=True)}"), [])
+    return [_wsent(f"{does} {_pand(names)} records") if names else does
+            for does, names in groups.items()]
+
+
+def _wlist(value: Any, each: Any) -> list[str]:
+    """One sentence for each item of a list, or the generic lines of another value."""
+    return [each(x) for x in value] if isinstance(value, list) else _wgeneric(value)
+
+
+def _wlinks(value: Any) -> list[str]:
+    return _wlist(value, lambda x: _wsent(f"reads {_wrecords(_wjson(x))}"))
+
+
+def _wsends(value: Any) -> list[str]:
+    """``sends``: what leaves the app."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+
+    def integration(x: Any) -> str:
+        if isinstance(x, str) and "." in x:
+            name, action = x.split(".", 1)
+            return _wsent(f"sends through {_pconn(name)}, with the action {_wname(action)}")
+        return _wsent(f"sends through {_pconn(x) if isinstance(x, str) else _wval(x)}")
+
+    def mcp(x: Any) -> str:
+        text = x.removeprefix("mcp:") if isinstance(x, str) else ""
+        if "." in text:
+            server, tool = text.split(".", 1)
+            return _wsent(f"calls the tool {_wname(tool)} of the tool server {_wname(server)}")
+        return _wsent(f"calls the tool {_wval(x)}")
+
+    def door(x: Any) -> str:
+        if isinstance(x, str) and "." in x:
+            app, op = x.split(".", 1)
+            return _wsent(f"uses the action {_wname(op)} of the app {_wname(app)}")
+        return _wsent(f"uses the action {_wval(x)} of another app")
+
+    each = {
+        "integrations": integration,
+        "mcp_tools": mcp,
+        "workflows": lambda x: _wsent(f"starts the workflow {_wval(x)}"),
+        "logic": lambda x: _wsent(f"runs the logic {_wval(x)}"),
+        "door_ops": door,
+        "unknown": lambda x: _wsent(
+            f"uses an action that this screen cannot describe: {_wval(_wjson(x))}"),
+        "app_workflows": lambda x: _wsent(f"runs a workflow of its own: {_wval(_wjson(x))}"),
+    }
+    out: list[str] = []
+    for key, items in value.items():
+        out.extend(_wlist(items, each[key]) if key in each else _wgeneric({key: items}))
+    return out
+
+
+def _waccount(account: Any) -> str:
+    if account == "member":
+        return "the own account of each person"
+    if account == "org":
+        return "one shared account"
+    return f"the account {_wval(account)}"
+
+
+def _wscopes(scopes: Any) -> str:
+    if scopes is None:
+        return "and it can ask for any permission"
+    if isinstance(scopes, list) and not scopes:
+        return "and it asks for no permission"
+    if isinstance(scopes, list):
+        word = "permission" if len(scopes) == 1 else "permissions"
+        return f"with the {word} {_wval(scopes)}"
+    return f"with the permissions {_wval(scopes)}"
+
+
+def _wconnections(value: Any) -> list[str]:
+    """``connections``: the services, the tool servers and the account of each need."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    for key, items in value.items():
+        if key == "providers" and isinstance(items, list):
+            if items:
+                names = [_pconn(x) if isinstance(x, str) else _wval(x) for x in items]
+                out.append(_wsent(f"connects to {_pand(names)}"))
+        elif key == "mcp_servers":
+            out.extend(_wlist(items, lambda x: _wsent(
+                f"connects to the tool server {x.removeprefix('mcp:') if isinstance(x, str) else _wval(x)}")))
+        elif key == "needs":
+            out.extend(_wlist(items, _wneed))
+        elif key == "unknown":
+            out.extend(_wlist(items, lambda x: _wsent(
+                f"has a connection that this screen cannot describe: {_wval(_wjson(x))}")))
+        else:
+            out.extend(_wgeneric({key: items}))
+    return out
+
+
+def _wneed(need: Any) -> str:
+    if not isinstance(need, dict):
+        return _wsent(f"needs {_wval(need)}")
+    name = need.get("name")
+    shown = _pconn(name) if isinstance(name, str) else _wval(name)
+    return _wsent(f"uses {_waccount(need.get('as'))} for {shown}, {_wscopes(need.get('scopes'))}"
+                  f"{_wrest(need, 'name', 'as', 'scopes', table=True)}")
+
+
+def _wgrant(obj: str, grant: Any) -> str:
+    """One grant of an access list (``studio_access``): who reads and who changes the records."""
+    if not isinstance(grant, dict) or "role" not in grant:
+        return _wsent(f"on {_wrecords(obj)}, {_wval(grant)}")
+    parts: list[str] = []
+    read = grant.get("read")
+    if read == "all":
+        parts.append("reads all of them")
+    elif isinstance(read, dict) and set(read) == {"where"}:
+        parts.append(f"reads those where {_wval(read['where'])}")
+    elif "read" in grant:
+        parts.append(f"reads {_wval(read)}")
+    write = grant.get("write")
+    if write == "all":
+        parts.append("changes all of them")
+    elif "write" in grant:
+        parts.append(f"changes {_wval(write)}")
+    if "hide" in grant:
+        parts.append(f"does not see {_wval(grant['hide'])}")
+    does = _pand(parts) or "has no right"
+    return _wsent(f"on {_wrecords(obj)}, the role {_wval(grant['role'])} {does}"
+                  f"{_wrest(grant, 'role', 'read', 'write', 'hide')}")
+
+
+def _wviewers(value: Any) -> list[str]:
+    """``viewers``: the roles, who sees each object, and the access list of each object."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    for key, items in value.items():
+        if key == "roles" and isinstance(items, list):
+            if items:
+                word = "role" if len(items) == 1 else "roles"
+                out.append(_wsent(f"has the {word} {_wval(items)}"))
+        elif key in ("open", "restricted") and isinstance(items, list):
+            if items:
+                who = "everyone who opens the app sees" if key == "open" else "only some roles see"
+                out.append(_wsent(f"{who} {_wmany(items)}"))
+        elif key == "access" and isinstance(items, dict):
+            for obj, grants in items.items():
+                read = _wjson(grants)
+                if isinstance(read, list) and read:
+                    out.extend(_wgrant(obj, g) for g in read)
+                else:
+                    out.append(_wsent(f"access to {_wrecords(obj)}: {_wval(read)}"))
+        else:
+            out.extend(_wgeneric({key: items}))
+    return out
+
+
+def _whooks(value: Any) -> list[str]:
+    """``hooks``: the parts that the app adds to the shell and to other apps."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+
+    def contribute(x: Any) -> str:
+        if isinstance(x, str) and ":" in x:
+            point, item = x.split(":", 1)
+            if point == "?":
+                return _wsent(f"adds a part that this screen cannot describe: {_wval(_wjson(item))}")
+            return _wsent(f"adds to the {_wname(point)} of another app: {_wval(_wjson(item))}")
+        return _wsent(f"adds {_wval(_wjson(x))}")
+
+    each = {
+        "contributes": contribute,
+        "slots": lambda x: _wsent(f"has a slot: {_wval(_wjson(x))}"),
+        "needs": lambda x: _wsent(f"needs from its host: {_wval(_wjson(x))}"),
+        "overrides": lambda x: _wsent(f"replaces a part of another app: {_wval(_wjson(x))}"),
+    }
+    out: list[str] = []
+    for key, items in value.items():
+        if key == "extends":
+            if items is not None:
+                base = _wjson(items)
+                out.append(_wsent(f"builds on the app {_wval(base)}"))
+        elif key in each:
+            out.extend(_wlist(items, each[key]))
+        else:
+            out.extend(_wgeneric({key: items}))
+    return out
+
+
+def _wruntime(value: Any) -> list[str]:
+    """``runtime``: the code that runs besides the browser, and the pinned libraries."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    for key, items in value.items():
+        if key == "kind":
+            out.append("Runs no extra code." if items == "none"
+                       else _wsent(f"runs extra code of the type {_wval(items)}"))
+        elif key == "packages" and isinstance(items, dict):
+            if items:
+                pins = [f"{_wval(k)} at version {v if isinstance(v, str) else _wval(v)}"
+                        for k, v in items.items()]
+                word = "library" if len(pins) == 1 else "libraries"
+                out.append(_wsent(f"uses the {word} {_pand(pins)}"))
+        else:
+            out.extend(_wgeneric({key: items}))
+    return out
+
+
+def _wprivate(value: Any) -> list[str]:
+    def each(row: Any) -> str:
+        if isinstance(row, dict) and "object" in row and "field" in row:
+            return _wsent(f"{_wval(row['field'])} in {_wrecords(row['object'])} is private"
+                          f"{_wrest(row, 'object', 'field', table=True)}")
+        return _wsent(f"private: {_wval(row, True)}")
+
+    return _wlist(value, each)
+
+
+def _wunclassified(value: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    return [_wsent(f"this screen cannot describe the part {_wname(str(k))}: {_wval(_wjson(v))}")
+            for k, v in value.items()]
+
+
+def _wrun_as(value: Any) -> list[str]:
+    if isinstance(value, str) and value:
+        return [f"A run uses the access of {value}, not of the person who starts it."]
+    return [] if value is None else _wgeneric(value)
+
+
+def _wrule(obj: str, kind: str, rule: Any) -> str:
+    """One rule as a sentence: its kind word, what that kind does, and its details."""
+    found = _wjson(rule)
+    if isinstance(found, dict) and found.get("kind") == kind:
+        found = {k: v for k, v in found.items() if k != "kind"}
+    details = f": {_wval(found)}" if found != {} else ""
+    if kind == "?":
+        return _wsent(f"a rule that this screen cannot describe, on {_wrecords(obj)}{details}")
+    reach = RULE_REACH.get(kind)
+    if reach is None:
+        return _wsent(f"a {_wname(kind)} rule on {_wrecords(obj)}{details}")
+    does = f"is {reach}" if reach.startswith("a ") else reach
+    return _wsent(f"a {_wname(kind)} rule on {_wrecords(obj)} {does}{details}")
+
+
+def _wrules(value: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    bare: list[str] = []
+    for obj, kinds in value.items():
+        if kinds == {}:
+            bare.append(_wname(str(obj)))
+        elif isinstance(kinds, dict):
+            for kind, rules in kinds.items():
+                out.extend(_wlist(rules, lambda r, o=obj, k=kind: _wrule(o, k, r)) if rules != []
+                           else [_wsent(f"{_wrecords(obj)} have no {_wname(str(kind))} rule")])
+        else:
+            out.append(_wsent(f"the rules of {_wrecords(obj)}: {_wval(_wjson(kinds))}"))
+    if bare:
+        out.append(_wsent(f"{_pand(bare)} records have no rule"))
+    return out
+
+
+def _wsets(value: Any) -> list[str]:
+    """``action_sets``: the fields that each action sets."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    bare: list[str] = []
+    for aid, raw in value.items():
+        found = _wjson(raw)
+        if found is None or found == {}:
+            bare.append(_wname(str(aid)))
+        elif isinstance(found, dict):
+            sets = [f"{_wkey(k)} to {f'({_wval(v)})' if isinstance(v, dict) and v else _wval(v)}"
+                    for k, v in found.items()]
+            out.append(_wsent(f"the action {_wname(str(aid))} sets {_pand(sets)}"))
+        else:
+            out.append(_wsent(f"the action {_wname(str(aid))} sets {_wval(found)}"))
+    if bare:
+        word = "this action sets" if len(bare) == 1 else "these actions set"
+        out.insert(0, _wsent(f"{word} no field: {_pand(bare)}"))
+    return out
+
+
+#: The order of the words of a field: its type first.
+_W_FIELD_ORDER = ("type", "to", "lines", "many", "hot", "fill")
+#: What a filled field holds (``FieldDef.fill``, D22b-1).
+_W_FILL = {"author": "filled with its author", "created": "filled with the time it was made"}
+
+
+def _wfield(key: str, raw: Any) -> str:
+    """One field: its key in words, then its type and what it links to, in brackets."""
+    found = _wjson(raw)
+    name = _wval(_wjson(key)) if not re.fullmatch(_W_IDENT, key) else _wname(key)
+    if not isinstance(found, dict):
+        return f"{name} ({_wval(found)})"
+    parts: list[str] = []
+    for k in sorted(found, key=lambda k: (_W_FIELD_ORDER.index(k) if k in _W_FIELD_ORDER
+                                          else len(_W_FIELD_ORDER), str(k))):
+        v = found[k]
+        if k == "type" and isinstance(v, str):
+            parts.append(_wname(v))
+        elif k == "to" and isinstance(v, str):
+            parts.append(f"links to {_wrecords(v)}")
+        elif k == "lines" and isinstance(v, str):
+            parts.append(f"by the field {_wname(v)}")
+        elif k == "hot" and isinstance(v, bool):
+            parts.append("fast to filter" if v else "not fast to filter")
+        elif k == "many" and isinstance(v, bool):
+            parts.append("many values" if v else "one value")
+        elif k == "fill" and isinstance(v, str) and v in _W_FILL:
+            parts.append(_W_FILL[v])
+        elif v is not None or k not in _W_FIELD_ORDER:
+            # A reach key that holds null is not set. Any other key shows, also with null.
+            parts.append(f"{_wkey(k)} {_wval(v)}")
+    return f"{name} ({', '.join(parts)})" if parts else name
+
+
+def _wfields(value: Any) -> list[str]:
+    """``fields``: one line for each object, with each field and its type."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    groups: dict[str, list[str]] = {}
+    for label, raw in value.items():
+        obj, _, key = str(label).partition(".")
+        groups.setdefault(obj, []).append(_wfield(key, raw))
+    return [_wsent(f"{_wrecords(obj)} hold the fields {_pand(fields)}")
+            for obj, fields in groups.items()]
+
+
+def _wrecord_tabs(value: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    for obj, raw in value.items():
+        found = _wjson(raw)
+        if isinstance(found, dict) and set(found) == {"tabs"}:
+            out.append(_wsent(f"{_wrecords(obj)} show the tabs {_wval(found['tabs'])}"))
+        else:
+            out.append(_wsent(f"{_wrecords(obj)} show {_wval(found)}"))
+    return out
+
+
+def _wsource(found: dict[str, Any]) -> str:
+    """What a view source does: the records it reads, the action it runs, and the values."""
+    parts: list[str] = []
+    if "object" in found:
+        parts.append(f"reads {_wrecords(found['object'])}")
+    if "action" in found:
+        parts.append(f"runs the action {_wval(found['action'])}")
+    values = f", with the values {_wval(found['args'])}" if "args" in found else ""
+    return (_pand(parts) or "reads") + values + _wrest(found, "object", "action", "args")
+
+
+def _wviews(value: Any) -> list[str]:
+    """``view_sources``: what each view reads."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    bare: list[str] = []
+    for vid, raw in value.items():
+        found = _wjson(raw)
+        if found is None or found == {}:
+            bare.append(_wname(str(vid)))
+        elif isinstance(found, dict):
+            out.append(_wsent(f"the view {_wname(str(vid))} {_wsource(found)}"))
+        else:
+            out.append(_wsent(f"the view {_wname(str(vid))} reads {_wval(found)}"))
+    if bare:
+        word = "this view has" if len(bare) == 1 else "these views have"
+        out.insert(0, _wsent(f"{word} no source: {_pand(bare)}"))
+    return out
+
+
+def _wshell_need(raw: Any) -> str:
+    found = _wjson(raw)
+    if isinstance(found, dict) and "object" in found:
+        where = f", where {_wval(found['where'])}" if "where" in found else ""
+        return _wsent(f"shows {_wrecords(found['object'])} in the needs list of the shell{where}"
+                      f"{_wrest(found, 'object', 'where')}")
+    return _wsent(f"adds to the needs list of the shell: {_wval(found)}")
+
+
+def _wapp(value: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    out: list[str] = []
+    for k, raw in value.items():
+        found = _wjson(raw)
+        out.append(_wsent(f"the app has no {_wkey(k, True)}") if found is None
+                   else _wsent(f"the {_wkey(k, True)} of the app is {_wval(found)}"))
+    return out
+
+
+def _wshapes(value: Any) -> list[str]:
+    """``shapes``: the app keys, the rules, the action sets, the fields, the record pages, the
+    view sources and the shell needs, each in words."""
+    if not isinstance(value, dict):
+        return _wgeneric(value)
+    each = {"app": _wapp, "rules": _wrules, "action_sets": _wsets, "fields": _wfields,
+            "records": _wrecord_tabs, "view_sources": _wviews,
+            "shell_needs": lambda v: _wlist(v, _wshell_need)}
+    out: list[str] = []
+    for key, part in value.items():
+        out.extend(each[key](part) if key in each else _wgeneric({key: part}))
+    return out
+
+
+#: The words of each key of the answer. A key that is not here gets :func:`_wgeneric`.
+_WORD_PARTS: dict[str, Any] = {
+    "reads": _wops, "writes": _wops, "links": _wlinks, "sends": _wsends,
+    "connections": _wconnections, "viewers": _wviewers,
+    "knowledge": lambda v: _wlist(v, lambda x: _wsent(f"reads the knowledge {_wval(x)}")),
+    "hooks": _whooks, "runtime": _wruntime, "sensitive_fields": _wprivate,
+    "unclassified": _wunclassified, "shapes": _wshapes, "run_as": _wrun_as,
+}
+
+
+def _words_sections(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """The detail of the install card in words: key, label and sentences, one section for each
+    key of the answer, in its order. The twin of ``sectionsOf`` in ``installWords.ts``."""
+    out: list[tuple[str, str, list[str]]] = []
+    for key, value in consent.items():
+        label = INSTALL_LABELS.get(key) or _human_key(str(key))
+        maker = _WORD_PARTS.get(key, _wgeneric)
+        out.append((str(key), label, maker(value)))
+    return out
+
+
 def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
     """The terms of the install card with the words on: the six plain rows first, then the
-    line of the rules and layout, then ALL the raw terms of :func:`_consent_rows` under one
-    line. A card never shows less than the app gets. The hash binds every key of the answer,
-    so every key shows, and a key that the plain rows do not know falls through to its raw row.
-    Each line is inside « » (:func:`_shown_count`), because a name of the manifest is data."""
+    line of the rules and layout, then ALL the terms in words (:func:`_words_sections`) under
+    one line. A card never shows less than the app gets. The hash binds every key of the
+    answer, so every key shows, and a key that no table of words knows gets generic words.
+    Each line is inside « » (:func:`_shown_count`), because a name of the manifest is data. A
+    parsed JSON text can hold an escaped character that no person sees, so each line counts."""
     rows: list[tuple[str, str]] = []
     dropped = 0
     for _key, label, lines in _plain_rows(consent):
@@ -8650,10 +9236,15 @@ def _plain_terms(consent: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
             rows.append(("terms", f"{label}: {shown}"))
     if not _consent_empty(consent.get("shapes")):
         rows.append(("terms", f"{INSTALL_LABELS['shapes']}: {_shown_count(_PLAIN_SHAPES)[0]}"))
-    raw, n_raw = _consent_rows(consent)
     rows.append(("terms", _INS_ALL_TERMS))
-    rows.extend(raw)
-    return rows, dropped + n_raw
+    for key, label, lines in _words_sections(consent):
+        if not lines:
+            rows.append(("terms", f"{label}: {_INSTALL_EMPTY.get(key, 'None')}"))
+        for line in lines:
+            shown, n = _shown_count(line)
+            dropped += n
+            rows.append(("terms", f"{label}: {shown}"))
+    return rows, dropped
 
 
 def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
