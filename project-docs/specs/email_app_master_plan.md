@@ -956,7 +956,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). 🔨 **EM-T4a-3 PR 1 BUILT, NOT MERGED (task 6488, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ⚠️ `email.thread_status=on` waits for PR-B3 of EM-T4a-2 to merge (§10.4.6). 🔨 PR-B3 is BUILT on `email-pr-b3` (2026-10-09), and it is not merged. 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -1903,7 +1903,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). 🔨 EM-T4a-2 PR-B3 BUILT, NOT MERGED (`email-pr-b3`, 2026-10-09). EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). 🔨 EM-T4a-3 PR 1 (the follow-up scan) BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488, 2026-12-23). PR 2 to PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2121,7 +2121,7 @@ The R8 tests must show PASSED, not SKIPPED.
 
 ##### EM-T4a-2 — the decision core
 
-**Status (2026-10-09).** ✅ PR-A MERGED #621 (2026-10-04). ✅ PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ PR-B2 MERGED (#685, 2026-10-06), with review round 1. 🔨 PR-B3 BUILT, NOT MERGED (`email-pr-b3`, 2026-10-09), with the fences `email-decision-core-no-session-across-the-on-status-ask`, `email-decision-core-on-status-parity` and `email-decision-core-on-status-degrades`. The mutation run killed each of the 10 mutants that it ran, and no claim covers a mutant outside that run. The PR-B1 notes follow the PR-A notes, and the PR-B2 notes follow the PR-B1 notes.
+**Status (2026-10-09).** ✅ PR-A MERGED #621 (2026-10-04). ✅ PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ PR-B2 MERGED (#685, 2026-10-06), with review round 1. ✅ PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09), with the fences `email-decision-core-no-session-across-the-on-status-ask`, `email-decision-core-on-status-parity` and `email-decision-core-on-status-degrades`. The mutation run killed each of the 10 mutants that it ran, and no claim covers a mutant outside that run. The PR-B1 notes follow the PR-A notes, and the PR-B2 notes follow the PR-B1 notes.
 
 The audit of 2026-10-04 read each anchor below in the code at `04a64ba4d`. The audit of 2026-10-05 read them again at `c26b67549`, and it split PR-B in three. The part adds no setting, no flag and no migration. The PR-A notes follow the Verify block.
 
@@ -2488,10 +2488,46 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
+**Status (2026-12-23).** 🔨 PR 1 BUILT, NOT MERGED (`mt-7fd15380-followup-scan`, task 6488). PR 2 to PR 5 are not built. PR 1 adds no setting, no flag and no migration.
+
+**Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
+
+| Rung | PR | Items | Demo |
+|---|---|---|---|
+| 1 | PR 1, the follow-up scan. 🔨 BUILT | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
+| 2 | PR 2, the digest, the bulk apply and the subscription | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
+| 3 | PR 3, the label reconcile of the status writers | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
+| 4 | PR 4, the rule actions | 1, 2 | A new mail matches a rule. Its label, its move and its draft land, and History names each act. |
+| 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
+
+**PR 1 as built (item 4).**
+
+- The scan reads in one block and closes it. Then each thread runs in short blocks of its own.
+- The look runs right before the first act of a thread, in the block that writes the local label. It gives no nudge to a thread that another scan stamped, that changed its status or its last message, or that got newer mail. It also stops when the member turned the reminder off.
+- The stamp is the claim on the draft. It lands after the label and the model call, and before `create_draft`. Its UPDATE asks the same questions as the look. So of two scans at the same time, one saves a draft.
+- Before PR 1, the stamp followed `create_draft`. A failed `create_draft` stamped the thread then, and it stamps it now.
+- Each block after an act gets one more try. When the stamp fails twice, the scan saves no draft. The next scan puts the same label and drafts once.
+- When the process stops between the stamp and `create_draft`, the member gets no nudge for that message. One missed nudge does less harm than a second one.
+- A thread that fails does not stop the others, and it does not lose their stamps.
+- A rotated token is written after the sign-in, and again after a thread that rotated it.
+- No lock covers two scans, before or after PR 1. The sync loop and the "Find follow-ups" button can overlap. The webhook does not run this scan.
+
+**Fences of PR 1 (R7).** `email-follow-up-scan-no-session-across-io` and `email-follow-up-scan-one-nudge`, both in `tests/unit/test_email_automation_tenancy.py`. The R8 class is `TestTheFollowUpScanOnPostgres`.
+
+**OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
+
+**OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
+
+1. **The draft lock.** `draft_skip_in_pair` (`automation/identity.py`) takes `pg_try_advisory_xact_lock`. The lock ends with its transaction. A split that commits before the draft frees it too early, and two paired mailboxes then get two drafts. The protection must outlive the split.
+2. **The new Outlook id.** `ARCHIVE`, `TRASH` and `MARK_SPAM` drop the id that the provider returns after the move. `MOVE_FOLDER` keeps it.
+3. **The audit row.** "Done when" below asks for the new id in the audit row. The test `test_the_log_records_the_id_actually_called` (`test_email_rule_action_failures.py:110`) asks for the id that the call used. The two contradict each other.
+
+**The ten items.** The anchors of item 4 are of 2026-12-23. The anchors of the other nine items are of October 2026, so read them again before you build.
+
 1. `_apply_rule_actions` (`actions.py:446`) plans, then pushes, then records. The provider calls, the template call and the draft run with no session.
 2. One block then writes the mirrors, the new ids and the audit row.
 3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first.
-4. `_maybe_send_follow_up_reminders` reads in one block. It labels, fetches and drafts with no session. It stamps each thread in its own block.
+4. `_maybe_send_follow_up_reminders` (`followups.py:135`) reads in one block (`_read_scan`, `:206`). It labels, fetches and drafts with no session (`_remind`, `:345`). It stamps each thread in its own block (`_stamp`, `:459`). 🔨 BUILT in PR 1.
 5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
@@ -2505,7 +2541,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 **Done when.**
 
-- The watched fakes get each call with zero open sessions in the six functions.
+- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4.
 - An Outlook move that gives a new id writes that id to `email_messages` and to the audit row.
 - A failed provider action writes `FAILED` and no mirror, as `test_email_rule_action_failures.py` states today.
 - A digest send that raises leaves `last_digest_at` unchanged.
