@@ -29,6 +29,7 @@ Only the hops that leave Postgres are stubbed.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
@@ -204,8 +205,8 @@ async def test_a_deleted_group_leaves_no_grant(db, monkeypatch, dsn) -> None:
 @pytest.mark.parametrize("act", ["person", "group"])
 async def test_a_removal_locks_the_project_before_the_grant(db, act) -> None:
     """A revoke and a project delete hold the project and then the grant. The
-    other order in a removal is a deadlock, with the flag on or off. The grant
-    has no lead beside it, so only the lock can wait here."""
+    other order in a removal is a deadlock, with the flag on or off. So while
+    the removal waits for the project, the grant is still free."""
     from gateway.db import tenant_session
     from gateway.routes.projects import authority
 
@@ -215,17 +216,27 @@ async def test_a_removal_locks_the_project_before_the_grant(db, act) -> None:
     lock = " FOR NO KEY UPDATE" if act == "person" else " FOR UPDATE"
     project = _project(db, db.org_a)
     _grant(db, db.org_a, project, who)
+
+    async def remove() -> None:
+        async with tenant_session(str(db.org_a)) as s:
+            await s.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            if act == "person":
+                await authority.end_person_roles(s, db.org_a, who, actor_email=KEEP)
+            else:
+                await authority.drop_group_grants(
+                    s, db.org_a, who.split(":")[1], actor_email=KEEP)
+
     async with tenant_engine_scope(o._app_dsn(db)):
         with db.admin_engine.begin() as held:
-            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)" + lock), {"p": project})
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)" + lock),
+                         {"p": project})
+            removal = asyncio.create_task(remove())
+            await asyncio.sleep(0.7)
+            assert not removal.done(), "the removal did not wait for the project"
+            held.execute(text("SELECT id FROM pm_project_grants WHERE project_id ="
+                              " CAST(:p AS uuid) FOR UPDATE NOWAIT"), {"p": project})
             with pytest.raises(DBAPIError, match="lock timeout"):
-                async with tenant_session(str(db.org_a)) as s:
-                    await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
-                    if act == "person":
-                        await authority.end_person_roles(s, db.org_a, who, actor_email=KEEP)
-                    else:
-                        await authority.drop_group_grants(
-                            s, db.org_a, who.split(":")[1], actor_email=KEEP)
+                await removal
     assert _subjects(db, project) == {who}
 
 
