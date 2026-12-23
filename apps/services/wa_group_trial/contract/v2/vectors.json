@@ -213,6 +213,51 @@
       "answer_plaintext": "{\"state\":\"none\"}",
       "answer_schema": "status",
       "answer_envelope": "{\"v\":2,\"n\":\"HBwcHBwcHBwcHBwc\",\"c\":\"TT5TyKS7Gcfk6UksNe7X6p6mI61tmULdSN0cBqZmG3k=\"}"
+    },
+    {
+      "name": "a voice note, and the gateway asks for its audio",
+      "path": "/internal/team-chats/ingest",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432100,
+      "plaintext": "{\"device\":\"15550000001:12@s.whatsapp.net\",\"group_id\":\"120363000000000001@g.us\",\"messages\":[{\"id\":\"3EB0EXAMPLEV\",\"op\":\"new\",\"target_id\":\"\",\"by_admin\":false,\"sent_at\":\"2025-12-11T05:48:20Z\",\"kind\":\"voice\",\"sender_id\":\"100000000000001@lid\",\"sender_phone\":\"\",\"sender_name\":\"Example\",\"body\":\"\",\"media_name\":\"\",\"reply_to_id\":\"\"}]}",
+      "request_schema": "ingest",
+      "envelope": "{\"v\":2,\"n\":\"pWLiR5QS2EeEH9RW\",\"c\":\"SzkpHHLuzoD2OPQvcYN0yfj4MkZ0+RpLoFL5O6lL39RlTtWYLVuuzFGTw8FbRK2Wn1YCjtRgfRWiXF8LPTnKd9R/JeaIOddwqMJQB7kTw76H5SwqeQwV6s8rgTwXNZ5h61dlMPblmqaKz6mfLEh1z7kc+Xissvej2c3TBRZEJ88jSHNudigQ4mzOEqSOpWVd2X1C4vqmZ6E2U7CilQtY6nga18xT4PCiT/IztUvnb0SyZBtTuTAqa9SZHFddIdAFic6dborujHru4O3EHdA4T/X4fVQPA5b2zlNwhVnXfgdiHqd8AhAD34NgBysWJMaE3KXp8+2zTVoF7JCuoCcrO7n4oIT6jYcj0V1DNZgOmONxGl5ptVYu64QhDCvtqROcF+ouax6mYOtIHTDwtBHm54pRNnipN8VeX+Ri8gNewp0v7l0qfWmBZLWde0q20wqhZbQz0w==\"}",
+      "signature": "sha256=cc071548553dad0877353c7d96b6f95f99523c927f7da21bd68ec6a6a7654b4a",
+      "answer_status": 200,
+      "answer_signature": "sha256=9aadf24e4fd11e9770b14eadf50c6cdb6b5e0d3f368e4144354ffe246513f80e",
+      "answer_plaintext": "{\"stored\":[\"3EB0EXAMPLEV\"],\"voice\":[\"3EB0EXAMPLEV\"]}",
+      "answer_schema": "stored",
+      "answer_envelope": "{\"v\":2,\"n\":\"WUcFhaDgA2pEXAb/\",\"c\":\"9uYO7IeXNmqqfE3QjK3SiUTUulE2H/H1RERhkKC0LqczMQnvDzsdJOZBLcN7zSrBD/g+juuh2+Ryee+5NmK15WtzBJQ=\"}"
+    },
+    {
+      "name": "the audio of a voice note",
+      "path": "/internal/team-chats/voice",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432100,
+      "plaintext": "{\"device\":\"15550000001:12@s.whatsapp.net\",\"group_id\":\"120363000000000001@g.us\",\"id\":\"3EB0EXAMPLEV\",\"audio\":\"T2dnUy1ub3QtcmVhbC1hdWRpbw==\"}",
+      "request_schema": "voice",
+      "envelope": "{\"v\":2,\"n\":\"zM4nlN8HE+vodED8\",\"c\":\"BWoQXqNxMmDjTxwfxnBvJkMI3WXzhyV/EB4pKYkWeLg0vwsVkc6e5FO8yBUvq+pKR2Um4SVCctwjoQER7AvKrC+rRUvb7iZaGHvmREVTok0VXf6VicfLq4yJ47vpiP2zJwD8N6bVy2kKaERzq4SGZ96xBZbOj0v5dIXABQaUXbAwQNpezZ1p9x5IRfwtC6egkfIlf052JoZF4w==\"}",
+      "signature": "sha256=38f9d7a89eb3ee1d93ce1d7e72fc18bbd284e7d0dc08cfb446ee493cb5f6cd4c",
+      "answer_status": 200,
+      "answer_signature": "sha256=ec8a6b9c895bc332575ceee757d6a7abed46fc02675a3f13c63ea2e9cf89acbb",
+      "answer_plaintext": "{}",
+      "answer_schema": "stored",
+      "answer_envelope": "{\"v\":2,\"n\":\"R88GJIjUVb5p7sLE\",\"c\":\"QYRo+MHElNuWJ2QqOMzzKDbG\"}"
+    },
+    {
+      "name": "a voice note over a limit",
+      "path": "/internal/team-chats/voice",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432100,
+      "plaintext": "{\"device\":\"15550000001:12@s.whatsapp.net\",\"group_id\":\"120363000000000001@g.us\",\"id\":\"3EB0EXAMPLEV\",\"too_long\":true}",
+      "request_schema": "voice",
+      "envelope": "{\"v\":2,\"n\":\"cPlxi+h7IW1RWruE\",\"c\":\"tddvvg/bs85M7uFj6vfYZH5+GJik82VscQo57b4lKjFo+STr6m5mLFZkrw6aSSImyZ1iPZrC+GuYCG4dFQ31QB4qEx4g63maWI+KzQyxt0Pf5VuOuB5OoIwEpy9GgvMkWbE/VhX2PVptC2NSGAR5+TpJySfB88s5FMijmEjVqEdshYU=\"}",
+      "signature": "sha256=e6c6554e7c38a4d9e9602e3e877255d31a468f84126e4d0f0ade1919b79e96f9",
+      "answer_status": 200,
+      "answer_signature": "sha256=abfe3be2edeaea16f6fda7aefe27af15564f4289a14f66bbf44ac18384e7fed9",
+      "answer_plaintext": "{}",
+      "answer_schema": "stored",
+      "answer_envelope": "{\"v\":2,\"n\":\"rgBME4lYxp5k9emO\",\"c\":\"1wOeFZ5AGSbkfYppK05JBFhc\"}"
     }
   ],
   "refused": [

@@ -36,7 +36,7 @@
       "name": "request_item",
       "label": "Item",
       "fields": [
-        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request"},
+        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request", "hot": true},
         {"key": "item", "type": "text", "label": "Item", "required": true},
         {"key": "detail", "type": "text", "label": "Detail"},
         {"key": "quantity", "type": "number", "label": "Quantity"},
@@ -50,7 +50,7 @@
       "name": "vendor_quote",
       "label": "Vendor quote",
       "fields": [
-        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request"},
+        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request", "hot": true},
         {"key": "vendor", "type": "text", "label": "Vendor", "required": true},
         {"key": "contact", "type": "text", "label": "Contact"},
         {"key": "total", "type": "money", "label": "Total with GST"},

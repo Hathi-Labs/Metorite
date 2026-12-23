@@ -141,7 +141,8 @@ func phoneOf(addresses ...types.JID) string {
 }
 
 // contentOf gives the kind, the text and the file name of a message that the
-// trial keeps. No file is downloaded, and a voice note has no text.
+// trial keeps. A voice note has no text, and only its own path fetches it, when
+// the gateway asks (voice.go). No other file is downloaded.
 func contentOf(m *waE2E.Message) (kind, body, file string) {
 	switch {
 	case m.GetConversation() != "":

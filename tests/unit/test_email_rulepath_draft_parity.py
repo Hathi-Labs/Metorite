@@ -36,7 +36,13 @@ def test_compose_assist_stores_the_ai_draft_for_edit_learning() -> None:
 
 
 def test_follow_up_nudge_hydrates_the_body_before_drafting() -> None:
-    src = inspect.getsource(followups._maybe_send_follow_up_reminders)
-    assert "hydrate_message_body" in src, (
+    # EM-T4a-3 item 4: the nudge hydrates through ``BodyFetch``, the split form
+    # of ``hydrate_message_body``, so no session is open across the provider.
+    nudge = inspect.getsource(followups._nudge)
+    assert "_full_body(" in nudge, (
         "the follow-up nudge must hydrate the full body, not draft off a "
         "~200-char Outlook snippet")
+    assert nudge.index("_full_body(") < nudge.index("_agent_draft_reply(")
+    body = inspect.getsource(followups._full_body)
+    for step in ("BodyFetch.load(", "fetch.fetch(", "fetch.store("):
+        assert step in body, f"the hydrate of the nudge lost {step}"
