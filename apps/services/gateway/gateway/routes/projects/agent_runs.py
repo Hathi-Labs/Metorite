@@ -4238,11 +4238,11 @@ async def resolve_run_dispatcher(db: Any, user: UserContext, vis: Any, task_id: 
 #: SW-104: the machine, its kind and the model of that session go with it.
 _CLEAR_LABEL_SQL = (
     "UPDATE pm_agent_runs SET agent_label = NULL, agent_host = NULL,"
-    " agent_model = NULL, agent_host_kind = NULL, role = NULL"
+    " agent_model = NULL, agent_host_kind = NULL, role = NULL, reach = NULL"
     " WHERE id = CAST(:rid AS uuid)"
     "   AND (agent_label IS NOT NULL OR agent_host IS NOT NULL"
     "        OR agent_model IS NOT NULL OR agent_host_kind IS NOT NULL"
-    "        OR role IS NOT NULL)"
+    "        OR role IS NOT NULL OR reach IS NOT NULL)"
 )
 
 
@@ -4254,7 +4254,8 @@ async def _clear_run_label(db: Any, run_id: str) -> None:
     so no run-slot rule names the label (the fence of §3.7). SW-104: the
     machine, its kind and the model go in the same statement, by the same
     rule. SW-59a: so does the role, because it is the role of that session.
-    SW-107: the dispatcher stays by design (§3.12.3)."""
+    SW-107: the dispatcher stays by design (§3.12.3). FORGE-STEER: ``reach``
+    goes too, because it opens the session that ran the run."""
     await db.execute(text(_CLEAR_LABEL_SQL), {"rid": run_id})
 
 

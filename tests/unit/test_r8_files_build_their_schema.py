@@ -50,6 +50,7 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_deploy_pipeline.py": "reads workflow text that names the variables",
     "test_green_pointer.py": "imports test_deploy_pipeline.py helpers, no database",
     "test_lane_release.py": "a fake process env holds a DSN as text, it opens no database",
+    "test_no_db_tests.py": "writes small test files that name the variable, opens no database",
     "test_operator_role_matrix_source.py": "a source fence, its docstring names the gate",
     "test_r8_roles_nonsuper.py": "creates and alters roles only, it reads no table",
     "test_projects_bad_id_and_page.py": "its R8 case runs literal SELECTs only, it reads no table",

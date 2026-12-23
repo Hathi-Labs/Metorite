@@ -7,13 +7,15 @@
 -- Why:  task 6524. A member opens the live session that a task started, from
 --   the task card. The program that started the session reports it.
 --
+-- A Resume and a reopen set it to NULL, with the label of the session.
+--
 -- The keys, each one optional:
 --   * `session`      the id of the background session, for `claude attach`
 --                    (8 hex characters).
 --   * `url`          the Remote Control link of the session, https only.
 --   * `account`      the masked Claude account that runs it, a***@example.com.
 --   * `name`         the name of the session in the Claude app.
---   * `machine`      the name of the machine, from the server's own record.
+--   * `machine`      the name of the machine, from the box record or the run's host.
 --   * `reported_at`  when the report came, by the database clock.
 --
 -- Expand only (R6): one nullable column with no default, so no row is written
