@@ -30,7 +30,7 @@ from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
 from acb_common.chat_continue_flag import move_allowed, move_offer_allowed
 from acb_common.guide_flags import guide_allowed
-from acb_common.maps_flag import maps_on, route_on
+from acb_common.maps_flag import maps_on, place_on, route_on
 from acb_common.studio_flags import code_first_on, file_upload_on
 from acb_memory import artifacts as artifacts_registry
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -768,7 +768,7 @@ READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "chat_move_offer",
     "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
     "studio_file_upload", "studio_screen_click_writes", "chat_files_stay", "studio_maps",
-    "studio_maps_route")
+    "studio_maps_route", "studio_maps_place")
 
 
 def _server_stamp() -> str:
@@ -829,7 +829,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and seventeen facts of the server about the session's org.
+    """The layout, and eighteen facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -867,6 +867,10 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     (``MAPS_ROUTE_ORGS``, with the tiles on) and ``studio_maps`` is true
     (STU-MAPS MAPS-2 D1, task 6250). The SDK of a screen frame has
     ``cc.maps.route`` only then.
+    ``studio_maps_place`` is true when ``maps_flag.place_on`` holds the org
+    (``MAPS_PLACE_ORGS``, with the tiles on) and ``studio_maps`` is true
+    (STU-MAPS MAPS-3b D1, task 6452). The SDK of a screen frame has
+    ``cc.maps.place`` only then. It does not need ``MAPS_ROUTE_ORGS``.
     ``chat_files_stay`` is true while ``ARTIFACT_REGISTRY_ENABLED`` is on, for
     every org (WS-60 AM-10), and the delete question of a chat says only then
     that its files stay. ``chat_move`` is true when ``CHAT_MOVE_ORGS`` holds it
@@ -874,7 +878,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``chat_move_offer`` is true when ``CHAT_MOVE_OFFER_ORGS`` and
     ``CHAT_MOVE_ORGS`` both hold it (WS-CO CO-19b), and the chat shows the
     offer line of a new request only then.
-    None of the seventeen is a fact of the layout, so ``ShellPrefs`` refuses
+    None of the eighteen is a fact of the layout, so ``ShellPrefs`` refuses
     each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
@@ -897,6 +901,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "chat_files_stay": artifacts_registry.enabled(),
         "studio_maps": maps_on(bound) and code_first_on(bound),
         "studio_maps_route": route_on(bound) and maps_on(bound) and code_first_on(bound),
+        "studio_maps_place": place_on(bound) and maps_on(bound) and code_first_on(bound),
     }
 
 

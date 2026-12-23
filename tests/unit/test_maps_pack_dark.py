@@ -108,6 +108,20 @@ def test_the_words_load_nothing_with_the_flag_off(box, monkeypatch) -> None:
     assert tp.MAPS_PACK in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
 
 
+@pytest.mark.parametrize("words", (
+    "today's field staff by circle on an India map",
+    "map of India with our circles",
+    "draw india map",
+))
+def test_the_india_words_follow_the_flag(box, monkeypatch, words: str) -> None:
+    """Task 6440: a map of India loads the pack only for an org on MAPS_ORGS."""
+    member = tp._member_part("sales@fracktal.in")
+    turn = tp.PackTurn(ORG, "chat-1", member, 1, (), words, True)
+    assert tp.MAPS_PACK not in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
+    monkeypatch.setattr(box, "maps_orgs", ORG)
+    assert tp.MAPS_PACK in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
+
+
 def test_the_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
     from acb_skills import skill_packs as skp
 
@@ -121,7 +135,8 @@ def test_the_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
 def _tools() -> list:
     from acb_skills.map_tools import MAP_TOOLS
 
-    return list(MAP_TOOLS)
+    # ``map_place`` has its own cases at the end of this file.
+    return [t for t in MAP_TOOLS if t.__name__ != "map_place"]
 
 
 async def _filtered(monkeypatch, *, maps: str, route: str, org: str | None = ORG):
@@ -173,3 +188,60 @@ def test_the_org_admin_owner_runs_the_filter() -> None:
     from orchestrator import _tool_injection as ti
 
     assert ti._PACK_OWNER_FILTERS["org-admin"] is ti._drop_pack_route_unless_on
+
+
+# ── map_place is dark behind MAPS_PLACE_ORGS (STU-MAPS MAPS-3a, task 6251, done-when 1) ─────────────
+
+
+async def _names(monkeypatch, *, maps: str, route: str, place: str, org: str | None = ORG):
+    from acb_skills.map_tools import MAP_TOOLS
+    from orchestrator import _tool_injection as ti
+
+    for name, value in (("maps_orgs", maps), ("maps_route_orgs", route), ("maps_place_orgs", place), ("crm_map_orgs", "")):
+        monkeypatch.setattr(get_settings(), name, value, raising=False)
+    monkeypatch.setattr(ti, "_run_org_or_none", lambda: org)
+    kept, dropped = await ti._PACK_OWNER_FILTERS["org-admin"](list(MAP_TOOLS), ["before"])
+    return [ti._tool_name(t) for t in kept], dropped
+
+
+@pytest.mark.parametrize(("flags", "kept"), [
+    ({"maps": ORG, "route": "", "place": ""}, ["show_map"]),
+    ({"maps": ORG, "route": ORG, "place": ""}, ["show_map", "map_route"]),
+    ({"maps": ORG, "route": "", "place": ORG}, ["show_map", "map_place"]),
+    ({"maps": ORG, "route": "*", "place": "*"}, ["show_map", "map_route", "map_place"]),
+    ({"maps": "", "route": ORG, "place": ORG}, ["show_map"]),
+    ({"maps": ORG, "route": "", "place": "someone-else"}, ["show_map"]),
+    ({"maps": "*", "route": "*", "place": "*", "org": None}, ["show_map"]),
+])
+async def test_each_map_tool_follows_its_own_flag(monkeypatch, flags, kept) -> None:
+    """The one filter of the owner holds both tools. Mutation: keep ``map_place`` off its flag,
+    or let one flag drop both tools -> red."""
+    got, dropped = await _names(monkeypatch, **flags)
+    assert got == kept
+    assert dropped == ["before", *(n for n in ("map_route", "map_place") if n not in kept)]
+
+
+async def test_a_fault_of_the_place_flag_drops_the_place_tool(monkeypatch) -> None:
+    from acb_common import maps_flag
+
+    def broken(org: object) -> bool:
+        raise RuntimeError("settings")
+
+    monkeypatch.setattr(maps_flag, "place_on", broken)
+    got, _ = await _names(monkeypatch, maps="*", route="*", place="*")
+    assert got == ["show_map", "map_route"]
+
+
+def test_the_other_map_tools_say_no_word_of_the_place_form() -> None:
+    """An org off the flag reads the schema of main: the signature and the docstring of ``show_map`` and
+    ``map_route`` teach no place name. Only ``map_place`` teaches it. Mutation: teach it there -> red."""
+    import inspect
+
+    from acb_skills import map_tools as mt
+
+    assert list(inspect.signature(mt.show_map).parameters) == ["markers", "title", "basemap", "regions", "source"]
+    assert list(inspect.signature(mt.map_route).parameters) == ["from_point", "to_point", "stops", "mode"]
+    for tool in (mt.show_map, mt.map_route):
+        assert '"place"' not in (tool.__doc__ or "") and "map_place" not in (tool.__doc__ or "")
+    assert '{"place": "Pune"}' in (mt.map_place.__doc__ or "")
+    assert "map_place" not in tp.PACKS[tp.MAPS_PACK].when + tp.PACKS[tp.MAPS_PACK].rules

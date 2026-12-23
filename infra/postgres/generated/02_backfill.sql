@@ -216,6 +216,9 @@ UPDATE email_ai_drafts SET organization_id = (SELECT id FROM organization WHERE 
 UPDATE email_assistant_settings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE email_attachment_texts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE email_attachments SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -265,6 +268,9 @@ UPDATE email_senders SET organization_id = (SELECT id FROM organization WHERE sl
  WHERE organization_id IS NULL;
 
 UPDATE email_sync_log SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE email_thread_counterparts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
 UPDATE email_thread_status SET organization_id = (SELECT id FROM organization WHERE slug = 'default')

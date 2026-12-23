@@ -48,15 +48,17 @@
  *
  * STU-MAPS MAPS-2 D6 (task 6250): `route(request)` posts one road route to `/api/maps/route` (`fetchRoute`). It is
  * the one door that asks the route service. The live preview door passes the sample route of its base door.
+ * MAPS-3b D5 (task 6452): `place(request)` posts one place lookup to `/api/maps/place` (`fetchPlace`) in the same way.
  *
  * ⚠️ A refusal never shows the raw text of an error. The member reads one of
  * the sentences below.
  *
  * Pure of React, so a test drives it in the node environment.
  */
-import { fetchRoute } from "@/lib/maps/host";
+import { fetchPlace, fetchRoute } from "@/lib/maps/host";
+import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
-import type { RouteRequest, RouteResult } from "@/lib/maps/types";
+import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
@@ -115,6 +117,12 @@ export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
 export { WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
+/**
+ * STU-FILE-12 (task 6454). The 404 of `door.file` and `door.download`. The serve route gives ONE 404 body for a file
+ * that is gone and for a file that this member may not open (`routes/studio/files.py`), so the sentence names both.
+ * The record sentence above was false here: the record is there, and only the file is not.
+ */
+export const FILE_GONE_SENTENCE = "You cannot open this file. It is gone, or you do not have access to it. Reload the page.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
 /**
@@ -344,10 +352,13 @@ export function busySentence(retryAfter: string | null | undefined): string {
 /**
  * STU-FILE Q2 and Q5. The codes of a refused upload whose `message` the member reads as the gateway wrote
  * it. Each sentence is a constant of the route that names the limit and the next step, and no value.
+ * `too_many_staged` is the cap on files picked and not saved (PR 4249). Without it the member read a general
+ * sentence (task 6454).
  */
 const UPLOAD_OWN_CODES: ReadonlySet<string> = new Set([
   "file_too_large", "file_type", "file_invalid", "field_invalid", "files_off", "store_unavailable",
   "residency_refused", "storage_quota_exhausted", "access_denied", "package_paused", "upload_rate",
+  "too_many_staged",
 ]);
 
 /** STU-FILE Q2. The sentence of a refused upload: the own sentence of the route, else the door words. */
@@ -467,7 +478,7 @@ export class DoorReadError extends Error {
   }
 }
 
-export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor {
+export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor & PlaceDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
@@ -665,6 +676,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       }
       if (!res.ok) {
         const body: unknown = await res.json().catch(() => ({}));
+        if (res.status === 404) throw new DoorReadError(FILE_GONE_SENTENCE, 404);
         throw new DoorReadError(mapAnswer(res.status, body, res.headers?.get?.("Retry-After") ?? null).message ?? ACTION_FAILED, res.status);
       }
       const disposition = res.headers.get("Content-Disposition");
@@ -685,6 +697,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
     // STU-MAPS MAPS-2 D6: the one door that asks the route service. The gateway holds the flag and the caps.
     route: (request: RouteRequest): Promise<RouteResult> => fetchRoute(request, fetchImpl),
+    // STU-MAPS MAPS-3b D5: the one door that looks up a place.
+    place: (request: PlaceRequest): Promise<PlaceAnswer> => fetchPlace(request, fetchImpl),
   };
 }
 
@@ -699,8 +713,8 @@ export interface LivePreviewDoorOptions {
   packageId: string;
   /** The `actions` of the draft. Only a plain action whose `uses` is the MCP read opens the read. */
   actions: readonly DeclaredAction[] | undefined;
-  /** The refusing door of the app pane. It takes every other read and every run, and gives its sample route. */
-  base: StudioDataDoor & RouteDoor;
+  /** The refusing door of the app pane. It takes every other read and every run, and gives its sample route and place. */
+  base: StudioDataDoor & RouteDoor & PlaceDoor;
   /** Called once for each read that the gateway answers with `live_from`, with the server key. */
   onLive: (server: string) => void;
   /**
@@ -727,7 +741,7 @@ export interface LivePreviewDoorOptions {
  * no `live_from` (a simulated answer) and a 403 `source_not_open` (the flag off) give no row. Each
  * other status throws a `DoorReadError` with the plain sentence of `mapAnswer`.
  */
-export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor & RouteDoor {
+export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor & RouteDoor & PlaceDoor {
   const { base } = opts;
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const ids = new Map<string, string>();
@@ -750,6 +764,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     ...((base as { test?: unknown }).test === true ? { test: true as const } : {}),
     // STU-MAPS MAPS-2 D6: the route of the base door, a straight sample line. The app pane asks no route service.
     ...(base.route ? { route: base.route } : {}),
+    // STU-MAPS MAPS-3b D5: the sample place of the base door.
+    ...(base.place ? { place: base.place } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;

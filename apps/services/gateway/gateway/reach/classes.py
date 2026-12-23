@@ -132,6 +132,9 @@ REACH_CLASS: dict[str, str] = {
     # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
     # answering the chat. The item stays in the bell: no mail and no push.
     "server_down": "none",
+    # ORG-USAGE-4a (launch_surface.md §12.8): the weekly usage totals of the
+    # org, for an admin. The card stays in My Day: no brief, no mail, no push.
+    "usage_week": "none",
     # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a record that
     # holds an open form task of the member. The item stays in the bell: no
     # mail and no push. A wider class waits for an owner decision.

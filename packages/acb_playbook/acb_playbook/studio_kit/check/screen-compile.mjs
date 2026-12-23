@@ -284,6 +284,15 @@ function resolveScreenImport(spec, importer, files, vendors = true, maps = false
       if (base.split("/")[0].toLowerCase() === "modules") {
         return { kind: "refused", why: `A screen may not import "${spec}". A file under modules/ runs on the server, and a screen runs in the browser.` };
       }
+      const dotted = base.split("/").filter((part) => part.startsWith("."));
+      if (dotted.length > 0) {
+        const parts = base.split("/").map((part) => part.replace(/^\.+/, ""));
+        const example = parts.every(Boolean) ? `, such as "${parts.join("/")}"` : "";
+        return {
+          kind: "refused",
+          why: `The file "${spec}" has a name that starts with a dot ("${dotted[0]}"). A screen never runs such a file. Rename it without the dot${example}, and import the new name.`
+        };
+      }
     }
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }

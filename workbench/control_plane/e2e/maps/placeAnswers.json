@@ -1,0 +1,230 @@
+{
+ "Bengaluru": {
+  "matches": [
+   {
+    "lat": 12.9719,
+    "lng": 77.5937,
+    "label": "Bengaluru, Karnataka",
+    "road": null,
+    "area": null,
+    "city": "Bengaluru",
+    "state": "Karnataka",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "bengaluru",
+   "bangalore"
+  ],
+  "longer": []
+ },
+ "560066": {
+  "matches": [
+   {
+    "lat": 12.9716,
+    "lng": 77.7473,
+    "label": "560066, Bengaluru, Karnataka",
+    "road": null,
+    "area": "Bengaluru Urban",
+    "city": "Bengaluru",
+    "state": "Karnataka",
+    "postcode": "560066",
+    "country": "IN",
+    "kind": "pin",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": false,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "560066",
+   "560 066"
+  ],
+  "longer": []
+ },
+ "Aurangabad": {
+  "matches": [
+   {
+    "lat": 19.8776,
+    "lng": 75.3423,
+    "label": "Aurangabad, Maharashtra",
+    "road": null,
+    "area": null,
+    "city": "Aurangabad",
+    "state": "Maharashtra",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   },
+   {
+    "lat": 24.752,
+    "lng": 84.3742,
+    "label": "Aurangabad, Bihar",
+    "road": null,
+    "area": null,
+    "city": "Aurangabad",
+    "state": "Bihar",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "aurangabad"
+  ],
+  "longer": [
+   "aurangabad cantonment"
+  ]
+ },
+ "Thiruvananthap": {
+  "matches": [
+   {
+    "lat": 8.4855,
+    "lng": 76.9492,
+    "label": "Thiruvananthapuram, Kerala",
+    "road": null,
+    "area": null,
+    "city": "Thiruvananthapuram",
+    "state": "Kerala",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": false,
+  "country_named": false,
+  "names": [
+   "thiruvananthap"
+  ],
+  "longer": []
+ },
+ "Whitefield": {
+  "matches": [
+   {
+    "lat": 53.55,
+    "lng": -2.3,
+    "label": "Whitefield, GB",
+    "road": null,
+    "area": null,
+    "city": "Whitefield",
+    "state": null,
+    "postcode": null,
+    "country": "GB",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "whitefield"
+  ],
+  "longer": []
+ },
+ "Xyzzyville": {
+  "matches": [],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "xyzzyville"
+  ],
+  "longer": []
+ },
+ "781001": {
+  "matches": [
+   {
+    "lat": 26.1397,
+    "lng": 91.5056,
+    "label": "781001, Kamrup, Assam",
+    "road": null,
+    "area": "Kamrup",
+    "city": null,
+    "state": "Assam",
+    "postcode": "781001",
+    "country": "IN",
+    "kind": "district",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": false,
+  "names": [
+   "781001",
+   "781 001"
+  ],
+  "longer": []
+ },
+ "Udaipur, Rajasthan": {
+  "matches": [
+   {
+    "lat": 24.5858,
+    "lng": 73.7135,
+    "label": "Udaipur, Rajasthan",
+    "road": null,
+    "area": null,
+    "city": "Udaipur",
+    "state": "Rajasthan",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   },
+   {
+    "lat": 27.723,
+    "lng": 75.4718,
+    "label": "Udaipur, Rajasthan",
+    "road": null,
+    "area": null,
+    "city": "Udaipur",
+    "state": "Rajasthan",
+    "postcode": null,
+    "country": "IN",
+    "kind": "city",
+    "provider": "table",
+    "at": "2026-12-22T10:00:00Z",
+    "approximate": true,
+    "attribution": "Places: GeoNames (CC BY 4.0)"
+   }
+  ],
+  "exact": true,
+  "country_named": true,
+  "names": [
+   "udaipur"
+  ],
+  "longer": []
+ }
+}

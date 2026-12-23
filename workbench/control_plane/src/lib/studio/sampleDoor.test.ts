@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { decodeLine } from "@/lib/maps/geo";
+import { SAMPLE_PLACE_ATTRIBUTION, type PlaceDoor } from "@/lib/maps/place";
 import { SAMPLE_ATTRIBUTION, type RouteDoor } from "@/lib/maps/route";
 import type { RouteRequest } from "@/lib/maps/types";
 import type { StudioDataDoor } from "./dataDoor";
@@ -36,7 +37,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function expectSample(door: StudioDataDoor & RouteDoor): Promise<void> {
+async function expectSample(door: StudioDataDoor & RouteDoor & PlaceDoor): Promise<void> {
   expect(typeof door.route).toBe("function");
   const r = await door.route!(REQUEST);
   expect(r.provider).toBe("sample");
@@ -45,6 +46,10 @@ async function expectSample(door: StudioDataDoor & RouteDoor): Promise<void> {
   expect(r.legs).toHaveLength(1);
   expect(r.distance_m).toBeGreaterThan(3_500);
   expect(r.steps).toEqual([]);
+  // MAPS-3b D5 (task 6452): one marked sample place, with no network.
+  const p = await door.place!({ q: "Pune" });
+  expect(p.matches).toHaveLength(1);
+  expect(p.matches[0]).toMatchObject({ provider: "sample", attribution: SAMPLE_PLACE_ATTRIBUTION });
   expect(fetched).toBe(0);
 }
 
@@ -66,6 +71,7 @@ describe("a preview spends no lookup (STU-MAPS MAPS-2 D6)", () => {
     const base = makeTestDoor("pkg:abc", OBJECTS as never, { codeFirst: true });
     const live = createLivePreviewDoor({ packageId: PACKAGE, base, actions: [], onLive: () => undefined });
     expect(live.route).toBe(base.route);
+    expect(live.place).toBe(base.place);
     await expectSample(live);
   });
 
@@ -90,5 +96,17 @@ describe("only the live door of an app asks the route service (STU-MAPS MAPS-2 D
     expect(posted).toEqual(["/api/maps/route"]);
     // `?probe=1` of the layout check draws on an empty door: it reads nothing and routes nothing.
     expect((emptyDoor(live) as StudioDataDoor & RouteDoor).route).toBeUndefined();
+    expect((emptyDoor(live) as StudioDataDoor & PlaceDoor).place).toBeUndefined();
+  });
+
+  it("the door of the live app posts a place to /api/maps/place (MAPS-3b D5)", async () => {
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      posted.push(String(url));
+      return new Response(JSON.stringify({ matches: [], exact: true, country_named: false, names: [], longer: [] }), { status: 200 });
+    }));
+    const live = createDoorKeeper()(PACKAGE, [], true) as StudioDataDoor & PlaceDoor;
+    await expect(live.place!({ q: "Pune" })).resolves.toMatchObject({ matches: [] });
+    expect(posted).toEqual(["/api/maps/place"]);
   });
 });

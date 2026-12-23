@@ -828,15 +828,8 @@ export default function MeetingPage({
                         <span className="font-semibold">
                           Speakers aren&apos;t separated.
                         </span>{" "}
-                        Your current transcription model doesn&apos;t identify who
-                        said what. Switch to an AssemblyAI (or Deepgram) model in{" "}
-                        <Link
-                          href="/settings/models"
-                          className="text-primary underline underline-offset-2"
-                        >
-                          Settings → Models
-                        </Link>
-                        , then re-transcribe to label each speaker.
+                        This transcript doesn&apos;t show who said what. You can
+                        re-transcribe the recording to try again.
                       </p>
                       <button
                         onClick={() => void onRetranscribe()}

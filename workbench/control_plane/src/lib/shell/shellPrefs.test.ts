@@ -66,6 +66,8 @@ import {
   studioScreenClickWritesOn,
   studioMapsAllowed,
   studioMapsOn,
+  studioMapsPlaceAllowed,
+  studioMapsPlaceOn,
   studioMapsRouteAllowed,
   studioMapsRouteOn,
   openOnOf,
@@ -329,6 +331,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       studio_screen_click_writes?: boolean;
       studio_maps?: boolean;
       studio_maps_route?: boolean;
+      studio_maps_place?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -656,6 +659,38 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(studioMapsRouteAllowed()).toBe(false);
+  });
+
+  // STU-MAPS MAPS-3b D1 (task 6452). Mutation run on 2026-12-22: leave out `setStudioMapsPlace(false)` of the
+  // failed read, and this case turns red.
+  it("the read sets the place search of a screen, a new member resets it, and a failed read is off (STU-MAPS)", async () => {
+    expect(studioMapsPlaceOn({ ...NEVER, studio_maps_place: true })).toBe(true);
+    expect(studioMapsPlaceOn({ ...NEVER, studio_maps_place: "true" })).toBe(false);
+    expect(studioMapsPlaceOn({ ...NEVER, studio_maps: true })).toBe(false);
+    expect(studioMapsPlaceOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps: true, studio_maps_place: true }));
+    await readShellPrefs();
+    expect(studioMapsPlaceAllowed()).toBe(true);
+    clearAll();
+    expect(studioMapsPlaceAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_maps_place: true })).not.toHaveProperty("studio_maps_place");
+    await readShellPrefs();
+    expect(studioMapsPlaceAllowed()).toBe(true);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps: true }));
+    await readShellPrefs();
+    expect(studioMapsPlaceAllowed()).toBe(false);
+    // An answer that is no layout is off too, so no path keeps the fact of the last company.
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps_place: true }));
+    await readShellPrefs();
+    expect(studioMapsPlaceAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioMapsPlaceAllowed()).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_maps_place: true }));
+    await readShellPrefs();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioMapsPlaceAllowed()).toBe(false);
   });
 
   it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {

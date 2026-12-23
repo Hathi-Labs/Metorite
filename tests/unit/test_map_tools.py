@@ -414,8 +414,8 @@ def test_the_pack_owner_builds_the_tool() -> None:
     from acb_skills import skill_families as sf
 
     family = sf.SKILL_FAMILIES["maps"]
-    assert family["tools"] == ("show_map", "map_route") and family["owner"] == "org-admin"
-    assert [mt.show_map, mt.map_route] == mt.MAP_TOOLS
+    assert family["tools"] == ("show_map", "map_route", "map_place") and family["owner"] == "org-admin"
+    assert [mt.show_map, mt.map_route, mt.map_place] == mt.MAP_TOOLS
     source = (ROOT / "apps" / "agents" / "agent-org-admin" / "agents.py").read_text(encoding="utf-8")
     assert "*MAP_TOOLS" in source
 
@@ -829,3 +829,332 @@ def test_the_route_tool_is_a_display_tool_and_web_only() -> None:
     assert "map_route" in DISPLAY_TOOLS
     assert "map_route" in whatsapp_ui.WITHHELD_TOOLS and "map_route" in whatsapp_ui.WHATSAPP_FORMS
     assert "map_route" in (ROOT / "apps" / "agents" / "agent-org-admin" / "config.json").read_text(encoding="utf-8")
+
+
+# ── 10. A place name (MAPS-3a, task 6251, D5 and D6) ────────────────────────────────────────────
+
+PLACE_ORG = "0f0f0f0f-0000-4000-8000-0000000000c3"
+
+
+@pytest.fixture
+def places(gateway, monkeypatch) -> Gateway:
+    """The flags on, and the REAL table of the gateway behind the fake one. ``POST /maps/route`` gives a
+    route. ``gateway.requests`` holds each request."""
+    from datetime import UTC, datetime
+
+    from gateway.maps import places as table
+
+    for name in ("maps_orgs", "maps_place_orgs"):
+        monkeypatch.setattr(get_settings(), name, PLACE_ORG, raising=False)
+    monkeypatch.setattr(crm_tools, "_run_org", lambda: PLACE_ORG)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        gateway.requests.append(request)
+        if request.url.path == "/maps/place":
+            q = table.clean_query(json.loads(request.content)["q"])
+            return httpx.Response(200, json=table.lookup(q, datetime.now(UTC)).wire())
+        return httpx.Response(200, json=_route())
+
+    monkeypatch.setattr(gateway, "handler", handler)
+    return gateway
+
+
+def _asked(gateway: Gateway, path: str) -> list[dict[str, Any]]:
+    return [json.loads(r.content) for r in gateway.requests if r.url.path == path]
+
+
+def _at(place: str, **more: Any) -> str:
+    return json.dumps({"place": place, **more})
+
+
+async def test_off_the_flag_a_place_name_gets_the_refusal_of_main(gateway, cards, monkeypatch) -> None:
+    """Done-when 1. Mutation: resolve a name with the flag off -> red."""
+    monkeypatch.setattr(crm_tools, "_run_org", lambda: PLACE_ORG)
+    for maps, place in ((PLACE_ORG, ""), ("", PLACE_ORG), (PLACE_ORG, "someone-else")):
+        monkeypatch.setattr(get_settings(), "maps_orgs", maps, raising=False)
+        monkeypatch.setattr(get_settings(), "maps_place_orgs", place, raising=False)
+        with _run("Pune to Mumbai"):
+            shown = await mt.show_map(markers=json.dumps([{"place": "Pune"}]))
+            route = await mt.map_route(from_point=_at("Pune"), to_point=_at("Mumbai"))
+        assert shown == mt.REFUSALS["bad_point"].format(number=1)
+        assert route == mt.REFUSALS["bad_route_point"].format(name="from_point")
+    assert gateway.requests == [] and cards.all() == []
+
+
+async def test_a_map_draws_places_by_name_from_any_context(places, cards) -> None:
+    """Done-when 5. The words of the member hold no place here. A name twice is one call."""
+    with _run("show the cities of the report on a map"):
+        text = await mt.show_map(markers=json.dumps(
+            [{"place": "Bangalore", "label": "Our head office"}, {"place": "560066"}, {"place": "Bangalore"}]))
+    assert text.startswith("Map shown"), text
+    assert "Places found by name: Bengaluru, Karnataka; 560066, Bengaluru, Karnataka." in text
+    assert _asked(places, "/maps/place") == [{"q": "Bangalore"}, {"q": "560066"}]
+    assert places.requests[0].headers["x-user-email"] == MEMBER and not places.requests[0].url.query
+    card = cards.all()[0]["value"]
+    assert card["places"] is True and card["basemap"] == "street"
+    assert [(m["id"], m["label"], m["approximate"]) for m in card["markers"]] == [
+        ("m1", "Bengaluru, Karnataka", True), ("m2", "560066, Bengaluru, Karnataka", False),
+        ("m3", "Bengaluru, Karnataka", True)]
+    assert (card["markers"][1]["lat"], card["markers"][1]["lng"]) == (12.9716, 77.7473)
+    assert "12.97" not in text and "77.7" not in text
+
+
+async def test_a_card_with_no_place_name_has_no_credit_mark(places, cards) -> None:
+    with _run(f"{LAT}, {LNG}"):
+        await mt.show_map(markers=_markers(1))
+    card = cards.all()[0]["value"]
+    assert "places" not in card and "approximate" not in card["markers"][0]
+
+
+@pytest.mark.parametrize(("place", "words"), [
+    ("Aurangabad", ['"Aurangabad, Maharashtra"', '"Aurangabad, Bihar"', "Never pick one"]),
+    ("Udaipur, Rajasthan", ["can be 2 places", "PIN code"]),
+    ("Whitefield", ["only outside India", '"Whitefield, GB"']),
+    ("Thiruvananthap", ["No place has the name", '"Thiruvananthapuram, Kerala"']),
+    ("MG Road, Pune", ["no city and no PIN code", "never make up a coordinate"]),
+])
+async def test_a_name_that_is_not_one_place_is_refused_with_its_choices(places, cards, place, words) -> None:
+    """Done-when 5. Mutation: draw the first match -> red."""
+    with _run():
+        text = await mt.show_map(markers=json.dumps([{"place": "Pune"}, {"place": place}]))
+    assert text.startswith("Refused:") and "«Pune»" not in text
+    for word in words:
+        assert word in text, text
+    assert cards.all() == []
+
+
+async def test_a_name_that_names_its_country_draws_outside_india(places, cards) -> None:
+    with _run():
+        text = await mt.show_map(markers=json.dumps([{"place": "Whitefield, GB"}, {"place": "Aurangabad, Bihar"}]))
+    assert text.startswith("Map shown"), text
+    assert [m["label"] for m in cards.all()[0]["value"]["markers"]] == ["Whitefield, GB", "Aurangabad, Bihar"]
+
+
+async def test_past_the_cap_of_names_nothing_is_asked(places, cards) -> None:
+    with _run():
+        text = await mt.show_map(markers=json.dumps([{"place": f"Town {n}"} for n in range(mt.MAX_PLACE_NAMES + 1)]))
+    assert text.startswith("Refused:") and str(mt.MAX_PLACE_NAMES) in text and places.requests == []
+
+
+async def test_a_route_takes_two_names_of_the_member_and_sends_numbers_only(places, cards) -> None:
+    """Done-when 6. The member wrote the old name, and the model the new one. Mutation: send the label to
+    ``/maps/route`` -> red."""
+    with _run("how far is Bangalore from Mumbai by road?"):
+        text = await mt.map_route(from_point=_at("Bengaluru, Karnataka"), to_point=_at("Mumbai", label="Plant"))
+    assert text.startswith("Route shown"), text
+    (sent,) = _asked(places, "/maps/route")
+    assert set(sent) == {"points", "profile"}
+    assert all(set(p) == {"lat", "lng"} and all(isinstance(v, float) for v in p.values()) for p in sent["points"])
+    assert "from the centre of the city for Bengaluru, Karnataka; Mumbai, Maharashtra" in text
+    card = cards.all()[0]["value"]
+    assert card["places"] is True
+    assert [(m["label"], m["approximate"]) for m in card["markers"]] == [
+        ("Bengaluru, Karnataka", True), ("Mumbai, Maharashtra", True)]
+
+
+async def test_a_route_mixes_a_pin_code_and_numbers(places, cards) -> None:
+    with _run(f"from 560 066 to {TO_LAT}, {TO_LNG}"):
+        text = await mt.map_route(from_point=_at("560066"), to_point=END)
+    assert text.startswith("Route shown") and "centre of the city" not in text
+    assert "approximate" not in cards.all()[0]["value"]["markers"][1]
+
+
+@pytest.mark.parametrize(("words", "start", "expect"), [
+    ("how far is it to Mumbai?", "Pune", "did not write «Pune»"),
+    ("how far is it to Mumbai from the Punekar office?", "Pune", "did not write «Pune»"),
+    ("from Aurangabad to Mumbai", "Aurangabad, Bihar", '"Aurangabad, Maharashtra"; "Aurangabad, Bihar"'),
+    ("from Aurangabad to Mumbai", "Aurangabad Bihar", "did not write «Aurangabad Bihar»"),
+    ("from Whitefield to Mumbai", "Whitefield, GB", "only outside India"),
+    ("from 781001 to Mumbai", "781001", "only the district"),
+    ("from Atlantis Nagar to Mumbai", "Atlantis Nagar", "no city and no PIN code"),
+    ("from Aurangabad to Mumbai in or by 5", "Aurangabad, BR", '"Aurangabad, Bihar"'),
+    # Fix round 1: the part that only the model wrote does not fit the place of the table.
+    ("How far is Dhaka from Mumbai by road?", "Dhaka, Bangladesh", '"Dhaka, BD"; "Dhaka, Bihar"'),
+    ("How far is Bijapur from Mumbai?", "Bijapur, Karnataka", "give «Bijapur, Chhattisgarh»"),
+    ("How far is Pratapgarh from Mumbai?", "Pratapgarh, Uttar Pradesh", "give «Pratapgarh, Rajasthan»"),
+    ("Gandhinagar, Bangalore to Mumbai", "Gandhinagar, Bengaluru", "give «Gandhinagar, Gujarat»"),
+    ("from Hyderabad to Mumbai", "Hyderabad, Pakistan", "give «Hyderabad, Telangana»"),
+    ("from Salem to Mumbai", "Salem, US", "give «Salem, Tamil Nadu»"),
+    ("from 560066 to Mumbai", "560066, Chennai", "give «560066, Bengaluru, Karnataka»"),
+    ("from Pune to Mumbai", "Pune, MG Road", "An area or a street is not in the table"),
+    # Fix round 1: a name inside a longer name of a city is another city.
+    ("from Navi Mumbai, navi mumbai to Pune", "Mumbai", "The member wrote «navi mumbai»"),
+    ("from Winston-Salem to Mumbai", "Salem", "The member wrote «winston salem»"),
+    # Fix round 2: what the member wrote after the name does not fit, and the model left it out or changed it.
+    ("Hyderabad, Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("Hyderabad, Pakistan to Mumbai", "Hyderabad, Telangana", "Never call again with «Hyderabad» alone"),
+    ("Hyderabad, Sindh, Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("Hyderabad (PK) to Mumbai", "Hyderabad", "wrote «Hyderabad, PK»"),
+    ("from Hyderabad in Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("hyderabad pakistan to mumbai", "Hyderabad", "wrote «Hyderabad, pakistan»"),
+])
+async def test_a_route_refuses_a_place_that_the_member_did_not_settle(places, cards, words, start, expect) -> None:
+    """Done-when 6. The model never decides which place the member means. Mutation: skip ``_said``, keep each
+    part of the model, skip the second lookup of the whole text, skip ``_longer_said``, or pass a ``district``
+    match -> red."""
+    with _run(words):
+        text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
+    assert text.startswith("Refused:") and expect in text, text
+    assert _asked(places, "/maps/route") == [] and cards.all() == []
+
+
+@pytest.mark.parametrize(("words", "start"), [
+    ("from Aurangabad in Bihar to Mumbai", "Aurangabad, Bihar"),
+    ("from Aurangabad, BR to Mumbai", "Aurangabad, Bihar"),
+    ("from Aurangabad (Bihar) to Mumbai", "Aurangabad, BR"),
+    ("from Whitefield in the UK to Mumbai", "Whitefield, GB"),
+    ("from Whitefield, United Kingdom to Mumbai", "Whitefield, UK"),
+    ("from Dhaka in Bangladesh to Mumbai", "Dhaka, BD"),
+    ("from Dhaka, Bihar to Mumbai", "Dhaka, Bihar"),
+])
+async def test_the_state_or_country_of_the_member_settles_the_place(places, cards, words, start) -> None:
+    with _run(words):
+        text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
+    assert text.startswith("Route shown"), text
+
+
+@pytest.mark.parametrize(("words", "start", "label"), [
+    ("from Pune to Mumbai", "Pune, Maharashtra, India", "Pune, Maharashtra"),
+    ("from 560066 to Mumbai", "560066, Bengaluru, Karnataka", "560066, Bengaluru, Karnataka"),
+    ("from Navi Mumbai to Mumbai", "Navi Mumbai", "Navi Mumbai, Maharashtra"),
+    ("from New Delhi to Mumbai", "Delhi", "Delhi, Delhi"),
+])
+async def test_a_part_of_the_model_that_fits_the_place_does_not_stop_a_route(places, cards, words, start, label) -> None:
+    """Fix round 1. The label of ``map_place`` adds the state, and it fits. "Navi Mumbai to Mumbai" holds both."""
+    with _run(words):
+        text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
+    assert text.startswith("Route shown"), text
+    assert cards.all()[0]["value"]["markers"][0]["label"] == label
+
+
+@pytest.mark.parametrize(("words", "points"), [
+    ("the road from Pune, Mumbai and Delhi", ["Pune", "Mumbai", "Delhi"]),
+    ("Pune, Bombay, Delhi", ["Pune", "Mumbai", "Delhi"]),
+    ("distance Pune, Mumbai", ["Pune", "Mumbai"]),
+    ("how far is Mumbai from Pune, Delhi and Nagpur?", ["Mumbai", "Pune"]),
+    ("how far is Mumbai from Pune, Jaipur, Nagpur?", ["Mumbai", "Pune"]),
+    ("Pune Delhi distance", ["Pune", "Delhi"]),
+    ("Distance from Pune to Mumbai, Delhi to Agra", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Bangalore to Chennai", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Nashik to Surat", ["Pune", "Mumbai"]),
+    ("Mumbai to Pune, Best route?", ["Pune", "Mumbai"]),
+    ("Pune, Best route? to Mumbai", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Bangalore, Karnataka to Chennai", ["Pune", "Mumbai"]),
+    ("Pune, Maharashtra to Mumbai, India", ["Pune", "Mumbai"]),
+    ("Thane, Mumbai to Pune", ["Thane", "Pune"]),
+    ("the road from Pune, Singapore", ["Pune", "Singapore, SG"]),
+    ("Pune, 411001 to Mumbai, please", ["Pune", "Mumbai"]),
+    ("from 560066, Whitefield to Mumbai, can you say?", ["560066", "Mumbai"]),
+    ("how far is Mumbai, from Pune, India", ["Mumbai", "Pune"]),
+    ("how far is Mumbai, from Whitefield, UK", ["Mumbai", "Whitefield, UK"]),
+    ("Hyderabad, India to Mumbai, not Hyderabad, Pakistan", ["Hyderabad", "Mumbai"]),
+    ("distance from 411001 to 174001", ["411001", "174001, Bilaspur (HP), Himachal Pradesh"]),
+])
+async def test_a_list_of_places_of_the_member_still_gives_a_route(places, cards, words, points) -> None:
+    """Fix rounds 2 and 3. A comma also stands between two places. Mutation: refuse a city after a comma, empty
+    ``_CITY_REGIONS`` or skip the lookup of the part between -> red."""
+    first, *stops, last = points
+    with _run(words):
+        text = await mt.map_route(from_point=_at(first), to_point=_at(last),
+                                  stops=json.dumps([{"place": p} for p in stops]))
+    assert text.startswith("Route shown"), text
+
+
+@pytest.mark.parametrize(("words", "most"), [
+    ("Pune to Mumbai\n" + "Pune, Nashik\n" * 150, 2),
+    ("Pune to Mumbai\n" + "Pune, Best Traders, Karnataka\n" * 150, 3),
+    ("Pune to Mumbai\n" + "".join(f"Pune, Nagpur, Karnataka\nPune, Zed{n}, Mars\n" for n in range(150)), 3),
+    ("Pune to Mumbai\n" + "".join(f"Pune, Zed{n}, Karnataka\n" for n in range(700)), 7),
+], ids=["cities", "one-part", "a-city-between", "many-parts"])
+async def test_the_words_after_a_name_cost_few_lookups(places, cards, words, most) -> None:
+    """Fix round 3. Two lookups are the two points. Mutation: ask for each row, or drop the cap -> red."""
+    with _run(words):
+        await mt.map_route(from_point=_at("Pune"), to_point=_at("Mumbai"))
+    assert len(_asked(places, "/maps/place")) <= most
+
+
+def test_the_regions_that_are_also_a_city() -> None:
+    """Each state of India whose name is a city of India is in ``_CITY_REGIONS``, by the table."""
+    from acb_skills.map_regions import STATES
+    from gateway import places_data as pd
+
+    cities = {key for key, name in STATES.items() if any(c.country_code == "IN" for c in pd.named_cities(name))}
+    assert cities == {key for key in mt._CITY_REGIONS if key.startswith("IN-")}
+
+
+async def test_the_refusal_of_a_country_of_the_model_says_what_works(places, cards) -> None:
+    """Fix round 1. "Call again with that name" can not work in a route, because only the member can name
+    the country. In a map it works, so the words stay there."""
+    with _run("from Whitefield to Mumbai"):
+        route = await mt.map_route(from_point=_at("Whitefield, GB"), to_point=_at("Mumbai"))
+        shown = await mt.show_map(markers=json.dumps([{"place": "Whitefield"}]))
+    assert "The member must name the country" in route and "ask the member to write the place" in route
+    assert "with that name" not in route and "call again with that name" in shown
+
+
+async def test_a_number_of_map_place_is_never_a_number_of_the_member(places, cards) -> None:
+    """Done-when 7. Mutation: ground a number on an answer of ``map_place`` -> red."""
+    with _run("show 560066 on a map"):
+        answer = await mt.map_place(q="560066")
+        assert "12.9716, 77.7473" in answer
+        shown = await mt.show_map(markers=json.dumps([{"label": "x", "lat": 12.9716, "lng": 77.7473}]))
+        route = await mt.map_route(from_point=json.dumps({"lat": 12.9716, "lng": 77.7473}), to_point=_at("560066"))
+        # A place beside the numbers does not open them.
+        both = await mt.show_map(markers=json.dumps([{"place": "560066", "lat": 12.9716, "lng": 77.7473}]))
+    assert shown.startswith("Refused:") and "Never make up a coordinate" in shown
+    assert route.startswith("Refused:") and both.startswith("Refused:")
+    assert cards.all() == [] and _asked(places, "/maps/route") == []
+
+
+async def test_map_place_gives_the_place_and_draws_no_card(places, cards) -> None:
+    with _run("where is Pune?"):
+        one, many = await mt.map_place(q="Pune"), await mt.map_place(q="Aurangabad")
+        none, empty = await mt.map_place(q="Atlantis Nagar"), await mt.map_place(q=" ")
+    assert one.startswith("This name gives one place.") and '{"place": "Pune, Maharashtra"}' in one
+    assert mt.PLACES_CREDIT in one
+    assert "can be 2 places" in many and "Never pick one" in many
+    assert none.startswith("Refused:") and empty.startswith("Refused:")
+    assert cards.all() == []
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    ((404, {"detail": "Not Found"}), "not on for this company"),
+    ((429, {"detail": {"code": "maps_busy", "message": "You asked for many places in a short time."}}), "many places"),
+    ((400, {"detail": {"code": "bad_map_request", "message": "A place is a city or a PIN code."}}), "a city or a PIN"),
+    ((200, {"matches": [{"lat": "x", "lng": 1, "label": "Pune"}, "bad"], "exact": True}), "no city and no PIN"),
+    (httpx.ConnectError("down"), "did not answer"),
+])
+async def test_a_place_lookup_that_fails_is_a_refusal(gateway, cards, monkeypatch, answer, words) -> None:
+    for name in ("maps_orgs", "maps_place_orgs"):
+        monkeypatch.setattr(get_settings(), name, "*", raising=False)
+    monkeypatch.setattr(crm_tools, "_run_org", lambda: PLACE_ORG)
+    gateway.answer = answer
+    with _run("Pune"):
+        for text in (await mt.map_place(q="Pune"), await mt.show_map(markers=json.dumps([{"place": "Pune"}]))):
+            assert text.startswith("Refused:") and words in text, text
+    assert cards.all() == []
+
+
+async def test_no_log_line_holds_a_place_name_or_its_point(places, cards, caplog, capsys) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    with _run("Aurangabad, Pune to Mumbai"):
+        await mt.map_place(q="Pune")
+        await mt.show_map(markers=json.dumps([{"place": "Pune"}]))
+        await mt.show_map(markers=json.dumps([{"place": "Aurangabad"}]))
+        await mt.map_route(from_point=_at("Pune"), to_point=_at("Mumbai"))
+    out = capsys.readouterr()
+    logged = caplog.text + out.out + out.err
+    assert "map_tools.place_found" in logged and "map_tools.route_shown" in logged
+    for text in ("Pune", "Mumbai", "Aurangabad", "18.5", "73.8", "19.0", "72.8"):
+        assert text not in logged, text
+
+
+def test_the_place_tool_reads_only_and_stays_inside() -> None:
+    from gateway.maps import places as table
+
+    assert get_annotations("map_place") == {
+        "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
+    assert table.ATTRIBUTION == mt.PLACES_CREDIT
+    assert "map_place" in (ROOT / "apps" / "agents" / "agent-org-admin" / "config.json").read_text(encoding="utf-8")

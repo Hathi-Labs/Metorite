@@ -25,5 +25,6 @@ def test_each_caller_of_the_owned_fetch_reads_what_is_due() -> None:
                        "held_card.py", "insights_job.py"}
     for name in callers:
         assert "read_pending(" in sources[name], name
-    # One owned fetch, one read: each call of the routes and of the send.
-    assert sources["attachments.py"].count("read_pending(") == 4
+    # One owned fetch, one read: each call of the routes, of the send and of the
+    # stored file text (WS-MIQ MIQ-2, `fetch_file_for_account`).
+    assert sources["attachments.py"].count("read_pending(") == 5

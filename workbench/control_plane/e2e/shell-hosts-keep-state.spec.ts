@@ -178,6 +178,36 @@ test("a running focus session is the same dock, and its clock goes on, across th
   }
 });
 
+test("a frame in the page keeps its document across the phone width and back (task 5566)", async ({ page }) => {
+  // The shell moves the host of the page between the <main> of the two layouts (task 4807). A plain move reloads each
+  // frame in it, and a custom screen then read the reload as an escape. With `moveBefore`, and the host parked in
+  // <body> while React swaps the layouts (`lib/shell/pageHost.ts`), the frame keeps its document. Red on the ref of
+  // main before task 5566: the frame loads again at the first crossing.
+  await page.setViewportSize(DESKTOP);
+  await setup(page, {});
+  await page.goto("/");
+  await expect(page.locator("[data-app-shell]")).toBeVisible();
+  const host = page.locator("[data-shell-page]");
+  await expect(host).toHaveCount(1);
+  await host.evaluate((el) => {
+    const w = window as unknown as { __loads5566: number };
+    w.__loads5566 = 0;
+    const f = document.createElement("iframe");
+    f.setAttribute("data-probe-5566", "");
+    f.setAttribute("sandbox", "allow-scripts");
+    f.srcdoc = "<!doctype html><p>probe</p>";
+    f.addEventListener("load", () => { w.__loads5566 += 1; });
+    el.appendChild(f);
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __loads5566: number }).__loads5566)).toBe(1);
+  for (const to of [toPhone, toDesktop]) {
+    await to(page);
+    await page.waitForTimeout(500);
+    await expect(page.locator("[data-shell-page] iframe[data-probe-5566]")).toHaveCount(1);
+    expect(await page.evaluate(() => (window as unknown as { __loads5566: number }).__loads5566)).toBe(1);
+  }
+});
+
 test("an open command bar stays open across the phone width, and Escape closes it", async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await setup(page, {});

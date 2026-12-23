@@ -378,5 +378,6 @@ def test_the_card_of_a_rule_shows_the_server_s_own_words() -> None:
     src = (REPO / "apps/services/gateway/gateway/routes/crm/questions.py").read_text(
         encoding="utf-8")
     body = src[src.index("async def _rule_label("):src.index("def _shown_question(")]
-    assert "confirm_question(held[\"body\"], held[\"scope\"])" in body
+    # CRM-Q34-8: the card also names the field of the rule, from the same hold.
+    assert "confirm_question(held[\"body\"], held[\"scope\"], held.get(\"about\"))" in body
     assert "!= shown" in body

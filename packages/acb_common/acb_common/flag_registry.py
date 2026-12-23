@@ -1716,6 +1716,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_recycle_r8.py.
     crm_recycle_bin_orgs: str = ""
 
+    # `crm_rule_fields_orgs` (WS-53 CRM-Q34-8, task 3702, 2026-12-22) lists the
+    # organization ids whose business rules may name one field
+    # (`crm_platform.md` §18.17.3), in the grammar of `crm_orgs`. Default empty
+    # means NO organization (fail closed). An org needs a place on
+    # `crm_answer_first_orgs` too. Off the list, a proposal takes no field and
+    # each route answers as before. The gateway reader is
+    # `gateway.routes.crm.flags.rule_fields_allowed`, and the run side is
+    # `acb_skills.crm_tools.rule_fields_org_on`. A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_rule_fields_r8.py.
+    crm_rule_fields_orgs: str = ""
+
     # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
     # ids whose members save a funnel and pin it to the CRM Home
     # (`crm_complete.md` §7a, 5e), in the grammar of `crm_orgs`. Default empty
@@ -1912,6 +1924,22 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_approval_ask_r8.py.
     email_approval_ask_orgs: str = ""
 
+    # ── The stored text of mail attachments (MIQ-2, task 5656) ──────────────
+    #
+    # `email_attachment_text_orgs` lists the organization ids whose new mail
+    # gets the text of each file stored once, in `email_attachment_texts`
+    # (mail_intelligence.md §5.1). The text route reads the stored text first.
+    # `*` lists each org. Empty means off, the default: no job and no row, and
+    # the route is as before. Only the storage meter reads the empty table.
+    # The job also needs `JOB_QUEUE`.
+    # The one reader is
+    # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # tests/unit/test_email_attachment_texts_r8.py.
+    email_attachment_text_orgs: str = ""
+
     # ── The default rules run by default (task 5636, §12.3.13.7) ────────────
     #
     # `email_default_rules_orgs` lists the organization ids whose mailboxes
@@ -1938,6 +1966,20 @@ class FlagRegistry(BaseSettings):
     # restart. A value on a box is an `enforcement-flip`.
     # Fence: tests/unit/test_email_draft_body.py.
     email_draft_live_body_orgs: str = ""
+
+    # ── A stored draft body that an edit made stale (task 6416) ─────────────
+    #
+    # `email_draft_stale_body_orgs` lists the organization ids, or `*` for each
+    # one. Empty means off, the default, and the seal and the send of a draft
+    # behave as before. On, `/drafts/seal`, the held card and a `/drafts/send`
+    # that uses the body read the body of the draft live from the provider
+    # and use it. They write no row. A failed read sends nothing. The one
+    # reader is `gateway.routes.email.draft_body.draft_stale_body_on`, and it
+    # fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_draft_stale_body.py.
+    email_draft_stale_body_orgs: str = ""
 
     # ── The one email card of a new mail (email_app_master_plan.md §18.10) ──
     #
@@ -2037,6 +2079,21 @@ class FlagRegistry(BaseSettings):
     # the flag and the box in the same message.
     # Fence: tests/unit/test_email_signature_resolver.py.
     email_signature_templates_orgs: str = ""
+
+    # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
+    #
+    # `email_thread_counterparts_orgs` lists the organization ids whose mail
+    # threads get their outside party and its CRM company resolved each night,
+    # in `email_thread_counterparts` (mail_intelligence.md §6.2). `*` lists
+    # each org. Empty means off, the default: no job, no session and no row.
+    # The job also needs `JOB_QUEUE`, and it reads the edges that
+    # `GRAPH_SWEEP_ORGS` writes. The one reader is
+    # `acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`,
+    # and it fails closed. The name ends in `_orgs`, so a SIGHUP applies a
+    # change with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for the linked share on the task. Fence:
+    # tests/unit/test_mail_counterpart_link_r8.py.
+    email_thread_counterparts_orgs: str = ""
 
     # ── The contract of an epic (SP-8a, project_management_app.md §13.3) ────
     #
@@ -2408,6 +2465,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
 
+    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
+    # drafts find their "how I write" Sent examples with the vector read of
+    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
+    # the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fence:
+    # tests/unit/test_email_sent_vector_read_r8.py.
+    mail_sent_vector_orgs: str = ""
+
     # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
     # whose Studio screens and chat may draw a map, with a comma between ids,
     # or `*`. Default empty means NO organization. With it and with
@@ -2419,6 +2486,18 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Fences: tests/unit/test_maps_routes.py and
     # tests/unit/test_auth_me_shell.py.
     maps_orgs: str = ""
+
+    # `maps_place_orgs` (STU-MAPS MAPS-3a D1, task 6251) lists the organization
+    # ids whose chat and whose Studio screens take a place name, with a comma
+    # between ids, or `*`. The shell fact `studio_maps_place` (MAPS-3b, task
+    # 6452) also needs `maps_orgs` and `studio_code_first_orgs`. Default empty means NO organization. The one reader is
+    # `acb_common.maps_flag.place_on`, which also needs `tiles_on`. Off,
+    # `POST /maps/place` answers the one 404 body, and `map_place` is absent. A
+    # name reads the table of the gateway, and nothing leaves Metorite, so a flip
+    # on a box is gate `enforcement-flip`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). Fences: tests/unit/test_maps_place.py and
+    # tests/unit/test_maps_pack_dark.py.
+    maps_place_orgs: str = ""
 
     # `maps_route_orgs` (STU-MAPS MAPS-2 D1, task 6250) lists the organization
     # ids whose Studio screens may ask for a road route, with a comma between
@@ -3400,6 +3479,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_chats_connect_orgs: str = ""
 
+    # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty closes no
+    # org, the default. An org on this list has no Team chats and no Connect
+    # WhatsApp, also when TEAM_CHATS_ORGS is `*`. The data stays. The one
+    # reader is `gateway.team_channels.flags.team_chats_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner takes an
+    # org OFF this list, because that opens the history again (`work_plan.md`
+    # §6 D4). An `--add` closes, so it needs no answer. Fences:
+    # tests/unit/test_team_chats_off_orgs.py, tests/unit/test_flag_reload.py.
+    team_chats_off_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3762,6 +3853,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_off_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs

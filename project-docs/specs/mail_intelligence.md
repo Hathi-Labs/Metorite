@@ -6,7 +6,9 @@
 
 > **Owner questions.** §10 holds four. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on them.
 
-> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1).
+> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain.
+
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). Its flip waits for the linked share of production on the task. MIQ-9b (task 6456) is the read of the facts, and it is not built.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -93,7 +95,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 - Mail as a dataset. `datasets.md` §4.4 stays: mail never becomes a dataset.
 - A second search index. Mail parts live behind the email source of `gateway/retrieval/` (D105, `building_blocks.md` §10.1 "Finding things").
 - A second re-ranker. Mail hits use SEM-V7 (task 4987).
-- A second customer registry. The counterpart is a `kb_entities` row of the graph (D128).
+- A second customer registry. The counterpart is a CRM company, the graph node `company:<id>` (D128).
 - An org view that pools the mail of several members. A member reads only the mailboxes that the member owns or holds by a shared-mailbox grant.
 - Rules, cleanup, follow-ups or sends on history mail. HIST-2b and task 5400 keep those off.
 - WhatsApp. It is frozen (D115).
@@ -112,7 +114,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 | The re-rank of hits | SEM-V7 (`semantic_model.md` §15) | Mail hits as a second caller (MIQ-6) | A second re-ranker |
 | Facts of a mail | `email_insights` (§13 of the email spec) | Nothing. MIQ-10 reads the facts | — |
 | What a thread says, in short | `email_thread_digests` (MIQ-8) | The table and its job. TS (task 924, board only) reads it on screen | Knowledge, org memory, the graph |
-| Which customer a thread is about | The graph: `kb_entities`, `kb_links` (WS-KG) | The resolve of a thread's counterpart, and `email_thread_counterparts`: one pointer from each thread to its `kb_entities` row (MIQ-9) | A mail-side customer list |
+| Which customer a thread is about | The graph: `kb_links` and the node `company:<id>` (WS-KG) | The resolve of a thread's counterpart, and `email_thread_counterparts`: one pointer from each thread to its `crm_companies` row (MIQ-9a) | A mail-side customer list |
 | A month of one customer in one mailbox | `email_counterpart_rollups` (MIQ-10) | The table and its job | Org memory, the graph |
 | A typed event on the company timeline | `kb_facts` signals (KG-30, not built. KC-9 adds the table) | Typed signals from a rollup, with no free text | — |
 
@@ -124,7 +126,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 |---|---|---|
 | R-MIQ-1 | **Measured first (D247).** Each store and each index ships dark behind its flag. It stays on only when MIQ-1 shows a gain on its named metric. The slice writes the result on its task. A gain is a positive change of the named metric over the last recorded baseline. MIQ-1 measures it on its fixture with the same seed. With no gain, the flag stays off | `test_mail_intel_eval.py` (MIQ-1) proves that the scorer is deterministic. The gain itself is advisory: the reviewer reads the task |
 | R-MIQ-2 | **A mailbox is private to its member.** Each derived row holds `organization_id` and `account_id` and has FORCE ROW LEVEL SECURITY. Each read goes through the Email app's own read with the member's `UserContext`, through `mailbox_predicate` (`routes/email/mailbox_access.py`, imported by `account_ref.py`). A shared mailbox follows its grant. The graph and the customer card never show the mail of another member (D128.3, D236.2) | `test_mail_intel_privacy_r8.py` (new in MIQ-2, each slice adds its table), `test_tenant_coverage.py` |
-| R-MIQ-3 | **Derived rows follow the mail.** A disconnect, a member purge, a mailbox purge and a history Stop remove the rows. Each new table joins the purge list of `routes/admin/members.py` (about line 705) Each new table has a foreign key to `email_accounts` or `email_messages` with ON DELETE CASCADE. So the email-child-fence of `test_email_mailbox_purge_durable.py` covers it. `stored_bytes` counts the stored text | `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py` |
+| R-MIQ-3 | **Derived rows follow the mail.** A disconnect, a member purge, a mailbox purge and a history Stop remove the rows. Each new table joins the purge list of `routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716). Each new table has a foreign key to `email_accounts` or `email_messages` with ON DELETE CASCADE. So the email-child-fence of `test_email_mailbox_purge_durable.py` covers it. `stored_bytes` counts the stored text | `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py` |
 | R-MIQ-4 | **One seam each.** Vectors go through the embed door (`kb_index/embed.py`). Background work goes through `jobs/queue.py`. Model calls count in `llm_cap`. Search goes through `gateway/retrieval/`. The re-rank is SEM-V7. Links are `kb_links` | `test_company_search_sources.py` for the registry. The rest is advisory: the reviewer checks each new import |
 | R-MIQ-5 | **Bounded background work.** A job holds no database session across a model call or a provider fetch. It keeps the session budget of task 5595 and a fetch budget for each provider. It stops and resumes with no loss | `test_email_attachment_backfill_r8.py` (MIQ-3), `test_email_index_job_r8.py` (MIQ-7) |
 | R-MIQ-6 | **Mail and file text is untrusted.** It reaches a model only inside the frame of `acb_skills.untrusted` (EM-G11d). A digest or a rollup holds no instruction text. A digest follows `company_context.md` §5 (D106). The job skips password-reset and 2FA mail, and it masks secrets before the model call | `test_email_attachment_text.py` (the frame exists). Each slice that sends text adds an injection case to `evals/email_injection/` |
@@ -141,15 +143,30 @@ The answers came from keyword search and from one mail at a time. One answer sai
 - `organization_id`, `account_id`, `message_id`, `attachment_id`
 - `text`, `chars`, `pages`, `page_offsets` (the character offset of each page)
 - `ocr` (bool), `extractor_version`, `extracted_at`
-- `state`: `done`, `skipped` (with a reason) or `failed` (with a class and a try count).
+- `status`: `done`, `skipped` (with `reason`) or `failed` (with `error_class` and `tries`)
+- `kind` (the kind of the reader), `truncated`, `size_bytes` and `created_at`.
+
+Each of the three ids has a foreign key with ON DELETE CASCADE. `attachment_id` is unique, so a file has one row.
 
 The migration takes the next free number at build time (R1). It is expand-only (R6).
 
-**The writer.** A job on `jobs/queue.py` runs for each new mail with a file. It reuses the download path of `routes/email/transport/attachments.py` and `acb_skills.attachment_text.extract_text`. A scanned PDF goes to `acb_skills.attachment_ocr` under its existing slot. The job keeps no bytes. It writes the text and drops the file.
+**The writer.** The job `email.attachment_text` on `jobs/queue.py` runs for each new mail with a file (`routes/email/transport/attachment_texts.py`). The hook of each sync cycle queues it, and it needs `JOB_QUEUE`.
 
-**Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
+- **New mail** has a `received_at` in the last 24 hours, and `history_sql` does not match it. Junk, Trash and Drafts are not new mail. The job asks the folder again, so a mail that moves to Trash after the enqueue is not read. All other mail is MIQ-3.
+- The bytes come from `attachments.fetch_file_for_account`, with no session open across the provider call (R-MIQ-5).
+- The text comes from `acb_skills.attachment_tools.parse_bounded`, the confined reader. It sends a scanned PDF to `acb_skills.attachment_ocr` under its existing slot, only while `ATTACHMENT_OCR` is on. With it off, the row is `skipped` with the reason `scan_ocr_off`, and a later pass can find it.
+- The job keeps no bytes. It writes the text and drops the file.
+- A busy reader, a rate limit, a sign-in fault and an outage wait, with no row and no try. A file that fails gets three tries.
+- A mailbox at its storage limit gets no row.
+- ⚠️ **Before a flip to `*`:** add a limit for this kind, in jobs or in seconds, for each org and tick. The job worker is serial. It takes up to 20 jobs of one org in a tick, and one job of this kind can take 200 seconds. So one busy mailbox can hold back the other kinds and the other orgs. A flip for one org needs a watch on the age of the queue.
 
-**The read.** `read_email_attachment` reads the stored text first. It calls the provider only when no row exists. The download of the original file does not change. FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
+**Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images are `skipped` with the reason `image`, and they get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
+
+**The read.** The text route reads the stored text first, after the ownership check, so `read_email_attachment` needs no change. Only a `done` row answers. A file with a `skipped` row, a `failed` row or no row reads from the provider, as before. So a file of 401,000 characters that is readable today stays readable. The reply drafter asks for no OCR, so a text that OCR read does not answer it. The download of the original file does not change.
+
+**The measurement.** The MIQ-1 gain gates the flip, not the merge. The baseline reader names no file, so its class "find in a file" scores 0 by construction. The new reader of `test_mail_intel_file_text_r8.py` reads the stored text of the top 5 mails, and it scores 0.375 (3 of 8). The mail search is the limit: it does not read the stored text before MIQ-4 and MIQ-5.
+
+FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
 
 ### 5.2 Files of history mail (MIQ-3)
 
@@ -229,7 +246,7 @@ Each number is an estimate that its slice measures and writes on its task.
 **Table `email_thread_digests`.** One row for each thread of a mailbox:
 
 - `organization_id`, `account_id`, `thread_key`, `last_message_id`, `last_message_at`
-- `counterpart_entity_id` and `counterpart_key`, copied from `email_thread_counterparts` (MIQ-9, §6.2) when the digest is built
+- `counterpart_company_id` and `counterpart_key`, copied from `email_thread_counterparts` (MIQ-9, §6.2) when the digest is built
 - `gist` (300 characters or fewer)
 - `state`: `open`, `waiting_on_us`, `waiting_on_them` or `closed`
 - `asks` and `promises` (3 lines or fewer each, each with the id of its mail)
@@ -248,26 +265,58 @@ Each number is an estimate that its slice measures and writes on its task.
 
 ### 6.2 The customer of a thread (MIQ-9)
 
-The counterpart of a thread is the outside party: the sender of the first mail, or the first recipient when the member wrote first. Its home is a `kb_entities` row (D128). MIQ-9 resolves it in this order, and it adds no registry:
+**The counterpart.** It is the outside party of a thread. It is the sender of the first mail, or the first `To` recipient when the member's side wrote first. A mail of colleagues with no outside party does not count, so the next mail of the thread decides.
 
-1. An existing `participant` edge to a `contact` (`crm_contacts`) and its `contact_company` edge.
-2. The `domain_company` edge of the sender domain.
-3. A connection entity of KG-20 (`kb_entities/graph_connections.py`), for example a Zoho Books customer with the same email address or domain.
-4. A WS-CT contact (`email_contacts`, `contacts.md`).
+A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
 
-MIQ-9 writes the match to its own table, `email_thread_counterparts`. It writes no `kb_links` row. One row for each thread of a mailbox holds `organization_id`, `account_id`, `thread_key`, `counterpart_entity_id` (nullable), `counterpart_key` (the domain) and `resolved_at`. A thread with no match keeps only the domain. The table follows R-MIQ-2 and R-MIQ-3.
+A mail in Sent is always from the member's side, whatever its `From` says. The `From` address of a Sent mail is an alias of the member in THAT thread, and in no other thread. A Sent mail with the member in `To` proves no alias, because it can be a received mail that somebody moved. When two mails have the same time, the Sent row goes first.
 
-MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8 and MIQ-10 read this table.
+The member's side is also each mailbox of the member, the domain of the mailbox and `org_domains`. A free-mail domain is never a part of it. Without that rule, a member on gmail.com loses each customer on gmail.com.
 
-KG-23a decides each ambiguous match, and AMBIGUOUS never counts as a fact (D128.5). MIQ-9 measures the share of threads that link, on the MIQ-1 fixture and on production.
+**The row.** Table `email_thread_counterparts` (migration 797) holds one row for each thread of a mailbox:
 
-**Needs.** KG-20 is built and dark behind `GRAPH_CONNECTION_ORGS`. MIQ-9 needs it on.
+- `organization_id`, `account_id` and `thread_key`, which is `thread_id`, or the id of a mail with no thread
+- `basis_message_id`, the mail that named the counterpart. The row goes with that mail (R-MIQ-3)
+- `counterpart_company_id` (nullable), the `crm_companies` row. It is the graph node `company:<id>`, a pointer (D128)
+- `counterpart_key`, the domain of the counterpart. For a domain of `CONSUMER_DOMAINS` it is the full address, so two strangers on one free-mail host stay two parties. It is NULL for an internal thread
+- `outcome`: `contact`, `domain`, `connection`, `ambiguous`, `none` or `internal`
+- `resolved_at`, the time of the last change.
+
+⚠️ **MIQ-9 makes no entity.** It never calls `ensure_entity`. A `kb_entities` row that only mail made tells other members that private mail exists (KG-31b, D236.2). A read joins `kb_entities` on (`ref_table`, `ref_id`) when a row exists. MIQ-9 writes no `kb_links` row.
+
+**The resolve.** The SQL is in `kb_entities/graph.py`. It reads live EXTRACTED edges only, and it stops at the first step that answers:
+
+1. **`contact`.** A CRM contact holds the counterpart address, and the `participant` edge of the basis mail names it. Its `contact_company` edge names the company that `crm_contacts.company_id` holds today. When the contact exists and an edge does not, the resolve stops with `none`. That covers an edge that a manager removed, and mail that the sweep has not read yet.
+2. **`domain`.** Exactly one CRM company has a website on the domain of the counterpart, by the one-company host rule of KG-5. For a mail from outside, the `domain_company` edge must hold too. For a mail of the member's side, the rule reads the domain of the recipient. It then never names a company whose `domain_company` edge a manager removed in this mailbox.
+3. **`connection`.** The contact has no company. A Zoho Books customer (KG-20) names both the contact and one company with a `books_customer` edge.
+
+**AMBIGUOUS stops the resolve.** Two or more `people` or `crm_contacts` rows with one address give `ambiguous`, with no company. It never falls through to the domain. A pick of the name match (KG-22a) stays AMBIGUOUS, so it never links. A confirm of KG-23a makes the edge EXTRACTED, so the thread links on the next pass (D128.5).
+
+**The job.** `email.thread_counterparts` on `jobs/queue.py`, one job for each mailbox and night, from 22:00 UTC. The sweep of the graph runs at 20:00 and KG-20 at 21:00. The job resolves the whole mailbox in one statement. It writes only the rows that change, and it deletes the row of a thread that is gone.
+
+So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
+
+The Recycle bin of the CRM never holds a thread, because an admin reads the bin. After a restore of a company, the next sweep and the next job link its threads again (`REBUILT_LINKS` in `routes/crm/recycle.py`).
+
+**The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. It also prints the count of `internal` threads, so a jump in that count is visible. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
+
+**What v1 does not link.** A customer that exists only in Zoho Books has no CRM company, so its threads do not link. A WS-CT contact (`email_contacts`) names no company, so it is not a step.
+
+A colleague on free mail, with no connected mailbox, who writes first becomes the outside party of that thread.
+
+Two limits come from the rule for one thread. A received mail that somebody filed in Sent, under an alias or a list, can leave that one thread with no customer. An alias that only the Sent mail of another thread shows is not known here, so it can be the outside party.
+
+MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8, MIQ-9b and MIQ-10 read this table.
+
+**Needs.** The sweep writes the edges, so `GRAPH_SWEEP_ORGS` and `JOB_QUEUE` must be on. Only step 3 needs `GRAPH_CONNECTION_ORGS`. With it off, steps 1 and 2 work.
+
+**The facts (MIQ-9b).** The read of the facts joins `email_insights.message_id` to its mail and its thread row. No column goes on `email_insights`.
 
 ### 6.3 A rollup of each customer for each month (MIQ-10)
 
 **Table `email_counterpart_rollups`.** One row for each mailbox, counterpart and month:
 
-- `organization_id`, `account_id`, `entity_id` (or `domain`), `month`
+- `organization_id`, `account_id`, `counterpart_company_id` (or `counterpart_key`), `month`
 - `mails_in`, `mails_out`, `threads_open`, `threads_waiting_on_us`
 - `money`: the sum of the facts of the month by type and currency, read from `email_insights`
 - `summary` (1,200 characters or fewer), made from the thread digests of the month
@@ -323,14 +372,14 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 
 | Flag | Default | Reload | It turns on | The flip |
 |---|---|---|---|---|
-| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2 and MIQ-3 | owner, after Q-MIQ-1 |
+| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2 and MIQ-3 | owner, after Q-MIQ-1 and the MIQ-1 gain |
 | `EMAIL_PART_VECTORS_ORGS` | empty | yes | MIQ-4 and MIQ-5 | owner (D218.4, D247.3), after the MIQ-1 gain |
 | `COMPANY_RERANK_ORGS` | empty | yes | SEM-V7, and MIQ-6 for mail | owner (SEM-V7) |
 | `EMAIL_INDEX_JOB_ORGS` | empty | yes | MIQ-7 | owner (D218.4, D247.3), after the MIQ-1 gain |
-| `EMAIL_THREAD_COUNTERPARTS_ORGS` | empty | yes | MIQ-9 | owner (D218.4), after the linked share is on the task |
+| `EMAIL_THREAD_COUNTERPARTS_ORGS` | empty | yes | MIQ-9a and MIQ-9b | owner (D218.4), after the linked share is on the task. The re-thread of old IMAP mail (task 5648) runs first |
 | `EMAIL_THREAD_DIGESTS_ORGS` | empty | yes | MIQ-8 | owner, after Q-MIQ-2 |
 | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | empty | yes | MIQ-10 and MIQ-11 | owner, after Q-MIQ-2 |
-| `GRAPH_CONNECTION_ORGS` | empty | yes | KG-20, which MIQ-9 needs | owner (KG-20) |
+| `GRAPH_CONNECTION_ORGS` | empty | yes | KG-20, which only step 3 of MIQ-9a reads | owner (KG-20) |
 | `EMAIL_SEMANTIC_SEARCH_ENABLED` | false | no (restart) | the mail vectors of KG-2 | done 2026-12-08 (task 5643) |
 | `EMAIL_SEARCH_MEANING_ORGS` | empty | yes | MIQ-5a: the hits by meaning of email search and of `query_inbox` with `everywhere` | owner (D218.4, D247.3), after the MIQ-1 gain |
 
@@ -357,8 +406,8 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-0 | — | This spec, its INDEX row, the `work_plan.md` §2 row, the cohesion map row and the pointers in KG-12 and `find_engine.md` | LOW | AGENT-SAFE | none | `test_index_completeness.py`, `test_doc_names_resolve.py`, `test_cohesion_map.py` | The three fences pass, and the spec-auditor says GO | — | 5651 |
 | MIQ-0b | — | The ladder of §0 and §9 follows the owner's order of 2026-12-08 | LOW | AGENT-SAFE | none | `test_index_completeness.py`, `test_doc_names_resolve.py`, `test_cohesion_map.py` | The three fences pass, and STE lint gives 0 errors | MIQ-0 | 5729 |
 | MIQ-1 | 1 | The fixture mailbox, the question set and the scorer of §7, and the baseline | STANDARD | AGENT-SAFE (a run under USD 0.50) | none | `test_mail_intel_eval.py` (new) | The scorer is deterministic, and the baseline is on the task | — | 5654 |
-| MIQ-1b | 2 | The production check of §7 with the member | LOW | OWNER-GATE: a live customer's mailbox, with the customer | none | advisory | 10 real questions are scored on the task | MIQ-2, MIQ-9 | 5655 |
-| MIQ-2 | 2 | `email_attachment_texts`, its writer job for new mail, its caps, its purge and its count in `stored_bytes`. `read_email_attachment` reads it first | HIGH (migration, stored member data) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-1) | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_texts_r8.py` (new), `test_mail_intel_privacy_r8.py` (new), `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py`, `test_tenant_coverage.py` | A new mail with a PDF gets its text once. A second org and a second member read 0 rows. A purge removes the rows. The MIQ-1 "find in a file" class gains | MIQ-1 | 5656 |
+| MIQ-1b | 2 | The production check of §7 with the member | LOW | OWNER-GATE: a live customer's mailbox, with the customer | none | advisory | 10 real questions are scored on the task | MIQ-2, MIQ-9b | 5655 |
+| MIQ-2 | 2 | `email_attachment_texts`, its writer job for new mail, its caps, its purge and its count in `stored_bytes`. `read_email_attachment` reads it first | HIGH (migration, stored member data) | **Built dark 2026-12-22 (migration 796).** The flip is OWNER-GATE (Q-MIQ-1), and it waits for a gain of the MIQ-1 class "find in a file" | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_texts_r8.py`, `test_mail_intel_privacy_r8.py`, `test_mail_intel_file_text_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py`, `test_tenant_coverage.py` | A new mail with a PDF gets its text once. A second org and a second member read 0 rows. A purge removes the rows. The new reader reports its number for the MIQ-1 class "find in a file" | MIQ-1 | 5656 |
 | MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | AGENT-SAFE dark. The production run waits on Q-MIQ-1 and the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. Run `--estimate` first and post the result on the task | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` (new) | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
 | MIQ-4 | Later | `email_part_vectors`, the part writer in the embed sweep, `--parts` in the backfill script, and the HNSW indexes | HIGH (migration, index) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_email_part_vectors_r8.py` (new), `test_email_embeddings_backfill_r8.py` | A long mail and a file get parts with page numbers. A second run writes 0 rows. The MIQ-1 recall gains | MIQ-2 | 5658 |
 | MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | A question that only a PDF part answers ("the quote where we offered part X") returns the file, the page and the quote on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
@@ -366,8 +415,9 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
-| MIQ-9 | 2 | The counterpart of a thread through the graph (§6.2), and the linked share | HIGH (identity) | AGENT-SAFE dark. The `GRAPH_CONNECTION_ORGS` flip is the owner's (KG-20) | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_kg_links_r8.py`, `test_mail_counterpart_link_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
-| MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9, KG-30 (4214) | 5664 |
+| MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
+| MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | AGENT-SAFE dark. The flip is the one of MIQ-9a | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
+| MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
 ---
@@ -416,7 +466,8 @@ cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
 | The mailbox size | `apps/services/email_ingestion/email_ingestion/storage.py` |
 | The model budget | `apps/services/email_ingestion/email_ingestion/llm_cap.py` |
 | The file download, its cache and its text | `apps/services/gateway/gateway/routes/email/transport/attachments.py` |
-| Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py` |
+| The stored text of a file (MIQ-2) | `apps/services/gateway/gateway/routes/email/transport/attachment_texts.py`, `infra/postgres/796_email_attachment_texts.sql` |
+| Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py`, `attachment_tools.py` (`parse_bounded`) |
 | Email search | `apps/services/gateway/gateway/routes/email/transport/search.py` |
 | The embed door | `apps/services/gateway/gateway/kb_index/embed.py` |
 | The retrieval registry and the email source | `apps/services/gateway/gateway/retrieval/sources.py` |
@@ -424,7 +475,7 @@ cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
 | The chat tools of mail | `apps/agents/agent-email-assistant/agents.py` (`query_inbox`, `read_email_attachment`, `query_insights`) |
 | Facts | `apps/services/gateway/gateway/routes/email/automation/insights_store.py` |
 | Connection entities (KG-20) | `apps/services/gateway/gateway/kb_entities/graph_connections.py` |
-| The member purge list | `apps/services/gateway/gateway/routes/admin/members.py` (about line 705) |
+| The member purge list | `apps/services/gateway/gateway/routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716) |
 | The backfill script | `scripts/backfill_email_embeddings.py` |
 | The evals | `evals/search_company/`, `evals/email_insights/`, `evals/email_injection/` |
 | Tables | `infra/postgres/17_email_accounts.sql`, `73_email_embeddings.sql`, `119_email_contacts.sql` |

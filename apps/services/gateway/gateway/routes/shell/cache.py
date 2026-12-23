@@ -143,7 +143,9 @@ def features_hash(user: Any) -> str:
     lists it, ``concerns=1`` joins it too (PZ-57, ``state.concerns_on``).
     While ``STUDIO_RUN_AS_CONSENT_ORGS`` lists it, ``run_as_consent=1`` joins
     it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
-    ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``)."""
+    ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
+    While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
+    member's org joins it too (ORG-USAGE-4a)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -172,6 +174,14 @@ def features_hash(user: Any) -> str:
 
         allowed = knowledge_org_allowed(getattr(user, "organization_id", None))
         held.append(f"knowledge_org={int(allowed)}")
+    if "org_usage" in listed:
+        # ORG-USAGE-4a: MEMBER_USAGE_ORGS gates the `org_usage` source per org,
+        # as the CRM switch does. An org that leaves the flag drops a stored
+        # weekly card at once. Only while `org_usage` is listed.
+        from gateway.routes.admin._common import member_usage_allowed
+
+        allowed = member_usage_allowed(getattr(user, "organization_id", None))
+        held.append(f"usage_org={int(allowed)}")
     from gateway.routes.shell.state import learn_allowed
 
     if learn_allowed(getattr(user, "organization_id", None)):

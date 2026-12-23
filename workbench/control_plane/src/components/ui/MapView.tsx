@@ -36,7 +36,7 @@ import {
   boundsOf, clampHeight, clickPoint, hasDistricts, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
 import {
-  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
+  composeStyle, LAYERS, nameLines, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
   STREET_SOURCE,
 } from "@/lib/maps/layers";
 import { compactNumber } from "@/lib/numberFormat.mjs";
@@ -137,6 +137,11 @@ export interface MapViewProps {
    * the wheel.
    */
   cooperative?: boolean;
+  /**
+   * The fit of the points keeps room for each line of a name that wraps (MAPS-3a). The card of the chat
+   * sets it. Without it, a fit keeps room for one line, as the map of the CRM has it.
+   */
+  nameRoom?: boolean;
   /**
    * A map that is a picture (CRX 11e-b), such as the place on a record page. The engine binds no
    * gesture and no key, and the canvas leaves the Tab order. The box takes no pointer, so a drag, a
@@ -337,6 +342,7 @@ export default function MapView({
   basemap = "street",
   openCredit,
   cooperative = false,
+  nameRoom = false,
   still = false,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
@@ -716,7 +722,7 @@ export default function MapView({
       // A narrow map (a phone) keeps more room for the credit strip (task 6310).
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const isNarrow = (frame.current?.clientWidth ?? Infinity) < CREDIT_FULL_REM * rem;
-      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow);
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow, nameRoom ? nameLines(split.drawn) : 1);
     };
     const apply = (box2: MapBounds) => {
       fitted.current = true;
@@ -749,7 +755,7 @@ export default function MapView({
     }
     const box2: MapBounds | null = Array.isArray(fit) ? fit : boundsOf(split.drawn.map((m) => [m.lng, m.lat]));
     if (box2) apply(box2);
-  }, [phase, view, fit, split, moveSelf, height]);
+  }, [phase, view, fit, split, moveSelf, height, nameRoom]);
 
   // The card follows its point, and closes on Escape.
   useEffect(() => {

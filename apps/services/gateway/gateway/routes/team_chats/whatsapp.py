@@ -301,6 +301,7 @@ async def _groups() -> dict[str, Any]:
     async with tenant_session() as db:
         linked = await wa_link.linked_groups(db)
         files = await chat_admin.file_groups(db)
+        kept = await wa_link.kept_groups(db)
     out: list[dict[str, Any]] = []
     for group in answer.body.get("groups") or []:
         jid = str(group.get("id") or "")
@@ -310,6 +311,8 @@ async def _groups() -> dict[str, Any]:
             "id": jid, "title": title, "size": int(group.get("size") or 0),
             "linked": is_linked,
             "file_channel_id": None if is_linked else files.get(chat_admin.title_key(title)),
+            # The channel of an earlier link. A link again uses it, with its readers.
+            "kept_channel_id": None if is_linked else kept.get(jid),
         })
     out.sort(key=lambda g: (g["title"].casefold(), g["id"]))
     return {"groups": out}

@@ -1517,7 +1517,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **MAPS-1a** | 🔨 BUILT, dark behind `MAPS_ORGS` (task 6249) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1a.md) |
 | **MAPS-1b** | 🔨 BUILT, dark behind `MAPS_ORGS` (2026-12-21) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-1b.md) |
 | **MAPS-2** | 🔨 BUILT, dark behind `MAPS_ROUTE_ORGS` (tasks 6250 and 6297) | HIGH | AGENT-SAFE, Q-MAPS-4, key and flip OWNER-GATE | [row](ai_studio_rows/MAPS-2.md) |
-| **MAPS-3** | open (task 6251, rung 2) | HIGH | AGENT-SAFE, provider and flip OWNER-GATE | [row](ai_studio_rows/MAPS-3.md) |
+| **MAPS-3** | 🔨 3a and 3b BUILT, dark behind `MAPS_PLACE_ORGS` (tasks 6251 and 6452), 3c open (task 6453, rung 2) | HIGH | AGENT-SAFE, provider and flip OWNER-GATE | [row](ai_studio_rows/MAPS-3.md) |
 | **MAPS-4** | 🔨 BUILT, dark behind `MAPS_ORGS` (2026-12-21, task 6252) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-4.md) |
 | **MAPS-5** | open (task 6253, rung 4) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-5.md) |
 | **MAPS-6** | open (task 6254, rung 2, or rung 1 if Q-MAPS-4 is no) | HIGH | OWNER-GATE | [row](ai_studio_rows/MAPS-6.md) |
