@@ -51,7 +51,7 @@ registry can import it at load time with no cycle.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from acb_auth import UserContext
@@ -62,7 +62,9 @@ __all__ = [
     "SWEEP_ALIAS_TABLE",
     "alias_shown",
     "alias_shown_sql",
+    "evidence_of",
     "link_ends",
+    "open_hits",
     "open_refs",
     "shown_aliases",
     "shown_links",
@@ -166,8 +168,34 @@ def _usable(ends: tuple[str, str, str, bool] | None) -> bool:
             and ends[2] != AMBIGUOUS)
 
 
-def shown_links(links: Iterable[Any], opened: Iterable[str]) -> list[Any]:
+def _names_other(link: Any, a: str, b: str, evidence: Mapping[str, Collection[str]]) -> bool:
+    """BRAIN-7. False for a link of :data:`LIVE_EVIDENCE` whose source record,
+    as the member reads it, does not name the other end now. True for each
+    other link. A record with no evidence gives False, so it fails closed."""
+    from acb_common.edge_vocabulary import LIVE_EVIDENCE, RELATIONS
+
+    relation = str(getattr(link, "relation", "") or "")
+    if relation not in LIVE_EVIDENCE:
+        return True
+    sources = RELATIONS[relation].sources
+    return any(b_ in evidence.get(a_, ()) for a_, b_ in ((a, b), (b, a))
+               if a_.partition(":")[0] in sources)
+
+
+def evidence_of(hits: Iterable[Any]) -> dict[str, Collection[str]]:
+    """The refs that each opened record names as the member reads it
+    (``Hit.names``), by the ref of the record. Pure."""
+    return {f"{h.kind}:{h.id}": h.names for h in hits if getattr(h, "names", None)}
+
+
+def shown_links(links: Iterable[Any], opened: Iterable[str],
+                evidence: Mapping[str, Collection[str]] | None = None) -> list[Any]:
     """The links of *links* whose two ends are both in *opened*. Pure.
+
+    BRAIN-7: a ``studio_relation`` link also needs its source record to name
+    the other end in *evidence* (:func:`evidence_of`). A field that the row
+    rules hide, a field that the installed version does not declare and a
+    relation that changed after the sweep then show no link.
 
     *opened* holds the refs (``<kind>:<id>``) that the member opened through
     the ``open`` of a source. Every AMBIGUOUS row, every removed row and every
@@ -177,7 +205,8 @@ def shown_links(links: Iterable[Any], opened: Iterable[str]) -> list[Any]:
     out: list[Any] = []
     for link in links:
         ends = link_ends(link)
-        if _usable(ends) and ends is not None and ends[0] in seen and ends[1] in seen:
+        if _usable(ends) and ends is not None and ends[0] in seen and ends[1] in seen \
+                and _names_other(link, ends[0], ends[1], evidence or {}):
             out.append(link)
     return out
 
@@ -185,7 +214,14 @@ def shown_links(links: Iterable[Any], opened: Iterable[str]) -> list[Any]:
 async def open_refs(
     user: UserContext, refs: Iterable[str], *, strict: bool = False,
 ) -> set[str]:
-    """The refs of *refs* that *user* can open, through the ``open`` of each
+    """The refs of *refs* that *user* can open (:func:`open_hits`)."""
+    return {f"{h.kind}:{h.id}" for h in await open_hits(user, refs, strict=strict)}
+
+
+async def open_hits(
+    user: UserContext, refs: Iterable[str], *, strict: bool = False,
+) -> list[Any]:
+    """The hits of *refs* that *user* can open, through the ``open`` of each
     source of ``retrieval/sources.REGISTRY``. A source that fails gives
     nothing, so it fails closed.
 
@@ -195,7 +231,7 @@ async def open_refs(
     from gateway.retrieval import sources
 
     asked = list(dict.fromkeys(str(r) for r in refs if str(r or "")))
-    out: set[str] = set()
+    out: list[Any] = []
     for source in sources.REGISTRY.values():
         mine = [r for r in asked if r.partition(":")[0] in source.kinds]
         if source.open is None or not mine:
@@ -206,7 +242,7 @@ async def open_refs(
             if strict:
                 raise
             continue
-        out.update(f"{h.kind}:{h.id}" for h in hits)
+        out.extend(hits)
     return out
 
 
@@ -228,6 +264,6 @@ async def visible_links(
         if not _usable(ends) or ends is None:
             continue
         ask.extend(r for r in ends[:2] if r not in known and r not in ask)
-    if ask:
-        known |= await open_refs(user, ask)
-    return shown_links(links, known)
+    hits = await open_hits(user, ask) if ask else []
+    known |= {f"{h.kind}:{h.id}" for h in hits}
+    return shown_links(links, known, evidence_of(hits))

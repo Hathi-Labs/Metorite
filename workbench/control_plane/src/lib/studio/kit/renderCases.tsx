@@ -257,6 +257,7 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   FileDrop: () => <b.FileDrop onFiles={noop} accept=".csv" />,
   FileField: () => <b.FileField door={makeSampleDoor()} object="visit" field="photo" label="Photo" value={null} onChange={noop} />,
   FileView: () => <b.FileView door={makeSampleDoor()} object="visit" record="v1" field="photo" value={{ id: "123e4567-e89b-12d3-a456-426614174000" }} />,
+  AppImage: () => <b.AppImage door={makeSampleDoor()} name="hero" fallback="No picture." />,
   // The patterns of Metorite.
   KanbanBoard: () => <b.KanbanBoard columns={LANES} items={CARDS} columnOf={(c: { column: string }) => c.column} onMove={noop} />,
   FilterBar: () => (
