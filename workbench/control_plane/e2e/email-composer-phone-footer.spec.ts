@@ -124,5 +124,30 @@ test.describe("The footer of the New Message window", () => {
       await expect(name).toBeVisible();
       expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     });
+
+    test(`the warning text stays readable beside each length of name at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const home = { ...ACCOUNT, email_address: "asha@example.net", label: "asha@example.net" };
+      const work = { ...SECOND, email_address: "sales@contoso.example.com", work_domain: "contoso.example.com" };
+      for (const label of ["Work", "Contoso sales", "sales@contoso.example.com", "asha.sales.team@contoso.example.com"]) {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        await installMocks(page, [home, { ...work, display_label: label, label }]);
+        await page.goto("/email");
+        await page.getByRole("button", { name: "Write" }).last().click({ timeout: 60_000 });
+        await page.getByPlaceholder("Email address...").fill("ravi@contoso.example.com");
+        const text = page.getByText("You are writing to a contoso.example.com address");
+        await expect(text).toBeVisible();
+        const box = await text.evaluate((el) => ({ width: el.clientWidth || el.getBoundingClientRect().width,
+          over: el.scrollWidth - el.clientWidth }));
+        expect(box.width, label).toBeGreaterThan(150);
+        expect(box.over, label).toBeLessThanOrEqual(0);
+
+        // No line of the open list is wider than the list.
+        await page.getByRole("button", { name: /^Send from/ }).first().click();
+        const list = page.getByRole("listbox", { name: "Send from" });
+        await expect(list).toBeVisible();
+        expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth), label).toBeLessThanOrEqual(0);
+      }
+    });
   }
 });

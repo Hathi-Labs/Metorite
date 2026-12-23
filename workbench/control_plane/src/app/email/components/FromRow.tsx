@@ -82,12 +82,14 @@ export function FromRow({
         />
       </div>
       {blocked && current ? (
-        <p role="alert" className="text-[11px] text-destructive">
+        <p role="alert" className="text-[11px] text-destructive [overflow-wrap:anywhere]">
           Reconnect {mailboxLabel(current)} to send from it, or choose another mailbox.
         </p>
       ) : warning ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-foreground">
-          <span className="min-w-0 flex-1">{warning.text}</span>
+          {/* The basis keeps the text readable: without room for it, the button
+              goes to the next line. */}
+          <span className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">{warning.text}</span>
           {switchTo ? (
             <Button
               variant="text"
