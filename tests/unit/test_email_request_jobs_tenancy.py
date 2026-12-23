@@ -313,6 +313,10 @@ _NO_TENANT_CALLS = {
     "_reconcile_labels_bg":
         lambda: replyzero_mod._reconcile_labels_bg(_ACC, "t-1", "Done"),
     "_reclassify_reply_zero_job": _no_tenant_reclassify,
+    # Task 6520: the label step of a tick. It opens its blocks through
+    # ``_account_row`` and ``label_settle``.
+    "settle_closed_task":
+        lambda: replyzero_mod.settle_closed_task(_ACC, "t-1", None),
     "_create_block_filter":
         lambda: senders_mod._create_block_filter(_ACC, "spam@x.test"),
     "_remove_block_filter":
@@ -329,7 +333,7 @@ _MODULES = (drafting_mod, cleanup_mod, voice_mod, replyzero_mod, senders_mod,
 
 
 def test_every_job_has_a_no_tenant_case():
-    assert set(_NO_TENANT_CALLS) == {
+    assert set(_NO_TENANT_CALLS) == {"settle_closed_task"} | {
         n for names in THE_JOBS.values() for n in names}
 
 
@@ -408,7 +412,7 @@ def test_the_compose_stream_task_keeps_the_organization_of_its_request(
     monkeypatch.setattr(drafting_mod, "_tenant_session", _recording_session)
     monkeypatch.setattr(drafting_mod, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_llm_compose_assist",
                         AsyncMock(return_value="Hello Priya"))
     # New mail names the sending mailbox (EM-T8e-1). The block yields a bare

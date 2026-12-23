@@ -27,7 +27,7 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder.
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off).
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite.

@@ -55,7 +55,7 @@ router = APIRouter(
     # break inbound ingestion, not restrict it.
     #   /whatsapp/webhook    — Meta verify-token (GET) + signature (POST)
     #   /whatsapp/bridge/*   — the Go bridge's X-Bridge-Secret (constant-time
-    #                          compare in transport/bridge.bridge_secret_ok)
+    #                          compare in transport/bridge.bridge_refusal)
     dependencies=[require_feature_router("whatsapp", exempt=[
         "/whatsapp/webhook",
         "/whatsapp/bridge/ingest",

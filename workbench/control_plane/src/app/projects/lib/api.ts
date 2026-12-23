@@ -1,4 +1,5 @@
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
@@ -2209,7 +2210,9 @@ export interface StatusSetPreview {
 export interface StatusSetResult {
   project_id: string;
   owns: boolean;
-  owner_id: string;
+  /** `null` when the new owner is a space that the member cannot see (task 6484). */
+  owner_id: string | null;
+  owner_hidden?: boolean;
   moved: number;
   completed: number;
   reopened: number;
@@ -3602,6 +3605,13 @@ export const agentRunsApi = {
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },
+
+  /** FORGE-STEER: a member steers the running agent (SW-64b). */
+  steer: (runId: string, body: AgentSteerBody) =>
+    call<unknown>(`agent-runs/${encodeURIComponent(runId)}/notices`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** A member writes one `prompt`: an answer, a reply or a Stop. */
   post: (runId: string, body: AgentPromptBody) =>

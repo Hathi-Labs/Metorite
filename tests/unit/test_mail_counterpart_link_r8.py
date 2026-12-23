@@ -1,4 +1,4 @@
-"""R8 — WS-MIQ MIQ-9a (task 5663): the customer of a mail thread.
+"""R8 — WS-MIQ MIQ-9 (tasks 5663 and 6456): the customer of a mail thread.
 
 Spec: ``project-docs/specs/mail_intelligence.md`` §6.2. Code:
 ``kb_entities/graph.THREAD_COUNTERPARTS_SQL`` and
@@ -18,7 +18,11 @@ REAL sweep (``graph.sweep_org``) and the real writer of KG-20.
 9. a second pass changes 0 rows;
 10. a match makes no entity, so another member learns nothing;
 11. org B and another member's mailbox (the purges: ``test_mail_intel_privacy_r8``);
-12. the flag off: no session and no row. The seed, the job and the share script.
+12. the flag off: no session and no row. The seed, the job and the share script;
+13. MIQ-9b, ``GET /email/insights`` by customer: the totals, the CRM gate, the
+    mailbox of the reader, the fold, and the flag off;
+14. MIQ-9c, the facts of a period: one year of a customer, a fact counts once,
+    and the demo question through the real tool.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass::
 
@@ -31,8 +35,11 @@ import importlib.util
 import json
 import uuid
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,9 +48,13 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from email_ingestion import imap_threads
+from fastapi import HTTPException
 from gateway.jobs import worker
-from gateway.kb_entities import graph
+from gateway.kb_entities import graph, visibility
+from gateway.routes.crm import access as crm_access
+from gateway.routes.crm import records as crm_records
 from gateway.routes.email.automation import identity
+from gateway.routes.email.automation import insights as facts
 from gateway.routes.email.automation import thread_counterparts as job
 from sqlalchemy import text
 
@@ -96,7 +107,8 @@ class World:
 
     def mail(self, thread: str | None, sender: str, to: str | list[str], *, cc: tuple = (),
              folder: str = "inbox", aid: str = "", mid: str = "",
-             refs: list[str] | None = None, same_time: bool = False) -> str:
+             refs: list[str] | None = None, same_time: bool = False,
+             at: datetime | None = None) -> str:
         self.clock += not same_time
 
         def many(found: Any) -> str:
@@ -111,7 +123,7 @@ class World:
             a=aid or self.aid, pm=uuid.uuid4().hex, th=thread, fo=folder, o=self.org,
             f=json.dumps({"name": "x", "email": sender}),
             t=many([to] if isinstance(to, str) else to), c=many(cc), im=mid or None, refs=refs,
-            r=START + timedelta(minutes=self.clock)))
+            r=at or START + timedelta(minutes=self.clock)))
 
     def company(self, host: str = "", *, website: str = "") -> str:
         site = website or (f"https://www.{host}-{self.tag}.test/about" if host else None)
@@ -633,15 +645,21 @@ async def test_r8_a_match_tells_another_member_nothing(ns, w) -> None:  # noqa: 
     member = _address("member")
     _add_member(ns, w.org, member)
     _set_crm_access(ns, w.org, "everyone", [])
-    await w.go()
+    await w.sweep()
+    # The sweep writes as ``system``, so only the rows before the job can show
+    # an edge of the job.
+    edges = "SELECT to_jsonb(l) || jsonb_build_object('x', l.xmin::text) FROM kb_links l " \
+            "ORDER BY id"
+    before = h.rows(w.p, edges)
+    assert before
+    await w.go(sweep=False)
+    assert h.rows(w.p, edges) == before, "the job writes no edge, under any name"
     assert w.rows()["t"][0] == matched
     listed = {e["ref_id"]: e for e in await _listed(
         ns, _principal(member, w.org, CRM), "customer")}
     for company in (matched, plain):
         assert listed[company]["id"] is None and listed[company]["page_id"] is None
     assert h.rows(w.p, "SELECT 1 FROM kb_entities WHERE ref_table = 'crm_companies'") == []
-    assert h.rows(w.p, "SELECT 1 FROM kb_links WHERE created_by NOT IN ('system', :r)",
-                  r=graph.RESOLVER) == [], "the job writes no edge"
 
 
 async def test_r8_each_org_and_each_mailbox_keeps_its_own(w) -> None:
@@ -758,3 +776,692 @@ async def test_r8_the_share_script_prints_counts_and_writes_nothing(w, monkeypat
                     "none=1 internal=1 share=50.0% (internal threads left out: 1)")
     assert w.rows() == {}
     assert share.line("total", {"internal": 2}).endswith("share=n/a (internal threads left out: 2)")
+
+
+# ── 13. The facts of a customer (MIQ-9b) ────────────────────────────────────
+
+#: The keys of a row of ``GET /email/insights`` before MIQ-9b.
+ROW_KEYS = {"id", "account_id", "message_id", "attachment_id", "domain", "fact_type",
+            "direction", "title", "counterpart", "counterpart_email", "ref", "amount",
+            "currency", "due_on", "quote", "confidence", "state"}
+KINDS = {"quote": "sales", "order": "sales", "invoice": "finance",
+         "purchase_order": "finance"}
+
+
+class Facts:
+    """The facts of a :class:`World`, and the route as one of its members."""
+
+    def __init__(self, w: World, ns: Any) -> None:  # noqa: F811
+        self.w, self.mia = w, f"mia-{w.tag}{h.SUFFIX}"
+        _set_crm_access(ns, w.org, "everyone", [])
+
+    def add(self, mid: str, amount: str = "100.00", *, currency: str = "INR",
+            kind: str = "invoice", aid: str = "", key: str = "") -> str:
+        """One fact with no name in its text, so only the link can match one."""
+        return str(h.seed(
+            self.w.p, "INSERT INTO email_insights (organization_id, account_id, message_id, "
+            "domain, fact_type, direction, title, amount, currency, quote, confidence, "
+            "extractor_version, dedupe_key) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), "
+            "CAST(:m AS uuid), :d, :k, 'receivable', 'A fact', CAST(:n AS numeric), :c, "
+            "'q', 0.9, 'fin-1', :key) RETURNING id",
+            o=self.w.org, a=aid or self.w.aid, m=mid, d=KINDS[kind], k=kind, n=amount,
+            c=currency, key=key or uuid.uuid4().hex))
+
+    def name(self, company: str) -> str:
+        return str(h.rows(self.w.p, "SELECT name FROM crm_companies WHERE id = "
+                          "CAST(:c AS uuid)", c=company)[0][0])
+
+    async def read(self, who: str | None = None, *, member: str = "",
+                   perms: tuple[str, ...] = (CRM,), **over: Any) -> dict[str, Any]:
+        args = {"account_id": None, "domain": None, "fact_type": None, "window": "all",
+                "state": "all", "limit": 500, "offset": 0, "since": None, "until": None, **over}
+        user = _principal(member or self.mia, self.w.org, "feature:email", *perms)
+        async with h.as_app(self.w.p, self.w.org):
+            return await facts.list_insights(counterpart=who, user=user, **args)
+
+
+def _ids(body: dict[str, Any]) -> set[str]:
+    assert body["total_count"] == len(body["rows"])
+    return {row["id"] for row in body["rows"]}
+
+
+def _sums(body: dict[str, Any]) -> dict[str, tuple[str, int]]:
+    assert {t["direction"] for t in body["totals"]} <= {"receivable"}
+    return {t["currency"]: (t["amount"], t["count"]) for t in body["totals"]}
+
+
+@pytest.fixture
+def f(ns, w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(get_settings(), "email_insights", True, raising=False)
+    monkeypatch.setattr(get_settings(), "email_insights_orgs", "*", raising=False)
+    return Facts(w, ns)
+
+
+async def test_r8_the_total_of_a_customer_is_the_sum_of_its_facts(f) -> None:
+    fx, w = mi.build(), f.w
+    w.aid = w.box("sales@ourshop.example")
+    mids = {m.key: w.mail(m.thread, m.sender, m.recipient, folder=m.folder) for m in fx.mails}
+    known = {}
+    for cp in fx.counterparts[:3]:
+        known[cp.key] = w.company()
+        w.contact(cp.person, known[cp.key])
+    want: dict[str, dict[str, list[Decimal]]] = {k: {} for k in known}
+    sent = Counter()
+    for i, m in enumerate(fx.mails):
+        if m.amount is None:
+            continue
+        cur = "USD" if i % 3 == 0 else "INR"
+        f.add(mids[m.key], f"{m.amount}.25", currency=cur, kind=m.kind)
+        if m.counterpart in known:
+            want[m.counterpart].setdefault(cur, []).append(Decimal(f"{m.amount}.25"))
+            sent[m.counterpart] += m.folder == "sent" and m.kind == "quote"
+    await w.go()
+    for cp, company in known.items():
+        assert sent[cp] and len(want[cp]) == 2, "own sent quotes, in two currencies"
+        got = await f.read(f.name(company))
+        assert _sums(got) == {c: (str(sum(v)), len(v)) for c, v in want[cp].items()}
+        assert {json.dumps(row["customer"]) for row in got["rows"]} == {
+            json.dumps({"id": company, "name": f.name(company)})}
+    every = await f.read()
+    assert every["total_count"] == sum(1 for m in fx.mails if m.amount is not None)
+    named = Counter(row["customer"] and row["customer"]["id"] for row in every["rows"])
+    assert {named[c] for c in known.values()} == {
+        sum(map(len, want[k].values())) for k in known} and named[None] > 0
+
+
+async def test_r8_two_contacts_of_one_company_sum_together(f) -> None:
+    w = f.w
+    company, other = w.company(), w.company()
+    for host in ("one", "two"):
+        w.contact(w.at(host), company)
+    w.contact(w.at("other"), other)
+    a = f.add(w.mail("t1", w.at("one"), w.me), "10.10")
+    # A mail with no thread is a thread of its own.
+    b = f.add(w.mail(None, w.me, w.at("two"), folder="sent"), "20.20", kind="quote")
+    f.add(w.mail("t3", w.at("other"), w.me), "5.00")
+    await w.go()
+    name = f.name(company)
+    got = await f.read(name.upper()[2:])
+    assert _ids(got) == {a, b} and _sums(got) == {"INR": ("30.30", 2)}
+    # The name is plain text: neither sign is a wildcard.
+    for odd in (name.replace("-", "_"), "miq9%"):
+        assert _ids(await f.read(odd)) == set()
+    # The filter goes with the other ones, and the old match still works.
+    assert _ids(await f.read(name, fact_type="quote")) == {b}
+    h.seed(w.p, "UPDATE email_insights SET counterpart = 'Other Words' WHERE id = "
+           "CAST(:i AS uuid)", i=a)
+    assert _ids(await f.read("other w")) == {a}
+    # A page of one row names the customer of that row, and the total is whole.
+    page = await f.read(name, limit=1)
+    assert len(page["rows"]) == 1 and page["total_count"] == 2 and page["truncated"]
+    assert page["rows"][0]["customer"] == {"id": company, "name": name}
+
+
+async def test_r8_an_ambiguous_thread_adds_nothing(f) -> None:
+    w = f.w
+    company, twin = w.company("client"), w.at("client")
+    w.contact(twin, company)
+    w.contact(twin, w.company())
+    w.contact(w.at("clear"), company)
+    vague = f.add(w.mail("vague", twin, w.me), "999.00")
+    clear = f.add(w.mail("clear", w.at("clear"), w.me), "1.00")
+    await w.go()
+    got = await f.read(f.name(company))
+    assert _ids(got) == {clear} and _sums(got) == {"INR": ("1.00", 1)}
+    rows = {r["id"]: r["customer"] for r in (await f.read())["rows"]}
+    assert rows[vague] is None and rows[clear]["id"] == company
+
+
+@pytest.mark.parametrize("closed", ["feature", "rule", "switch"])
+async def test_r8_no_crm_access_gives_no_name_and_no_match(f, ns, closed, monkeypatch) -> None:  # noqa: F811
+    w = f.w
+    company = w.company("client")
+    fact = f.add(w.mail("t", w.at("client"), w.me))
+    await w.go()
+    name = f.name(company)
+    assert _ids(await f.read(name)) == {fact}, "with access the link answers"
+    perms = () if closed == "feature" else (CRM,)
+    if closed == "rule":
+        _set_crm_access(ns, w.org, "admins", [])
+    if closed == "switch":
+        monkeypatch.setattr(get_settings(), "crm_orgs", w.p.org_b, raising=False)
+    every = await f.read(perms=perms)
+    assert [r["customer"] for r in every["rows"]] == [None] and _ids(every) == {fact}
+    # A match alone would show that the link exists. So the answer is the one
+    # for a company that nobody has.
+    got = await f.read(name, perms=perms)
+    assert got == await f.read(f"{NAME}nobody", perms=perms)
+    assert got["rows"] == got["totals"] == [] and got["total_count"] == 0
+
+
+async def test_r8_a_company_that_does_not_open_gives_nothing(f, monkeypatch) -> None:
+    """The answer follows ``open_refs`` for EACH company, never one gate for all."""
+    w = f.w
+    seen, shut = w.company("seen"), w.company("shut")
+    a = f.add(w.mail("a", w.at("seen"), w.me), "1.00")
+    b = f.add(w.mail("b", w.at("shut"), w.me), "2.00")
+    await w.go()
+    real = visibility.open_refs
+
+    async def _one(user: Any, refs: Any, **k: Any) -> set[str]:
+        return await real(user, refs, **k) - {f"company:{shut}"}
+
+    monkeypatch.setattr(visibility, "open_refs", _one)
+    got = await f.read(NAME)
+    assert _ids(got) == {a} and _sums(got) == {"INR": ("1.00", 1)}
+    rows = {r["id"]: r["customer"] for r in (await f.read())["rows"]}
+    assert rows == {a: {"id": seen, "name": f.name(seen)}, b: None}
+
+
+async def test_r8_a_second_member_gets_nothing_of_the_link(f, monkeypatch) -> None:
+    """Row level security binds the org only. Rita is of the same org and she
+    opens the same CRM. One thread key is in both mailboxes, as an IMAP root."""
+    w = f.w
+    company = w.company("client")
+    rita, name = f"rita-{w.tag}{h.SUFFIX}", f.name(company)
+    second = w.box(f"rita@our-{w.tag}.test", owner=f"rita-{w.tag}")
+    mine = f.add(w.mail("root", w.at("client"), w.me), "7.00")
+    hers = f.add(w.mail("root", w.at("stranger"), w.me, aid=second), "9.00", aid=second)
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    assert w.rows()["root"][0] == company and w.rows(second)["root"][0] is None
+    asked: list[str] = []
+    real = visibility.open_refs
+
+    async def _spy(user: Any, refs: Any, **k: Any) -> set[str]:
+        asked.extend(refs)
+        return await real(user, refs, **k)
+
+    monkeypatch.setattr(visibility, "open_refs", _spy)
+    # Rita gets no match, no name, and no question about the company.
+    for over in ({}, {"account_id": second}, {"account_id": w.aid}):
+        assert _ids(await f.read(name, member=rita, **over)) == set()
+    every = await f.read(member=rita)
+    assert _ids(every) == {hers} and every["rows"][0]["customer"] is None
+    nobody = f"no-box-{w.tag}{h.SUFFIX}"
+    assert _ids(await f.read(name, member=nobody)) == set()
+    assert asked == [], "the thread of another member is never read"
+    # Mia gets her own facts only.
+    got = await f.read(name)
+    assert _ids(got) == {mine} and _sums(got) == {"INR": ("7.00", 1)}
+    assert asked == [f"company:{company}"], "the filter opened it, so the row asks no more"
+
+
+@pytest.mark.parametrize("second", ["own", "shared"])
+async def test_r8_one_thread_key_in_two_mailboxes_of_the_reader(f, second, monkeypatch) -> None:
+    """Mia reads both mailboxes. The thread key is one, and only one mailbox
+    links it. The link of a mailbox never answers for a fact of the other."""
+    w = f.w
+    company = w.company("client")
+    owner = f"mia-{w.tag}" if second == "own" else f"rita-{w.tag}"
+    other = w.box(f"info@our-{w.tag}.test", owner=owner)
+    if second == "shared":
+        monkeypatch.setattr(get_settings(), "email_shared_mailbox", True, raising=False)
+        h.seed(w.p, "UPDATE email_accounts SET shared_since = now() WHERE id = "
+               "CAST(:a AS uuid)", a=other)
+        h.seed(w.p, "INSERT INTO email_mailbox_grants (organization_id, account_id, subject, "
+               "level, created_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), :s, 'read', "
+               "'admin@miq9.test')", o=w.org, a=other, s=f.mia.lower())
+    linked = f.add(w.mail("root", w.at("client"), w.me), "7.00")
+    bare = f.add(w.mail("root", w.at("stranger"), w.me, aid=other), "9.00", aid=other)
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, other))
+    assert w.rows()["root"][0] == company and w.rows(other)["root"][0] is None
+    name = f.name(company)
+    every = await f.read()
+    assert {r["id"]: r["customer"] for r in every["rows"]} == {
+        linked: {"id": company, "name": name}, bare: None}, "Mia reads both facts"
+    got = await f.read(name)
+    assert _ids(got) == {linked} and _sums(got) == {"INR": ("7.00", 1)}
+    assert _ids(await f.read(name, account_id=other)) == set()
+
+
+@pytest.mark.parametrize("why", ["refused", "failed"])
+async def test_r8_a_row_that_matches_by_its_text_names_no_shut_company(
+        f, monkeypatch, why) -> None:
+    """One row matches by the company that opened, and one by its mail text. The
+    second is of a company that does not open, or whose check failed."""
+    w = f.w
+    seen, shut = w.company("seen"), w.company("shut")
+    a = f.add(w.mail("a", w.at("seen"), w.me), "1.00")
+    b = f.add(w.mail("b", w.at("shut"), w.me), "2.00")
+    await w.go()
+    name = f.name(seen)
+    h.seed(w.p, "UPDATE email_insights SET counterpart = :n WHERE id = CAST(:i AS uuid)",
+           i=b, n=name)
+    real = visibility.open_refs
+
+    async def _one(user: Any, refs: Any, **k: Any) -> set[str]:
+        if f"company:{shut}" in refs and why == "failed":
+            raise RuntimeError(shut)
+        return await real(user, refs, **k) - {f"company:{shut}"}
+
+    monkeypatch.setattr(visibility, "open_refs", _one)
+    said: list[Any] = []
+    monkeypatch.setattr(facts, "_log", SimpleNamespace(
+        warning=lambda *a, **k: said.append((a, k))))
+    got = await f.read(name)
+    assert _sums(got) == {"INR": ("3.00", 2)}
+    assert len(said) == (why == "failed") and shut not in str(said), "no id in the log"
+    assert {r["id"]: r["customer"] for r in got["rows"]} == {
+        a: {"id": seen, "name": name}, b: None}
+
+
+async def test_r8_one_invoice_in_two_mailboxes_counts_once(f) -> None:
+    w = f.w
+    company = w.company("client")
+    second = w.box(f"info@our-{w.tag}.test")
+    one = f.add(w.mail("t", w.at("client"), w.me), "50.00", key="invoice|inv-1")
+    two = f.add(w.mail("t", w.at("client"), w.me, aid=second), "50.00", aid=second,
+                key="invoice|inv-1")
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    name = f.name(company)
+    pooled = await f.read(name)
+    assert _ids(pooled) == {one} and _sums(pooled) == {"INR": ("50.00", 1)}
+    assert _ids(await f.read(name, account_id=second)) == {two}
+
+
+def _many(f: Facts, n: int, name: str = "miq9-many") -> None:
+    """*n* companies, each with one thread and one fact of INR 1."""
+    h.seed(f.w.p, "WITH co AS (INSERT INTO crm_companies (name, organization_id) SELECT "
+           ":name || ' ' || i, CAST(:o AS uuid) FROM generate_series(1, :n) i RETURNING id), "
+           "num AS (SELECT id, row_number() OVER () AS i FROM co), "
+           "em AS (INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+           "folder, from_address, to_addresses, subject, received_at, organization_id) SELECT "
+           "CAST(:a AS uuid), :name || i, :name || i, 'inbox', '{}', '[]', 's', now(), "
+           "CAST(:o AS uuid) FROM num RETURNING id, thread_id), "
+           "tc AS (INSERT INTO email_thread_counterparts (organization_id, account_id, "
+           "thread_key, basis_message_id, counterpart_company_id, outcome) SELECT "
+           "CAST(:o AS uuid), CAST(:a AS uuid), em.thread_id, em.id, num.id, 'contact' "
+           "FROM em JOIN num ON em.thread_id = :name || num.i RETURNING 1) "
+           "INSERT INTO email_insights (organization_id, account_id, message_id, domain, "
+           "fact_type, direction, title, amount, currency, quote, confidence, "
+           "extractor_version, dedupe_key) SELECT CAST(:o AS uuid), CAST(:a AS uuid), em.id, "
+           "'finance', 'invoice', 'receivable', 'x', 1, 'INR', 'q', 0.9, 'fin-1', "
+           "em.thread_id FROM em", a=f.w.aid, o=f.w.org, n=n, name=name)
+
+
+def _count_steps(monkeypatch: Any, shut: int = 0) -> list[list[str]]:
+    """The refs of each ``open_refs`` call. The first *shut* calls open nothing."""
+    steps: list[list[str]] = []
+    real = visibility.open_refs
+
+    async def _spy(user: Any, refs: Any, **k: Any) -> set[str]:
+        steps.append(list(refs))
+        return set() if len(steps) <= shut else await real(user, refs, **k)
+
+    monkeypatch.setattr(visibility, "open_refs", _spy)
+    return steps
+
+
+async def test_r8_more_companies_than_one_page_of_the_crm_all_count(f, monkeypatch) -> None:
+    """The CRM opens 100 records for each call and drops the rest with no word."""
+    n = facts._MAX_CUSTOMERS
+    _many(f, n)
+    steps = _count_steps(monkeypatch)
+    got = await f.read("miq9-many")
+    assert _sums(got) == {"INR": (f"{n}.00", n)}
+    assert None not in [r["customer"] for r in got["rows"]]
+    assert [len(x) for x in steps] == [100] * 5
+
+
+async def test_r8_a_name_of_too_many_companies_is_refused_and_never_cut(f, monkeypatch) -> None:
+    n = facts._MAX_CUSTOMERS + 1
+    _many(f, n)
+    steps = _count_steps(monkeypatch)
+    with pytest.raises(HTTPException) as err:
+        await f.read("miq9-many")
+    assert (err.value.status_code, err.value.detail) == (422, facts._TOO_WIDE)
+    assert "miq9" not in err.value.detail and "compan" not in err.value.detail
+    assert len(steps) == 1, "one check is enough to refuse"
+    assert _sums(await f.read("miq9-many 77")) == {"INR": ("1.00", 1)}
+
+
+async def test_r8_too_wide_is_refused_when_only_a_later_company_opens(f, monkeypatch) -> None:
+    _many(f, facts._MAX_CUSTOMERS + 1)
+    steps = _count_steps(monkeypatch, shut=5)
+    with pytest.raises(HTTPException):
+        await f.read("miq9-many")
+    assert len(steps) == 6
+
+
+async def test_r8_too_wide_tells_a_member_with_no_crm_nothing(f) -> None:
+    _many(f, facts._MAX_CUSTOMERS + 1)
+    got = await f.read("miq9-many", perms=())
+    assert got == await f.read(f"{NAME}nobody", perms=())
+    assert got["total_count"] == 0
+
+
+async def test_r8_only_a_company_with_a_fact_of_the_request_is_checked(f, monkeypatch) -> None:
+    w = f.w
+    with_fact, bare = w.company("client"), w.company("bare")
+    f.add(w.mail("t", w.at("client"), w.me))
+    w.mail("u", w.at("bare"), w.me)
+    await w.go()
+    assert w.rows()["u"][0] == bare
+    steps = _count_steps(monkeypatch)
+    # An invoice is finance, it is open, and it has no due date.
+    for over in ({"domain": "sales"}, {"fact_type": "order"}, {"state": "done"},
+                 {"window": "overdue"}):
+        assert _ids(await f.read(NAME, **over)) == set()
+    assert steps == []
+    assert len(_ids(await f.read(NAME))) == 1
+    assert steps == [[f"company:{with_fact}"]]
+
+
+async def _http(f: Facts, who: str) -> Any:
+    return await _route(f, "/email/insights", {
+        "counterpart": who, "window": "all", "state": "all", "limit": 500})
+
+
+async def _route(f: Facts, path: str, params: dict[str, Any]) -> Any:
+    """A GET through the router and the 503 of ``main.py``."""
+    import httpx
+    from acb_auth import get_current_user
+    from fastapi import FastAPI
+    from gateway.main import _db_unavailable
+    from gateway.routes.email import router
+
+    app = FastAPI()
+    app.add_exception_handler(Exception, _db_unavailable)
+    app.include_router(router)
+    user = _principal(f.mia, f.w.org, "feature:email", CRM)
+    app.dependency_overrides[get_current_user] = lambda: user
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with h.as_app(f.w.p, f.w.org), httpx.AsyncClient(
+            transport=transport, base_url="http://t.test") as client:
+        return await client.get(path, params=params)
+
+
+@pytest.mark.parametrize("fails", ["first", "second", "gate"])
+async def test_r8_a_check_that_failed_is_a_503_and_never_a_low_total(
+        f, monkeypatch, fails) -> None:
+    """The fault starts in the CRM's own read, so each layer above must let it
+    through: the gates, the source, ``open_refs`` and the route."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    _many(f, 150)
+    fine = await _http(f, "miq9-many")
+    assert fine.status_code == 200 and fine.json()["total_count"] == 150
+    module, name = (crm_access, "read_settings") if fails == "gate" else (
+        crm_records, "open_records")
+    real, calls = getattr(module, name), []
+
+    async def _fault(*a: Any, **k: Any) -> Any:
+        calls.append(1)
+        if len(calls) == (2 if fails == "second" else 1):
+            raise PoolTimeout("QueuePool limit reached, connection timed out")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(module, name, _fault)
+    got = await _http(f, "miq9-many")
+    assert got.status_code == 503 and got.json()["code"] == "db_busy"
+    assert got.headers["retry-after"] == "3"
+    assert "miq9" not in got.text and "compan" not in got.text.lower()
+    assert len(calls) == (2 if fails == "second" else 1)
+
+
+async def test_r8_a_fault_of_the_label_leaves_the_totals_alone(f, monkeypatch) -> None:
+    w = f.w
+    w.company("client")
+    f.add(w.mail("t", w.at("client"), w.me), "7.00")
+    await w.go()
+    fine = await f.read()
+
+    async def _fault(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the check failed")
+
+    monkeypatch.setattr(crm_records, "open_records", _fault)
+    got = await f.read()
+    assert fine["rows"][0].pop("customer") is not None
+    assert got["rows"][0].pop("customer") is None
+    assert got == fine
+    # The other callers of ``open_refs`` keep their answer.
+    async with h.as_app(w.p, w.org):
+        user = _principal(f.mia, w.org, CRM)
+        ref = f"company:{uuid.uuid4()}"
+        assert await visibility.open_refs(user, [ref]) == set()
+        with pytest.raises(RuntimeError):
+            await visibility.open_refs(user, [ref], strict=True)
+
+
+async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
+    w = f.w
+    company = w.company("client")
+    f.add(w.mail("t", w.at("client"), w.me))
+    text_match = f.add(w.mail("u", w.at("stranger"), w.me), "3.00")
+    h.seed(w.p, "UPDATE email_insights SET counterpart = :n WHERE id = CAST(:i AS uuid)",
+           i=text_match, n=f.name(company))
+    await w.go()
+    ran: list[str] = []
+    real = facts._tenant_session
+
+    @asynccontextmanager
+    async def _spy(*a: Any, **k: Any) -> Any:
+        async with real(*a, **k) as db:
+            class Db:
+                async def execute(self, sql: Any, *args: Any) -> Any:
+                    ran.append(str(sql))
+                    return await db.execute(sql, *args)
+
+            yield Db()
+
+    monkeypatch.setattr(facts, "_tenant_session", _spy)
+    on = await f.read()
+    asked = len(ran)
+    monkeypatch.setattr(get_settings(), "email_thread_counterparts_orgs", w.p.org_b,
+                        raising=False)
+
+    async def _no(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the flag is off for this org")
+
+    monkeypatch.setattr(visibility, "open_refs", _no)
+    ran.clear()
+    off = await f.read()
+    named = await f.read(f.name(company))
+    assert len(ran) == 8 and asked == 5, "four statements for each read, as before"
+    assert not [q for q in ran if "counterparts" in q or "crm_companies" in q
+                or "customers" in q]
+    assert ran[5] == ran[1].replace(
+        " ORDER BY em.dedupe_key", " AND (em.counterpart ILIKE :who ESCAPE '\\' "
+        "OR em.counterpart_email ILIKE :who ESCAPE '\\') ORDER BY em.dedupe_key")
+    assert _ids(named) == {text_match}, "the name in the mail text still matches"
+    assert {frozenset(r) for r in off["rows"]} == {frozenset(ROW_KEYS)}
+    for row in on["rows"]:
+        assert row.pop("customer", "absent") != "absent"
+    assert json.dumps(on) == json.dumps(off), "byte for byte, but for the new key"
+
+
+# ── 14. The facts of a period (MIQ-9c) ──────────────────────────────────────
+
+Y25 = {"since": "2025-01-01", "until": "2025-12-31"}
+Y26 = {"since": "2026-01-01", "until": "2026-12-31"}
+MAY25, MAY26 = datetime(2025, 5, 1, tzinfo=UTC), datetime(2026, 5, 1, tzinfo=UTC)
+
+
+async def test_r8_one_year_of_a_customer_holds_that_year_only(f) -> None:
+    w = f.w
+    company, other = w.company("client"), w.company("other")
+    want: dict[str, set[str]] = {"25": set(), "26": set()}
+    n = 0
+    for year, at in (("25", MAY25), ("26", MAY26)):
+        for cur in ("INR", "INR", "USD"):
+            n += 1
+            want[year].add(f.add(
+                w.mail(f"t{n}", w.at("client"), w.me, at=at + timedelta(days=n)),
+                f"{10 ** n}.00", currency=cur, kind="purchase_order"))
+        f.add(w.mail(f"o{year}", w.at("other"), w.me, at=at), "5.00", kind="purchase_order")
+        # An invoice of the same sale never adds to the orders.
+        f.add(w.mail(f"i{year}", w.at("client"), w.me, at=at), "7.00")
+    await w.go()
+    assert other
+    name = f.name(company)
+    sums = {"25": {"INR": ("110.00", 2), "USD": ("1000.00", 1)},
+            "26": {"INR": ("110000.00", 2), "USD": ("1000000.00", 1)}}
+    for year, days in (("25", Y25), ("26", Y26)):
+        got = await f.read(name, fact_type="purchase_order", **days)
+        assert _ids(got) == want[year] and _sums(got) == sums[year]
+        assert {r["customer"]["id"] for r in got["rows"]} == {company}
+        # A page of one row, and each page: the count and the totals are whole.
+        for skip in range(3):
+            page = await f.read(name, fact_type="purchase_order", limit=1, offset=skip, **days)
+            assert [r["id"] for r in page["rows"]] == [got["rows"][skip]["id"]]
+            assert page["total_count"] == 3 and _sums(page) == sums[year]
+            assert page["truncated"] is (skip < 2)
+
+
+@pytest.mark.parametrize("first", [MAY25, MAY26], ids=["old-first", "new-first"])
+async def test_r8_the_periods_add_up_and_a_fact_counts_once(f, first) -> None:
+    """One key in two mailboxes, in two years. The survivor is the row that was
+    written first, and only the date of ITS mail counts."""
+    w = f.w
+    company = w.company("client")
+    second = w.box(f"info@our-{w.tag}.test")
+    later = MAY26 if first == MAY25 else MAY25
+    one = f.add(w.mail("t", w.at("client"), w.me, at=first), "50.00", key="invoice|inv-1")
+    f.add(w.mail("t", w.at("client"), w.me, aid=second, at=later), "50.00", aid=second,
+          key="invoice|inv-1")
+    alone = {MAY25: f.add(w.mail("a", w.at("client"), w.me, at=MAY25), "1.00"),
+             MAY26: f.add(w.mail("b", w.at("client"), w.me, at=MAY26), "2.00")}
+    lost = w.mail("c", w.at("client"), w.me)
+    f.add(lost, "4.00")
+    h.seed(w.p, "UPDATE email_messages SET received_at = NULL WHERE id = CAST(:i AS uuid)",
+           i=lost)
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    days = {MAY25: Y25, MAY26: Y26}
+    for who in (None, f.name(company)):
+        mine, twin = await f.read(who, **days[first]), await f.read(who, **days[later])
+        every = await f.read(who)
+        assert _ids(mine) == {one, alone[first]}
+        assert _ids(twin) == {alone[later]}
+        assert mine["undated"] == twin["undated"] == 1
+        assert mine["total_count"] + twin["total_count"] + 1 == every["total_count"] == 4
+        assert _sums(every) == {"INR": ("57.00", 4)}
+        assert sum(Decimal(_sums(b)["INR"][0]) for b in (mine, twin)) == Decimal("53.00")
+
+
+async def test_r8_a_customer_match_in_one_mailbox_never_moves_a_fact_to_two_years(f) -> None:
+    """The first row of the key matches by its LINK, and its twin by its TEXT.
+    With the dates in the search for the customers, the year of the twin finds
+    no company. The first row then leaves the fold, and the twin counts too."""
+    w = f.w
+    company = w.company("client")
+    second = w.box(f"info@our-{w.tag}.test")
+    name = f.name(company)
+    one = f.add(w.mail("t", w.at("client"), w.me, at=MAY25), "50.00", key="invoice|inv-1")
+    two = f.add(w.mail("t", w.at("stranger"), w.me, aid=second, at=MAY26), "50.00",
+                aid=second, key="invoice|inv-1")
+    await w.go()
+    await w.run(lambda db: job.reconcile(db, w.org, second))
+    assert w.rows()["t"][0] == company and w.rows(second)["t"][0] is None
+    for by_text in (False, True):
+        if by_text:
+            h.seed(w.p, "UPDATE email_insights SET counterpart = :n WHERE id = "
+                   "CAST(:i AS uuid)", i=two, n=name)
+        assert _ids(await f.read(name)) == {one}
+        assert _ids(await f.read(name, **Y25)) == {one}
+        year = await f.read(name, **Y26)
+        assert _ids(year) == set() and year["totals"] == [] and year["undated"] == 0
+    # The second mailbox alone holds its own fact, in its own year.
+    assert _ids(await f.read(name, account_id=second, **Y26)) == {two}
+
+
+async def test_r8_dates_open_no_fact_of_another_member(f) -> None:
+    w = f.w
+    company = w.company("client")
+    rita, name = f"rita-{w.tag}{h.SUFFIX}", f.name(company)
+    hers_box = w.box(f"rita@our-{w.tag}.test", owner=f"rita-{w.tag}")
+    apart = w.box(f"nda@our-{w.tag}.test")
+    h.seed(w.p, "UPDATE email_accounts SET in_all_inboxes = false WHERE id = "
+           "CAST(:a AS uuid)", a=apart)
+    mine = f.add(w.mail("t", w.at("client"), w.me, at=MAY26), "7.00")
+    hers = f.add(w.mail("t", w.at("client"), w.me, aid=hers_box, at=MAY26), "9.00",
+                 aid=hers_box)
+    nda = f.add(w.mail("t", w.at("client"), w.me, aid=apart, at=MAY26), "3.00", aid=apart)
+    # An undated mail of each one: a count tells about another mailbox too.
+    for box in (hers_box, apart):
+        lost = w.mail("u", w.at("client"), w.me, aid=box)
+        f.add(lost, aid=box)
+        h.seed(w.p, "UPDATE email_messages SET received_at = NULL WHERE id = "
+               "CAST(:i AS uuid)", i=lost)
+    await w.go()
+    for box in (hers_box, apart):
+        await w.run(lambda db, box=box: job.reconcile(db, w.org, box))
+    for who in (None, name):
+        got = await f.read(who, **Y26)
+        assert _ids(got) == {mine} and _sums(got) == {"INR": ("7.00", 1)}
+        assert got["undated"] == 0
+        theirs = await f.read(who, member=rita, **Y26)
+        assert _ids(theirs) == {hers} and theirs["undated"] == 1
+        shut = await f.read(who, account_id=hers_box, **Y26)
+        assert shut["rows"] == shut["totals"] == [] and shut["undated"] == 0
+        own = await f.read(who, account_id=apart, **Y26)
+        assert _ids(own) == {nda} and own["undated"] == 1
+    # A member with no CRM access: no name, and no match by it.
+    every = await f.read(perms=(), **Y26)
+    assert _ids(every) == {mine} and every["rows"][0]["customer"] is None
+    named = await f.read(name, perms=(), **Y26)
+    assert named == await f.read(f"{NAME}nobody", perms=(), **Y26)
+    assert named["total_count"] == named["undated"] == 0
+
+
+async def test_r8_the_demo_question_through_the_real_tool(f, monkeypatch) -> None:
+    """"What did customer Z order from us this year?" on the fixture of MIQ-1:
+    the REAL tool, its real ``_get``, the real route and the real SQL. Only the
+    network is a fake. It does not prove that a model picks these arguments."""
+    from zoneinfo import ZoneInfo
+
+    from tests.unit.test_email_insights_route import agents
+
+    fx, w = mi.build(), f.w
+    w.aid = w.box("sales@ourshop.example")
+    # The customer with orders in both years, and the most of them.
+    zed = max(fx.counterparts, key=lambda c: min(sum(
+        m.counterpart == c.key and m.kind == "order" and m.received_at.startswith(y)
+        for m in fx.mails) for y in ("2025", "2026")))
+    company = w.company()
+    w.contact(zed.person, company)
+    want: dict[int, list[Decimal]] = {}
+    for m in fx.mails:
+        at = datetime.fromisoformat(m.received_at)
+        mid = w.mail(m.thread, m.sender, m.recipient, folder=m.folder, at=at)
+        if m.kind not in ("order", "invoice"):
+            continue
+        # The extractor writes an order as ``finance`` and ``purchase_order``.
+        f.add(mid, f"{m.amount}.00",
+              kind="purchase_order" if m.kind == "order" else "invoice")
+        if m.kind == "order" and m.counterpart == zed.key:
+            want.setdefault(at.astimezone(ZoneInfo("Asia/Kolkata")).year, []).append(
+                Decimal(m.amount))
+    assert want[2026] and want[2025], "the fixture has orders in both years"
+    await w.go()
+
+    async def _request(method: str, path: str, *, params: dict[str, Any],
+                       **_kw: Any) -> Any:
+        resp = await _route(f, path, params)
+        agents._raise_if_error(resp, method, path)
+        return resp
+
+    monkeypatch.setattr(agents, "_request", _request)
+    name = f.name(company)
+
+    async def ask(**days: str) -> str:
+        return await agents.query_insights(
+            "finance", fact_type="purchase_order", window="all", counterpart=name,
+            limit=500, **days)
+
+    for year in (2025, 2026):
+        out = (await ask(since=date(year, 1, 1).isoformat(),
+                         until=date(year, 12, 31).isoformat())).splitlines()
+        n = len(want[year])
+        assert out[0] == f"Facts from mail (window all): {n} of {n} shown."
+        assert out[1] == f"Period: mail of {year}-01-01 to {year}-12-31 (Asia/Kolkata)."
+        assert [x for x in out if x.startswith("•")] == [
+            f"• INR receivable: {sum(want[year])}.00 ({n} facts)"]
+        assert sum(f"customer {name}" in x for x in out) == n
+    every = (await ask()).splitlines()
+    assert every[1] == "Period: mail of all dates."
+    amounts = [a for year in want.values() for a in year]
+    assert f"• INR receivable: {sum(amounts)}.00 ({len(amounts)} facts)" in every

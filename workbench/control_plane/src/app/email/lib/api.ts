@@ -145,6 +145,7 @@ function mapAccount(raw: Record<string, unknown>): EmailAccount {
     importEstimate: optionalCount(raw.import_estimate),
     // EM-S11. Absent with no run in flight.
     rulesJob: mapRulesJob(raw.rules_job),
+    sweepJob: mapRulesJob(raw.sweep_job),
     // EM-T6c. Null before the first meter run. A limit the gateway does not
     // send stays absent, and then Email draws no storage UI (EM-T6e).
     storedBytes: optionalCount(raw.stored_bytes),
@@ -1909,10 +1910,23 @@ export async function submitRuleFeedback(params: {
   sender?: string;
   /** Set when the correction was a conversation-status fix (thread status set
    *  directly, since learned patterns are overridden for those rules). */
-  status_correction?: { ok: boolean; status?: string; label?: string } | null;
+  status_correction?: {
+    ok: boolean;
+    status?: string;
+    label?: string;
+    /** Only sent as `false`: the status was saved, and the thread still has
+     *  its old label. */
+    label_changed?: boolean;
+    /** Why, when the gateway knows it: the provider refused the sign-in, or
+     *  other work held the messages of the thread. */
+    label_problem?: "sign_in" | "busy";
+  } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
   label_correction?: { removed: string[]; added: string[] } | null;
+  /** Only sent as `false`: the thread status was saved, and the rest of the
+   *  correction was not (the explanation, the patterns, the labels). */
+  lesson_saved?: boolean;
 }> {
   return gatewayFetch("/email/rules/feedback", {
     method: "POST",
@@ -2171,10 +2185,14 @@ export async function testRules(params: {
 
 export async function getRulesHistory(
   accountId?: string,
-  limit = 100
+  limit = 100,
+  /** EM-S11b: the start time of a run, as the gateway gave it. The list then
+   *  holds the rows written from that time, newest act first. */
+  since?: string | null
 ): Promise<ExecutedRule[]> {
   const sp = new URLSearchParams({ limit: String(limit) });
   if (accountId) sp.set("account_id", accountId);
+  if (since) sp.set("since", since);
   const res = await gatewayFetch<{ history: ExecutedRule[] }>(
     `/email/rules/history?${sp}`
   );
@@ -2630,6 +2648,9 @@ export async function getCleanupStatus(
     /** History stamped rules-processed so it never reaches the model-driven
      *  rule run. This is what keeps a big backfill from costing anything. */
     held_back?: number;
+    /** EM-S11b: the plain cause of a failed run, and its code. */
+    error_cause?: string | null;
+    error_code?: string | null;
   }
 > {
   return gatewayFetch(

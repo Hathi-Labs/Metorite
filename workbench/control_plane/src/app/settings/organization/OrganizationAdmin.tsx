@@ -300,7 +300,8 @@ export default function OrganizationAdmin() {
   // report itself reads only when the tab opens. A link to `?tab=usage` waits
   // on the check, and falls back to Members when no tab draws.
   const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
-  const usage = useUsageReport(canReadUsage, tab === "usage");
+  // ORG-USAGE-4b: `?start=&end=` names the range that the tab reads.
+  const usage = useUsageReport(canReadUsage, tab === "usage", search);
   const shownTab =
     tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members") : tab;
   // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
@@ -743,10 +744,16 @@ export default function OrganizationAdmin() {
         ) : shownTab === "usage" ? (
           // Its own read, so it does not wait on the roster below.
           <UsageTab
+            // A read of a link drops the dates that the admin typed.
+            key={usage.linkRead}
             report={usage.report}
             loading={usage.loading}
             error={usage.error}
             onRefresh={usage.refresh}
+            range={usage.range}
+            rangeError={usage.rangeError}
+            onRange={usage.setRange}
+            serverToday={usage.serverToday}
           />
         ) : shownTab === "seats" ? (
           // The seat tab reads the ROSTER (`members`) this page already loaded,

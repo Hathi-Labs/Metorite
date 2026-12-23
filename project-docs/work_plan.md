@@ -224,7 +224,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
 | WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: after CI rungs 1, 2 and 4, in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
-| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · MIQ-5a (task 5690), MIQ-2 (task 5656) and MIQ-9a (task 5663) merged dark · MIQ-3 (task 5657) built dark | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
+| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · MIQ-5a (task 5690), MIQ-2 (task 5656), MIQ-9a (task 5663), MIQ-3 (task 5657) and MIQ-9b (task 6456) merged dark · MIQ-9c (task 6479) built dark | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
@@ -5402,7 +5402,7 @@ Owner directive, 2026-11-03, in chat. Board: **WS-PT**, owner `specs/one_project
 
 The agent showed the cause. The inbox added every company task assigned to the member that the member had not planned, under "From Projects". The owner then chose from three options.
 
-1. **The inbox holds captures only.** A capture is a task that the member made through chat, quick capture, email, a meeting or a reminder. A capture filed to a company project stays in the inbox until the member plans it.
+1. **The inbox holds captures only.** A capture is a task that the member made through chat, quick capture, email, a meeting or a reminder. A capture filed to a company project stays in the inbox until the member plans it. *(Amended by D274: Enter on a visible project files the task and plans it.)*
 2. **Assigned work goes to My tasks.** A company task that another person or an agent assigns to the member shows in My tasks with a "New" mark and a count. Nothing shows twice, and nothing is lost.
 3. **The chat tools show the same inbox as the app.** `my_work(view="inbox")` and `my_tasks_list("inbox")` return exactly the inbox rows.
 4. **No auto-archive.** Done tasks stay until the member archives them. The member selects many tasks and archives them at once, with Undo, and finds them in one Archive view.
@@ -7403,6 +7403,25 @@ The owner accepted six recommendations:
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D273 entries exist. Each slice of §12.8 names its own fences. **Re-check this number at merge.** Four open `wa-*` branches held D272 on 2026-12-12.
 
+### D274 — Enter on a visible project files the task, and it does not wait in To sort. The screens drop the GTD words. It amends D170 item 1 (DECIDED, owner, 2026-12-23)
+
+D274 (2026-12-23, owner, in chat, recorded on task 6559). Owning spec: **`specs/one_projects_app.md` §9f**. Board: epic 6575.
+
+```text
+"Philosophy should be the minimum: the fastest, easiest, low-friction workflow possible, from capturing a task to adding it and processing it into a particular project, and then eventually working on it and completing it."
+"Approve this flow, write the spec and make the build tasks"
+```
+
+The owner approved a clickable mock. It sets three rules.
+
+1. **Plain words.** No screen shows a GTD word. §9f.4 holds the table. The stored dispositions do not change.
+2. **Enter on a visible project plans the task.** When the capture box names a project and the member presses Enter, the task goes to that project. It does not stay in To sort. D170 item 1 said that a capture filed to a company project stays in the inbox until the member plans it. That sentence no longer holds for this path. D-MD-7 of `my_day_command_centre.md` changes in the same way.
+3. **The app guesses, and the member confirms.** The app never files a task with no Enter.
+
+**What does not change.** To sort still holds only captures (D170). An email, a meeting or a chat capture with no confirmed project still goes there. The letter keys stay out (owner, 2026-10-13), although the mock had them. D53, D62 and D12 stand.
+
+Fence: `tests/unit/test_projects_plain_capture_r8.py` (new, PF-3). Advisory until PF-3 builds.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7414,6 +7433,7 @@ Fence: `tests/unit/test_decision_ids.py` fails when two D273 entries exist. Each
 | Groups admin UI + seeding | **WS-13 / Centers B** | groups_sessions_authority §6.5 · org_access §8 Ph2 · multiplayer §4.5 |
 | Team-instanced agents | **WS-14 / Centers C3** (mechanism per D3) | `docs/multiplayer/agent-kinds.md` §6/§8 — **note the path: it is under `docs/multiplayer/`, not `project-docs/specs/`**, and its §6 roster is a **design proposal, not a work list** (seven of its twelve agents do not exist; it contradicts three shipped `config.json` files — both annotated there 2026-08-03) · agent_architecture §6/§12A · memory_architecture §6.1 · groups §6.2 |
 | **The offer and the account model**: seat tiers, the AI allowance, individual mode, the upgrade to a team, one person in many orgs, and global sales || **WS-PLN — `specs/seat_plans.md`** (D152) | `launch_surface.md` §4 keeps the flat offer until PLN-50 · `customer_console.md` owns the catalog tables · `credit_pricing.md` owns the worth of a credit |
+| **Sign-in and joining**: the landing decision at sign-in, join by a proved email domain, the seat rule at the join, and what an operator may do to a member | **WS-SGN — `specs/signin_and_joining.md`** (PROPOSED 2026-12-23, task 6610) | `customer_console.md` CP-2b, CP-2c, CP-2f, CP-2h and CP-2i (the registry and the resolve) · `seat_plans.md` §8a (many companies) · `onboarding.md` OB-22 · `colleague_onboarding.md` §6 · `navigation_shell.md` (the no-company screen) |
 | Shared mailboxes | ⚠️ **OWNERLESS IN FACT — do not dispatch** (measured 2026-08-03) | D5 assigns implementation to `email_app_master_plan.md`, sequenced by WS-14. That spec contains **zero** occurrences of "shared mailbox", and `email_account_member` — cited as Phase-2 content by `department_centers.md` and `org_access_control.md:311` — **exists nowhere in the repo** (0 hits in `*.sql` and `*.py`). D5's *sequencing* stands; its *ownership* is nominal. **Next action is a doc action, not a build:** either `email_app_master_plan.md` gains a section for it, or this row names a different owner. Recorded in `department_centers.md` C2. | org_access §8 Ph2 · groups §1 · research §16.7 |
 | Per-Center approvals routing | **WS-14 C4 — 🔴 OWNER-DECISION, not dispatchable** | `org_access_control.md:405` Q2 is open verbatim (*"who is asked? … per-module approvers is a Phase 2 question"*), **and there is no column to route on**: `infra/postgres/66_pending_actions.sql:13-38` carries no requesting-member, group or Center column. ⚠️ **Corrected 2026-08-03** — this cell used to add "(`actor` is the proposing *agent*)", which is **false**: two of `actor`'s six writers put the requesting human in the string (`routes/apps/tools.py:393`, `routes/apps/actions.py:345`, both `actor=f"app:{slug}:{email}"`), so a group **is** derivable there. The verdict holds on the real evidence — `actor` is free text with five shapes (`app:<slug>:<email>` · `app:<slug>` · `workflow:<name>` · `tasks:<provider>` · `tasks:clickup:ws:<id>`) and a human in only **two of six** proposers, so a Center inbox filtered on it would be silently empty for every workflow-, publish- and provider-originated proposal. The new column must be written by every proposer, not parsed from an ad-hoc string. Evidence: `department_centers.md` C4. The ticket is "answer Q2, then add a column", never "add a filter" |
 | Cost attribution | **WS-6** (D1) | multiplayer §5.3/Ph4 · agent-kinds §9 Q4 · Centers D |
@@ -7752,6 +7772,13 @@ and one thing that cannot be written until a second person exists.
 >
 > Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
+>
+> **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
+> *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
+> With the flag on, the "Where to run" picker shows the places in groups. It
+> adds no start and no credential. Off, the default, the read is as before. The
+> flip changes what each member of the org sees, so it is an owner act under
+> `specs/metorite_forge.md` §19, fenced by `tests/unit/test_agent_place.py`.
 >
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*

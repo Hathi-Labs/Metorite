@@ -43,7 +43,7 @@ import {
 import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
 import { useSortRuns } from "./hooks/useSortRuns";
-import { sortSignInStep } from "./lib/sortRun";
+import { endRun, RUN_KINDS, type RunKind, runJob, runKey, sortSignInStep, type SortEnd } from "./lib/sortRun";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
 import { AutoRunNotice } from "./components/AutoRunNotice";
@@ -132,6 +132,7 @@ export default function EmailPage() {
   // EM-S11: "See what changed" opens AI Settings on History. The view reports
   // when it opened, and the page clears the request.
   const [sortHistory, setSortHistory] = useState(false);
+  const [historySince, setHistorySince] = useState<string | null>(null);
 
   const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
   const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
@@ -245,6 +246,9 @@ export default function EmailPage() {
   );
   // The live set of the capability read, for the reconnect banner (EM-G8-f1).
   const liveConnect = liveProviders(connectProviders);
+  // EM-S11b: the inbox line and the Email Cleaner name the same step.
+  const signInStepOf = (account: EmailAccount, run: RunKind) =>
+    sortSignInStep(reconnectAction(account, liveConnect), run);
   useEffect(() => {
     if (connectParamRef.current || accounts.length === 0) return;
     if (!wantsConnectChoices(window.location.search)) return;
@@ -405,14 +409,21 @@ export default function EmailPage() {
   // EM-S11: the rules step draws the run of its own mailbox.
   const rulesStepFor = setupStage === "rules" ? selectedAccountId : null;
   const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });
-  // A run of the rules over older mail polls too, so its row counts up.
-  const sortingPending = accounts.some((a) => a.rulesJob);
-  const { ends: sortEnds, dismiss: dismissSortEnd } = useSortRuns(accounts, refreshAccounts);
-  const sortEndsShown = accounts.flatMap((account) => {
-    const end = sortEnds.get(account.id);
-    // A new run of the same mailbox hides its old end.
-    return end && !account.rulesJob ? [{ account, end }] : [];
-  });
+  // A run of the rules or a sweep polls too, so its row counts up.
+  const {
+    ends: sortEnds,
+    dismiss: dismissSortEnd,
+    expect: expectRun,
+    awaiting: sweepAwaited,
+  } = useSortRuns(accounts, refreshAccounts);
+  const sortingPending = sweepAwaited || accounts.some((a) => a.rulesJob || a.sweepJob);
+  const sortEndsShown = accounts.flatMap((account) =>
+    RUN_KINDS.flatMap((run) => {
+      const end = sortEnds.get(runKey(account.id, run));
+      // A new run of the same kind hides its old end.
+      return end && !runJob(account, run) ? [{ account, end }] : [];
+    }),
+  );
   // ── The mail history (HIST-3, task 5264, §14.4.5b) ──
   // The gate and the stored count of each mailbox. The extend act is on for
   // a mailbox only when HIST-2's route says so (`useMailHistory`).
@@ -681,10 +692,12 @@ export default function EmailPage() {
     [selectedAccountId, selectAccount, openFromSetup]
   );
 
-  // EM-S11: "See what changed" opens the History of the mailbox that ran.
+  // EM-S11: "See what changed" opens the History of the mailbox that ran, on
+  // the rows from the start of that run (EM-S11b).
   const openSortHistory = useCallback(
-    (account: EmailAccount) => {
+    (account: EmailAccount, end: SortEnd) => {
       if (account.id !== selectedAccountId) selectAccount(account.id);
+      setHistorySince("since" in end ? (end.since ?? null) : null);
       setSortHistory(true);
       openFromSetup("ai-settings");
     },
@@ -1152,9 +1165,15 @@ export default function EmailPage() {
             mailHistory={mailHistory}
             onExtendHistory={extendHistory}
             openHistory={sortHistory}
+            historySince={historySince}
             onHistoryOpened={() => setSortHistory(false)}
             onPastRunStarted={() => void refreshAccounts()}
-            signInStep={selectedAccount ? sortSignInStep(reconnectAction(selectedAccount, liveConnect)) : undefined}
+            onSweepStarted={(id) => {
+              expectRun(id, "sweep");
+              void refreshAccounts();
+            }}
+            signInStep={selectedAccount ? signInStepOf(selectedAccount, "rules") : undefined}
+            sweepSignInStep={selectedAccount ? signInStepOf(selectedAccount, "sweep") : undefined}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
@@ -1368,8 +1387,8 @@ export default function EmailPage() {
           onDismissEnd={(a) => setHistoryEndRows((rows) => rows.filter((r) => r.id !== a.id))}
           sortEnds={sortEndsShown}
           onSortHistory={openSortHistory}
-          onDismissSortEnd={(a) => dismissSortEnd(a.id)}
-          signInStepFor={(a) => sortSignInStep(reconnectAction(a, liveConnect))}
+          onDismissSortEnd={(a, end) => dismissSortEnd(a.id, endRun(end))}
+          signInStepFor={(a, end) => signInStepOf(a, endRun(end))}
         />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──
@@ -1434,7 +1453,7 @@ export default function EmailPage() {
               replaceAccount(updated);
               void refreshAccounts();
             }}
-            sorting={sortingRow(selectedAccount)}
+            sorting={selectedAccount.rulesJob ? sortingRow(selectedAccount) : null}
             mailboxes={accounts}
           />
         )}
@@ -1613,6 +1632,7 @@ export default function EmailPage() {
         defaultSubject={composeDefaults?.subject}
         defaultCc={composeDefaults?.cc}
         replyToBody={composeDefaults?.replyToBody}
+        keptBody={composeDefaults?.keptBody}
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}
         handOver={composeDefaults?.handOver}

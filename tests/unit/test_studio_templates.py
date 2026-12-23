@@ -98,6 +98,7 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "quote-builder": {"code"},
     "leave-planner": {"code"},
     "purchasing": {"code"},
+    "expenses": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -146,6 +147,23 @@ def test_no_colour_px_or_credential(tid: str) -> None:
     assert not re.search(r"\b(color|colour|font|password|secret|token|api_?key)\b", text, re.I)
 
 
+@pytest.mark.parametrize("tid", list(reg.TEMPLATE_IDS))
+def test_the_chat_skill_of_each_template_builds_its_pack(tid: str) -> None:
+    """An action that no pack tool serves drops the whole skill (task 6419)."""
+    from acb_skills import skill_packs as sp
+
+    doc = reg.get_template(tid)
+    if not doc.get("skill"):
+        return
+    objects = [[o["name"], [f["key"] for f in o["fields"]]] for o in doc.get("objects", [])]
+    declared = [[a["id"], a["uses"], bool(a.get("set"))] for a in doc.get("actions", [])]
+    built = sp.build_app(
+        "00000000-0000-0000-0000-000000000001", doc["name"], 1, "e" * 64,
+        doc["skill"], objects, max_tools=20, declared_actions=declared,
+    )
+    assert not isinstance(built, str), f"{tid}: {built}"
+
+
 def test_an_unknown_template_answers_none_and_a_copy_is_fresh() -> None:
     assert reg.get_template("nope") is None
     assert reg.get_template(None) is None
@@ -191,7 +209,7 @@ def test_a_framed_template_declares_a_rail_over_its_pages(tid: str) -> None:
 OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
-NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing")
+NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -395,6 +413,19 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
+def test_the_back_field_of_each_lines_relation_is_hot() -> None:
+    """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
+    seen = set()
+    for tid in CODE_IDS:
+        objects = {o["name"]: {f["key"]: f for f in o["fields"]} for o in reg.get_template(tid)["objects"]}
+        for name, fields in objects.items():
+            for field in fields.values():
+                if field.get("lines"):
+                    seen.add(tid)
+                    assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
+    assert seen >= {"expenses", "purchasing", "quote-builder"}
+
+
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
     """The list, the install and the publish ask `_template_served`. An org off
     `STUDIO_CODE_FIRST_ORGS` gets no reference app, and each block template stays served."""
@@ -457,7 +488,7 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
 
 
 def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
-    assert reg.REPLACED_BY == {"purchase-requests": "purchasing"}
+    assert reg.REPLACED_BY == {"purchase-requests": "purchasing", "expense-claims": "expenses"}
     for old, new in reg.REPLACED_BY.items():
         assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
         assert new in reg.CODE_TEMPLATE_IDS, new

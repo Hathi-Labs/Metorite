@@ -986,6 +986,22 @@ def dispatch_record_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def forge_steer_allowed(organization_id: object) -> bool:
+    """True when ``forge_steer_orgs`` allows *organization_id* (FORGE-STEER).
+
+    The ONE reader of ``FORGE_STEER_ORGS``, for both units. Off, the edge
+    hides ``report_session_reach``, the gateway route answers 404, and no run
+    read carries ``reach`` or ``steers``. The shape and the parser are those
+    of ``agent_box_health_orgs``, and the default is empty. The caller passes
+    the organization of the session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().forge_steer_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def _studio_listed(raw: object, organization_id: object) -> bool:
     """True when the comma list *raw* holds ``*`` or *organization_id*. The
     grammar of the Studio flags (``gateway.routes.studio.flags``): each entry
@@ -2159,6 +2175,11 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # AGENT_DISPATCH_RECORD_ORGS, which the gateway and the edge both read,
     # and AGENT_MAP_ORGS, which only the gateway reads.
     ("POST", "/projects/agent-runs/{run_id}/dispatches"),
+    # FORGE-STEER: `report_session_reach`. The program that started a session
+    # says how to reach it, for its own open run. Class X in the chat
+    # manifest: only a signed agent sends it, and a person gets 403. Dark
+    # behind FORGE_STEER_ORGS, which the gateway and the edge both read.
+    ("POST", "/projects/agent-runs/{run_id}/reach"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.
     ("PUT", "/projects/agent-runs/{run_id}/plan"),

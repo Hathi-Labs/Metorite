@@ -698,12 +698,16 @@ class StatusSetIn(BaseModel):
 
 
 async def _resolve_set_choice(
-    db: Any, project_id: str, payload: StatusSetIn,
+    db: Any, vis: Any, project_id: str, payload: StatusSetIn,
 ) -> tuple[str | None, list[Any]]:
     """What the node would use, and the lanes it would have.
 
     Returns ``(source_project_id, lanes)``. ``source_project_id`` is ``None``
     for a dormant set, which is already this node's own rows.
+
+    Task 6484 (§14.9 rule 4): ``copy_from`` must be a node that the member
+    can see. Any other id is 404, as a direct link is, so the preview never
+    shows the lanes of a hidden project.
     """
     mode = (payload.mode or "").strip().lower()
     if mode not in ("inherit", "own"):
@@ -731,6 +735,7 @@ async def _resolve_set_choice(
         return source, await _lanes_of(db, source)
 
     if payload.copy_from:
+        await load_visible_project(db, vis, payload.copy_from)
         source = await status_owner_id(db, payload.copy_from)
         return source, await _lanes_of(db, source)
 
@@ -1075,7 +1080,7 @@ async def preview_status_set(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, project_id)
-        _source, lanes = await _resolve_set_choice(db, project_id, payload)
+        _source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         moves = await _moves_for(db, project_id, lanes)
         return {
             # Task 3885: "inherit" shows the lanes of the space above, which
@@ -1110,7 +1115,7 @@ async def set_status_set(
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
         mode = (payload.mode or "").strip().lower()
-        source, lanes = await _resolve_set_choice(db, project_id, payload)
+        source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         if not lanes:
             raise HTTPException(
                 status_code=422,
@@ -1230,9 +1235,13 @@ async def set_status_set(
                 if mode == "inherit" else "Statuses are now this project's own"
             ),
         )
+        # Task 6484: "inherit" can take the lanes of a space above that the
+        # writer cannot see. The echo names it by no id, as the status set does.
+        owner_hidden = bool(await _hidden_ids(db, vis, project_id, owner))
         return {
             "project_id": project_id, "owns": mode == "own",
-            "owner_id": owner, **result,
+            "owner_id": None if owner_hidden else owner,
+            "owner_hidden": owner_hidden, **result,
         }
 
 

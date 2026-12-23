@@ -262,6 +262,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         " gives out through dispatch_task, from its own open run. The chat gives"
         " out no task, and a person gets 403."
     ),
+    # FORGE-STEER (metorite_forge.md §11.9).
+    ("POST", "/projects/agent-runs/{run_id}/reach"): (
+        "FORGE-STEER. The MCP door only: the program that started a session"
+        " reports how to reach it through report_session_reach, for its own open"
+        " run. The chat starts no session, and a person gets 403."
+    ),
     # WS-55 MCP-G28b (external_agent_access.md §9.2, task 2541).
     ("POST", "/projects/tasks/batch"): (
         "MCP-G28b. The MCP door only: update_tasks sends its whole call as one"
@@ -386,6 +392,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/agent-runs/{run_id}/jobs"),
         # WS-MCP SW-108b-1: `dispatch_task` (agent_coordination.md SW-108b-1).
         ("POST", "/projects/agent-runs/{run_id}/dispatches"),
+        # FORGE-STEER: `report_session_reach`.
+        ("POST", "/projects/agent-runs/{run_id}/reach"),
         # WS-MCP SW-32: `set_run_plan` (agent_coordination.md SW-32). It
         # replaces the plan of the agent's own run.
         ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -455,6 +463,7 @@ NEVER_ON_THE_EDGE = (
     ("POST", "/studio/packages/{package_id}/install"),
     ("DELETE", "/studio/packages/{package_id}/install"),
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    ("PUT", "/studio/packages/{package_id}/install/roles"),
     ("POST", "/studio/packages/{package_id}/share"),
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),

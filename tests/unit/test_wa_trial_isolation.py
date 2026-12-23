@@ -333,7 +333,7 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     those."""
     gcp = ROOT / "deploy/gcp"
     dropins = gcp / "units" / "acb-wa-group-trial.service.d"
-    for path in sorted(p for p in gcp.rglob("*") if p.is_file()):
+    for path in sorted(p for p in gcp.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
         rel = path.relative_to(gcp)
         if path.suffix == ".md" or dropins in path.parents or path.name in AROH_NAMERS:
             continue

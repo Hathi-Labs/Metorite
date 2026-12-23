@@ -151,6 +151,7 @@ describe("EmailDetail acts in the mailbox of the mail (MB-2)", () => {
     expect(uses.length).toBe(2); // the store destructure and mailboxOf(...)
     for (const call of [
       "getSignatureText(selectedAccountId",
+      "getSignatureForms(selectedAccountId",
       "listThread(selectedAccountId",
       "sendDraft(selectedAccountId",
       "accountId: selectedAccountId",

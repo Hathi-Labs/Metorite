@@ -83,7 +83,7 @@ export interface Email {
 
 /** `rules_job` of `GET /email/accounts` (EM-S11). */
 export interface RulesJob {
-  /** `downloading` fetches the older mail. `processing` runs the rules. */
+  /** `downloading` fetches the older mail. `processing` does the work. */
   phase: "downloading" | "processing";
   processed: number;
   total: number;
@@ -134,6 +134,8 @@ export interface EmailAccount {
    * before EM-S11.
    */
   rulesJob?: RulesJob | null;
+  /** `sweep_job` (EM-S11b): the sweep of the Email Cleaner in flight. */
+  sweepJob?: RulesJob | null;
   // ── Guided onboarding (EM-T6, spec §10.4.7) ──
   // Each field is optional. A gateway before EM-T6a or EM-T6b sends none of
   // them, and the UI then keeps the behaviour it had before (EM-T6d).
@@ -742,6 +744,13 @@ export interface AssistantSettings {
    *  recognises it (a client-side re-derivation could drift by whitespace and
    *  get double-signed). */
   signature_text?: string;
+  /** The text of the signature of a reply and of a forward (WS-17 SG-5b). ""
+   *  means that the member chose none. An older gateway sends neither. */
+  signature_text_reply?: string;
+  signature_text_forward?: string;
+  /** Each form that a stored draft of this mailbox can hold, in any reply
+   *  mode. An older gateway does not send it. */
+  signature_texts_held?: string[];
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */
