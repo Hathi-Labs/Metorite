@@ -1138,14 +1138,15 @@ Fences (R7):
 3. The call runs outside every `tenant_session`. There `_BACKGROUND_HELD` is None, so each run takes the background gate itself (`acb_common/db.py`). The pass holds one connection at a time.
 4. At least one run started: the row ends `done`, `to_flow`. A `DuplicateDelivery` counts as a start, so a replay makes no fallback task.
 5. **The fallback.** No run started, for example on the run cap or a refused node. Then one transaction does these steps in this order:
-   - A conditional UPDATE from `running` with `flow_due`. When it changes no row, the transaction stops.
-   - The chat row `FOR UPDATE`, then `lock_capture`, then the project `FOR SHARE`. This is the lock order of rule 10.
+   - The chat row `FOR UPDATE`. Then a conditional UPDATE from `running` with `flow_due`. When it changes no row, the transaction stops.
+   - A person can take the thread after step 1. Then rules 3 and 4 apply: the message becomes a comment on that live task, and the row ends `done` with no code. Past the comment cap, it ends `ignored`, `comment_cap`. No second task opens (task 5515).
+   - Then `lock_capture`, then the project `FOR SHARE`. This is the lock order of rule 10.
    - Rules 6 to 9 apply again. Rule 6, 7 or 8 ends the row `ignored` with its own code, and makes no task.
    - Else the row ends `done`, `flow_fallback`. The consumer makes the task of rule 10 and sends no reply.
    - The chat then holds `pending` and the new `handover_task_id`, as after the claim of rule 10. So a person holds the thread.
 6. After 10 minutes, a row that stays `running` with `flow_due` ends `failed`, `flow_stale`. The stale end of `org_events.py` writes it, as for `reply_due`.
 
-**The cap.** A number starts at most 200 flow runs in 24 hours. The count reads the `wa_event` rows of the number that ended `to_flow`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
+**The cap.** At most 200 messages of a number start workflows in 24 hours. The cap counts messages, not runs (task 5515). One message starts one run of each published workflow that matches, so N workflows can give N times 200 runs. The engine also limits the runs that go at the same time: 2 for each workflow, 8 in total. The count reads the `wa_event` rows of the number that ended `to_flow`. Past the cap, rule 5a does not match, and the message goes to rule 6 and on.
 
 **WB-46a. The start (task 5116, HIGH, no migration).** The files:
 

@@ -26,6 +26,9 @@ R7 fences named here, one for each done-when of WB-46a:
 * ``wb46-model``: a workflow with an agent node starts no run. With a
   hand-over setting the row ends ``flow_fallback`` with a task and no reply.
   With no setting it ends ``ignored``, ``no_setting``.
+* ``wb46-taken``: a person takes the thread while the door runs, and no run
+  starts. The message becomes a comment on that task, and no second task opens.
+* ``wb46-lock``: the fallback locks the chat row before the ledger row.
 * ``wb46-cap``: the 201st start of one number in 24 hours goes to rule 6.
 * ``wb46-stale``: a row that stays ``running`` with ``flow_due`` for 10
   minutes ends ``failed``, ``flow_stale``.
@@ -430,6 +433,74 @@ def test_an_agent_node_with_no_setting_ends_no_setting(world, flows, calls, meta
     assert _ledger(p, row) == ("ignored", "no_setting")
     assert _tasks(p, chat) == [] and meta["payloads"] == []
     assert _chat_row(p, chat).conversation_state is None
+
+
+# ── wb46-taken and wb46-lock ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("state", ["pending", "open"])
+@pytest.mark.parametrize("capped", [False, True])
+def test_a_thread_that_a_person_took_gets_no_second_task(
+    world, flows, meta, monkeypatch, state, capped,  # noqa: F811
+):
+    from datetime import UTC, datetime
+
+    from gateway.routes.whatsapp import org_handover
+    from gateway.routes.workflows import triggers
+
+    p = world.p
+    _only(p, flows, "Flow 1 in A")
+    chat, _ = world.chat()
+    task = world.task()
+    row, _ = world.message(chat)
+    if capped:
+        monkeypatch.setattr(org_handover, "COMMENT_CAP", 0)
+
+    async def _door(*_a, **_kw):
+        _set_thread(p, chat, state=state, task=task, at=datetime.now(UTC))
+        return []
+
+    monkeypatch.setattr(triggers, "dispatch_event", _door)
+    _run(p, world.org)
+
+    assert _ledger(p, row) == (("ignored", "comment_cap") if capped else ("done", None))
+    assert _tasks(p, chat) == [], "a second task opened"
+    held = _chat_row(p, chat)
+    assert (held.conversation_state, held.task) == (state, task)
+    comments = _all(p, "SELECT id FROM pm_activities WHERE task_id = CAST(:t AS uuid) "
+                    "AND type = 'comment'", t=task)
+    assert len(comments) == (0 if capped else 1)
+    assert meta["payloads"] == []
+
+
+def test_the_fallback_locks_the_chat_before_the_ledger_row(
+    world, flows, meta, monkeypatch,  # noqa: F811
+):
+    from gateway.routes.whatsapp import org_events
+    from sqlalchemy.exc import OperationalError
+
+    p = world.p
+    _only(p, flows, "Agent flow in A")
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+    locked: list[bool] = []
+    real = org_events.claim_flow_fallback
+
+    async def _probe(db, event_pk):
+        with p.admin_engine.connect() as c:
+            try:
+                c.execute(text("SELECT id FROM wa_chats WHERE id = CAST(:c AS uuid) "
+                               "FOR UPDATE NOWAIT"), {"c": chat}).fetchone()
+                locked.append(False)
+            except OperationalError:
+                locked.append(True)
+        return await real(db, event_pk)
+
+    monkeypatch.setattr(org_events, "claim_flow_fallback", _probe)
+    _run(p, world.org)
+
+    assert locked == [True]
+    assert _ledger(p, row) == ("done", "flow_fallback")
 
 
 # ── wb46-cap ────────────────────────────────────────────────────────────────

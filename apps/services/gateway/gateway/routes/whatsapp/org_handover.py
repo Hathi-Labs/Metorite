@@ -897,7 +897,8 @@ def _flow_ids(flow: FlowStart, **more: Any) -> dict[str, Any]:
             "ledger_row": flow.event_pk, "chat_id": flow.chat_id, **more}
 
 
-async def _end_flow(db: Any, flow: FlowStart, state: str, code: str, **more: Any) -> bool:
+async def _end_flow(db: Any, flow: FlowStart, state: str, code: str | None,
+                    **more: Any) -> bool:
     moved = await org_events.end_flow(db, flow.event_pk, state, code)
     if moved:
         _log_c.info("whatsapp.handover.row", state=state, code=code, **_flow_ids(flow, **more))
@@ -907,20 +908,30 @@ async def _end_flow(db: Any, flow: FlowStart, state: str, code: str, **more: Any
 async def _apply_fallback(db: Any, flow: FlowStart) -> str | None:
     """The fallback of rule 5a, in the caller's ONE transaction (§14.3 WB-46,
     "The path of rule 5a" step 5). Returns the end code, or None when the
-    first UPDATE matched no row.
+    first UPDATE matched no row, or when the row ended with no code.
 
-    The order: the conditional UPDATE from ``running`` with ``flow_due``,
-    then the chat row ``FOR UPDATE``, the capture lock and the project
-    ``FOR SHARE`` (the lock order of rule 10). Rules 6 to 9 apply again.
+    The order: the chat row ``FOR UPDATE``, the conditional UPDATE from
+    ``running`` with ``flow_due``, the capture lock and the project ``FOR
+    SHARE`` (the lock order of rule 10). A person can take the thread after
+    the claim of rule 5a. Then the message goes on that live task, as in
+    rules 3 and 4, and no second task opens. Else rules 6 to 9 apply again.
     Else the row ends ``done`` with ``flow_fallback``, and the task of rule
     10 opens with no reply. The chat then holds ``pending``."""
+    chat = (await db.execute(text(_CHAT_LOCK_SQL), {"chat": flow.chat_id})).fetchone()
     if not await org_events.claim_flow_fallback(db, flow.event_pk):
         return None
-    chat = (await db.execute(text(_CHAT_LOCK_SQL), {"chat": flow.chat_id})).fetchone()
     msg = (await db.execute(text(_MESSAGE_BY_ID_SQL), {"m": flow.message_id})).fetchone()
     if chat is None or msg is None:
         await _end_flow(db, flow, "ignored", "no_message_ref")
         return "no_message_ref"
+    view = await task_view(db, chat.handover_task_id)
+    if held_state(chat.conversation_state, view.live) in HELD_STATES:
+        if await _comments(db, view.task_id) >= COMMENT_CAP:
+            await _end_flow(db, flow, "ignored", "comment_cap")
+            return "comment_cap"
+        if await _end_flow(db, flow, "done", None, task_id=view.task_id):
+            await _comment(db, chat, view, msg)
+        return None
     ended: list[str] = []
 
     async def end(state: str, code: str) -> None:
