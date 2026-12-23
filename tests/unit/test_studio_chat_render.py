@@ -11,6 +11,7 @@ Each test names its mutation. The builder ran each one on 2026-12-23.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import uuid
@@ -30,6 +31,8 @@ from tests.unit import test_studio_document_render as dr
 from tests.unit.test_studio_document_render import rw  # noqa: F401
 
 RID = str(uuid.uuid4())
+#: The record of the ask, then the live version of the app (BRAIN-F1).
+STAMP = f"{dr.NOW.isoformat()} app_version=1"
 FID = str(uuid.uuid4())
 PID = str(uuid.uuid4())
 REC = str(uuid.uuid4())
@@ -47,7 +50,7 @@ def chat(rw, monkeypatch):  # noqa: F811
     monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_chat_render_orgs", "*")
     w.refuses, w.closed, w.opened, w.close_finds = None, [], [], True
-    w.call = {"body": {"id": w.rid, "field": "pdf"}, "if_match": dr.NOW.isoformat()}
+    w.call = {"body": {"id": w.rid, "field": "pdf"}, "if_match": STAMP}
 
     async def read(_db: Any, **_k: Any) -> Any:
         return {"call": w.call}
@@ -106,7 +109,7 @@ def test_an_ask_runs_the_checks_and_starts_no_child(chat) -> None:
     assert r.status_code == 202 and r.json()["request_id"] == RID, r.text
     (kw,) = w.opened
     assert kw["cls"] == "B" and kw["call"]["body"] == {"id": w.rid, "field": "pdf"}
-    assert kw["call"]["if_match"] == dr.NOW.isoformat()
+    assert kw["call"]["if_match"] == STAMP
     assert "invoice" in kw["title"] and "field pdf" in kw["title"] and "old.pdf" not in kw["title"]
     assert kw["files"] == [{"field": "pdf", "change": "remove", "name": "old.pdf"}]
     assert w.renders == [] and w.puts == [] and "spend" not in w.log
@@ -149,7 +152,8 @@ def test_a_request_that_cannot_spend_starts_no_child(chat, why, want) -> None:
     assert chat.renders == [] and chat.puts == [] and chat.closed == []
 
 
-@pytest.mark.parametrize("stamp", [None, "", "not a time", "2026-12-01T09:30:01+00:00"])
+@pytest.mark.parametrize("stamp", ["app_version=1", "not_a_time app_version=1",
+                                   "2026-12-01T09:30:01+00:00 app_version=1"])
 def test_a_stamp_that_does_not_match_closes_the_request(chat, stamp) -> None:
     """Check 5. It fails closed. Mutation: ``_same_stamp`` returns True -> red."""
     chat.call = {**chat.call, "if_match": stamp}
@@ -159,10 +163,52 @@ def test_a_stamp_that_does_not_match_closes_the_request(chat, stamp) -> None:
     assert chat.audits_in[-1]["detail"]["reason"] == "record_changed"
 
 
+@pytest.mark.parametrize("stamp", [None, "", dr.NOW.isoformat(),
+                                   f"{dr.NOW.isoformat()} app_version=2"])
+def test_a_card_of_another_version_is_app_changed(chat, stamp) -> None:
+    """BRAIN-F1. A call with no version fails closed. Mutation: drop the version compare
+    of ``_moved_since_ask`` -> red."""
+    chat.call = {**chat.call, "if_match": stamp}
+    r = _spend(chat)
+    assert (r.status_code, dr._code(r)) == (409, "app_changed"), r.text
+    assert r.json()["detail"]["message"] == invoke.APP_CHANGED_ASK_TEXT
+    assert chat.closed == ["app_changed"] and chat.renders == [] and chat.puts == []
+
+
+def test_a_hidden_title_field_gives_the_neutral_name(chat) -> None:
+    """BRAIN-F1. The set of ``reader_hidden_keys`` decides. Mutation: read the held name
+    in each case -> red."""
+    chat.record.data["pdf"] = {"id": FID}
+    chat.hidden = frozenset({"title"})
+    assert _ask(chat).status_code == 202
+    (kw,) = chat.opened
+    (entry,) = kw["files"]
+    assert entry["change"] == "remove" and chat.rid in entry["name"]
+    assert entry["name"].endswith(".pdf") and "old.pdf" not in json.dumps(kw["files"])
+    assert FID not in json.dumps(kw["files"])
+
+
+def test_only_the_steps_of_a_render_give_via_to_the_store() -> None:
+    """BRAIN-F1. ``via`` names the agent and its request in the history. One function calls
+    ``_render_store``, and one caller of that function sends a ``via``: the spend. Mutation:
+    call ``_render_store`` with a ``via`` in ``_render_write`` -> red."""
+    calls: dict[str, list[tuple[str, str | None]]] = {"_render_store": [], "_render_into": []}
+    for fn in ast.parse(inspect.getsource(invoke)).body:
+        for node in ast.walk(fn):
+            name = getattr(node.func, "id", None) if isinstance(node, ast.Call) else None
+            if name in calls:
+                via = next((ast.unparse(k.value) for k in node.keywords if k.arg == "via"), None)
+                calls[name].append((getattr(fn, "name", "?"), via))
+    assert calls["_render_store"] == [("_render_into", "via")]
+    assert calls["_render_into"] == [
+        ("_render_write", None), ("_spend_render", "(AGENT_VIA, str(out.request_id))")]
+
+
 def test_a_stamp_that_moved_by_another_resend_says_spent(chat) -> None:
     """The other resend wrote the record between the two reads of session A. The close
     finds no approved request. Mutation: drop the ``not await close_unrun`` branch -> red."""
-    chat.call, chat.close_finds = {**chat.call, "if_match": "2026-12-01T09:30:01+00:00"}, False
+    chat.call, chat.close_finds = {
+        **chat.call, "if_match": "2026-12-01T09:30:01+00:00 app_version=1"}, False
     r = _spend(chat)
     assert (r.status_code, dr._code(r)) == (409, "request_spent")
 
