@@ -74,7 +74,6 @@ from gateway.package_host.store import (
     _install_id,
     _member,
     _plain,
-    clear_role_subject,
     locked_install,
     refuse_unless_kept_private,
 )
@@ -227,7 +226,8 @@ async def unshare_person(db: Any, *, install_id: str, email: str, sharer: str) -
     no such row. False is no refusal, so a repeat is idempotent.
 
     SHARE-1d: the person then leaves the ``role_map`` of this install, also when
-    no share row went. The map of each other install stays.
+    no share row went. The map of each other install stays. A map that changed
+    writes one ``package.roles`` audit row, with counts only.
 
     Lock order: the same as :func:`share_with_people`. The caller MUST hold
     the ``apps`` row (``studio/packages_store.lock_for_install``) first.
@@ -242,5 +242,7 @@ async def unshare_person(db: Any, *, install_id: str, email: str, sharer: str) -
         raise PromotionRefused("not_private", "Only a private install has a share with people.")
     gone = (await db.execute(text(_UNSHARE_PERSON_SQL), {
         "install": install, "person": person, "sharer": by})).all()
-    await clear_role_subject(db, person, install_id=install)
+    from gateway.routes.admin._run_as import drop_app_roles
+
+    await drop_app_roles(db, subject=person, actor_email=by, install_id=install)
     return bool(gone)

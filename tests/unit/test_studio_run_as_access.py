@@ -13,8 +13,9 @@ it fails here. A key holds the whole path, and a module constant is a writer of
 its own.
 
 SHARE-1d adds a second list. A writer that REMOVES a member or a group must also
-call ``drop_app_roles``, so the leaver goes from each app role map. A suspend, a
-role edit and a group change must not.
+take it out of each app role map, through one of :data:`DROPS`. A suspend, a
+role edit and a group change must not. ``end_removed_member`` ends the consents
+too, so it counts as the call before the first write.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TREES = (ROOT / "apps" / "services" / "gateway" / "gateway", ROOT / "packages")
 CALL = "end_lost_run_as"
-DROP = "drop_app_roles"
+DROPS = ("drop_app_roles", "end_removed_member", "purge_package_run_as")
 
 _TABLES = ("user_role", "user_permission_override", "org_role_permission",
            "org_group_member", "org_role", "org_group")
@@ -133,9 +134,11 @@ class _Scan:
                 if isinstance(node, ast.JoinedStr):
                     return
             name = _called(node)
-            if name == CALL:
+            if key.endswith(f"::{name}"):
+                name = ""  # the helper that calls the store function of its name
+            if name in (CALL, "end_removed_member"):
                 self.calls.setdefault(key, []).append(node.lineno)
-            if name == DROP:
+            if name in DROPS:
                 self.drops.add(key)
             if name == "set_roles":
                 self.set_roles.setdefault(key, []).append(node.lineno)
@@ -198,8 +201,10 @@ def test_each_writer_of_a_removal_drops_the_app_roles():
     assert removes == {admin + "members.py::update_member",
                        admin + "members.py::remove_member_rows",
                        admin + "groups.py::delete_group"}
-    assert drops == removes | {admin + "members.py::purge_member_rows"}, (
-        f"each writer that removes a member or a group calls _run_as.{DROP}, and no other")
+    # The unshare removes a person from one install (``package_host/promotion.py``).
+    assert drops == removes | {admin + "members.py::purge_member_rows",
+                               GW + "package_host/promotion.py::unshare_person"}, (
+        f"each writer that removes a member, a group or a share calls one of {DROPS}, and no other")
 
 
 def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
@@ -207,13 +212,6 @@ def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
     save = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "set_role_map")
     line = {_called(n): n.lineno for n in ast.walk(save) if _called(n)}
     assert line["_lock_org"] < line["_check_map_people"]
-
-
-def test_the_unshare_drops_the_app_roles_of_the_person():
-    source = (ROOT / GW / "package_host/promotion.py").read_text(encoding="utf-8")
-    unshare = next(n for n in ast.parse(source).body
-                   if getattr(n, "name", "") == "unshare_person")
-    assert "clear_role_subject" in {_called(n) for n in ast.walk(unshare)}
 
 
 @pytest.mark.parametrize("statement", [

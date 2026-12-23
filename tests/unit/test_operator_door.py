@@ -385,6 +385,7 @@ def _no_run_as_consent(monkeypatch):
     monkeypatch.setattr(_run_as, "end_lost_run_as", none)
     # SHARE-1d: the same for the app roles of a subject that goes.
     monkeypatch.setattr(_run_as, "drop_app_roles", none)
+    monkeypatch.setattr(_run_as, "end_removed_member", none)
 
 
 class _RenameResult:

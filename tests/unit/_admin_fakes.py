@@ -313,8 +313,6 @@ class _FakeDB:
         #: WS-STU B6b: the reads of the installs that run as the leaver, with
         #: the address each one names.
         self.run_as_reads: list[tuple[str, str]] = []
-        #: SHARE-1d: the subject of each read of the role maps.
-        self.role_reads: list[str] = []
         #: STU-B6c-1: the keys of the org lock of ``package_install`` that a
         #: purge took, in order.
         self.install_locks: list[str] = []
@@ -1030,19 +1028,12 @@ class _FakeDB:
         if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"):
             self.install_locks.append(str(p.get("key") or ""))
             return _Rows([])
-        # WS-STU B6b: a purge reads the installs whose `run_as` names the
-        # member. The fake records the read and answers no install, so no
+        # WS-STU B6b and SHARE-1d: a purge or a removal reads the installs whose
+        # `run_as` or `role_map` names the member. The fake records the read and answers no install, so no
         # clear runs here. The clear, its lock and its audit rows are proven
         # on a real Postgres in `test_studio_run_as_r8.py` (R8).
-        if "FROM package_install" in s and "run_as = :member" in s:
-            self.run_as_reads.append((s, str(p.get("member") or "")))
-            return _Rows([])
-
-        # SHARE-1d: a removal reads the installs whose role map names the
-        # member. The fake holds none. `test_studio_package_install_r8.py`
-        # proves the clear on a real Postgres (R8).
-        if "FROM package_install" in s and "jsonb_each(role_map)" in s:
-            self.role_reads.append(str(p.get("subject") or ""))
+        if "FROM package_install" in s and "run_as = :subject" in s:
+            self.run_as_reads.append((s, str(p.get("subject") or "")))
             return _Rows([])
 
         # SHARE-4: a writer of access reads the installs that hold a consent.

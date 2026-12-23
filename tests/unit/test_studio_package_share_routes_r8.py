@@ -384,7 +384,8 @@ def test_r8_each_share_writes_one_audit_row_with_no_value(world) -> None:
 @pytest.mark.parametrize("row_went", [True, False])
 def test_r8_an_unshare_then_a_new_share_gives_no_role(world, row_went: bool) -> None:
     """The person leaves the map of this install only, also with no share row.
-    Mutation: drop ``clear_role_subject`` from ``unshare_person``."""
+    One ``package.roles`` row holds the counts, and no address. Mutation: drop
+    ``drop_app_roles`` from ``unshare_person``."""
     async def go() -> dict[str, Any]:
         assert (await _share(world.a, OWEN, world.pid, [ANA, BEN]))[0] == 200
         async with tenant_session(world.a) as db:
@@ -410,3 +411,10 @@ def test_r8_an_unshare_then_a_new_share_gives_no_role(world, row_went: bool) -> 
 
     got = _run(world, go)
     assert got == {"this": {"+editor": (BEN,)}, "pam": {"+editor": (ANA_LOW, BEN)}}
+    with world.p.admin_engine.connect() as c:
+        rows = [r[0] for r in c.execute(text(
+            "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+            "AND detail->>'op' = 'package.roles'"), {"p": world.pid}).all()]
+    assert rows == [{"op": "package.roles", "scope_kind": "private", "scope": "private",
+                     "install_id": world.install, "was": {"+editor": 2}, "roles": {"+editor": 1},
+                     "reason": "subject_removed"}]

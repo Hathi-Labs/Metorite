@@ -1209,6 +1209,25 @@ def test_r8_a_deleted_group_leaves_the_map_and_a_new_one_gets_no_role(gone) -> N
     assert _map_of(gone, gone.other) == FOLK
 
 
+def test_r8_a_deleted_group_clears_the_map_of_its_own_installs(gone) -> None:
+    """``org`` in the map of an install at ``eng`` meant the members of ``eng``. A
+    new group with that slug gets no role, and the other installs keep ``org``."""
+    async def go() -> None:
+        assert (await _install(gone.a, OWEN, gone.pid, ENG))[0] == 201
+        for scope in (ENG, OPS):
+            assert (await _roles(gone.a, OWEN, gone.pid, {
+                "scope": scope, "role_map": {"+editor": ["org"]}}))[0] == 200
+        await gone.act("group")
+    _run(gone, go)
+    with gone.p.admin_engine.connect() as c:
+        left = dict(c.execute(text(
+            "SELECT scope_subject, role_map FROM package_install WHERE app_id = "
+            "CAST(:p AS uuid) AND scope_kind = 'group'"), {"p": gone.pid}).all())
+    assert left == {ENG: None, OPS: {"+editor": ["org"]}}
+    rows = [r for r in _role_audits(gone, gone.pid) if r.get("reason") == "subject_removed"]
+    assert [(r["scope"], r["was"], r["roles"]) for r in rows] == [(ENG, {"+editor": 1}, {})]
+
+
 def test_r8_a_suspend_and_a_rollback_keep_the_map(gone) -> None:
     class _Stop(Exception):
         pass

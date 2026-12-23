@@ -63,8 +63,8 @@ member may run the app. The route ``PUT /studio/packages/{id}/install/run-as``
 and ``routes/studio/invoke.run_as_read`` own that check.
 
 **A purge clears the leaver (WS-STU B6b).** :func:`clear_run_as_of` finds
-each install of the bound org whose ``run_as`` names one address, and clears
-each one through :func:`set_run_as`. The member purge of
+each install of the bound org whose ``run_as`` or ``role_map`` names one
+address, and clears both in one UPDATE. The member purge of
 ``routes/admin/members.py`` calls it in its own transaction. A clear may
 stamp a ``system:`` actor, because the operator door purges with no member.
 
@@ -86,9 +86,17 @@ routes). An address must be a member of the bound org who is not removed
 (SHARE-1d). A suspended member stays valid.
 
 **A subject that goes loses its roles (WS-STU SHARE-1d).**
-:func:`clear_role_subject` takes one subject out of each ``role_map`` of the
-bound org, or of one install. ``routes/admin/_run_as.drop_app_roles`` calls it
-for a member and for a group, and ``promotion.unshare_person`` for one person.
+:func:`_take_out` takes one subject out of each ``role_map`` of the bound org.
+:func:`clear_role_subject` does so for a group or for one install,
+:func:`end_removed_member` for a removal, and :func:`clear_run_as_of` for a
+purge.
+
+⚠️ **One update of a row in one transaction (SHARE-1d).** Postgres checks the
+foreign key to ``apps`` again when a transaction updates a row that it wrote
+before. That check takes ``FOR KEY SHARE`` on the ``apps`` row AFTER the org
+lock. A publish holds that row and waits for the lock, so the two deadlock. So
+a writer that does not hold the ``apps`` row writes each row at most once. Fence:
+the trigger of ``tests/unit/test_studio_run_as_access_r8.py``.
 
 **The consent ends with the access (WS-STU SHARE-4).** A member who loses the
 access and comes back must consent again. :func:`consented_runs` lists the
@@ -416,9 +424,11 @@ _GRANTEE_OUTSIDE_SQL = (
 
 #: The promotion of one private install of the bound org to a group. It
 #: keeps the id, the version, ``installed_by``, ``created_at`` and the
-#: claims. The guards repeat what the read under the locks found.
+#: claims. The guards repeat what the read under the locks found. SHARE-1d: the
+#: role map goes, because ``org`` in it meant the few people of the share.
 _PROMOTE_SQL = (
     "UPDATE package_install SET scope_kind = 'group', scope_subject = :subject, "
+    "role_map = NULL, "
     "updated_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid) "
     "AND scope_kind = 'private' AND state = 'active' AND version IS NOT NULL "
@@ -1173,8 +1183,9 @@ async def promote_to_group(db: Any, *, install_id: str, group: str, actor: str) 
     *db* is a session that the caller opened with ``tenant_session(org)``.
     *actor* is the address of the session member, from the authenticated
     ``UserContext`` (contract R11). The install keeps its id, its version,
-    ``installed_by``, ``created_at`` and each claim row. Only the scope and
-    ``updated_at`` change (§6.2). In the same transaction, the promotion
+    ``installed_by``, ``created_at`` and each claim row. The scope and
+    ``updated_at`` change (§6.2), and the role map goes, with its audit row
+    (SHARE-1d). In the same transaction, the promotion
     deletes the share rows of the install (:data:`_UNSHARE_SQL`). Each
     refusal writes nothing:
 
@@ -1218,7 +1229,15 @@ async def promote_to_group(db: Any, *, install_id: str, group: str, actor: str) 
         for r in (await db.execute(text(_CLAIMS_OF_SQL), {"install": install})).all())
     _check_system(claims)
     await _check_held(db, "group", subject, app, claims)
+    mapped = (await db.execute(text(_ROLE_MAP_SQL), {"install": install})).first()
+    held = _stored_map(mapped[0]) if mapped is not None else {}
     await db.execute(text(_PROMOTE_SQL), {"install": install, "subject": subject})
+    if held:
+        from gateway.routes.admin._run_as import PROMOTED, record_roles_cleared
+
+        await record_roles_cleared(db, RolesCleared(
+            install_id=install, app_id=app, scope_kind="group", scope_subject=subject,
+            version=version, was=None, roles_were=_counts(held), roles={}), who, PROMOTED)
     await db.execute(text(_UNSHARE_SQL), {"install": install})
     return Install(
         id=install, app_id=app, version=version, scope_kind="group", scope_subject=subject,
@@ -1560,19 +1579,10 @@ async def set_run_as_consent(db: Any, *, install_id: str, member: str, consent: 
     return done is not None
 
 
-#: WS-STU B6b. The installs of the bound org whose ``run_as`` is ``:member``,
-#: with what the audit row of a clear names.
-_RUN_AS_OF_SQL = (
-    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version "
-    f"FROM package_install WHERE organization_id = {_BOUND_ORG} AND run_as = :member "
-    "ORDER BY id"
-)
-
-
 @dataclass(frozen=True)
 class RunAsCleared:
-    """One install whose ``run_as`` a purge cleared (B6b): what its audit row
-    names. ``was`` is the old ``run_as``."""
+    """One install whose ``run_as`` or consent ended (B6b, SHARE-4): what its
+    audit row names. ``was`` is the old ``run_as``, or None when it is as it was."""
 
     install_id: str
     app_id: str
@@ -1580,44 +1590,6 @@ class RunAsCleared:
     scope_subject: str
     version: int | None
     was: str | None
-
-
-async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RunAsCleared]:
-    """Clear ``run_as`` of each install of the bound org that names *member*
-    (WS-STU B6b). Answers the installs that it cleared.
-
-    *db* is the session of the member purge (``routes/admin/members.py``),
-    opened with ``tenant_session(org)``. *member* is the address of the
-    leaver. *set_by* is the purging actor: a member, or a ``system:`` actor.
-    The function takes the org lock BEFORE its first read, also when no
-    install names *member* (STU-B6c-1). Then it reads the installs, and it
-    clears each one through :func:`set_run_as`, the one writer. Every writer
-    of ``run_as`` takes the org lock first, so the read is the set that the
-    clears change. An install of another org, or one that names another
-    member, stays as it is.
-
-    ⚠️ Do not add a read before the lock. A purge that reads no row and
-    takes no lock does not wait for a ``PUT .../install/run-as`` that holds
-    the lock and has not committed. That PUT then names the leaver after the
-    purge commits. The PUT checks the member again under the lock
-    (``routes/studio/packages.py::set_install_run_as``), so the two halves
-    close the race together.
-
-    A value that is not an address names no install, so it clears nothing
-    and takes no lock."""
-    who = (member or "").strip().lower()
-    if "@" not in who:
-        return []
-    by = _run_as_setter(set_by, clear=True)
-    await _lock_org(db, "a run_as clear")
-    rows = (await db.execute(text(_RUN_AS_OF_SQL), {"member": who})).all()
-    cleared: list[RunAsCleared] = []
-    for r in rows:
-        was = await set_run_as(db, install_id=str(r[0]), run_as=None, set_by=by)
-        cleared.append(RunAsCleared(
-            install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
-            scope_subject=str(r[3]), version=None if r[4] is None else int(r[4]), was=was))
-    return cleared
 
 
 #: WS-STU SHARE-4. The installs of the bound org that hold a consent, for one
@@ -1985,29 +1957,28 @@ async def _check_map_groups(db: Any, role_map: Mapping[str, tuple[str, ...]]) ->
             "unknown_group", f"Your organization has no group {missing[0]!r}.")
 
 
+#: The members of the bound org among ``:emails`` who are not removed. The twin
+#: of ``promotion._ACTIVE_MEMBERS_SQL``, which asks for an active member.
+_MEMBERS_SQL = (
+    "SELECT lower(email) FROM app_user "
+    f"WHERE organization_id = {_BOUND_ORG} AND status <> 'removed' "
+    "AND lower(email) = ANY(CAST(:emails AS text[]))"
+)
+
+
 async def _check_map_people(db: Any, raw: Any, role_map: Mapping[str, tuple[str, ...]]) -> None:
     """Refuse an address with no member row in the bound org, or with the status
     ``removed`` (SHARE-1d). A suspended member stays valid.
 
     The caller holds the org lock. So a removal that committed first is in this
-    read, and a removal that comes later waits, then clears the map. The read is
-    ``routes/admin/_common.find_member``, the one member lookup. The refusal
+    read, and a removal that comes later waits, then clears the map. The refusal
     names the place in *raw*, the map as the caller sent it, and no address."""
-    from gateway.routes.admin._common import find_member
-
-    named = sorted({s for subjects in role_map.values() for s in subjects
-                    if _kind_of(s) == "private"})
+    named = {s for subjects in role_map.values() for s in subjects if _kind_of(s) == "private"}
     if not named:
         return
-    bound = (await db.execute(text(_ORG_SQL))).first()
-    org = bound[0] if bound is not None else None
-    if not org:
-        raise TenantUnbound("a member read needs a session bound to a tenant")
-    gone = set()
-    for who in named:
-        row = await find_member(db, org, who)
-        if row is None or row["status"] == "removed":
-            gone.add(who)
+    found = {str(r[0]) for r in (await db.execute(
+        text(_MEMBERS_SQL), {"emails": sorted(named)})).all()}
+    gone = named - found
     for i, (_role, subjects) in enumerate(sorted(raw.items()), start=1):
         for place, subject in enumerate(subjects, start=1):
             if normalize_grant_subject(str(subject)) in gone:
@@ -2053,74 +2024,123 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
     return RoleMap(install, None if row[1] is None else int(row[1]), roles, clean), was
 
 
-#: WS-STU SHARE-1d. The installs of the bound org whose map names ``:subject``
-#: in a role, or the one install ``:install``. ``@>`` finds a text in an array.
-_ROLES_OF_SQL = (
-    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version, role_map "
+#: WS-STU SHARE-1d. The installs of the bound org, or the one install
+#: ``:install``, that hold ``:subject``: a role of the map, the scope of a group
+#: install, or ``run_as`` when ``:leaver``. ``@>`` finds a text in an array.
+_HOLDS_SUBJECT_SQL = (
+    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version, "
+    "role_map, run_as, run_as_consented_at IS NOT NULL "
     f"FROM package_install WHERE organization_id = {_BOUND_ORG} "
     "AND (CAST(:install AS uuid) IS NULL OR id = CAST(:install AS uuid)) "
-    "AND role_map IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_each(role_map) AS r "
-    "WHERE r.value @> to_jsonb(CAST(:subject AS text))) ORDER BY id FOR UPDATE"
+    "AND ((role_map IS NOT NULL AND ((scope_kind = 'group' AND scope_subject = :subject) "
+    "OR EXISTS (SELECT 1 FROM jsonb_each(role_map) AS r "
+    "WHERE r.value @> to_jsonb(CAST(:subject AS text))))) "
+    "OR (CAST(:leaver AS boolean) AND run_as = :subject)) ORDER BY id"
+)
+
+#: The ONE update of a row that loses a subject. ``:ends`` clears the consent,
+#: and ``:clears`` the name too, with the stamp of :data:`_SET_RUN_AS_SQL`.
+_TAKE_OUT_SQL = (
+    "UPDATE package_install SET role_map = CAST(:map AS jsonb), "
+    "run_as_consented_at = CASE WHEN CAST(:ends AS boolean) THEN NULL "
+    "ELSE run_as_consented_at END, "
+    "run_as = CASE WHEN CAST(:clears AS boolean) THEN NULL ELSE run_as END, "
+    "run_as_set_by = CASE WHEN CAST(:clears AS boolean) THEN :by ELSE run_as_set_by END, "
+    "run_as_set_at = CASE WHEN CAST(:clears AS boolean) THEN now() ELSE run_as_set_at END, "
+    "run_as_declined_at = CASE WHEN CAST(:clears AS boolean) THEN NULL "
+    "ELSE run_as_declined_at END, updated_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid)"
 )
 
 
 @dataclass(frozen=True)
-class RolesCleared:
-    """One install whose map lost a subject (SHARE-1d): what its audit row names.
-    ``was`` and ``roles`` hold the count of the subjects of each role, and no
-    address."""
+class RolesCleared(RunAsCleared):
+    """One install that lost a subject (SHARE-1d): what its audit rows name.
+    ``roles_were`` and ``roles`` hold the count of the subjects of each role, and
+    no address. Both are None when the map is as it was."""
 
-    install_id: str
-    app_id: str
-    scope_kind: str
-    scope_subject: str
-    version: int | None
-    was: dict[str, int]
-    roles: dict[str, int]
+    roles_were: dict[str, int] | None
+    roles: dict[str, int] | None
 
 
-async def clear_role_subject(db: Any, subject: str, *,
-                             install_id: str | None = None) -> list[RolesCleared]:
-    """Take *subject* out of each role map of the bound org (SHARE-1d), or out of
-    the map of the one install *install_id*. Answers the installs that changed.
+def _counts(role_map: Mapping[str, tuple[str, ...]]) -> dict[str, int]:
+    return {role: len(subjects) for role, subjects in role_map.items()}
 
-    *db* is the session of the writer that removes the member, the group or the
-    share, opened with ``tenant_session(org)``. *subject* is an address or
-    ``group:<slug>``, and it matches in the folded form that
-    :func:`clean_role_map` stores. A role with no subject left leaves the map,
-    and an empty map is NULL.
 
-    ⚠️ The function takes the org lock BEFORE its first read, as
-    :func:`clear_run_as_of` does and for the same reason. A ``PUT`` of a map
-    that holds the lock commits first, and this read then sees its map. A
-    caller that also writes a member row must hold the lock before that write
-    (``_run_as.end_lost_run_as``).
+async def _take_out(db: Any, subject: str, act: str, *, install_id: str | None = None,
+                    leaver: bool = False, purged_by: str | None = None) -> list[RolesCleared]:
+    """Take *subject* out of each install of the bound org, or out of the one
+    install *install_id*, with ONE update of each row. Answers the rows that
+    changed.
 
-    A value that is no address and no group is in no map as a person, so it
-    clears nothing and takes no lock. ``org`` is such a value too."""
-    install = None if install_id is None else _install_id(install_id)
+    *subject* matches in the folded form that :func:`clean_role_map` stores. A
+    role with no subject left leaves the map, and an empty map is NULL. A group
+    also clears the whole map of each install at its scope: ``org`` there meant
+    the members of that group. *leaver* ends the consent of the member too, and
+    *purged_by* clears the name in ``run_as`` with that stamp.
+
+    ⚠️ The function takes the org lock BEFORE its first read, also when no
+    install names the subject. A ``PUT`` of a map or of ``run_as`` that holds the
+    lock commits first, and this read then sees it.
+
+    A value that is no address and no group clears nothing and takes no lock."""
     try:
-        who = normalize_grant_subject(subject)
+        who = normalize_grant_subject(subject or "")
     except ValueError:
         return []
     if _kind_of(who) == "org":
         return []
-    await _lock_org(db, "a role subject clear")
-    rows = (await db.execute(text(_ROLES_OF_SQL), {"subject": who, "install": install})).all()
-    cleared: list[RolesCleared] = []
+    await _lock_org(db, act)
+    rows = (await db.execute(text(_HOLDS_SUBJECT_SQL), {
+        "subject": who, "install": install_id, "leaver": leaver})).all()
+    gone: list[RolesCleared] = []
     for r in rows:
         old = _stored_map(r[5])
-        new = {role: left for role, subjects in old.items()
-               if (left := tuple(s for s in subjects if s != who))}
-        await db.execute(text(_SET_ROLE_MAP_SQL), {
-            "install": str(r[0]),
+        whole = r[2] == "group" and r[3] == who
+        new = {} if whole else {role: left for role, subjects in old.items()
+                                if (left := tuple(s for s in subjects if s != who))}
+        named = leaver and r[6] == who
+        clears = named and purged_by is not None
+        ends = clears or (named and bool(r[7]))
+        if new == old and not ends:
+            continue
+        await db.execute(text(_TAKE_OUT_SQL), {
+            "install": str(r[0]), "ends": ends, "clears": clears, "by": purged_by,
             "map": json.dumps({role: list(s) for role, s in new.items()}) if new else None})
-        cleared.append(RolesCleared(
+        gone.append(RolesCleared(
             install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
             scope_subject=str(r[3]), version=None if r[4] is None else int(r[4]),
-            was={role: len(s) for role, s in old.items()},
-            roles={role: len(s) for role, s in new.items()}))
-    return cleared
+            was=str(r[6]) if ends else None,
+            roles_were=None if new == old else _counts(old),
+            roles=None if new == old else _counts(new)))
+    return gone
+
+
+async def clear_role_subject(db: Any, subject: str, *,
+                             install_id: str | None = None) -> list[RolesCleared]:
+    """Take *subject*, a group or a person, out of each role map of the bound org
+    (SHARE-1d), or out of the map of the one install *install_id*."""
+    install = None if install_id is None else _install_id(install_id)
+    return await _take_out(db, subject, "a role subject clear", install_id=install)
+
+
+async def end_removed_member(db: Any, *, member: str) -> list[RolesCleared]:
+    """End each consent and each role of *member* in the bound org (SHARE-1d). A
+    removal calls it BEFORE it writes the member row, for the lock order. The
+    name in ``run_as`` stays, as for :func:`end_run_as_consents`."""
+    return await _take_out(db, member, "a member removal", leaver=True)
+
+
+async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RolesCleared]:
+    """Clear ``run_as`` and each role of *member* in the bound org (WS-STU B6b,
+    SHARE-1d). The member purge calls it. *set_by* is the purging actor: a
+    member, or a ``system:`` actor.
+
+    ⚠️ The set of the lock and of the read is :func:`_take_out`. The PUT checks
+    the member again under the lock (``routes/studio/packages.py``), so the two
+    halves close the race together (STU-B6c-1)."""
+    by = _run_as_setter(set_by, clear=True)
+    return await _take_out(db, member, "a run_as clear", leaver=True, purged_by=by)
 
 
 async def read_role_map(db: Any, *, install_id: str) -> RoleMap | None:
