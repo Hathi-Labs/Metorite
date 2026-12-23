@@ -78,8 +78,9 @@ def test_a_slow_run_gives_a_warning_and_leaves_no_child(tmp_path: Path, capsys: 
         "import subprocess\ndef test_a():\n"
         f"    p = subprocess.Popen(['sleep', '120'])\n    open({str(pid)!r}, 'w').write(str(p.pid))\n    p.wait()\n",
         encoding="utf-8")
-    assert no_db_tests.run(["test_x_r8.py"], tmp_path, timeout=12, workers=0) == 0
+    assert no_db_tests.run(["test_x_r8.py"], tmp_path, timeout=20, workers=0) == 0
     assert "::warning" in capsys.readouterr().out
+    assert pid.exists(), "pytest did not start in 20 s, so this proves nothing"
     child = int(pid.read_text())
     for _ in range(50):
         if not _alive(child):

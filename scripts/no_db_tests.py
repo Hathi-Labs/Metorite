@@ -78,16 +78,19 @@ def clean_env(env: dict[str, str]) -> dict[str, str]:
 def run(files: list[str], root: Path = ROOT, timeout: float = TIMEOUT_S, workers: int = 4) -> int:
     cmd = [sys.executable, "-m", "pytest", "-q", "-rfE", "--reruns", "1", "-n", str(workers), "--dist", "loadfile",
            *files]
-    # Its own process group, so a timeout stops the workers and their children too.
+    # Its own process group, so a timeout or an interrupt stops the workers and
+    # their children too.
     proc = subprocess.Popen(cmd, cwd=root, env=clean_env(dict(os.environ)), start_new_session=True)
     try:
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
         print(f"::warning title=No-database run::It took over {timeout:.0f} s, so it gives no verdict.")
         return 0
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
     if rc in (0, 5):  # 5: no test in the files
         return 0
     print("::error title=A test fails with no database::Main's batch has no database, so this test would fail there. "
