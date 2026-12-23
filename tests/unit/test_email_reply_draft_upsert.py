@@ -508,7 +508,8 @@ async def test_draft_reply_says_when_the_members_draft_stays(monkeypatch) -> Non
         "from": "kim@contoso.test", "self": ME}))
     monkeypatch.setattr(drafting, "load_draft_files", AsyncMock(return_value=types.SimpleNamespace(
         read_names=lambda: [], notices=lambda: [])))
-    monkeypatch.setattr(drafting, "_load_assistant_about", AsyncMock(return_value=("", "")))
+    monkeypatch.setattr(
+        drafting, "_load_assistant_about", AsyncMock(return_value=("", drafting._NO_FORMS)))
     monkeypatch.setattr(drafting, "_agent_draft_reply", AsyncMock(return_value="Revision"))
     monkeypatch.setattr(drafting, "_store_ai_draft", store)
     monkeypatch.setattr(drafting, "_reply_to_list",

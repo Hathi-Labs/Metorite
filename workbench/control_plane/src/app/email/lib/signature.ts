@@ -10,10 +10,24 @@
  */
 
 import { getAssistantSettings } from "./api";
+import { splitTrailingQuote, trailingQuoteStart } from "./quoting";
+
+/** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
+ *  that a mail of that kind carries none. */
+export interface SignatureForms {
+  new: string;
+  reply: string;
+  forward: string;
+  /** Each form that a text of this mailbox can hold, in any reply mode. So a
+   *  compact draft reads as signed after the mode changed to `full`. */
+  held: string[];
+}
+
+export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held: [] };
 
 // Signatures rarely change within a session; cache per account so every
 // composer open doesn't re-fetch the settings row.
-const _cache = new Map<string, string>();
+const _cache = new Map<string, SignatureForms>();
 
 /** Client-side fallback rendering for older gateways that don't return
  *  `signature_text` — mirrors the server's html_to_text (br/block tags →
@@ -31,42 +45,167 @@ export function signatureHtmlToText(html: string): string {
   return s.trim();
 }
 
-/** The account's signature as plain text ("" when unset / on failure). */
-export async function getSignatureText(
+/** Each form of the account's signature, from one cached read (all "" when
+ *  unset or on a failure). An older gateway sends one text, so each kind has it.
+ *
+ *  `fresh` reads again and renews the cache. The signature can change during a
+ *  session, so the pop-out of a stored draft does not trust the cache. */
+export async function getSignatureForms(
   accountId?: string | null,
-): Promise<string> {
-  if (!accountId) return "";
-  const hit = _cache.get(accountId);
+  fresh = false,
+): Promise<SignatureForms> {
+  if (!accountId) return NO_FORMS;
+  const hit = fresh ? undefined : _cache.get(accountId);
   if (hit !== undefined) return hit;
   try {
     const s = await getAssistantSettings(accountId);
-    const sig =
+    const text =
       (s?.signature_text ?? "").trim() ||
       signatureHtmlToText((s?.signature || "").trim());
-    _cache.set(accountId, sig);
-    return sig;
+    const reply = s?.signature_text_reply?.trim() ?? text;
+    const forward = s?.signature_text_forward?.trim() ?? text;
+    const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
+    const forms = { new: text, reply, forward, held: [...new Set(known.filter(Boolean))] };
+    _cache.set(accountId, forms);
+    return forms;
   } catch {
-    return ""; // no seed — the backend still signs the draft on save
+    // A failed read keeps the forms that the session knows. With none, no
+    // seed — the backend still signs the draft on save.
+    return _cache.get(accountId) ?? NO_FORMS;
   }
 }
 
+/** The signature of new mail as plain text: the seed of each composer. */
+export async function getSignatureText(
+  accountId?: string | null,
+): Promise<string> {
+  return (await getSignatureForms(accountId)).new;
+}
+
+// Two questions, and two rules (WS-17 SG-5b part 2).
+//
+// 1. "Is this text signed?" `heldSignature` answers as the server does.
+//    Another answer shows a second signature, or hides one.
+// 2. "Which words go?" `placeOf` answers for a change of From and for the
+//    label. A mailbox with one form has the rule of main: the first match.
+
+/** True when only white space stands above the quote, and the match at `at`
+ *  is the last text of `body`. The server signs such a body at its end. */
+const signsAQuote = (body: string, start: number, at: number, sig: string) =>
+  !body.slice(0, start).trim() && body[at - 1] === "\n" && !body.slice(at + sig.length).trim();
+
+/** The form that the server counts as held by `body`, or "". The longest one,
+ *  because the compact text can be the start of the full one. A mailbox with
+ *  one form searches the whole body. A layout has more forms, and a form in
+ *  the trailing quote does not count (`_held_at` in `signature.py`). */
+export function heldSignature(body: string, forms: SignatureForms): string {
+  const text = body || "";
+  const start = forms.held.length > 1 ? trailingQuoteStart(text) : Infinity;
+  const holds = (sig: string) => {
+    const at = text.indexOf(sig);
+    return at >= 0 && (at <= start || signsAQuote(text, start, text.lastIndexOf(sig), sig));
+  };
+  return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
+}
+
+/** The signature that a change of From replaces, and its place, or null.
+ *
+ *  A mailbox with one form: the first match, as before the kinds. So a name
+ *  inside a sentence goes too (task 6608).
+ *
+ *  A layout: the longest form and its last match, by three steps.
+ *  - On whole lines, above the trailing quote.
+ *  - Beside a greeting or a note there: "Thanks, <form>", "<form> (mobile)".
+ *    A form of two or more lines is never part of a sentence, so any words
+ *    can stand beside it. A name inside a sentence stays.
+ *  - On whole lines anywhere. An earlier mail with no `>` marks, pasted above
+ *    the signature, makes the signature read as quoted. A form in a `>` line
+ *    is not on whole lines, so it stays. */
+function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+  if (forms.held.length <= 1) {
+    const form = forms.held[0] ?? "";
+    const at = form ? body.indexOf(form) : -1;
+    return at < 0 ? null : { form, at };
+  }
+  const start = trailingQuoteStart(body);
+  let anywhere: { form: string; at: number } | null = null;
+  for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
+    let beside: { form: string; at: number } | null = null;
+    for (let at = body.lastIndexOf(form); at >= 0; at = at ? body.lastIndexOf(form, at - 1) : -1) {
+      const before = body.slice(0, at).split("\n").at(-1) ?? "";
+      const after = body.slice(at + form.length).split("\n", 1)[0];
+      const whole = !before.trim() && !after.trim();
+      if (whole && at <= start) return { form, at };
+      if (whole) anywhere ??= { form, at };
+      if (at <= start && (form.includes("\n") ||
+        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after)))) {
+        beside ??= { form, at };
+      }
+    }
+    // One form at a time: the compact text can be the start of the full one.
+    if (beside) return beside;
+  }
+  return anywhere;
+}
+
+/** The text that the full composer opens with: what the server will send. A
+ *  body that the server counts as signed stays as it is. Any other body gets
+ *  the form of its kind.
+ *
+ *  `storedReply` is the text of a reply that the server holds, or of a sent
+ *  reply that comes back. The server signs it as a reply, so it gets the
+ *  reply form of the mode now, and nothing in `none`. Any other text is new
+ *  mail. A mailbox with one form opens as it did before the kinds. */
+export function openingBody(body: string, forms: SignatureForms, storedReply: boolean): string {
+  if (heldSignature(body, forms)) return body;
+  const sig = storedReply ? forms.reply : forms.new;
+  return forms.held.length > 1 ? signAboveQuote(body, sig) : appendSignature(body, sig);
+}
+
 /** Body with the signature appended (blank line between) — idempotent, so a
- *  reopened or re-seeded draft never accumulates copies. */
+ *  re-seeded draft never accumulates copies. A composer calls `openingBody`. */
 export function appendSignature(body: string, sig: string): string {
-  if (!sig) return body;
-  if ((body || "").includes(sig)) return body;
+  if (!sig || (body || "").includes(sig)) return body;
   const base = (body || "").replace(/\s+$/, "");
   return base ? `${base}\n\n${sig}` : sig;
 }
 
-/** Body without the signature block (first occurrence), blank runs collapsed.
- *  Used to judge whether the user has actually written anything ("Draft" vs
- *  "Improve" in the AI bar) — the backend strips it again server-side. */
-export function stripSignature(body: string, sig: string): string {
+/** Body with `sig` under the new text and above the quote, where the server
+ *  puts it. */
+function signAboveQuote(body: string, sig: string): string {
+  if (!sig) return body;
+  const { main, quoted } = splitTrailingQuote(body);
+  const signed = main.trim() ? `${main.trimEnd()}\n\n${sig}` : sig;
+  return quoted ? `${signed}\n\n${quoted}` : signed;
+}
+
+/** The body after a change of From, which makes a reply new mail (§23.3.6
+ *  decision 8). The signature in it (`placeOf`) becomes the `new` form of the
+ *  next mailbox. A reply with none gets that form only when the reply form of
+ *  the old mailbox is empty: the server adds it to new mail, so the member
+ *  sees it first. In each other mailbox the text stays.
+ *
+ *  The new form goes in as plain text. `String.replace` reads `$$` and `$&`
+ *  in it as patterns, and it changed such a signature. */
+export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
+  const old = placeOf(body, from);
+  if (old) {
+    const above = body.slice(0, old.at);
+    const below = body.slice(old.at + old.form.length);
+    return to.new ? above + to.new + below : (above + below).replace(/\s+$/, "");
+  }
+  if (from.reply || !from.new || heldSignature(body, to)) return body;
+  return signAboveQuote(body, to.new);
+}
+
+/** Body without its signature (`placeOf`), blank runs collapsed. Used to judge
+ *  whether the user has actually written anything ("Draft" vs "Improve" in the
+ *  AI bar) — the backend strips it again server-side. */
+export function stripSignature(body: string, forms: SignatureForms): string {
   const b = body || "";
-  if (!sig || !b.includes(sig)) return b;
-  const idx = b.indexOf(sig);
-  return (b.slice(0, idx) + b.slice(idx + sig.length))
+  const old = placeOf(b, forms);
+  if (!old) return b;
+  return (b.slice(0, old.at) + b.slice(old.at + old.form.length))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

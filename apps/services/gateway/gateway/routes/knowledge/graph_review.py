@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.edge_vocabulary import LIVE_EVIDENCE
 from fastapi import Depends, HTTPException, Query
 from gateway.connections import store
 from gateway.kb_entities import graph, visibility
@@ -177,7 +178,9 @@ async def _opened_set(user: UserContext, edge_id: str) -> graph.EdgeSet:
         raise core.not_found()
     async with core._tenant_session() as db:
         found = await graph.edge_set(db, user, edge_id)
-    if found is None:
+    # BRAIN-7: a link that the field of a record holds is no guess to review.
+    # Two open ends do not prove that the manager may read that field.
+    if found is None or found.edge.relation in LIVE_EVIDENCE:
         raise core.not_found()
     refs = found.refs
     opened = await visibility.open_refs(user, refs)
