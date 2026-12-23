@@ -169,8 +169,13 @@ class GatewayRefusal(RuntimeError):
         fixable: bool = True,
         route: str = "",
         code: str = "",
+        tail: str = "",
     ) -> None:
         super().__init__(message)
+        #: CRM-Q34-8: lines that the tool puts after the "Next:" line, for
+        #: example the rules about a refused field. Each word of another person
+        #: in it is fenced already (:func:`data`).
+        self.tail = tail
         self.code = code
         self.status = status
         self.detail = detail
@@ -515,6 +520,8 @@ def refusal_text(exc: GatewayRefusal, voice: RefusalVoice) -> str:
     if detail:
         lines.append(f"Gateway said: {data(detail)}")
     lines.append(f"Next: {nxt}")
+    if getattr(exc, "tail", ""):
+        lines.append(exc.tail)
     return "\n".join(lines)
 
 

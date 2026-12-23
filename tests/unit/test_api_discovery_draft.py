@@ -253,6 +253,9 @@ class Fetch:
 def _world(monkeypatch: pytest.MonkeyPatch, answer: Any = None) -> tuple[f.OrgWorld, Fetch]:
     world = f.org_world(monkeypatch)
     monkeypatch.setattr(connect_routes, "_redis", lambda: TenantRedis(world.redis))
+    # The child is a real process. On a busy runner its start alone can take the
+    # 10 s of production (task 6476). The tests of the limit set their own value.
+    monkeypatch.setattr(disc, "DRAFT_WALL_S", 60.0)
     fetch = Fetch(answer if answer is not None else _answer(_doc()))
     monkeypatch.setattr(outbound_guard, "request_https", fetch)
     return world, fetch

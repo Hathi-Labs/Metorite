@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "scripts" / "home_server"
 NOW = 1_800_000_000.0
 HOST = socket.gethostname()
+#: Never a real name: a fixed one is this very machine on one of our boxes.
+OTHER_HOST = f"not-{HOST}"
 TASK_ID = "abcdef12-3456-7890-abcd-ef1234567890"
 PR_URL = "https://github.com/hathilabs/metorite/pull/3400"
 
@@ -79,7 +81,7 @@ class FakeMcp:
             {"id": "run-2", "task_id": "11111111-0000-0000-0000-000000000000", "status": "in_progress",
              "agent_label": {"untrusted_text": "lane-b"}, "agent_host": {"untrusted_text": HOST}},
             {"id": "run-3", "task_id": "22222222-0000-0000-0000-000000000000", "status": "awaiting",
-             "agent_label": {"untrusted_text": "lane-a"}, "agent_host": {"untrusted_text": "aroh-dev-1"}},
+             "agent_label": {"untrusted_text": "lane-a"}, "agent_host": {"untrusted_text": OTHER_HOST}},
         ]
         self.prs = [
             {"number": 3400, "url": PR_URL, "headRefName": "devx-thing-mt-abcdef12"},

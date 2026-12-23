@@ -42,7 +42,7 @@ vi.mock("@/lib/shell/ChatBar", () => ({ AssistantWorkArea: ({ children }: { chil
 vi.mock("@/lib/shell/chatFlag", async (real) => ({ ...(await real<Record<string, unknown>>()), shellChatOn: () => true }));
 
 import AppShell from "@/components/AppShell";
-import { NO_MEMBERSHIP_TITLE, adminMessage } from "./NoMembership";
+import { NO_MEMBERSHIP_TITLE, adminMessage, otherAddressHint } from "./NoMembership";
 
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 
@@ -91,6 +91,14 @@ describe("a person who is a member of no company", () => {
     // signup is open (task 6232). The first render has no answer yet, so the
     // link waits. `noMembershipSignup.test.tsx` proves the open case.
     expect(html).not.toContain('href="/signup"');
+  });
+
+  // Task 4546: a member who signs in with a second address of their own.
+  it("says how to add this inbox, and names no member and no address", () => {
+    const hint = otherAddressHint();
+    expect(text(shell())).toContain(hint);
+    expect(hint).toMatch(/Sign in with that one\. Then open Email and add this inbox\.$/);
+    expect(hint).not.toContain("@");
   });
 
   it("copies a message that names only the person's own address", () => {

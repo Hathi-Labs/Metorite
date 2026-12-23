@@ -1185,7 +1185,8 @@ default is empty. Empty keeps the 422 of `q` on a module total, and the list
 matches the record name only, byte for byte.
 
 Its one reader is `gateway.routes.crm.flags.module_find_allowed`, and each
-module read asks it. A reload applies a change. A name in the list spends
+module read asks it. The chat tool asks the same reader for the line at the
+read budget (task 3726). A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
 `CRM_MODULE_REREAD_ORGS` turns on the weekly full read of the generic modules
@@ -1247,6 +1248,18 @@ records that the bin holds then still go after 30 days.
 Its one reader is `gateway.routes.crm.flags.recycle_bin_allowed`. Each delete and
 each route asks it. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
+
+`CRM_RULE_FIELDS_ORGS` lets a business rule of the CRM name one field
+(`crm_platform.md` §18.17.3, CRM-Q34-8, task 3702). For each listed org, the chat
+proposes a rule with a module and a field. It then shows the rule in the field
+list, the total and the refusal of that field. `*` lists every org, and the default
+is empty. Empty answers as before the slice, and the stored rules stay. The org
+also needs `CRM_ANSWER_FIRST_ORGS`.
+
+Its one gateway reader is `gateway.routes.crm.flags.rule_fields_allowed`. The chat
+tools ask `acb_skills.crm_tools.rule_fields_org_on`. Each request and each tool call
+asks one, so a reload applies a change. A name in the list spends nothing, so the
+flip is `enforcement-flip`.
 
 `CRM_SAVED_FUNNELS_ORGS` lets a member save a funnel of the CRM and pin it to the
 CRM Home (`crm_complete.md` §7a, slice 5e). For each listed org, `/crm/views` takes
@@ -1390,6 +1403,21 @@ Its one reader is
 ask and each status write asks it, so a reload applies to the next one. A
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`EMAIL_ATTACHMENT_TEXT_ORGS` stores the text of each file of new mail once
+(`mail_intelligence.md` §5.1, MIQ-2, task 5656). For each listed org, a job
+reads each file of the mail of the last 24 hours and writes its text to
+`email_attachment_texts`. The text route of Email then answers from that row,
+with no call to the mail provider. `*` lists every org, and the default is
+empty. Empty queues no job, writes no row and keeps the route as before. Only
+the storage meter reads the table then. The job also needs `JOB_QUEUE`. A switch-off keeps the stored rows, and
+no read serves them.
+
+Its one reader is
+`acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
+cycle, each job and each request ask it, so a reload applies to the next one.
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
+MIQ-1 gain (R-MIQ-1).
+
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
 each listed org, a mailbox gets the preset rules once after its first sync, at
@@ -1405,6 +1433,17 @@ Each sync cycle asks it, so a reload applies to the next cycle. The flip
 starts automatic writes in members' mailboxes. It stays OWNER-GATE
 (`enforcement-flip`). After the flip, run
 `scripts/seed_default_email_rules.py` once, first as a dry run.
+
+`EMAIL_DRAFT_STALE_BODY_ORGS` keeps a stale draft body out of the chat card
+and the send (task 6416). For each listed org, `/drafts/seal`, the held card
+and a `/drafts/send` that uses the body read the body of the draft live from
+the provider. They use that text, and they write no row. When that read
+fails, the route sends nothing. `*` lists every org, and the default
+is empty. Empty keeps the behaviour of before.
+
+Its one reader is `gateway.routes.email.draft_body.draft_stale_body_on`. Each
+seal and each send asks it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `EMAIL_IMAP_THREADING_ORGS` turns on the threading of IMAP mail
 (`email_app_master_plan.md` §25, task 5648). For each listed org, a new IMAP
@@ -1464,6 +1503,20 @@ Its one reader is `acb_common.email_search_meaning_flag.email_search_meaning_on`
 Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
+
+`EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
+(`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
+for each mailbox and night writes `email_thread_counterparts`. `*` lists every
+org, and the default is empty. Empty queues no job, opens no session and
+writes no row. The job also needs `JOB_QUEUE`, and it reads the edges that
+`GRAPH_SWEEP_ORGS` writes. A switch-off keeps the stored rows. No read serves
+them before MIQ-9b.
+
+Its one reader is
+`acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`. Each
+tick of the seed hook and each job ask it, so a reload applies to the next one.
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for the linked share,
+which `scripts/mail_counterpart_share.py` prints with no write.
 
 `FIND_CLAIM_CHECK` turns on the "not found" check of a chat answer
 (`find_engine.md` §5.5, FIND-7). Its values are `off`, `shadow` and `on`, and
@@ -1759,6 +1812,17 @@ Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
 the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SENT_VECTOR_ORGS` moves the Sent examples of a draft to the vector read
+of `MAIL_SEARCH_VECTOR_ORGS` (task 6178). For each listed org, `_read_sent_fewshot` reads the Sent mail of
+the mailbox on the same two paths. A read that passes its limit gives no
+examples, and the draft goes on. `*` lists every org, and the default is empty.
+Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.search.sent_vector_allowed`.
+Apply migration 733 before a flip, and measure the read on the largest mailbox
+first. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `MAPS_ORGS` turns on the map of a Studio screen and of the chat (STU-MAPS
 MAPS-1a D1, task 6249). For each listed org, the tile and boundary routes of
 `/maps` answer, and the shell read says `studio_maps: true` when
@@ -1772,6 +1836,21 @@ them, so a reload applies a change. The flip stays OWNER-GATE
 
 The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
 change to it needs a restart.
+
+`MAPS_PLACE_ORGS` turns on a place name on a map of the chat (STU-MAPS MAPS-3a
+D1, task 6251). For each listed org that also has the tiles on, `POST
+/maps/place` answers. The chat also holds the tool `map_place`, and `show_map`
+and `map_route` take a city or a PIN code. `*` lists every org, and the default
+is empty. Off, the route answers the one 404 body.
+
+It also turns on the place search of a Studio screen (MAPS-3b, task 6452). The
+shell read says `studio_maps_place: true` when `MAPS_ORGS` and
+`STUDIO_CODE_FIRST_ORGS` hold the org too. It does not need `MAPS_ROUTE_ORGS`.
+
+Its one reader is `acb_common.maps_flag.place_on`. Each request asks it, so a
+reload applies a change. A place comes from the table of the gateway, and
+nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`). One
+flip opens the chat and the screens, so the owner preview shows both.
 
 `MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST
@@ -2631,6 +2710,14 @@ Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
 Each request asks it, so a reload applies at once. Any value other than empty
 is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
+`TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
+chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
+org, and the default is empty. Its one reader is
+`gateway.team_channels.flags.team_chats_allowed`, and a reload applies a change.
+An `--add` of one org id closes, so it needs no answer. To take an org off the list is
+OWNER-ONLY (`work_plan.md` §6 D4), because it opens the history again.
+
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person
 reads them. `*` lists every org, and the default is empty. Off, each route of
@@ -2848,7 +2935,8 @@ Task 4086. Run `scripts/flag_flip.sh` on the box as `acb`, from `/opt/acb/app`:
 The tool refuses a name that is not in `acb_common/flag_registry.py`. It
 refuses a flag in `OWNER_ONLY_FLAGS` without `--owner-approved <answer id>`.
 `--off` and `--remove` need no answer id, because closing a flag is the safe
-way. Each refusal comes before any write.
+way. For `TEAM_CHATS_OFF_ORGS` it is the other way round. Only `--add <org id>`
+closes there, and each other change needs the answer id. Each refusal comes before any write.
 
 ⚠️ **On Aroh, a flip lasts until the next render** (task 6346). The render of
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the

@@ -505,6 +505,13 @@ CREATE POLICY email_assistant_settings_tenant_isolation ON email_assistant_setti
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_attachment_texts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_attachment_texts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_attachment_texts_tenant_isolation ON email_attachment_texts;
+CREATE POLICY email_attachment_texts_tenant_isolation ON email_attachment_texts
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_attachments FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_attachments_tenant_isolation ON email_attachments;
@@ -621,6 +628,13 @@ ALTER TABLE email_sync_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_sync_log FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_sync_log_tenant_isolation ON email_sync_log;
 CREATE POLICY email_sync_log_tenant_isolation ON email_sync_log
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE email_thread_counterparts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_thread_counterparts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_thread_counterparts_tenant_isolation ON email_thread_counterparts;
+CREATE POLICY email_thread_counterparts_tenant_isolation ON email_thread_counterparts
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

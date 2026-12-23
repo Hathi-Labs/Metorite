@@ -382,6 +382,12 @@ class TenantFileStore(FileSystemAgentFileStore):
                 "The working dir is over its quota. Delete files to free space, "
                 "then write again."
             )
+        # Task 6440: no file draws the border of India by hand (india_outline_guard).
+        from acb_skills.india_outline_guard import outline_refusal
+
+        outline = outline_refusal(content, Path(place.rel).suffix)
+        if outline:
+            raise ValueError(outline)
         data = content.encode("utf-8")
         self._decide("file_access_write", place, data=data)
         async with self._guard.hold():

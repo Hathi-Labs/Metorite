@@ -29,6 +29,9 @@ subset, so the shards and this guard never treat an absent file as lost.
 and the ``affected_tests.py --r8`` list. It fails when a file skipped for an
 R8 reason and is not in the list, because the release gate never runs it.
 
+``batch-complete`` (CIV-4g) reads the 8 reports of the unit batch. It fails when
+a test file of the tree ran in no shard, and when one test ran in two shards.
+
 ``check --lists-from`` (CIV-30) reads the three lists from one step of a
 workflow file, not from its own command line. deploy.yml's R8 gate gives it
 the release commit's copy of deploy.yml.
@@ -439,6 +442,97 @@ def r8_covered(junit_dir: Path, r8_list: Path) -> list[str]:
         f"gate never runs it. Name an R8 mark in the file. {skipped[p]}"
         for p in missed
     ]
+
+
+#: CIV-4g. More files than this without a test case means that the shard cut
+#: broke. The check then names them and does not ask pytest. On 2026-12-22 the
+#: tree had 2 such files: a marker leaves out all their tests.
+MAX_FILES_TO_COLLECT = 40
+_NAMED = 10
+
+
+def _collected_files(files: list[str], root: Path) -> set[str] | str:
+    """The files that hold a test for the default pytest options, or a problem.
+
+    pytest itself answers, so a marker or a `-m` of pyproject counts as in the
+    shards, and nobody keeps a list by hand."""
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *files],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+    )
+    if done.returncode == 5:  # no test collected
+        return set()
+    held = {ln.split("::", 1)[0] for ln in done.stdout.splitlines() if "::" in ln}
+    held &= set(files)
+    if done.returncode != 0 or not held:
+        tail = " ".join((done.stdout + done.stderr).split())[-600:]
+        return f"pytest cannot collect the files with no test case (exit {done.returncode}): {tail}"
+    return held
+
+
+def _collected_by(case: ET.Element, modules: dict[str, str]) -> str:
+    """The test file that collected this case. ``modules`` maps the dotted name
+    of each file of the tree to its path.
+
+    In xunit1, ``file`` names the module that DEFINES the test. A test that a
+    class inherits from another module has the file of that module, so the
+    ``classname`` decides. A collection skip has no classname there."""
+    parts = case.get("classname", "").split(".")
+    while parts:
+        if ".".join(parts) in modules:
+            return modules[".".join(parts)]
+        parts.pop()
+    return _file(case)
+
+
+def _some(names: list[str]) -> str:
+    more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
+    return ", ".join(names[:_NAMED]) + more
+
+
+def batch_complete(junit_dir: Path, ignored: str = "", root: Path = Path(".")) -> list[str]:
+    """CIV-4g: each test file of the tree ran in the batch, and no test ran twice.
+
+    A shard cut that breaks gives green shards with tests missing. Fails
+    closed: no report, a report that does not parse and an error of pytest
+    each give a problem."""
+    reports = sorted(junit_dir.rglob("*.xml")) if junit_dir.is_dir() else []
+    if not reports:
+        return [f"no JUnit report under {junit_dir}. The unit run wrote nothing."]
+    tree = unit_test_files(root, ignored)
+    if not tree:
+        return [f"no test file under {root / UNIT_DIR}. The check has nothing to compare."]
+    modules = {f.removesuffix(".py").replace("/", "."): f for f in tree}
+    ran: set[str] = set()
+    seen: dict[tuple[str, str, str], set[Path]] = {}
+    for report in reports:
+        try:
+            cases = list(ET.parse(report).getroot().iter("testcase"))
+        except ET.ParseError as exc:
+            return [f"the JUnit report {report} does not parse: {exc}"]
+        for case in cases:
+            file = _collected_by(case, modules)
+            ran.add(file)
+            # The old cut collects the whole tree in each shard, so a module
+            # that skips at collection is in all 8 reports. That is no fault.
+            if not _collection_skipped(case):
+                key = (file, case.get("classname", ""), case.get("name", ""))
+                seen.setdefault(key, set()).add(report)
+    problems = []
+    twice = sorted(f"{file}::{name}" for (file, _, name), where in seen.items() if len(where) > 1)
+    if twice:
+        problems.append(f"{len(twice)} tests ran in two shards, so the shard cut is wrong: {_some(twice)}")
+    missing = [f for f in tree if f not in ran]
+    if len(missing) > MAX_FILES_TO_COLLECT:
+        return [*problems, f"{len(missing)} of {len(tree)} test files ran in no shard: {_some(missing)}"]
+    held = _collected_files(missing, root) if missing else set()
+    if isinstance(held, str):
+        return [*problems, held]
+    if held:
+        problems.append(f"{len(held)} test files hold tests and ran in no shard: {_some(sorted(held))}")
+    if not problems:
+        print(f"test files checked: {len(tree)}. {len(missing)} hold no test for this run: {_some(missing)}")
+    return problems
 
 
 def durations(junit_dir: Path) -> dict[str, float]:
@@ -904,6 +998,10 @@ SHARD_TIERS = ((40, 1), (120, 3))
 SHARD_TARGET_S = 300
 DEFAULT_FILE_S = 10.0
 DURATIONS_PATH = Path(".test_durations")
+#: CIV-4f (task 6476). `.test_durations` holds the time of each R8 test WITH a
+#: database. The unit batch has none, so those tests skip. Measured over three
+#: batches of 2026-12-22: 1,183 R8 files took 890 s, and the file gives 17,957 s.
+NO_DB_SHARE = 0.05
 
 
 def file_seconds(path: Path | None = None) -> dict[str, float] | None:
@@ -917,6 +1015,31 @@ def file_seconds(path: Path | None = None) -> dict[str, float] | None:
         return out or None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def _r8_file_list(path: Path) -> set[str]:
+    """The files of ``affected_tests.py --r8``. An empty list ends the command."""
+    files = set(path.read_text(encoding="utf-8").split())
+    if not files:
+        raise SystemExit("::error::the --no-db-list file is empty")
+    return files
+
+
+def without_database(
+    seconds: dict[str, float] | None, r8_files: set[str]
+) -> dict[str, float] | None:
+    """CIV-4f: the file times of a run with no database. A file of the ``--r8``
+    list keeps NO_DB_SHARE of its time, because its R8 tests skip there."""
+    if not seconds:
+        return seconds
+    return {f: s * NO_DB_SHARE if f in r8_files else s for f, s in seconds.items()}
+
+
+def _select_seconds(no_db_list: Path | None) -> dict[str, float] | None:
+    """The file times of ``select``, scaled when the run has no database."""
+    if no_db_list is None:
+        return file_seconds()
+    return without_database(file_seconds(), _r8_file_list(no_db_list))
 
 
 def missing_timing_warnings(paths: list[str], seconds: dict[str, float] | None) -> list[str]:
@@ -1209,6 +1332,10 @@ def main(argv: list[str] | None = None) -> int:
         "--group", type=int, default=0,
         help="CIV-4e-4: this shard's number. A FULL run then gets its own files in paths",
     )
+    sel.add_argument(
+        "--no-db-list", type=Path, default=None,
+        help="CIV-4f: the run has no database. The file holds the output of affected_tests.py --r8",
+    )
     e = sub.add_parser("empty-report", help="write a zero-test JUnit report if none exists")
     e.add_argument("--out", type=Path, required=True)
     f = sub.add_parser("failures", help="annotate the failed tests of a JUnit report (task 5438)")
@@ -1216,6 +1343,9 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("r8-covered", help="every R8 skip of a no-database run is in the --r8 list")
     r.add_argument("--junit", type=Path, required=True)
     r.add_argument("--list", type=Path, required=True, help="the output of affected_tests.py --r8")
+    bc = sub.add_parser("batch-complete", help="each test file ran in the unit batch, and no test ran twice")
+    bc.add_argument("--junit", type=Path, required=True)
+    bc.add_argument("--ignored", default="", help="the output of fences.py pytest-ignore")
     rp = sub.add_parser("repair", help="narrow the selection for a repair round (CIV-32)")
     rp.add_argument("--repo", required=True)
     rp.add_argument("--pr", type=int, required=True)
@@ -1242,8 +1372,9 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(json.dumps(meta), encoding="utf-8")
         print(f"gate-meta: base {meta['base']} head {meta['head']} tree {meta['tree']}")
         return 0
-    if args.cmd == "r8-covered":
-        problems = r8_covered(args.junit, args.list)
+    if args.cmd in ("r8-covered", "batch-complete"):
+        r8 = args.cmd == "r8-covered"
+        problems = r8_covered(args.junit, args.list) if r8 else batch_complete(args.junit, args.ignored)
         for p in problems:
             print(f"::error::{p}")
         return 1 if problems else 0
@@ -1252,7 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "select":
         mode, paths = select_shard(args.full, args.files, args.ignored, args.changes_result)
-        secs = file_seconds()
+        secs = _select_seconds(args.no_db_list)
         if mode == "full" and args.group >= 1:
             # CIV-4e-4. Paths of a FULL run name this shard's files. Empty paths
             # keep the old split of the whole tree.

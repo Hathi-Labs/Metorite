@@ -7,13 +7,14 @@ Reply), they don't decide it.
 
 from __future__ import annotations
 
-import contextlib
 import json
-from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import BackgroundSlotTimeout
 from email_ingestion.import_window import history_sql
 from fastapi import Depends
 from gateway.routes.email.automation import mark_done
@@ -25,22 +26,25 @@ from gateway.routes.email.automation.drafting import (
     _agent_draft_reply,
     _is_no_draft,
 )
-from gateway.routes.email.automation.identity import resolve_self
+from gateway.routes.email.automation.identity import SelfIdentity, resolve_self
 from gateway.routes.email.automation.replyzero import (
     _FOLLOW_UP_LABEL,
     _business_days_cutoff,
 )
 from gateway.routes.email.core import (
+    BODY_FETCH_TIMEOUT_S,
+    BodyFetch,
     _assert_account_owner,
-    _tenant_session,
     _instantiate_provider,
     _log,
     _persist_rotated_creds,
     _savepoint,
+    _tenant_session,
     router,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 
 class FollowUpScanRequest(BaseModel):
@@ -73,6 +77,73 @@ async def scan_follow_ups(
 _FOLLOW_UP_MAX_AGE_DAYS = 30
 
 
+#: A block got no database connection: the background gate stayed full (30 s,
+#: task 5528), or the pool did (``db_pool_timeout``, 10 s). That is about the
+#: box and not about a thread, so the scan ends, and the next one takes the
+#: rest. The builtin ``TimeoutError`` is not here on purpose: a provider or a
+#: model that is slow is about one thread. Each handler below uses this tuple.
+_NO_CONNECTION = (BackgroundSlotTimeout, PoolTimeout)
+
+
+@dataclass(frozen=True)
+class _Reminders:
+    """The reminder settings of the mailbox, as one read saw them."""
+
+    awaiting_days: float = 0
+    needs_days: float = 0
+    auto_draft: bool = False
+
+    def on_for(self, status: str) -> bool:
+        """True when the member wants a reminder for a thread of *status*."""
+        return (self.awaiting_days if status == "AWAITING" else self.needs_days) > 0
+
+
+@dataclass
+class _Scan:
+    """What the read block of one scan gives to the steps after it. ``provider``
+    and ``store`` are set after that block, with no session open."""
+
+    account_id: str
+    user_id: str
+    provider_name: str
+    credentials: Any
+    rows: list[Any]
+    about: str
+    signature: str
+    me: SelfIdentity
+    provider: Any = None
+    store: Any = None
+    #: The credentials that the scan wrote last. See :func:`_keep_creds`.
+    creds_written: str | None = None
+    #: The name of the error of :data:`_NO_CONNECTION` that ended the scan.
+    no_connection: str = ""
+
+
+#: The thread is still the one that the scan read (EM-T4a-3 item 4). Each ask
+#: right before an act uses this one test:
+#:
+#: - no other scan stamped it;
+#: - its status and its last message are the same. That is the test which
+#:   re-arms the reminder in ``_upsert_thread_status``, so a thread that
+#:   changed hands or was marked done fails it;
+#: - no newer mail is stored. A reply can land before its status changes. A
+#:   draft is no reply, and ``:newest`` is what the read block saw.
+_UNCHANGED_SQL = """ts.follow_up_reminded_at IS NULL
+      AND ts.status = :st
+      AND ts.last_message_id IS NOT DISTINCT FROM CAST(:mid AS uuid)
+      AND NOT EXISTS (
+            SELECT 1 FROM email_messages n
+             WHERE n.account_id = ts.account_id AND n.thread_id = ts.thread_id
+               AND LOWER(COALESCE(n.folder, '')) <> 'drafts'
+               AND n.received_at > COALESCE(CAST(:newest AS timestamptz),
+                                            '-infinity'))"""
+
+#: The one write of the stamp. A stamp that is already there stays as it is.
+_STAMP_SQL = """UPDATE email_thread_status ts SET follow_up_reminded_at = now()
+    WHERE ts.account_id = :aid AND ts.thread_id = :tid
+      AND ts.follow_up_reminded_at IS NULL"""
+
+
 async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bool]:
     """Label (and optionally draft a nudge for) threads waiting too long for a
     reply. Runs both on the sync loop (background) and on demand via the
@@ -87,263 +158,430 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
     Returns ``{configured, scanned, labeled, drafted}`` so the UI can report the
     scan outcome (the scheduler ignores the return value).
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ONE ``_tenant_session()``
-    with the ambient tenant, and no ``commit()``. The sync loop binds the
-    tenant, and the scan route calls this inside its request. The block holds
-    its session across the draft model call and ``create_draft``, as the code
-    did before, and EM-T4 owns that I/O.
+    EM-T4a-3 item 4 (``email_app_master_plan.md`` §10.4.6): no session is open
+    across a provider call or a model call, and no two sessions are open at
+    once. The scan reads in one block and closes it. Then each thread runs in
+    short blocks of its own (:func:`_remind`). Each block is a
+    ``_tenant_session()`` with the ambient tenant, and it has no ``commit()``.
+    The sync loop binds the tenant, and the scan route calls this inside its
+    request.
 
-    Task 3995, with ``EMAIL_MARK_DONE_ORGS`` on (§6.6 "The locks"): the
-    block of the scan only reads. Each write to a row of a thread runs in a
-    short block of its own (:func:`_write_block`), which commits after its
-    write. The body fetch of the nudge writes after its fetch. So the scan
-    never holds a row of a thread across a provider call or a model call, and
-    a Mark done never waits for it. After the I/O
-    the scan asks the hold again (``mark_done.recheck_in_own_block``). After
-    the block of the scan ends, ``mark_done.heal_held`` sweeps the held
-    threads of the mailbox (the ``finally`` clause). With the flag off the
-    scan is the scan of before, and the sweep reads nothing.
+    A thread that fails leaves the stamps of the others alone, and the scan
+    goes on. The next scan reads the failed thread again. One cause ends the
+    scan: a block that gets no connection (:data:`_NO_CONNECTION`), because
+    the next thread would wait for the same full gate or pool. ``scanned``
+    counts the threads that the scan started.
+
+    A block waits 40 s at most: 30 s at the gate, then 10 s for the pool. From
+    the time that they stay full, the blocks of a scan wait 160 s at most: two
+    tries of the block after an act, and two tries of the write of a rotated
+    token. This covers the blocks of the scan only. The drafter can consult two
+    specialist agents at most, and each consult has its own limit of 90 s.
+
+    After the last thread, ``mark_done.heal_held`` sweeps the held threads of
+    the mailbox (task 3995). With ``EMAIL_MARK_DONE_ORGS`` off it reads nothing.
+    A scan that got no connection leaves the sweep to the next cycle.
     """
     result: dict[str, int | bool] = {
         "configured": False, "scanned": 0, "labeled": 0, "drafted": 0,
     }
-    # One read of the flag for the whole scan, so one scan never mixes the
-    # two forms.
-    short = mark_done.mark_done_on()
+    scan: _Scan | None = None
+    no_connection = False
     try:
         async with _tenant_session() as db:
-            srow = (await db.execute(text(
-                """SELECT follow_up_awaiting_days, follow_up_needs_reply_days,
-                          follow_up_auto_draft
-                   FROM email_assistant_settings WHERE account_id = :aid"""
-            ), {"aid": account_id})).fetchone()
-            if not srow:
-                return result
-            awaiting_days = float(getattr(srow, "follow_up_awaiting_days", 0) or 0)
-            needs_days = float(getattr(srow, "follow_up_needs_reply_days", 0) or 0)
-            auto_draft = bool(getattr(srow, "follow_up_auto_draft", False))
-            if awaiting_days <= 0 and needs_days <= 0:
-                return result
-            result["configured"] = True
-
-            # Business-day windows (inbox-zero parity) — don't chase over the
-            # weekend.
-            cutoff_aw = _business_days_cutoff(awaiting_days) if awaiting_days > 0 else None
-            cutoff_nd = _business_days_cutoff(needs_days) if needs_days > 0 else None
-
-            # A bare ``:param IS NOT NULL`` gives asyncpg no type to infer from,
-            # so this whole statement raised AmbiguousParameterError on EVERY
-            # sync — caught by the handler below, logged as a warning nobody
-            # reads, and the follow-up feature was silently dead in production
-            # for its entire life. The NULL guards were redundant anyway:
-            # ``last_message_at < NULL`` is NULL, which is not TRUE, so an
-            # unconfigured window already excludes its own branch. The explicit
-            # casts keep the types unambiguous by construction rather than by
-            # inference.
-            #
-            # ``:floor`` is a staleness ceiling — see _FOLLOW_UP_MAX_AGE_DAYS. A
-            # nudge about last week is useful; one about last autumn is noise,
-            # and the only reason such threads are queued at all is that this
-            # job has been broken long enough for them to pile up.
-            #
-            # HIST-2c (task 5400, D-EM-74): no automatic path acts on history.
-            # The latest message of the thread decides, through the one
-            # predicate ``import_window.history_sql``. A thread with no
-            # message row is no history, and the loop below only marks it.
-            rows = (await db.execute(text(
-                """SELECT ts.thread_id, ts.status, ts.last_message_id,
-                          em.provider_message_id, em.subject, em.from_address,
-                          em.to_addresses, em.body_text, em.snippet
-                   FROM email_thread_status ts
-                   LEFT JOIN email_messages em ON ts.last_message_id = em.id
-                   WHERE ts.account_id = :aid
-                     AND ts.follow_up_reminded_at IS NULL
-                     AND ts.last_message_at > CAST(:floor AS timestamptz)
-                     AND NOT {history}
-                     AND (
-                       (ts.status = 'AWAITING'
-                        AND ts.last_message_at < CAST(:caw AS timestamptz))
-                       OR (ts.status = 'NEEDS_REPLY'
-                        AND ts.last_message_at < CAST(:cnd AS timestamptz))
-                     )
-                   ORDER BY ts.last_message_at DESC
-                   LIMIT 50""".format(history=history_sql("em"))
-            ), {"aid": account_id, "caw": cutoff_aw, "cnd": cutoff_nd,
-                "floor": datetime.now(timezone.utc)
-                - timedelta(days=_FOLLOW_UP_MAX_AGE_DAYS)})).fetchall()
-            if not rows:
-                return result
-
-            acc = (await db.execute(text(
-                "SELECT provider, credentials_encrypted, user_id "
-                "FROM email_accounts WHERE id = :id"
-            ), {"id": account_id})).fetchone()
-            if not acc:
-                return result
-            from acb_llm.key_store import get_key_store  # noqa: PLC0415
-            store = get_key_store()
-            creds = json.loads(store.decrypt(acc.credentials_encrypted))
-            provider = _instantiate_provider(acc.provider, creds)
-            if not await provider.authenticate():
-                return result
-            about, signature = await _load_assistant_about(db, account_id)
-            # A nudge is background draft writing. Our code chooses its tier,
-            # and no stored choice changes it (D-EM-61).
-            fu_model = EMAIL_TASK_TIERS["draft"]
-            # A nudge speaks as THIS mailbox, the same as a reply (MB-14,
-            # EM-T8e-1 review round 1). One read for the run.
-            me = await resolve_self(db, account_id)
-
-            for r in rows:
-                async def mark(tid: str = r.thread_id) -> None:
-                    async with _write_block(db, short) as w:
-                        await w.execute(text(
-                            "UPDATE email_thread_status SET "
-                            "follow_up_reminded_at = now() "
-                            "WHERE account_id = :aid AND thread_id = :tid"
-                        ), {"aid": account_id, "tid": tid})
-                if not r.provider_message_id:
-                    await mark()
-                    continue
-                # Task 3995 (D1): the rows were read once, and the scan holds
-                # its block across model calls. A Mark done that committed
-                # since then leaves the thread alone. Each ask is a statement
-                # of its own, so it reads that commit. No read with the flag off.
-                if await mark_done.thread_is_held(db, account_id, r.thread_id):
-                    await mark()
-                    continue
-                # Apply the "Follow-up" tag on BOTH surfaces. Mirror it locally
-                # (email_messages.categories) so it shows as a chip/filter in
-                # the regular mailbox view at once — the reminder path used to
-                # write the provider only, so the tag stayed invisible in-app
-                # until the next sync pulled it back. Provider apply stays
-                # best-effort on top.
-                labeled_ok = False
-                if r.last_message_id:
-                    # A savepoint, because the failure is swallowed: without it
-                    # the block stays aborted and the reminder stamp below is
-                    # lost with it.
-                    with contextlib.suppress(Exception):
-                        async with _write_block(db, short) as w, _savepoint(w):
-                            await w.execute(text(
-                                "UPDATE email_messages SET categories = CASE "
-                                "WHEN :lbl = ANY(categories) THEN categories "
-                                "ELSE array_append(categories, :lbl) END, "
-                                "updated_at = now() WHERE id = :id"
-                            ), {"id": r.last_message_id, "lbl": _FOLLOW_UP_LABEL})
-                        labeled_ok = True
-                with contextlib.suppress(Exception):
-                    await provider.set_labels(
-                        r.provider_message_id, add=[_FOLLOW_UP_LABEL], remove=[])
-                    labeled_ok = True
-                # Task 3995: the hold may have begun during the label I/O.
-                # Then "Done" goes back at once, and no nudge is drafted.
-                if await _recheck(db, provider, account_id, r.thread_id, short):
-                    await mark()
-                    continue
-                if labeled_ok:
-                    result["labeled"] += 1
-                if auto_draft and r.status == "AWAITING":
-                    try:
-                        to_list = r.to_addresses if isinstance(r.to_addresses, list) \
-                            else json.loads(r.to_addresses or "[]")
-                        to = (to_list[0].get("email") if to_list else "") or ""
-                        if to:
-                            # Hydrate the FULL body of our own last message
-                            # before drafting the nudge — a header-only Outlook
-                            # row otherwise hands the drafter a ~200-char
-                            # snippet cut off mid-sentence (the last surviving
-                            # snippet-bug path; every other drafting entry point
-                            # already hydrates).
-                            from gateway.routes.email.core import (  # noqa: PLC0415
-                                hydrate_message_body,
-                            )
-                            hb = ""
-                            if r.last_message_id:
-                                with contextlib.suppress(Exception):
-                                    async with _write_block(db, short) as w, \
-                                            _savepoint(w):
-                                        hb = await hydrate_message_body(
-                                            w, str(r.last_message_id),
-                                            acc.user_id)
-                            email = {
-                                "subject": r.subject or "",
-                                "from": to,  # nudging the recipient of our last msg
-                                "body": (hb or "").strip()
-                                or r.body_text or r.snippet or "",
-                                "thread_id": r.thread_id or "",
-                                "self": me.address,
-                                "self_label": me.label,
-                            }
-                            body = await _agent_draft_reply(
-                                email, about, signature, acc.user_id,
-                                use_agent=True, follow_up=True, model=fu_model,
-                                account_id=account_id,
-                            )
-                            # Confidence gate (defense-in-depth): don't persist
-                            # a declined / empty draft as a real provider draft.
-                            # Task 3995: the model call took time. A thread
-                            # that the member marked done meanwhile gets no
-                            # nudge, and its labels go back to "Done".
-                            held_now = await _recheck(
-                                db, provider, account_id, r.thread_id, short)
-                            if not held_now and not _is_no_draft(body):
-                                # Signature-in-body: the nudge draft shows the
-                                # signature upstream too (idempotent).
-                                from gateway.routes.email.signature import (  # noqa: PLC0415
-                                    append_signature_text,
-                                )
-                                body = append_signature_text(signature, body)
-                                await provider.create_draft(
-                                    to=[to],
-                                    subject=f"Re: {r.subject or ''}",
-                                    body_text=body,
-                                    reply_to_message_id=r.provider_message_id,
-                                    thread_id=r.thread_id or None,
-                                )
-                                result["drafted"] += 1
-                    except Exception as exc:  # noqa: BLE001
-                        _log.warning("email.follow_up_draft_failed",
-                                     account_id=account_id, error=str(exc)[:160])
-                await mark()
-
-            result["scanned"] = len(rows)
-            await _persist_rotated_creds(db, store, account_id, provider)
+            scan = await _read_scan(db, account_id, result)
+        if scan is None or not await _sign_in(scan):
+            return result
+        left = len(scan.rows)
+        for r in scan.rows:
+            if scan.no_connection:
+                break
+            result["scanned"] += 1
+            try:
+                await _remind(scan, r, result)
+                left -= 1
+            except _NO_CONNECTION as exc:
+                scan.no_connection = type(exc).__name__
+            except Exception as exc:
+                left -= 1
+                _log.warning("email.follow_up_thread_failed",
+                             account_id=account_id, error=str(exc)[:200])
+            finally:
+                await _keep_creds(scan)
+        if left:
+            _log.warning("email.follow_up_no_connection", account_id=account_id,
+                         error_type=scan.no_connection,
+                         left=left, total=len(scan.rows))
         _log.info("email.follow_ups_processed", account_id=account_id,
-                  count=len(rows))
-    except Exception as exc:  # noqa: BLE001
+                  count=len(scan.rows) - left)
+    except Exception as exc:
+        no_connection = isinstance(exc, _NO_CONNECTION)
         _log.warning("email.follow_up_failed", account_id=account_id,
                      error=str(exc)[:200])
     finally:
-        # Each exit of the scan, an early return too, runs the sweep. The
-        # block above has ended, so the sweep reads its commit.
-        await mark_done.heal_held(account_id)
+        # Each other exit of the scan, an early return too, runs the sweep. No
+        # block of the scan is open here, so the sweep reads each commit.
+        if not (no_connection or (scan is not None and scan.no_connection)):
+            await mark_done.heal_held(account_id)
     return result
 
 
-@contextlib.asynccontextmanager
-async def _write_block(db: Any, short: bool) -> AsyncIterator[Any]:
-    """Where one write of the follow-up scan runs (task 3995).
+async def _reminders(db: Any, account_id: str) -> _Reminders:
+    row = (await db.execute(text(
+        """SELECT follow_up_awaiting_days, follow_up_needs_reply_days,
+                  follow_up_auto_draft
+           FROM email_assistant_settings WHERE account_id = :aid"""
+    ), {"aid": account_id})).fetchone()
+    if not row:
+        return _Reminders()
+    return _Reminders(
+        awaiting_days=float(getattr(row, "follow_up_awaiting_days", 0) or 0),
+        needs_days=float(getattr(row, "follow_up_needs_reply_days", 0) or 0),
+        auto_draft=bool(getattr(row, "follow_up_auto_draft", False)))
 
-    With the flag off (*short* False) it is the block of the scan, as before.
-    With the flag on it is a short block of its own, which commits before the
-    scan does its next I/O. The block of the scan then holds no row of a
-    thread, so a short block never waits for it. Only one short block is
-    open at a time, so no short block waits for another of the same scan.
-    """
-    if not short:
-        yield db
+
+async def _read_scan(
+    db: Any, account_id: str, result: dict[str, int | bool],
+) -> _Scan | None:
+    """The read block: the settings, the due threads, the mailbox and what a
+    nudge needs. None when there is nothing to do."""
+    want = await _reminders(db, account_id)
+    if want.awaiting_days <= 0 and want.needs_days <= 0:
+        return None
+    result["configured"] = True
+
+    # Business-day windows (inbox-zero parity) — don't chase over the weekend.
+    cutoff_aw = (_business_days_cutoff(want.awaiting_days)
+                 if want.awaiting_days > 0 else None)
+    cutoff_nd = (_business_days_cutoff(want.needs_days)
+                 if want.needs_days > 0 else None)
+
+    # A bare ``:param IS NOT NULL`` gives asyncpg no type to infer from,
+    # so this whole statement raised AmbiguousParameterError on EVERY
+    # sync — caught by the handler of the scan, logged as a warning nobody
+    # reads, and the follow-up feature was silently dead in production
+    # for its entire life. The NULL guards were redundant anyway:
+    # ``last_message_at < NULL`` is NULL, which is not TRUE, so an
+    # unconfigured window already excludes its own branch. The explicit
+    # casts keep the types unambiguous by construction rather than by
+    # inference.
+    #
+    # ``:floor`` is a staleness ceiling — see _FOLLOW_UP_MAX_AGE_DAYS. A
+    # nudge about last week is useful; one about last autumn is noise,
+    # and the only reason such threads are queued at all is that this
+    # job has been broken long enough for them to pile up.
+    #
+    # HIST-2c (task 5400, D-EM-74): no automatic path acts on history.
+    # The latest message of the thread decides, through the one
+    # predicate ``import_window.history_sql``. A thread with no
+    # message row is no history, and the loop only marks it.
+    #
+    # ``newest_at`` is what ``_UNCHANGED_SQL`` compares with before an act.
+    rows = (await db.execute(text(
+        """SELECT ts.thread_id, ts.status, ts.last_message_id,
+                  em.provider_message_id, em.subject, em.from_address,
+                  em.to_addresses, em.body_text, em.snippet,
+                  (SELECT max(n.received_at) FROM email_messages n
+                    WHERE n.account_id = ts.account_id
+                      AND n.thread_id = ts.thread_id
+                      AND LOWER(COALESCE(n.folder, '')) <> 'drafts') AS newest_at
+           FROM email_thread_status ts
+           LEFT JOIN email_messages em ON ts.last_message_id = em.id
+           WHERE ts.account_id = :aid
+             AND ts.follow_up_reminded_at IS NULL
+             AND ts.last_message_at > CAST(:floor AS timestamptz)
+             AND NOT {history}
+             AND (
+               (ts.status = 'AWAITING'
+                AND ts.last_message_at < CAST(:caw AS timestamptz))
+               OR (ts.status = 'NEEDS_REPLY'
+                AND ts.last_message_at < CAST(:cnd AS timestamptz))
+             )
+           ORDER BY ts.last_message_at DESC
+           LIMIT 50""".format(history=history_sql("em"))
+    ), {"aid": account_id, "caw": cutoff_aw, "cnd": cutoff_nd,
+        "floor": datetime.now(UTC)
+        - timedelta(days=_FOLLOW_UP_MAX_AGE_DAYS)})).fetchall()
+    if not rows:
+        return None
+
+    acc = (await db.execute(text(
+        "SELECT provider, credentials_encrypted, user_id "
+        "FROM email_accounts WHERE id = :id"
+    ), {"id": account_id})).fetchone()
+    if not acc:
+        return None
+    about, signature = await _load_assistant_about(db, account_id)
+    # A nudge speaks as THIS mailbox, the same as a reply (MB-14,
+    # EM-T8e-1 review round 1). One read for the run.
+    me = await resolve_self(db, account_id)
+    return _Scan(account_id=account_id, user_id=acc.user_id,
+                 provider_name=acc.provider,
+                 credentials=acc.credentials_encrypted, rows=rows,
+                 about=about, signature=signature, me=me)
+
+
+async def _sign_in(scan: _Scan) -> bool:
+    """Build the provider and authenticate it, with no session open. A rotated
+    token is stored at once, so a later failure cannot lose it."""
+    from acb_llm.key_store import get_key_store
+
+    scan.store = get_key_store()
+    scan.provider = _instantiate_provider(
+        scan.provider_name, json.loads(scan.store.decrypt(scan.credentials)))
+    try:
+        return bool(await scan.provider.authenticate())
+    finally:
+        await _keep_creds(scan)
+
+
+async def _keep_creds(scan: _Scan) -> None:
+    """Store the credentials when a refresh changed them after the last write
+    of this scan. It opens no session with no change, and it never raises. So
+    the scan does not write its old token over the one that a body fetch or a
+    sync stored later."""
+    try:
+        if not scan.provider.credentials_dirty():
+            return
+        now = json.dumps(scan.provider.export_credentials())
+        if now == scan.creds_written:
+            return
+
+        async def _write() -> None:
+            async with _tenant_session() as db:
+                await _persist_rotated_creds(
+                    db, scan.store, scan.account_id, scan.provider)
+
+        await _once_more(_write)
+        scan.creds_written = now
+    except Exception as exc:
+        if isinstance(exc, _NO_CONNECTION):
+            scan.no_connection = type(exc).__name__
+        # The type only: the text can hold a token.
+        _log.error("email.follow_up_creds_lost", account_id=scan.account_id,
+                   error_type=type(exc).__name__)
+
+
+async def _once_more[T](step: Callable[[], Awaitable[T]]) -> T:
+    """Run a block that comes after an act, and try it once more when it fails.
+
+    Each block can fail to get a connection (:data:`_NO_CONNECTION`). The act is
+    done by then, so one busy moment must not lose its record. A block before the first
+    act of a thread gets one try, because nothing is lost."""
+    try:
+        return await step()
+    except Exception as exc:
+        _log.warning("email.follow_up_block_retry",
+                     error_type=type(exc).__name__)
+        return await step()
+
+
+def _thread_params(scan: _Scan, r: Any) -> dict[str, Any]:
+    return {"aid": scan.account_id, "tid": r.thread_id, "st": r.status,
+            "mid": r.last_message_id, "newest": r.newest_at}
+
+
+async def _remind(scan: _Scan, r: Any, result: dict[str, int | bool]) -> None:
+    """One thread: look again, label, draft, stamp, save the draft.
+
+    The stamp lands after the label and BEFORE ``create_draft``, and it is the
+    claim on the draft (:func:`_stamp`). Two scans can run at once: the sync
+    loop and the "Find follow-ups" button. No lock covers them, so only the
+    scan whose stamp lands saves a draft.
+
+    When the stamp fails twice, no draft is saved. The next scan reads the
+    thread again. It puts the same label, which changes nothing, and it drafts
+    once. When ``create_draft`` fails, or the process stops after the stamp,
+    the member gets no nudge for this message. One missed nudge does less harm
+    than a second one."""
+    if not r.provider_message_id:
+        await _stamp(scan, r)
         return
-    async with _tenant_session() as w:
-        yield w
+    want, labeled_ok = await _look_and_mirror(scan, r)
+    if want is None:
+        return
+    try:
+        await scan.provider.set_labels(
+            r.provider_message_id, add=[_FOLLOW_UP_LABEL], remove=[])
+        labeled_ok = True
+    except Exception as exc:  # best effort, the mirror holds the label
+        _log.info("email.follow_up_label_failed", account_id=scan.account_id,
+                  error=str(exc)[:160])
+    # Task 3995: the hold may have begun during the label I/O. Then "Done"
+    # goes back at once, and no nudge is drafted.
+    if await _held_now(scan, r):
+        return
+    if labeled_ok:
+        result["labeled"] += 1
+    body = ""
+    if want.auto_draft and r.status == "AWAITING":
+        to, body = await _nudge(scan, r)
+        # The model call took time, so ask the hold again.
+        if await _held_now(scan, r):
+            return
+    may_draft = await _once_more(lambda: _stamp(scan, r))
+    if not (body and may_draft):
+        return
+    try:
+        await scan.provider.create_draft(
+            to=[to],
+            subject=f"Re: {r.subject or ''}",
+            body_text=body,
+            reply_to_message_id=r.provider_message_id,
+            thread_id=r.thread_id or None,
+        )
+        result["drafted"] += 1
+    except Exception as exc:
+        _log.warning("email.follow_up_draft_failed",
+                     account_id=scan.account_id, error=str(exc)[:160])
 
 
-async def _recheck(
-    db: Any, provider: Any, account_id: str, thread_id: str, short: bool,
-) -> set[str]:
-    """Ask the hold again after I/O. With the flag on, each settle is a short
-    block of its own (``mark_done.recheck_in_own_block``)."""
-    if short:
-        return await mark_done.recheck_in_own_block(
-            provider, account_id, [thread_id])
-    return await mark_done.recheck_after_io(db, provider, account_id, [thread_id])
+async def _look_and_mirror(scan: _Scan, r: Any) -> tuple[_Reminders | None, bool]:
+    """The block right before the first act of a thread.
+
+    It asks whether the thread is still due, and then puts the "Follow-up" tag
+    on the local row (email_messages.categories), so the tag shows as a chip
+    and a filter in the mailbox view at once. The provider hears it after the
+    block. Returns the settings of now, or None to leave the thread alone, and
+    whether the local label landed."""
+    async with _tenant_session() as db:
+        # Task 3995 (D1): a held thread is stamped and gets nothing else.
+        if await mark_done.thread_is_held(db, scan.account_id, r.thread_id):
+            await db.execute(text(_STAMP_SQL),
+                             {"aid": scan.account_id, "tid": r.thread_id})
+            return None, False
+        want = await _reminders(db, scan.account_id)
+        due = want.on_for(r.status) and (await db.execute(text(
+            "SELECT 1 FROM email_thread_status ts WHERE ts.account_id = :aid "
+            f"AND ts.thread_id = :tid AND {_UNCHANGED_SQL}"
+        ), _thread_params(scan, r))).fetchone() is not None
+        if not due:
+            # No stamp: another scan stamped it, or the thread is a new wait
+            # with a reminder of its own.
+            return None, False
+        try:
+            # A savepoint, because the failure is swallowed (EM-T1b-2).
+            async with _savepoint(db):
+                await db.execute(text(
+                    "UPDATE email_messages SET categories = CASE "
+                    "WHEN :lbl = ANY(categories) THEN categories "
+                    "ELSE array_append(categories, :lbl) END, "
+                    "updated_at = now() WHERE id = :id"
+                ), {"id": r.last_message_id, "lbl": _FOLLOW_UP_LABEL})
+        except Exception as exc:
+            _log.info("email.follow_up_mirror_failed",
+                      account_id=scan.account_id,
+                      error_type=type(exc).__name__)
+            return want, False
+        return want, True
+
+
+async def _held_now(scan: _Scan, r: Any) -> bool:
+    """Ask the hold again after I/O (task 3995). A held thread gets "Done"
+    back and the stamp, each in a block of its own. No block with the flag
+    off, where the test of :func:`_stamp` sees the DONE status."""
+    if not await _once_more(lambda: mark_done.recheck_in_own_block(
+            scan.provider, scan.account_id, [r.thread_id])):
+        return False
+
+    async def _mark() -> None:
+        async with _tenant_session() as db:
+            await db.execute(text(_STAMP_SQL),
+                             {"aid": scan.account_id, "tid": r.thread_id})
+
+    await _once_more(_mark)
+    return True
+
+
+async def _stamp(scan: _Scan, r: Any) -> bool:
+    """Stamp the thread in a block of its own, when it is still the thread that
+    the scan read. True when THIS scan stamped it and the member still wants a
+    draft. The row lock of the UPDATE lets one of two scans win."""
+    async with _tenant_session() as db:
+        want = await _reminders(db, scan.account_id)
+        stamped = (await db.execute(
+            text(f"{_STAMP_SQL} AND {_UNCHANGED_SQL} RETURNING 1"),
+            _thread_params(scan, r))).fetchone() is not None
+    return stamped and want.auto_draft and want.on_for(r.status)
+
+
+async def _nudge(scan: _Scan, r: Any) -> tuple[str, str]:
+    """The recipient and the text of the nudge, with no session open across
+    the body fetch or the model call. An empty text means no draft."""
+    from gateway.routes.email.signature import append_signature_text
+
+    # A nudge is background draft writing. Our code chooses its tier,
+    # and no stored choice changes it (D-EM-61).
+    fu_model = EMAIL_TASK_TIERS["draft"]
+    try:
+        to_list = r.to_addresses if isinstance(r.to_addresses, list) \
+            else json.loads(r.to_addresses or "[]")
+        to = (to_list[0].get("email") if to_list else "") or ""
+        if not to:
+            return "", ""
+        hb = await _full_body(scan, r)
+        email = {
+            "subject": r.subject or "",
+            "from": to,  # nudging the recipient of our last msg
+            "body": hb.strip() or r.body_text or r.snippet or "",
+            "thread_id": r.thread_id or "",
+            "self": scan.me.address,
+            "self_label": scan.me.label,
+        }
+        body = await _agent_draft_reply(
+            email, scan.about, scan.signature, scan.user_id,
+            use_agent=True, follow_up=True, model=fu_model,
+            account_id=scan.account_id,
+        )
+        # Confidence gate (defense-in-depth): don't persist a declined /
+        # empty draft as a real provider draft.
+        if _is_no_draft(body):
+            return to, ""
+        # Signature-in-body: the nudge draft shows the signature upstream too
+        # (idempotent).
+        return to, append_signature_text(scan.signature, body)
+    except _NO_CONNECTION:
+        raise  # the scan ends, and the next one drafts this nudge
+    except Exception as exc:
+        _log.warning("email.follow_up_draft_failed",
+                     account_id=scan.account_id, error=str(exc)[:160])
+        return "", ""
+
+
+async def _full_body(scan: _Scan, r: Any) -> str:
+    """The FULL body of our own last message. A header-only Outlook row
+    otherwise hands the drafter a ~200-char snippet cut off mid-sentence.
+
+    ``core.BodyFetch`` reads in a block, fetches with none and stores in a
+    later one. Best effort: "" lets the caller use what the row holds."""
+    if (r.body_text or "").strip():
+        return ""
+    try:
+        async with _tenant_session() as db:
+            fetch = await BodyFetch.load(db, str(r.last_message_id), scan.user_id)
+            if fetch is None:
+                # Another path stored the body after the read block.
+                return (await db.execute(text(
+                    "SELECT body_text FROM email_messages WHERE id = :id"
+                ), {"id": r.last_message_id})).scalar() or ""
+        await fetch.fetch(bound_s=BODY_FETCH_TIMEOUT_S)
+        if fetch.needs_store():
+            async def _store() -> None:
+                async with _tenant_session() as db:
+                    await fetch.store(db)
+            try:
+                await _once_more(_store)
+            except _NO_CONNECTION:
+                raise  # else the drafter runs, and the stamp waits again
+            except Exception as exc:
+                # The next reader fetches the body again.
+                _log.warning("email.follow_up_body_store_failed",
+                             account_id=scan.account_id,
+                             error_type=type(exc).__name__)
+        return fetch.body_text or ""
+    except _NO_CONNECTION:
+        raise
+    except Exception as exc:  # a refused mail or a failed read
+        _log.info("email.follow_up_body_failed", account_id=scan.account_id,
+                  error_type=type(exc).__name__)
+        return ""

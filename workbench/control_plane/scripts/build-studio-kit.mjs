@@ -378,6 +378,9 @@ const REFUSAL_CASES = [
   { spec: "three/examples/jsm/controls/OrbitControls.js", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "./missing", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "../outside", importer: "index.tsx", files: ["index.tsx"] },
+  // Task 5566 (P3): a file whose name starts with a dot never runs, and the words name the rename.
+  { spec: "./lib/.helpers", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "./...", importer: "index.tsx", files: ["index.tsx"] },
   { spec: "../modules/tax/main", importer: "screens/Visits.tsx", files: ["screens/Visits.tsx"] },
   { spec: "date-fns", importer: "index.tsx", files: ["index.tsx"], code_first: false },
   { spec: "lucide-react", importer: "index.tsx", files: ["index.tsx"], code_first: false },

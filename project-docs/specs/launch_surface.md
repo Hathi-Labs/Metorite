@@ -630,8 +630,16 @@ The commands of the usage report are in §12.10.
 **Status: 🟢 ORG-USAGE-1 is on `main`, and `MEMBER_USAGE_ORGS` is `*` since
 2026-12-13 16:12 UTC (owner answer 9de972db). 🟢 ORG-USAGE-3a is on `main`
 (PR 4598, task 6261): the own read, the page, the link and the notice line.
-🟡 ORG-USAGE-3b is BUILT on branch `usage-3b-last-active` (PR 4696, task
-6313): the visit stamp. ORG-USAGE-2 and ORG-USAGE-4 are SPEC ONLY.**
+🔵 ORG-USAGE-3b is on `main` (PR 4696, task 6313): the visit stamp.**
+
+**🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
+migration 790, the index. 🟢 ORG-USAGE-2b is on `main` (PR 4752, task 6260):
+the range. 🔵 ORG-USAGE-2c is on `main` (PR 4755, task 6260): the CSV route
+and its BFF route. The Download button and the date picker on the tab are SPEC
+ONLY.**
+
+**🟡 ORG-USAGE-4a is BUILT on branch `usage-4a-card` (task 6262): the weekly
+card in My Day. ORG-USAGE-4b is SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -835,7 +843,7 @@ and `admin:members:manage` are write verbs.
 | The browser read | The admin BFF catch-all, with no new route file | `workbench/control_plane/src/app/api/admin/[...path]/route.ts` |
 | The tab | `UsageTab.tsx` beside `SeatsTab.tsx`. `ORG_TABS` gains `usage` | `settings/organization/lib/orgTab.ts:12`, `OrganizationAdmin.tsx:614` |
 | The member's own view | `/settings/usage`, a link in the You group of the account menu | `lib/shell/shellNav.ts` (`USAGE_LINK`), `lib/useMyUsage.ts` |
-| The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/needs.py:1126` |
+| The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/feed.py` (`register` of `org_usage`), and the `Provider` dataclass in `routes/shell/needs.py` |
 
 The member's view adds no sidebar entry. So the live set of §2 does not change,
 and `nav.test.ts` keeps its count. The card joins the shell through the feed
@@ -983,9 +991,10 @@ What it builds:
   as the app role under FORCE RLS.
 - (l) A test reads the plan of the `chat_message` window read with `EXPLAIN`, as
   the app role. The scan of `chat_message` carries the `created_at` window and
-  the org. No index on `created_at` exists until ORG-USAGE-2. So the cost is
-  bounded by the org and the `created_at` window. The flag stays empty for each
-  customer org until a person measures the read on production.
+  the org. ORG-USAGE-2a (migration 790) adds the index on `organization_id` and
+  `created_at`, and `test_org_usage_index_r8.py` reads that plan. So the cost
+  is bounded by the org and the `created_at` window. `MEMBER_USAGE_ORGS` is `*`
+  since 2026-12-13 (owner answer 9de972db).
 - (m) The join on email is lower-cased. A test proves that a mixed-case
   `author_email` matches the roster row.
 - (n) The Console door takes the org from the session and the acting member, as
@@ -1014,7 +1023,7 @@ What it builds:
   and the rupee value on the company line only.
 - `tests/unit/test_chat_parity.py`. It pins point 4.
 
-#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🔵 2b MERGED (on `main`, not yet released), 🟡 2c BUILT
 
 **The interaction.** An admin picks a start day and an end day on the Usage tab.
 The table reads that range. Download gives a CSV file of the same table.
@@ -1055,6 +1064,80 @@ What it builds:
 - `tests/unit/test_customer_console_usage_range.py` (extended). It pins the
   India edges on the Console door.
 - `bash scripts/premerge.sh`. It checks the migration number at merge (R1).
+
+**As built: ORG-USAGE-2b (2026-12-22, branch `usage-2b-range`, task 6260).**
+`GET /admin/usage/members` takes the optional query parameters `start` and
+`end`. They are ISO dates, India days, and both are inside. With neither, the
+route reads the last 7 days, as before. `requested_window` in `usage.py` holds
+the rules of the Console's `_usage_window`:
+
+- Only one of the two dates gets 422. The Console reads a start with no end as
+  "to today", but the report always names both days.
+- An end before the start gets 422, and so does a span over `USAGE_MAX_DAYS`
+  (365). The gateway never clamps a range.
+- An end after today is allowed, as the Console door allows it. Those days
+  count zero.
+- A start before 2000-01-01 gets 422 (`RANGE_FIRST_DAY`), and so does an end
+  more than `USAGE_MAX_DAYS` after today. Without these bounds, `9999-12-31`
+  overflows the cut and `0001-01-01` makes a time that Postgres refuses. So
+  each was a 500. The Console door has no bound, so it takes each range that
+  passes here.
+
+Each refusal comes after the gates and before any session or Console call.
+`range_window` makes the one India cut, and the 7-day default uses it too. The
+answer's `window.days` is the real span. The credits check compares the
+Console's `windowDays` with the real span, so an answer of another span shows
+no credits.
+
+`GET /auth/me/usage` and both status checks do not change.
+`last_active` keeps its own 90-day read. The chat parity row of the route is a
+DEBT row by verb and path, so the new parameters need no parity change.
+Fences: `test_org_usage_r8.py` pins (a) and (b), and `test_org_usage_sql.py`
+pins the helper, its edges and `USAGE_MAX_DAYS` equal to the Console's.
+
+**As built: ORG-USAGE-2c (the CSV) (2026-12-22, branch `usage-2c-csv`, task
+6260).** `GET /admin/usage/members.csv` is the CSV form of the report. It
+follows the `.csv` path of the Projects and CRM exports. The JSON route and
+the CSV route both call `_report` in `usage.py`, so they read the same rows.
+They have the same gates, the same `start` and `end`, and the same 422s.
+
+- The columns are `CSV_HEADINGS`: the six headings of `USAGE_COLUMNS`, in the
+  order of the tab. A hermetic test holds the two equal.
+- Member is the name, else the email. An invited or a suspended member has
+  the status after the name. In an English locale, the lines come in the
+  default order of the tab for Latin letters with accents. The same is true
+  for Ŀ and for the letters of `_LETTER_FOLD` (Ł, Ø, Đ, Ð, Ħ, Æ, Œ and the
+  dotless ı). The dotless ı sorts after each i, as ICU sorts it.
+- A non-Latin script, digits, punctuation, or a browser in another locale can
+  sort in another order. For example, Danish and Swedish sort Ø and Æ after z.
+- Apps used is the count. Last active is the ISO India day, or "Not in 90
+  days". AI used is the credits as the JSON gives them.
+- A credit that the Console did not give is an empty cell, never 0.
+- The rest line comes under the rows, only when the tab shows one. The
+  company line comes last, so the AI column adds up to it. Its first cell
+  holds "N of M members used the app" and the rupee value. No other line
+  holds a rupee value. The rupee value rounds as the tab rounds it, with no
+  grouping commas (task 6482). `RUPEES_PER_CREDIT` in `usage.py` equals the web
+  app's rate, and a hermetic test holds the two equal.
+- The file goes through `gateway.csv_export`, the one CSV writer. It is
+  UTF-8 with a BOM, as the two exports are. A cell that starts with `=`, `+`,
+  `-`, `@`, a tab or a CR gets a leading `'`.
+- The file name is `usage-<start>-to-<end>.csv`. `csv_export.attachment_headers`
+  builds the header. It reads the whole name with `fullmatch`, and it refuses
+  any other character, a final newline too.
+
+The BFF route is `src/app/api/admin/usage/members.csv/route.ts`. The
+catch-all decodes the body as text, so it would lose the BOM and the file
+name. The route forwards `start` and `end` only. It relays the status, the
+type, the file name and the bytes, and it sets `Cache-Control: no-store`.
+
+`usageTable.ts` names the path as `USAGE_CSV_URL`. Its chat parity decision
+is EXEMPT, kind `download`. The tab gets no Download button in this slice,
+because a new control waits for the owner's preview.
+
+Fences: `test_org_usage_r8.py` pins (c), and `test_org_usage_sql.py` pins
+the render. The BFF fences are `route.test.ts` beside the route and
+`src/lib/export.test.ts`.
 
 #### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT
 
@@ -1186,7 +1269,7 @@ What it builds:
 - `tests/unit/test_tenant_coverage.py`. It stays green, because the slice adds
   no table.
 
-#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 🟡 BUILT on branch usage-4a-card (4a), 📐 4b SPEC ONLY
 
 **The interaction.** On Monday an admin opens My Day and sees one card with the
 totals of last week. A tap opens the Usage tab on that week.
@@ -1200,18 +1283,75 @@ What it builds:
    names no member.
 3. The tap opens `/settings/organization?tab=usage` on that week.
 
+**The parts of the card (ORG-USAGE-4a, task 6262):**
+
+| Part | Value |
+|---|---|
+| Source id | `org_usage`, in `MY_DAY_PROVIDERS` |
+| Kind | `usage_week`. `BASE` is 23, and the group is For your information |
+| Features | `("chat",)`, the feature that each member of the shell holds |
+| `admin` | `True`, so the card needs the admin floor `admin:members:read` too |
+| `permission` | `admin:audit:read` |
+| `app` | `organization`. The card draws as Organisation, with its icon |
+| `REACH_CLASS` | `none`, so the card sends no mail and no push. The group `fyi` keeps it out of the brief, because `plan.brief_items` takes only Now and Needs you |
+| Signal id | `org:usage:<Monday of last week>`, so a dismiss holds for that week |
+| Link | `/settings/organization?tab=usage&start=<Monday>&end=<Sunday>` |
+| Expires | 00:00 on Tuesday, India time |
+
+The provider reads the report through `usage.company_report`, which calls
+`_report`. It reads only the company line: the members, the members who
+used the app, the questions and the credits. The `rupees` fact is the exact
+value of the credits times `RUPEES_PER_CREDIT`, with no cut. With no credits
+from the Console, the card shows no rupees. The clock is the feed's one
+clock, `needs._now`.
+
+**The text (fix rounds 1 and 2).** The title is "N of M members used the app
+last week". The why line puts the credits first, so a line cut at 390 px
+still shows them. An example is "12.8 credits (₹127.50) · 12 questions · 14
+to 20 Dec". With no credits, the line is "12 questions · 14 to 20 Dec. No
+credit total from billing".
+
+The numbers of the line are those of the Usage tab. `usage.usage_credits_text`
+writes `formatCredits(Number(credits))` of `billing.ts`. `usage.usage_rupees_text`
+writes `formatRupees(credits * 10)`, on the product of two doubles, as the
+browser computes it. Both cut the shortest text of the double, with a tie
+away from zero, as ICU does. The whole part takes `number_system.group`.
+
+A negative total reads "-₹15.00", as Intl writes it. A Console value of NaN
+or infinity gives no credit total (task 6482). That holds for the card, the
+tab, the CSV and the member's own page.
+
+The card waits 1.0 s at most for the Console (`USAGE_CONSOLE_LIMIT_S`). Past
+it, the line has no credit total, and the source still reads `ok`. The tab
+and the CSV keep the 5.0 s of the door.
+
+`cache.features_hash` holds the `MEMBER_USAGE_ORGS` gate of the org while
+`org_usage` is listed. So an org that leaves the flag drops a stored card.
+
+The card ships dark. `org_usage` joins `MY_DAY_PROVIDERS` only by a flip
+(`enforcement-flip`), after the measure of `my_day_feed.md` §5.9 item 7.
+
+**The link carries the week, and the tab reads it later.** The card writes
+`start` and `end` into the link today. The tab reads them from the URL in
+slice ORG-USAGE-4b, after PR 4770 merges. Until then, the tap opens the
+Usage tab on its default 7 days.
+
 **Done when:**
 
 - (a) A holder of `admin:audit:read` gets the card on Monday, in India time. A
   manager and a member never get it.
 - (b) The text of the card holds no member name and no email.
 - (c) An org that the flag does not hold gets no card.
+- (d) The link holds Monday to Sunday of last week, and the report reads that
+  same week.
+- (e) Tuesday to Sunday, in India time, give no card, and the source reads
+  `ok`. Sunday 19:00 UTC is Monday 00:30 in India, so the card shows.
 
 **Fences (R7):**
 
 - `tests/unit/test_shell_feed.py` and `tests/unit/test_shell_feed_r8.py`
   (extended). They pin (a), (c) and the one registry.
-- `tests/unit/test_org_usage_card.py` (new). It pins (b).
+- `tests/unit/test_org_usage_card.py` (new). It pins (a) to (e).
 
 ### 12.9 Open questions for the owner
 
@@ -1255,7 +1395,11 @@ cd workbench/control_plane && npx vitest run src/lib/shell/shellNav.test.ts \
 
 # ORG-USAGE-4
 uv run pytest tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py \
-    tests/unit/test_org_usage_card.py -q
+    tests/unit/test_org_usage_card.py tests/unit/test_reach_plan.py \
+    tests/unit/test_my_day_prefs.py tests/unit/test_feed_fold_fingerprint.py \
+    tests/unit/test_brief_run.py -q
+cd workbench/control_plane && npx vitest run src/lib/shell/feed.test.ts \
+    src/lib/shell/feedApps.test.ts
 
 # Each slice
 uv run ruff check . && uv run python scripts/affected_tests.py --run

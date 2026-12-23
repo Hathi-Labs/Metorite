@@ -50,6 +50,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -132,13 +133,13 @@ def test_the_parity_table_holds_each_route() -> None:
 
     for method, path in ROUTES:
         key = f"{method} /api{path}"
-        assert key not in cp.COVERED, key
+        assert key not in cp.DEBT, key
         if path.removeprefix(BASE) in PAIRING:
             assert cp.EXEMPT[key][0] == "member-only", key
-            assert key not in cp.DEBT, key
+            assert key not in cp.COVERED, key
         else:
             # Paid by task 6231 (TC-WA-3b).
-            assert cp.DEBT.get(key) == "P-10", key
+            assert cp.COVERED[key][1] == f"{method} {path}", key
             assert key not in cp.EXEMPT, key
 
 
@@ -467,7 +468,7 @@ async def test_a_link_needs_a_reader_and_the_notice(wa) -> None:
     assert _count(wa, "team_chat_wa_links") == 1
     groups = (await _get(wa, "admin", "/groups")).json()["groups"]
     assert groups == [{"id": GROUP_A, "title": TITLE, "size": 3, "linked": True,
-                       "file_channel_id": None}]
+                       "file_channel_id": None, "kept_channel_id": None}]
     again = await _post(wa, "admin", "/link", _link_body())
     assert (again.status_code, _code(again)) == (409, "linked")
     audit = [e for e in wa.audit if e.action == "org.team_chat_linked"]
@@ -488,12 +489,17 @@ async def test_a_group_linked_in_a_is_not_linked_in_b(wa) -> None:
     assert _count(wa, "team_channels", wa.b) == 1 and _count(wa, "team_channels", wa.a) == 1
 
 
+def _yesterday() -> datetime:
+    """The time of a stored message. A fixed date leaves the ``keep_days`` of its
+    chat, the insert then drops the message, and the R8 gate stops each release
+    (tasks 6411 and 6413)."""
+    return datetime.now(UTC) - timedelta(days=1)
+
+
 @_DB_GATE
 async def test_join_binds_the_group_from_a_file(wa) -> None:
     file_chat = await _group(wa, "asha", title=TITLE, keep_days=30)
-    from datetime import UTC, datetime
-
-    await _fill(wa, file_chat, [_msg("f1", datetime(2026, 12, 1, 10, tzinfo=UTC))])
+    await _fill(wa, file_chat, [_msg("f1", _yesterday())])
     other_b = await _group(wa, "bea", org=wa.b, title=TITLE)
     wa.svc.connect(wa.a, "Shop", (GROUP_A, f"  {TITLE.upper()} "), (GROUP_B, "Other"))
     groups = {g["id"]: g for g in (await _get(wa, "admin", "/groups")).json()["groups"]}
@@ -527,13 +533,11 @@ async def test_a_title_of_another_group_is_refused_for_a_new_link(wa) -> None:
 
 @_DB_GATE
 async def test_disconnect_and_unlink_keep_the_history(wa) -> None:
-    from datetime import UTC, datetime
-
     wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
     _admin(wa.p, wa.a, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
                        "VALUES (CAST(:o AS uuid), 'connected', :d)", d=kit.DEVICE_A)
     chat = (await _post(wa, "admin", "/link", _link_body())).json()["chat"]["id"]
-    await _fill(wa, chat, [_msg("w1", datetime(2026, 12, 11, 9, tzinfo=UTC))], source="trial")
+    await _fill(wa, chat, [_msg("w1", _yesterday())], source="trial")
     r = await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert (await _post(wa, "admin", "/unlink", {"group_id": GROUP_A})).status_code == 404
@@ -554,11 +558,9 @@ async def test_disconnect_and_unlink_keep_the_history(wa) -> None:
 @_DB_GATE
 async def test_an_admin_who_is_not_named_reads_no_message_of_a_linked_group(wa) -> None:
     """D271: the link names Asha. The admin who linked it reads nothing."""
-    from datetime import UTC, datetime
-
     wa.svc.connect(wa.a, "Shop", (GROUP_A, TITLE))
     chat = (await _post(wa, "admin", "/link", _link_body())).json()["chat"]["id"]
-    await _fill(wa, chat, [_msg("w1", datetime(2026, 12, 11, 9, tzinfo=UTC), kit.SECRET_TEXT)],
+    await _fill(wa, chat, [_msg("w1", _yesterday(), kit.SECRET_TEXT)],
                 source="trial")
     for who in ("admin", "owner"):
         r = await _http(wa, who, "GET", f"/team-chats/{chat}/messages")
@@ -577,8 +579,6 @@ async def test_the_status_shows_the_holes_and_names_no_group(wa) -> None:
     chats = [(await _post(wa, "admin", "/link", _link_body(g, title=t))).json()["chat"]["id"]
              for g, t in ((GROUP_A, TITLE), (GROUP_B, "Other"))]
     async with _as(wa) as db:
-        from datetime import UTC, datetime
-
         from gateway.team_channels import ingest
 
         await ingest.record_gaps(db, chats, reason="offline",

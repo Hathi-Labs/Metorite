@@ -95,8 +95,8 @@ describe("the browser gate CI runs", () => {
 
   it("is covered in full every night on main (CIV-24, D203)", () => {
     const nightly = readFileSync(HERE("../../../../.github/workflows/e2e-nightly.yml"), "utf8").replace(/\r\n/g, "\n");
-    expect(nightly).toMatch(/playwright test --project=ci (?:--reporter=list,json )?--shard=\$\{\{ matrix\.shard \}\}\/3/);
-    expect(nightly).toMatch(/shard: \[1, 2, 3\]/);
+    expect(nightly).toMatch(/playwright test --project=ci (?:--reporter=list,json )?--shard=\$\{\{ matrix\.shard \}\}\/6/);
+    expect(nightly).toMatch(/shard: \[1, 2, 3, 4, 5, 6\]/);
     // Same project as the PR gate, so the quarantine register is the same.
     // No --grep and no --ignore flag: every spec of the project runs.
     expect(nightly).not.toMatch(/--grep|--list|testIgnore/);
@@ -238,7 +238,7 @@ describe("the inherited-failure compare (CIV-29a, D218)", () => {
   });
 
   it("keeps the job name and adds no push trigger", () => {
-    expect(job()).toMatch(/name: "Browser suite \(e2e\) \$\{\{ matrix\.shard \}\}\/3"/);
+    expect(job()).toMatch(/name: "Browser suite \(e2e\) \$\{\{ matrix\.shard \}\}\/\$\{\{ needs\.changes\.outputs\.e2e_total \|\| 6 \}\}"/);
     expect(LF).not.toMatch(/^ {2}push:$/m);
   });
 });

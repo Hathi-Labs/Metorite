@@ -146,10 +146,14 @@ async def read_team_chat(
                 limit=limit)
             if page is None:
                 raise _no_message()
+            holes = await chat_messages.read_holes(
+                db, channel, page, before=before, after=after)
         return {
             "chat": {"id": channel.id, "title": channel.title, "kind": channel.kind},
             "messages": [_row(m) for m in page.messages],
             "has_older": page.has_older, "has_newer": page.has_newer,
+            # Where messages may be missing (TC-8a). A closed hole is not here.
+            "holes": [{"from": h.from_at, "to": h.to_at} for h in holes],
         }
 
     return await answered(work())

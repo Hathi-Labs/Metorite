@@ -42,6 +42,8 @@ import {
 } from "./lib/mailHistory";
 import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
+import { useSortRuns } from "./hooks/useSortRuns";
+import { sortSignInStep } from "./lib/sortRun";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
 import { AutoRunNotice } from "./components/AutoRunNotice";
@@ -70,7 +72,7 @@ import {
   shouldPollFirstSync,
   type ConnectProviderId,
 } from "./lib/connect";
-import { importPanelShows, importProgress, onboardingStage, syncBanners } from "./lib/onboarding";
+import { importPanelShows, importProgress, onboardingStage, sortingRow, syncBanners } from "./lib/onboarding";
 import { reconnectSentence } from "./lib/reconnectBanner";
 import { pickSettingsMailbox } from "./lib/mailboxSettings";
 import { NO_DATE, folderLabel } from "./lib/utils";
@@ -126,6 +128,10 @@ export default function EmailPage() {
   // to the Rules tab does not open the dialog again (fix round 1, P2). Every
   // other way into an automation view clears it too.
   const [processPastFrom, setProcessPastFrom] = useState<string | null>(null);
+
+  // EM-S11: "See what changed" opens AI Settings on History. The view reports
+  // when it opened, and the page clears the request.
+  const [sortHistory, setSortHistory] = useState(false);
 
   const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
   const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
@@ -396,7 +402,17 @@ export default function EmailPage() {
   // not (EM-S9, §14.4.6). The banner leaves out the mailbox of the panel.
   const importPanelAccount =
     !viewAll && selectedAccount && importPanelShows(selectedAccount) ? selectedAccount : null;
-  const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);
+  // EM-S11: the rules step draws the run of its own mailbox.
+  const rulesStepFor = setupStage === "rules" ? selectedAccountId : null;
+  const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });
+  // A run of the rules over older mail polls too, so its row counts up.
+  const sortingPending = accounts.some((a) => a.rulesJob);
+  const { ends: sortEnds, dismiss: dismissSortEnd } = useSortRuns(accounts, refreshAccounts);
+  const sortEndsShown = accounts.flatMap((account) => {
+    const end = sortEnds.get(account.id);
+    // A new run of the same mailbox hides its old end.
+    return end && !account.rulesJob ? [{ account, end }] : [];
+  });
   // ── The mail history (HIST-3, task 5264, §14.4.5b) ──
   // The gate and the stored count of each mailbox. The extend act is on for
   // a mailbox only when HIST-2's route says so (`useMailHistory`).
@@ -443,7 +459,7 @@ export default function EmailPage() {
     [refreshAccounts]
   );
   useEffect(() => {
-    if (!firstSyncPending && !historyPending) return;
+    if (!firstSyncPending && !historyPending && !sortingPending) return;
     let cancelled = false;
     const tick = () =>
       void firstSyncTick({
@@ -467,7 +483,7 @@ export default function EmailPage() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [firstSyncPending, historyPending, refreshAccounts, fetchFolders, fetchEmails]);
+  }, [firstSyncPending, historyPending, sortingPending, refreshAccounts, fetchFolders, fetchEmails]);
 
   // ── Mobile drawer content builders ──
 
@@ -661,6 +677,16 @@ export default function EmailPage() {
       setImportingOlder(null);
       if (account.id !== selectedAccountId) selectAccount(account.id);
       openFromSetup("ai-settings", isoDay(currentStart(account, new Date())));
+    },
+    [selectedAccountId, selectAccount, openFromSetup]
+  );
+
+  // EM-S11: "See what changed" opens the History of the mailbox that ran.
+  const openSortHistory = useCallback(
+    (account: EmailAccount) => {
+      if (account.id !== selectedAccountId) selectAccount(account.id);
+      setSortHistory(true);
+      openFromSetup("ai-settings");
     },
     [selectedAccountId, selectAccount, openFromSetup]
   );
@@ -1125,6 +1151,10 @@ export default function EmailPage() {
             onProcessPast={processPastFor}
             mailHistory={mailHistory}
             onExtendHistory={extendHistory}
+            openHistory={sortHistory}
+            onHistoryOpened={() => setSortHistory(false)}
+            onPastRunStarted={() => void refreshAccounts()}
+            signInStep={selectedAccount ? sortSignInStep(reconnectAction(selectedAccount, liveConnect)) : undefined}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
@@ -1336,6 +1366,10 @@ export default function EmailPage() {
           ends={historyEndsShown}
           onStorage={(a) => setRemovingId(a.id)}
           onDismissEnd={(a) => setHistoryEndRows((rows) => rows.filter((r) => r.id !== a.id))}
+          sortEnds={sortEndsShown}
+          onSortHistory={openSortHistory}
+          onDismissSortEnd={(a) => dismissSortEnd(a.id)}
+          signInStepFor={(a) => sortSignInStep(reconnectAction(a, liveConnect))}
         />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──
@@ -1400,6 +1434,7 @@ export default function EmailPage() {
               replaceAccount(updated);
               void refreshAccounts();
             }}
+            sorting={sortingRow(selectedAccount)}
             mailboxes={accounts}
           />
         )}

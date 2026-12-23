@@ -143,6 +143,8 @@ function mapAccount(raw: Record<string, unknown>): EmailAccount {
     importPhase: optionalString(raw.import_phase),
     importCount: optionalCount(raw.import_count),
     importEstimate: optionalCount(raw.import_estimate),
+    // EM-S11. Absent with no run in flight.
+    rulesJob: mapRulesJob(raw.rules_job),
     // EM-T6c. Null before the first meter run. A limit the gateway does not
     // send stays absent, and then Email draws no storage UI (EM-T6e).
     storedBytes: optionalCount(raw.stored_bytes),
@@ -153,6 +155,17 @@ function mapAccount(raw: Record<string, unknown>): EmailAccount {
     // EM-T8g-1. Only an explicit false keeps the mailbox separate. A gateway
     // before EM-T8g-1 sends no field, and each mailbox stays in All inboxes.
     inAllInboxes: raw.in_all_inboxes !== false,
+  };
+}
+
+/** The run in flight of a mailbox (EM-S11), or undefined. */
+function mapRulesJob(v: unknown): EmailAccount["rulesJob"] {
+  if (!v || typeof v !== "object") return undefined;
+  const job = v as Record<string, unknown>;
+  return {
+    phase: job.phase === "downloading" ? "downloading" : "processing",
+    processed: optionalCount(job.processed) ?? 0,
+    total: optionalCount(job.total) ?? 0,
   };
 }
 
@@ -2111,6 +2124,10 @@ export type ProcessPastStatus = {
   started_at?: string | null;
   finished_at?: string | null;
   error?: string | null;
+  /** A plain sentence for a member, with an `error` status (EM-S11). */
+  error_cause?: string | null;
+  /** The code of that cause: `sign_in`, `download`, `busy` or `unknown`. */
+  error_code?: string | null;
 };
 
 /** Poll the live progress of the background "Process past emails" job. */

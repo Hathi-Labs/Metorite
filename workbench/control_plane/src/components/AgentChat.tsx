@@ -21,7 +21,8 @@ import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
 import type { UnifiedModel } from "@/app/api/models/all/route";
 import ArtifactViewerModal from "@/components/ArtifactViewerModal";
-import { subscribe as subscribeSidePanel, getOpenDocsForSession, openGenUI } from "@/lib/sidePanelStore";
+import { subscribe as subscribeSidePanel, getOpenDocsForSession, autoOpenGenUI } from "@/lib/sidePanelStore";
+import { genUiPanelId, genUiPanelTitle, isPanelView } from "@/lib/genUiPanel";
 import type { FileEntry } from "@/components/ArtifactSidebar";
 import FileUploadButton from "@/components/FileUploadButton";
 import VoiceInputButton, { type VoiceControls } from "@/components/VoiceInputButton";
@@ -1619,23 +1620,17 @@ export default function AgentChat({
       }
       // Immersive generative UI (surface:"panel") — auto-open in the side
       // panel as it arrives, Claude-artifacts style. The transcript keeps a
-      // compact re-open chip (MessageBubble).
-      if (name === "generative_ui" && value && typeof value === "object") {
-        const v = value as Record<string, unknown>;
-        if (v.surface === "panel") {
-          // Stable id (no impure calls in the subscriber): request_id when
-          // blocking, else the title — a same-titled re-emit replaces its
-          // tab, and the transcript chip reopens any specific instance.
-          const id = typeof v.request_id === "string" && v.request_id
-            ? v.request_id
-            : (typeof v.title === "string" && v.title ? v.title : "latest");
-          openGenUI({
-            id,
-            title: typeof v.title === "string" ? v.title : undefined,
-            sessionId,
-            spec: value,
-          });
-        }
+      // compact re-open chip (MessageBubble). Only a live event opens it, so
+      // a history load never does. The id is the chip's id
+      // (`lib/genUiPanel.ts`), so one element is one tab, and it opens once
+      // (`autoOpenGenUI`, task 6442).
+      if (name === "generative_ui" && isPanelView(value)) {
+        autoOpenGenUI({
+          id: genUiPanelId(value),
+          title: genUiPanelTitle(value),
+          sessionId,
+          spec: value,
+        });
       }
       // A skill tool asked the open page to act (`acb_skills.frontend_tools`,
       // H-164). The page registered the handler through `useFrontendTool`;

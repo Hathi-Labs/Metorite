@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { TILE_MAX_ZOOM } from "@/lib/maps/requests";
+import { PLACE_WORDS } from "@/lib/maps/place";
 import { ROUTE_WORDS } from "@/lib/maps/route";
 
 const state: { identity: unknown; fail: boolean } = { identity: { email: "a@example.com" }, fail: false };
@@ -257,5 +258,67 @@ describe("POST /api/maps/route (STU-MAPS MAPS-2 D6)", () => {
     }
     state.fail = true;
     expect((await post(["route"], { points: [A, B] })).status).toBe(502);
+  });
+});
+
+describe("POST /api/maps/place (STU-MAPS MAPS-3b D4, task 6452)", () => {
+  const QUERY = "Zanzibar Lane 77";
+  const post = (path: string[], body: unknown, headers: Record<string, string> = SAME_ORIGIN, search = "") =>
+    POST(new NextRequest(`http://x/api/maps/${path.join("/")}${search}`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }), ctx(path));
+
+  // Mutation run on 2026-12-22: pass `JSON.parse(text)` on in place of the check -> red.
+  it("sends only the text to the gateway, in the body, and logs nothing", async () => {
+    const logs = (["log", "warn", "error", "info", "debug"] as const).map((k) => vi.spyOn(console, k).mockImplementation(() => undefined));
+    reply = () => new Response(JSON.stringify({ matches: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const res = await post(["place"], { q: `  ${QUERY} `, organization_id: "other", email: "x@y.z" }, SAME_ORIGIN, "?q=Elsewhere");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ matches: [] });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(seen.map((s) => s.url)).toEqual(["http://gw.test/maps/place"]);
+    expect(seen[0].init.headers).toEqual({ Authorization: "Bearer internal", "Content-Type": "application/json" });
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({ q: QUERY });
+    state.fail = true;
+    const down = await post(["place"], { q: QUERY });
+    expect(down.status).toBe(502);
+    expect(await down.text()).not.toContain("Zanzibar");
+    for (const log of logs) {
+      expect(log).not.toHaveBeenCalled();
+      log.mockRestore();
+    }
+  });
+
+  it("a lookup from another site gets 403, and no session gets 401, and no gateway call runs", async () => {
+    const others: Record<string, string>[] = [{}, { "sec-fetch-site": "cross-site" }];
+    for (const headers of others) expect((await post(["place"], { q: "Pune" }, headers)).status).toBe(403);
+    state.identity = null;
+    expect((await post(["place"], { q: "Pune" })).status).toBe(401);
+    expect(seen).toEqual([]);
+  });
+
+  it("a body outside the grammar, or past 4 KiB, gets 400 with the words of a place, and no gateway call runs", async () => {
+    for (const body of ["not json", {}, { q: "" }, { q: 5 }, { q: "a\nb" }, { q: "x".repeat(201) }, { q: "Pune", pad: "x".repeat(5000) }, ["Pune"]]) {
+      const res = await post(["place"], body);
+      expect(res.status, JSON.stringify(body).slice(0, 40)).toBe(400);
+      expect((await res.json()).detail).toEqual({ code: "bad_map_request", message: PLACE_WORDS.bad });
+    }
+    for (const path of [["place", "x"], ["places"], ["constructor"]]) expect((await post(path, { q: "Pune" })).status).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it("passes a 404, a 429 and a 503 with the body and Retry-After", async () => {
+    for (const [status, code] of [[404, null], [429, "maps_busy"], [503, "store_busy"]] as const) {
+      const body = code ? { detail: { code, message: "words" } } : { detail: "Not Found" };
+      reply = () => new Response(JSON.stringify(body), {
+        status, headers: { "Content-Type": "application/json", "Retry-After": "17", "X-Other": "1" },
+      });
+      const res = await post(["place"], { q: "Pune" });
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual(body);
+      expect(res.headers.get("retry-after")).toBe("17");
+      expect(res.headers.get("x-other")).toBeNull();
+    }
   });
 });

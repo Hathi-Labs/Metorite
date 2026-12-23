@@ -958,8 +958,17 @@ def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
     for line in _run("docker", "ps", "--format", '{{.Names}}|{{.Label "metorite.dev_up"}}').splitlines():
         name, _, label = line.partition("|")
         if name.startswith(STACK_PREFIX) and label.strip():
+            # os.stat and not is_dir(): from Python 3.14, is_dir() reads "no
+            # permission" as "not there", and that would stop the stack.
+            try:
+                os.stat(label.strip())
+                exists = True
+            except (FileNotFoundError, NotADirectoryError):
+                exists = False
+            except OSError:
+                continue  # the stack of another user of the box, or a disk fault: keep it
             env.containers.append((name, label.strip()))
-            if Path(label.strip()).is_dir():
+            if exists:
                 env.existing.add(label.strip())
     known = _run("git", "-C", str(repo), "worktree", "list", "--porcelain")
     ours = {ln.split(" ", 1)[1].strip() for ln in known.splitlines() if ln.startswith("worktree ")}

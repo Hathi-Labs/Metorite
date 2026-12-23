@@ -9,14 +9,17 @@
  *  - `tile` gives a blank tile, and "no data" (204) for a boundary file, a glyph range and a sprite. So the preview of
  *    the app in Studio is the real look at a map.
  *  - `route` gives a straight sample line, with `provider: "sample"`. It is absent when the organization has no routes.
+ *  - `place` gives one marked sample place, with `provider: "sample"` (MAPS-3b). It is absent when the organization has
+ *    no place search.
  *  - A request outside the closed set, and an unknown credit, get the refusal of the real lane (`door_refused`).
  *
  * The real lane is `ccBridge.ts`, and it sends each request to the gateway, which holds the flags and the caps.
  * Fence: `mockDoor.test.ts` beside it.
  */
+import { PLACE_WORDS, placeRequestOf, samplePlaces } from "../../maps/place";
 import { MAP_REQUEST_REASON, validRequest } from "../../maps/requests";
 import { ROUTE_WORDS, routeRequestOf, straightRoute } from "../../maps/route";
-import type { MapRequest, RouteRequest } from "../../maps/types";
+import type { MapRequest, PlaceRequest, RouteRequest } from "../../maps/types";
 import { MAP_CREDITS } from "../../maps/words";
 import type { MapLane } from "../kit/maps";
 
@@ -26,8 +29,8 @@ export const MOCK_CREDIT_REASON = "A map opens only one of its own credit links.
 /** The refusal of the lane, as the SDK of the frame throws it: a code and a reason. */
 const refused = (reason: string) => Object.assign(new Error(reason), { code: "door_refused", reason });
 
-/** The `cc.maps` of a mock. *route* is the `mapsRoute` of `kit.json`. */
-export function createMockMaps(route: boolean): MapLane {
+/** The `cc.maps` of a mock. *route* and *place* are the `mapsRoute` and the `mapsPlace` of `kit.json`. */
+export function createMockMaps(route: boolean, place = false): MapLane {
   return {
     async tile(request: MapRequest) {
       if (!request || !validRequest(request)) throw refused(MAP_REQUEST_REASON);
@@ -43,6 +46,15 @@ export function createMockMaps(route: boolean): MapLane {
             const checked = routeRequestOf(request);
             if (!checked) throw refused(ROUTE_WORDS.bad);
             return straightRoute(checked);
+          },
+        }
+      : {}),
+    ...(place
+      ? {
+          async place(request: PlaceRequest) {
+            const checked = placeRequestOf(request);
+            if (!checked) throw refused(PLACE_WORDS.bad);
+            return samplePlaces(checked);
           },
         }
       : {}),

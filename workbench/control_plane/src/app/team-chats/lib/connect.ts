@@ -14,7 +14,7 @@
  * or an error report.
  */
 
-import type { WaHole, WaState, WaStatus } from "./api";
+import type { Hole, TeamChat, WaGroup, WaState, WaStatus } from "./api";
 import { groupNotice, joinNames, shortDate, timeOf, type Person } from "./words";
 
 /** How often the dialog asks for the state while a pairing runs (§7.12.2 rule 13). */
@@ -118,9 +118,13 @@ export function lastMessageLine(iso: string | null, now: Date = new Date()): str
   return iso ? `Last message ${moment(iso, now)}.` : "No message yet.";
 }
 
-/** "Messages may be missing from 11 Dec, 05:00 to 11 Dec, 06:00." */
-export function holeLine(hole: WaHole, now: Date = new Date()): string {
-  return `Messages may be missing from ${moment(hole.from, now)} to ${moment(hole.to, now)}.`;
+/** "Messages may be missing from 11 Dec, 05:00 to 11 Dec, 06:00." More than one
+ * hole gives "Messages may be missing at 2 times between ... and ...". */
+export function holeLine(hole: Hole, now: Date = new Date(), times = 1): string {
+  const [from, to] = [moment(hole.from, now), moment(hole.to, now)];
+  if (from === to) return `Messages may be missing at ${from}.`;
+  if (times > 1) return `Messages may be missing at ${times.toLocaleString()} times between ${from} and ${to}.`;
+  return `Messages may be missing from ${from} to ${to}.`;
 }
 
 /** One line for each hole that the server shows, and a count of the others. */
@@ -198,6 +202,29 @@ export const NO_READER_LINE = "Pick at least one reader first. The notice then n
 /** The notice for the picked readers, or null while there is none. */
 export function pickNotice(readers: readonly Person[], admin: Person): string | null {
   return readers.length === 0 ? null : groupNotice(readers, admin);
+}
+
+/**
+ * The people who read the group that the link goes on with (TC-WA-3b): the
+ * group of an earlier link, else the joined group from a file. The store keeps
+ * them, so the notice names them. Null when the page does not know that group,
+ * because then no notice is true.
+ */
+export function stayingReaders(
+  group: WaGroup,
+  join: boolean,
+  chats: readonly TeamChat[],
+): Person[] | null {
+  const id = group.kept_channel_id ?? (join ? group.file_channel_id : null);
+  if (!id) return [];
+  const readers = chats.find((c) => c.id === id)?.readers;
+  return readers ? readers.filter((r) => r.active).map((r) => ({ email: r.email, name: r.name })) : null;
+}
+
+/** The people of both lists, each address once, the ones who stay first. */
+export function allReaders(stay: readonly Person[], picked: readonly Person[]): Person[] {
+  const known = new Set(stay.map((p) => p.email.toLowerCase()));
+  return [...stay, ...picked.filter((p) => !known.has(p.email.toLowerCase()))];
 }
 
 /** "Link group" works with one reader or more, the notice ticked, and no send in flight. */

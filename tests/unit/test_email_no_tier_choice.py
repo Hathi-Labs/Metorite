@@ -174,8 +174,9 @@ async def test_a_rule_draft_ignores_a_stored_tier(monkeypatch) -> None:
 def test_the_follow_up_nudge_uses_the_draft_tier() -> None:
     """The nudge path needs a provider and a mailbox to run, so this one
     reads the source. The scan below covers the SQL."""
-    src = inspect.getsource(followups_mod._maybe_send_follow_up_reminders)
+    src = inspect.getsource(followups_mod._nudge)
     assert 'fu_model = EMAIL_TASK_TIERS["draft"]' in src
+    assert "model=fu_model" in src
 
 
 def test_no_email_route_names_a_retired_field() -> None:

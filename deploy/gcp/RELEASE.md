@@ -66,6 +66,7 @@ back.
 | `/opt/aroh/releases/<sha>` | One clone at one commit, with its own `.env` files, `.venv`, `node_modules` and `.next` |
 | `/opt/aroh/previous` | A symlink to the release before the live one |
 | `/opt/aroh/shared/data` | The `data` folder. Each release links to it |
+| `/opt/aroh/shared/maps` | The street map file and its stamp. `deploy.sh` step 6b places it (task 6441, `docs/street_map.md` "Aroh") |
 
 The first `release` adopts the old layout. It moves `/opt/acb/app` to
 `/opt/aroh/releases/<its sha>` in one rename, and prints `AROH-ADOPT`. The

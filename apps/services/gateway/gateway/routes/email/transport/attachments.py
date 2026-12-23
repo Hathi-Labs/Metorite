@@ -18,6 +18,7 @@ import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
@@ -25,6 +26,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import db_busy
+from acb_common.email_attachment_text_flag import email_attachment_text_on
 from acb_common.public_address import host_is_public
 from acb_common.tenant_redis import (
     BINARY_POOL_MAX_CONNECTIONS,
@@ -50,6 +52,8 @@ from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
     _log,
+    _persist_rotated_creds,
+    _provider_for_account_any,
     _tenant_session,
     provider_session,
     router,
@@ -381,6 +385,64 @@ async def fetch_attachment_for_account(
     org = current_tenant()
     return await _bytes_of_row(db, row, org_id=str(org) if org else None,
                                user_email=None, max_bytes=max_bytes)
+
+
+async def fetch_file_for_account(
+    attachment_id: str, account_id: str, *, max_bytes: int,
+) -> _OwnedAttachment | None:
+    """The row and the bytes of a file of the mailbox *account_id*, with NO
+    session open across the provider call (WS-MIQ MIQ-2, R-MIQ-5).
+
+    The account proof and the SQL are those of
+    :func:`fetch_attachment_for_account`, which holds its session across the
+    download. This one takes three steps, as ``inline_images`` does: a session
+    that reads the row and the credentials, the provider with no session, and a
+    new session only when the provider rotated its tokens. None means that the
+    row is gone, or that its stored size is over *max_bytes*. A file that the
+    provider gives over *max_bytes* raises ``ProviderFileRefused`` (413).
+
+    A file of Gmail or Outlook goes into NO cache. A file of an IMAP mailbox
+    goes through ``imap_files``, which reads the whole mail once and keeps its
+    own cache, so the other files of the mail cost no second read.
+    """
+    from gateway.db import current_tenant
+    from gateway.routes.email.transport.imap_files import read_pending
+
+    aid, acc = _canonical_uuid(attachment_id), _canonical_uuid(account_id)
+    if aid is None or acc is None:
+        return None
+    async with _tenant_session() as db:
+        row = (await db.execute(
+            _ACCOUNT_FILE_SQL, {"aid": aid, "account_id": acc})).fetchone()
+        if row is None or (row.size_bytes or 0) > max_bytes:
+            return None
+        imap = str(row.provider or "").lower() == "imap"
+        if imap:
+            org = current_tenant()
+            got = await _bytes_of_row(
+                db, row, org_id=str(org) if org else None, user_email=None,
+                max_bytes=max_bytes)
+        else:
+            provider, store, _owner = await _provider_for_account_any(db, acc)
+    if imap:
+        return await read_pending(got)
+    out = io.BytesIO()
+    try:
+        if not await provider.authenticate():
+            raise HTTPException(
+                status_code=401, detail="Email account authentication failed")
+        await provider.save_attachment(
+            row.provider_message_id, row.provider_attachment_id, out,
+            max_bytes=max_bytes)
+    finally:
+        if provider.credentials_dirty():
+            try:
+                async with _tenant_session() as db:
+                    await _persist_rotated_creds(db, store, acc, provider)
+            except Exception as exc:  # never fail the read on it
+                _log.warning("email.file.creds_persist_failed", account_id=acc,
+                             error=type(exc).__name__)
+    return _OwnedAttachment(row=row, content=out.getvalue())
 
 
 #: The bytes of one chunk of a download. A ``BytesIO`` gives one chunk for
@@ -880,6 +942,29 @@ def _base(row: Any) -> dict[str, str]:
     }
 
 
+async def _stored_text(
+    db: Any, org_id: str | None, row: Any, *, ocr: bool,
+) -> AttachmentTextModel | None:
+    """The stored text of *row* (WS-MIQ MIQ-2), else ``None``.
+
+    Only after the ownership check of :func:`_fetch_owned_attachment`, in its
+    session. With ``EMAIL_ATTACHMENT_TEXT_ORGS`` off for the organization it
+    sends no SQL. A row that is not ``done`` gives ``None``, so the file is
+    read from the provider as before. *ocr* ``False`` skips a text that OCR
+    read, because that caller asked for none.
+    """
+    if not email_attachment_text_on(org_id):
+        return None
+    from gateway.routes.email.transport.attachment_texts import read_stored
+
+    got = await read_stored(db, str(row.id))
+    if got is None or (got.ocr and not ocr):
+        return None
+    return AttachmentTextModel(
+        **_base(row), kind=got.kind, text=got.text, truncated=bool(got.truncated),
+        chars=len(got.text))
+
+
 async def _cached_text(
     org_id: str | None, row: Any, namespace: str = "email-att-text-v2",
 ) -> AttachmentTextModel | None:
@@ -1265,6 +1350,10 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
     (``acb_skills.attachment_tools.parse_bounded``), after the database
     session has closed. Spec: ``email_app_master_plan.md`` §10.4.12.
 
+    With ``EMAIL_ATTACHMENT_TEXT_ORGS`` on for the organization of the session
+    (MIQ-2), a file with a stored text answers from ``email_attachment_texts``,
+    after the ownership check and with no provider call (:func:`_stored_text`).
+
     With ``ATTACHMENT_OCR`` on, the route reads with OCR (WS-67 OA-3). It
     waits :data:`FETCH_TIMEOUT_S` for the fetch and then answers 504, while
     the fetch goes on in its own session and fills the bytes cache (fix
@@ -1306,11 +1395,15 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
     #: Set when ``_answer_first`` found the hold taken by another read.
     hold_busy: list[bool] = []
 
-    async def _answer_first(row: Any) -> AttachmentTextModel | None:
-        """An answer with no fetch: a refused type, the cache, or busy."""
+    async def _answer_first(db: Any, row: Any) -> AttachmentTextModel | None:
+        """An answer with no fetch: a refused type, the stored text, the
+        cache, or busy. The ownership query ran, so *row* is the caller's."""
         early = _no_fetch(row, ocr=ocr)
         if early is not None:
             return AttachmentTextModel(**_base(row), kind=early[0], reason=early[1])
+        stored = await _stored_text(db, org_id, row, ocr=ocr)
+        if stored is not None:
+            return stored
         cached = await _cached_text(org_id, row, namespace)
         if cached is not None:
             return cached
@@ -1337,7 +1430,8 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
         async with _tenant_session() as own:
             got = await asyncio.wait_for(
                 _fetch_owned_attachment(
-                    own, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
+                    own, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES,
+                    stop=partial(_answer_first, own),
                 ),
                 BACKGROUND_FETCH_LIMIT_S,
             )
@@ -1355,7 +1449,8 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
         async with _tenant_session() as db:
             got = await _fetch_for_text(
                 _fetch_owned_attachment(
-                    db, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
+                    db, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES,
+                    stop=partial(_answer_first, db),
                 ),
                 aid, None,
             )

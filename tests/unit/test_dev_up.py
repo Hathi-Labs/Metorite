@@ -834,6 +834,206 @@ class TestToolPacks:
         assert "TOOL_PACKS" not in web
 
 
+class TestFiles:
+    """STU-FILE slice 10 (task 5778). ``--files`` starts a local MinIO for the
+    stack and turns the Studio file upload on. Off by default, it sets nothing.
+    The store takes the key-pair mode of ``acb_common/object_store.py``, never
+    the Supabase sign-in, and its password comes from the random token of the
+    stack and never reaches the argv of a process."""
+
+    STORE = ("OBJECT_STORE_ENABLED", "OBJECT_STORE_BACKEND", "OBJECT_STORE_ENDPOINT",
+             "OBJECT_STORE_REGION", "OBJECT_STORE_BUCKET", "OBJECT_STORE_ACCESS_KEY_ID",
+             "OBJECT_STORE_SECRET_ACCESS_KEY", "STUDIO_FILE_UPLOAD_ORGS")
+
+    @needs_bash
+    def test_off_by_default_the_stack_has_no_store_and_no_upload(self, tmp_path):
+        """Mutation: print the store lines with FILES at 0 -> red."""
+        env = _print_env(tmp_path)
+        for section in ("gateway", "web"):
+            for name in self.STORE:
+                assert name not in env[section], (section, name)
+
+    @needs_bash
+    def test_files_gives_the_gateway_a_loopback_store_with_a_key_pair(self, tmp_path):
+        """Mutations: a Supabase name, an endpoint off the loopback, a fixed
+        password or a web line -> red."""
+        env = _print_env(tmp_path, args=("--files",))
+        gw = env["gateway"]
+        assert gw["OBJECT_STORE_ENABLED"] == "true"
+        assert gw["OBJECT_STORE_BACKEND"] == "s3"
+        # --print-env with no state: slot 0, so 6500 + 0.
+        assert gw["OBJECT_STORE_ENDPOINT"] == "http://127.0.0.1:6500"
+        assert gw["OBJECT_STORE_BUCKET"] == "metorite-dev-files"
+        assert gw["OBJECT_STORE_ACCESS_KEY_ID"] == "metorite-dev"
+        # The token of --print-env with no state is dev-preview.
+        assert gw["OBJECT_STORE_SECRET_ACCESS_KEY"] == "files-preview"
+        assert gw["STUDIO_FILE_UPLOAD_ORGS"] == "*"
+        for name in ("OBJECT_STORE_SUPABASE_URL", "OBJECT_STORE_AUTH_EMAIL", "OBJECT_STORE_AUTH_PASSWORD"):
+            assert name not in gw, name
+        for name in self.STORE:
+            assert name not in env["web"], name
+
+    @needs_bash
+    def test_the_store_lines_come_last_so_no_switch_turns_them_off(self, tmp_path):
+        """A flags file can carry OBJECT_STORE_ENABLED (it matches the SWITCH
+        pattern). ``env -i`` keeps the last value of a name, so the store lines
+        must come after it. Mutation: call files_env before flag_env -> red."""
+        flags = tmp_path / "flags.env"
+        flags.write_text("root:OBJECT_STORE_ENABLED=false\n", encoding="utf-8")
+        res = _print_env_raw(tmp_path / "repo", flags=flags, args=("--files",))
+        lines = [ln for ln in res.stdout.splitlines() if ln.startswith("OBJECT_STORE_ENABLED=")]
+        assert lines[-1] == "OBJECT_STORE_ENABLED=true", lines
+        body = _function("gateway_env")
+        assert body.rstrip().splitlines()[-2].strip() == "files_env"
+
+    @staticmethod
+    def _docker_run(start: str) -> tuple[str, str]:
+        """The line before ``dk run`` and the whole ``dk run`` command, with its continuation lines."""
+        lines = start.splitlines()
+        at = next(i for i, ln in enumerate(lines) if "dk run" in ln)
+        end = at
+        while lines[end].rstrip().endswith("\\"):
+            end += 1
+        return lines[at - 1], "\n".join(lines[at:end + 1])
+
+    def test_the_password_never_reaches_an_argv(self):
+        """The password reaches docker by name only: the env prefix of the
+        command sets it, and the command names it with ``-e NAME``. Mutations,
+        each red: ``-e MINIO_ROOT_PASSWORD=$(files_password)``, the same with
+        quotes, and ``-e X=$(files_password)`` (verifier P2-1 of PR 4754). The
+        bucket step gives mc the password in MC_HOST_local, by name too, so
+        no argv of the container holds it either (task 6463)."""
+        before, run = self._docker_run(_function("files_run"))
+        assert before.strip() == 'MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \\', before
+        assert "-e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD" in run
+        for leak in ("files_password", "MINIO_ROOT_PASSWORD=", "TOKEN"):
+            assert leak not in run, (leak, run)
+        bucket = _function("files_bucket").splitlines()
+        at = next(i for i, ln in enumerate(bucket) if "mc mb" in ln)
+        assert bucket[at - 1].strip().startswith('MC_HOST_local="http://$FILES_USER:$(files_password)@127.0.0.1:9000" \\')
+        assert "dk exec -e MC_HOST_local " in bucket[at] and "files_password" not in bucket[at], bucket[at]
+        assert "mc alias set" not in BODY and '"$MINIO_ROOT_PASSWORD"' not in BODY
+        assert "${TOKEN#dev-}" in BODY[BODY.index("files_password()"):BODY.index("files_password()") + 80]
+
+    def test_the_store_port_binds_the_loopback_only(self):
+        """The MinIO port binds DB_BIND, which is 127.0.0.1 on a plain host.
+        Mutation: ``-p "$FILES_PORT:9000"`` binds every interface -> red
+        (verifier P2-2 of PR 4754)."""
+        _, run = self._docker_run(_function("files_run"))
+        assert '-p "$DB_BIND:$FILES_PORT:9000"' in run, run
+        assert len(re.findall(r"(?<!\S)-p\s", run)) == 1, run
+        assert 'DB_BIND="${DEV_UP_BIND:-127.0.0.1}"' in BODY
+
+    @staticmethod
+    def _shell(script: str, docker: str) -> tuple[int, list[str], str]:
+        """Run the real functions of the store with a fake ``dk``. ``docker``
+        is the body of the fake: it sees the arguments in ``$*`` and may set
+        the exit code. Each call goes to the log, one line each."""
+        if _BASH is None:
+            pytest.skip("needs bash")
+        line = next(ln for ln in BODY.splitlines() if ln.startswith("files_password()"))
+        funcs = "\n".join([line] + [_function(n) for n in ("files_run", "files_ready", "files_bucket", "start_files",
+                                                             "sync_files", "gw_sig")])
+        body = f"""
+NAME=metorite-dev-t; TOKEN=dev-abc; FILES_USER=metorite-dev; FILES_BUCKET=metorite-dev-files
+FILES_IMAGE=img; FILES_PORT=6500; DB_BIND=127.0.0.1; REPO=/r; MODEL=0; PROFILES=studio
+LOG=$(mktemp)
+say() {{ :; }}
+fail() {{ echo "FAIL $*"; cat "$LOG"; exit 9; }}
+sleep() {{ :; }}
+port_busy() {{ return 1; }}
+dk() {{
+  echo "$*" >> "$LOG"
+  {docker}
+}}
+{funcs}
+{script}
+cat "$LOG"
+"""
+        r = subprocess.run([_BASH, "-c", body], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def test_a_container_with_another_password_is_made_again(self):
+        """Task 6463 (review P2 of PR 4754): a container of an older stack with
+        the same name runs, but the password of this stack does not open it.
+        The start removes it with its volume and makes it again. Mutation:
+        check the bucket with the container's own password, or skip the
+        removal -> red."""
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+  *"mc mb"*) [ -f "$LOG.new" ] ;;
+  "run -d"*) : > "$LOG.new" ;;
+esac
+"""
+        code, log, err = self._shell("start_files", fake)
+        assert code == 0, (log, err)
+        rm = next(i for i, ln in enumerate(log) if ln.startswith("rm -f -v metorite-dev-t-files"))
+        run = next(i for i, ln in enumerate(log) if ln.startswith("run -d --name metorite-dev-t-files"))
+        assert rm < run, log
+        assert any("exec -e MC_HOST_local metorite-dev-t-files mc mb --ignore-existing local/metorite-dev-files" in ln
+                   for ln in log[run:]), log
+
+    def test_a_container_with_the_password_of_this_stack_is_kept(self):
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+esac
+"""
+        code, log, err = self._shell("start_files", fake)
+        assert code == 0, (log, err)
+        assert not any(ln.startswith(("rm ", "run ")) for ln in log), log
+
+    def test_no_files_stops_a_running_store_and_files_starts_it(self):
+        """``sync_files``: with --no-files a running store stops, and its data
+        stays. Mutation: drop the stop -> red."""
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+esac
+"""
+        code, log, _ = self._shell("FILES=0; sync_files", fake)
+        assert code == 0 and "stop metorite-dev-t-files" in log, log
+        assert not any(ln.startswith("rm ") for ln in log), log
+
+    def test_the_gateway_signature_names_files_only_when_on(self):
+        """A stack with no store keeps the signature it had before --files, so
+        its gateway does not start again (review P3 of PR 4754). Mutation:
+        print ``files=$FILES`` always -> red."""
+        _, off, _ = self._shell('FILES=0; echo "SIG[$(gw_sig)]"', ":")
+        _, on, _ = self._shell('FILES=1; echo "SIG[$(gw_sig)]"', ":")
+        assert "SIG[model=0 profile=studio]" in off, off
+        assert "SIG[model=0 profile=studio files=1]" in on, on
+
+    def test_the_slot_choice_checks_the_store_port_only_with_files(self):
+        """Mutation: drop the FILES guard of the slot choice -> red."""
+        assert '{ [ "$FILES" != 1 ] || ! port_busy "$FILES_PORT"; }' in _function("new_state")
+
+    def test_the_banner_says_when_the_upload_needs_the_studio_profile(self):
+        """With --files and no studio profile, the store runs, but the upload
+        needs code first too (task 6463). Mutation: one sentence for both -> red."""
+        up = _function("cmd_up")
+        assert 'upload="The Studio file upload needs --profile studio too."' in up
+        assert 'case ",$PROFILES," in *,studio,*) upload="Studio file upload is on." ;; esac' in up
+
+    def test_the_image_is_pinned_by_its_digest(self):
+        line = next(ln for ln in BODY.splitlines() if ln.startswith("FILES_IMAGE="))
+        assert re.fullmatch(r'FILES_IMAGE="pgsty/minio@sha256:[0-9a-f]{64}"', line), line
+
+    def test_the_option_stays_with_the_stack_and_down_removes_its_data(self):
+        """--files is saved in the state, a reset keeps it, the gateway
+        signature names it, a restart of the gateway starts the store, and
+        --down removes the container and its volume."""
+        save = next(ln for ln in BODY.splitlines() if ln.startswith("save_opts() {"))
+        assert 'set_state FILES "$FILES"' in save, save
+        reset = BODY[BODY.index("--reset|reset)"):BODY.index("cmd_down; cmd_up ;;")]
+        assert 'FILES_ARG="$(val FILES)"' in reset
+        assert "files=1" in _function("gw_sig")
+        assert "sync_files" in BODY[BODY.index("    gateway) sync_model"):].splitlines()[0]
+        assert 'dk rm -f -v "$NAME-files"' in _function("cmd_down")
+        assert "sync_files" in _function("cmd_up")
+
+
 # -- LANE-LIFE-2 (task 4630): stop_one signals only a process of this worktree --
 
 

@@ -608,3 +608,149 @@ async def test_a_whatsapp_or_text_run_takes_no_long_read(monkeypatch) -> None:
     _fake_gateway(monkeypatch, [_timeout(True)], calls)
     await tools.crm_aggregate("module:Invoices", measure="sum", field="Grand_Total")
     assert [c[0].get("long_read") for c in calls] == [None] and reads.aggregates == 0
+
+
+# ── A question of several parts fits in one reply (task 3726) ────────────────
+
+_ORG = "11111111-1111-4111-8111-111111111111"
+_PARTS = ["Billing", "Rent", "Power", "Fees", "Other_Cost"]
+_MONTHS = [f"2026-{m:02d}" for m in range(1, 9)]
+
+
+def _months_answer(params: dict[str, Any]) -> dict[str, Any]:
+    """8 month groups of the fields that *params* asks for."""
+    keys = str(params.get("fields") or params.get("field")).split(",")
+    rank = {k: i for i, k in enumerate(_PARTS)}
+
+    def value(m: int, key: str) -> int:
+        return 1_000 * (m + 1) + rank[key]
+
+    out = _total(
+        field=keys[0], total=sum(value(m, keys[0]) for m in range(8)), records=80,
+        group_field="Bill_Date", group_field_label="Bill Date", bucket="month",
+        group_field_type="date",
+        groups=[{"key": label, "label": label, "value": value(m, keys[0]),
+                 **({"split": {k: value(m, k) for k in keys}} if len(keys) > 1 else {})}
+                for m, label in enumerate(_MONTHS)])
+    if len(keys) > 1:
+        out["split"] = [{"field": k, "label": k, "type": "currency", "values": 80,
+                         "total": sum(value(m, k) for m in range(8))} for k in keys]
+    return out
+
+
+@pytest.fixture
+def run_reads(monkeypatch):
+    """A real run holder over a gateway that answers by month."""
+    import acb_skills.crm_tools as tools
+
+    calls: list[dict[str, Any]] = []
+
+    async def _get(path: str, params: dict | None = None, timeout: float = 30.0) -> Any:
+        if path != "/crm/aggregate":
+            return {}
+        calls.append({k: v for k, v in (params or {}).items() if v is not None})
+        return _months_answer(calls[-1])
+
+    monkeypatch.setattr(tools, "_get", _get)
+    token = tools.open_asks_for_run()
+    yield tools.run_asks().reads, calls
+    tools.release_asks(token)
+
+
+async def test_five_measures_over_eight_months_take_one_total(run_reads) -> None:
+    """Task 3726, the done-when fence: one call answers all 40 figures, and it
+    spends 1 total of the run. Mutation: SPLIT_MAX 4 or a cut answer → red."""
+    import acb_skills.crm_tools as tools
+
+    field_sql = pytest.importorskip("gateway.routes.crm.field_sql")
+    reads, calls = run_reads
+    out = await tools.crm_aggregate(
+        "module:Bills", measure="sum", fields=_PARTS, group_field="Bill_Date",
+        bucket="month", field_filters={"Site": "Site 1"})
+    lines = out.splitlines()
+    for m, label in enumerate(_MONTHS):
+        want = "; ".join(f"{key} INR {1_000 * (m + 1) + i:,}" for i, key in enumerate(_PARTS))
+        assert f"- {label}: {want}" in lines
+    assert len(calls) == 1 and calls[0]["fields"] == ",".join(_PARTS)
+    assert (reads.aggregates, reads.total) == (1, 1)
+    assert "BUDGET" not in out and "CUT" not in out
+    assert len(_PARTS) <= field_sql.SPLIT_MAX
+
+
+async def test_the_cap_holds_the_question_asked_one_figure_at_a_time(run_reads) -> None:
+    """The cap is sized to the question: a model that uses no split and no
+    group makes 5 x 8 = 40 calls, and each one still reads."""
+    import acb_skills.crm_tools as tools
+
+    reads, calls = run_reads
+    for month in _MONTHS:
+        for key in _PARTS:
+            out = await tools.crm_aggregate(
+                "module:Bills", measure="sum", field=key,
+                field_filters={"Bill_Date.from": f"{month}-01", "Bill_Date.to": f"{month}-28"})
+            assert "BUDGET" not in out
+    assert len(calls) == reads.aggregates == 40 <= tools.AGGREGATE_BUDGET
+
+
+@pytest.mark.parametrize(("listed", "org", "on"), [
+    ("", _ORG, False), ("", None, False), ("*", None, False),
+    ("22222222-2222-4222-8222-222222222222", _ORG, False),
+    (_ORG.upper(), _ORG, True), ("*", _ORG, True)])
+@pytest.mark.parametrize("spent", ["aggregates", "total"])
+async def test_a_reply_at_the_cap_says_what_is_left(
+        run_reads, monkeypatch, listed, org, on, spent) -> None:
+    """Task 3726: on the list, the line at the cap asks for the parts that are
+    left and an offer to go on. Off it, the text is the text of before."""
+    import acb_skills.crm_tools as tools
+    from acb_common import get_settings
+
+    from tests.unit._crm_fakes import crm_switch_on
+
+    crm_switch_on(monkeypatch, "*")
+    monkeypatch.setattr(get_settings(), "crm_module_find_orgs", listed, raising=False)
+    monkeypatch.setattr(tools, "_run_org", lambda: org)
+    reads, calls = run_reads
+    if spent == "aggregates":
+        reads.aggregates = reads.total = tools.AGGREGATE_BUDGET
+    else:
+        reads.total = tools.READ_BUDGET
+    out = await tools.crm_aggregate("module:Bills", measure="sum", field="Rent")
+    before = (
+        f"BUDGET: this answer read the CRM {reads.total} times already, and no more reads "
+        "are open. Answer with what you have, and state the assumption that the answer makes.")
+    assert calls == []
+    if on:
+        assert out.startswith(before + " Then list each part")
+        assert "did not read" in out and "offer to go on" in out
+    else:
+        assert out == before
+
+
+async def test_with_no_flag_reader_the_line_is_the_one_of_before(run_reads, monkeypatch) -> None:
+    """An error of the reader is off, never a failed tool call."""
+    import acb_skills.crm_tools as tools
+
+    flags = pytest.importorskip("gateway.routes.crm.flags")
+
+    def broken(org: Any) -> bool:
+        raise RuntimeError("no settings")
+
+    monkeypatch.setattr(flags, "module_find_allowed", broken)
+    reads, _calls = run_reads
+    reads.aggregates = tools.AGGREGATE_BUDGET
+    assert await tools.crm_aggregate("deals") == tools.BUDGET_LINE.format(n=0)
+
+
+async def test_the_next_message_of_the_member_opens_new_reads(run_reads) -> None:
+    """The offer of the line is true: the budget is of one run."""
+    import acb_skills.crm_tools as tools
+
+    reads, calls = run_reads
+    reads.aggregates = tools.AGGREGATE_BUDGET
+    token = tools.open_asks_for_run()
+    try:
+        out = await tools.crm_aggregate("module:Bills", measure="sum", field="Rent",
+                                        group_field="Bill_Date", bucket="month")
+    finally:
+        tools.release_asks(token)
+    assert "BUDGET" not in out and len(calls) == 1

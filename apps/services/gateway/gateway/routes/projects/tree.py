@@ -293,12 +293,17 @@ async def attach_parent_hidden(
     db: Any, vis: Any, nodes: list[dict[str, Any]],
     *, known: Iterable[str] = (),
 ) -> None:
-    """Stamp ``parent_hidden`` on each node (task 3852, slice 1).
+    """Stamp ``parent_hidden`` on each node, and null the id of a hidden parent.
 
     True when the node has a parent that the caller may not see. A node that
     draws at the top because its parent is hidden is not a root, and the
-    clients read this flag to know it. Slice 2 (task 3885) then sends a null
-    ``parent_project_id`` for such a node, so the flag is the one fact left.
+    clients read this flag to know it (task 3852, slice 1). Such a node then
+    gets ``parent_project_id: null`` (task 3885, slice 2): a hidden space is
+    never named, also by its id (``project_management_app.md`` §14.9 rule 4).
+    The flag is the one fact left. Each route that returns a node row passes
+    it here. Two reads build their own rows and hide the id the same way:
+    the tops of ``teams.py`` and the project rows of
+    :func:`portfolio_project_rows`.
 
     ⚠️ "Not in the drawn set" is NOT "hidden". ``_visible_projects`` leaves
     out the personal rows, so a team node under the member's OWN personal
@@ -316,6 +321,28 @@ async def attach_parent_hidden(
     for node in nodes:
         parent = node.get("parent_project_id")
         node["parent_hidden"] = bool(parent) and str(parent) not in seen
+        if node["parent_hidden"]:
+            node["parent_project_id"] = None
+
+
+async def require_node_precondition(
+    db: Any, vis: Any, row: Any, if_match: str | None,
+) -> None:
+    """``core.require_precondition`` for a node (task 3885).
+
+    The 412 body carries the node as it is now, in ``current``. That row then
+    has ``parent_hidden`` and no id of a hidden parent, as each node read has.
+    The visibility read runs on the 412 path only, so a write that passes
+    costs nothing more.
+    """
+    try:
+        require_precondition(row, if_match, row_to_dict(row, ProjectModel))
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        current = detail.get("current")
+        if exc.status_code == 412 and isinstance(current, dict):
+            await attach_parent_hidden(db, vis, [current])
+        raise
 
 
 #: Task 3852. The words of the 403 when a member moves a node to the top
@@ -1070,9 +1097,22 @@ async def portfolio_project_rows(
         await latest_update_heads(db, vis, [str(t.id) for t in tops])
         if with_updates and tops else {}
     )
-    return fold_project_rows(
+    out = fold_project_rows(
         tops, project_of, space_of, counts, heads, with_updates=with_updates,
     )
+    # Task 3885 (review P1 of PR 4794, §14.9 rule 4). A project under a
+    # hidden parent names no parent, as on the tree. ``rows`` came from the
+    # visibility clause, so only a parent outside it needs the read.
+    drawn = {str(r.id) for r in rows}
+    asked = {
+        item["parent_id"] for item in out
+        if item.get("parent_id") and item["parent_id"] not in drawn
+    }
+    seen = await visible_parent_ids(db, vis, asked)
+    for item in out:
+        if item.get("parent_id") in asked - seen:
+            item["parent_id"] = None
+    return out
 
 
 def home_totals(
@@ -1723,8 +1763,8 @@ async def patch_node(
         before = await load_visible_project(db, vis, project_id)
         # MCP-G1. After the visibility load, before any write: a caller who
         # cannot see the node gets 404 and never learns from a 412 that it
-        # exists (R5).
-        require_precondition(before, if_match, row_to_dict(before, ProjectModel))
+        # exists (R5). Task 3885: the 412 body names no hidden parent.
+        await require_node_precondition(db, vis, before, if_match)
         # WS-64 OP-8 (D-OP-11). A change of lead is a grant write.
         await assert_may_change_lead(db, user, before, values)
         _refuse_lifecycle_on_child(
@@ -2354,8 +2394,9 @@ async def unarchive_node(
         vis = await resolve_visibility(db, user)
         row = await load_visible_project(db, vis, project_id)
         # After the visibility load: a caller who cannot see the node gets
-        # 404 and never learns from a 412 that it exists (R5).
-        require_precondition(row, if_match, row_to_dict(row, ProjectModel))
+        # 404 and never learns from a 412 that it exists (R5). Task 3885: the
+        # 412 body names no hidden parent.
+        await require_node_precondition(db, vis, row, if_match)
 
         if getattr(row, "archived_at", None) is None:
             return ArchiveResponse(

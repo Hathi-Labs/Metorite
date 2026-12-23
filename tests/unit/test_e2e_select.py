@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -168,8 +169,11 @@ def test_the_shared_harness_selects_its_importers_and_an_unused_helper_selects_a
 
 def test_shard_plan_never_leaves_a_shard_without_a_spec():
     assert sel.shard_plan(1) == (1, [1])
-    assert sel.shard_plan(2) == (2, [1, 2])
-    assert sel.shard_plan(40) == (3, [1, 2, 3])
+    assert sel.shard_plan(8) == (1, [1])
+    assert sel.shard_plan(9) == (2, [1, 2])
+    assert sel.shard_plan(24) == (3, [1, 2, 3])
+    assert sel.shard_plan(41) == (6, [1, 2, 3, 4, 5, 6])
+    assert sel.shard_plan(200) == (6, [1, 2, 3, 4, 5, 6])
 
 
 def test_main_prints_the_outputs(tmp_path, capsys):
@@ -181,7 +185,7 @@ def test_main_prints_the_outputs(tmp_path, capsys):
     f.write_bytes((ROOT + "package.json\n").encode("utf-8"))
     sel.main(["--files-from", str(f)])
     out = capsys.readouterr().out
-    assert "e2e_files=\n" in out and "e2e_shards=[1,2,3]" in out and "e2e_total=3" in out
+    assert "e2e_files=\n" in out and "e2e_shards=[1,2,3,4,5,6]" in out and "e2e_total=6" in out
     f.write_bytes(b"docs/x.md\n")
     sel.main(["--files-from", str(f)])
     assert "e2e_shards=[]" in capsys.readouterr().out
@@ -198,6 +202,34 @@ def test_the_workflow_feeds_the_selection_to_the_browser_job():
     suite = next(s for s in e2e["steps"] if s.get("id") == "suite")
     assert "$SPECS" in suite["run"] and "/\"$TOTAL\"" in suite["run"]
     assert "e2e_files" in suite["env"]["SPECS"]
+
+
+def test_every_copy_of_the_shard_count_is_the_one_in_the_selector():
+    """CIV-29e. A copy that differs drops specs with no red: `--shard=1/6` with a
+    matrix of three runs half the suite. 2026-12-22: shard 1 of 3 took 39 of its
+    40 minutes, so the count went to six."""
+    n = sel.SHARDS
+    listed = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
+    pr = (REPO / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
+    e2e = yaml.safe_load(pr)["jobs"]["e2e"]
+    fallback = f"printf 'e2e_files=\\ne2e_shards={listed}\\ne2e_total={n}\\n'"
+    assert pr.count("printf 'e2e_files=") == pr.count(fallback) == 2
+    assert f"|| '{listed}')" in e2e["strategy"]["matrix"]["shard"]
+    suite = next(s for s in e2e["steps"] if s.get("id") == "suite")
+    assert suite["env"]["TOTAL"] == "${{ needs.changes.outputs.e2e_total || %d }}" % n
+    assert e2e["name"].endswith("/${{ needs.changes.outputs.e2e_total || %d }}" % n)
+    nightly = yaml.safe_load((REPO / ".github/workflows/e2e-nightly.yml").read_text(encoding="utf-8"))["jobs"]["e2e"]
+    assert nightly["strategy"]["matrix"]["shard"] == list(range(1, n + 1))
+    assert nightly["name"].endswith(f"/{n}")
+    run_step = next(s for s in nightly["steps"] if s.get("name") == "Browser suite")
+    assert f"--shard=${{{{ matrix.shard }}}}/{n} " in run_step["run"]
+
+
+def test_the_compare_step_reads_every_shard_of_the_nightly():
+    """It downloads by pattern, so a nightly with another shard count still counts."""
+    e2e = yaml.safe_load((REPO / ".github/workflows/pr-check.yml").read_text(encoding="utf-8"))["jobs"]["e2e"]
+    run_ = next(s for s in e2e["steps"] if "nightly" in s.get("name", ""))["run"]
+    assert '--pattern "e2e-nightly-result-*"' in run_ and "for s in" not in run_
 
 
 # ── Fix round 1: the import graph ────────────────────────────────────────────

@@ -45,6 +45,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M26 | the linker pays before an active importer | ``test_tc9a_an_active_importer_pays_first_and_the_import_zone_wins`` |
 | M27 | ``_GROUP`` drops the org of the linker | ``test_each_join_of_the_payer_names_the_org_of_the_group`` in ``test_team_chats_structure.py`` (RLS on ``app_user`` hides it here) |
 | M28 | the cap moves the cursor of a live group | ``test_tc9a_at_the_cap_the_cursor_of_a_live_group_stays`` |
+| M29 | only the newest import of all can pay (TC-L6) | ``test_tcl6_when_the_newest_importer_leaves_the_one_before_pays`` |
+| M30 | the zone comes from the import that pays | ``test_tcl6_when_the_newest_importer_leaves_the_one_before_pays`` |
 
 Run (real Postgres)::
 
@@ -662,13 +664,41 @@ async def test_dw10_a_group_with_no_reader_or_no_payer_makes_no_call(ns, console
     _admin(ns.p, ns.a, "INSERT INTO team_channel_readers (organization_id, channel_id, user_id, "
                        "added_by) SELECT organization_id, id, CAST(:u AS uuid), 'a@x.test' "
                        "FROM team_channels", u=ns.uid["asha"])
-    _imported(ns, chat, None)  # the newest import is of a member who was purged
+    # Each import is of a member who was purged.
+    _admin(ns.p, ns.a, "UPDATE team_channel_imports SET imported_by = NULL")
     await no_call()
-    _admin(ns.p, ns.a, "DELETE FROM team_channel_imports WHERE imported_by IS NULL")
+    _admin(ns.p, ns.a, "UPDATE team_channel_imports SET imported_by = :e", e=_email("ben"))
     # The positive control: the call names the member of the newest import.
     assert await _tick(ns) == {"done": 1}
     assert len(console.calls) == 1
     assert _email("ben") in repr(console.calls[0]["attribution"])
+
+
+@_DB_GATE
+async def test_tcl6_when_the_newest_importer_leaves_the_one_before_pays(ns, console) -> None:  # noqa: F811
+    """TC-L6 (task 6169). "What happened" of a group goes on when the person who
+    added the newest file is suspended, and when a purge clears the name. The
+    zone stays the one of the newest file."""
+    chat = await _ready(ns, by="ben")
+    _imported(ns, chat, "nobody", tz="Asia/Dubai")
+
+    async def payer(who: str, call: int) -> None:
+        assert await _tick(ns) == {"done": 1} and len(console.calls) == call
+        said = repr(console.calls[call - 1]["attribution"])
+        assert [w for w in ("ben", "nobody") if _email(w) in said] == [who]
+        assert "in the time zone Asia/Dubai." in console.prompts()[call - 1]
+
+    await payer("nobody", 1)  # active, so the newest one pays
+    await _fill(ns, chat, _recent(2, prefix="n", hours=2))
+    _set_status(ns, "nobody", "suspended")
+    try:
+        await payer("ben", 2)
+    finally:
+        _set_status(ns, "nobody", "active")
+    _admin(ns.p, ns.a, "UPDATE team_channel_imports SET imported_by = NULL "
+                       "WHERE imported_by = :e", e=_email("nobody"))
+    await _fill(ns, chat, _recent(2, prefix="p", hours=1))
+    await payer("ben", 3)
 
 
 # ── Item 11, the money ──────────────────────────────────────────────────────
