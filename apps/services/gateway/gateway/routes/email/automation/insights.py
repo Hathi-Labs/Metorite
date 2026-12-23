@@ -31,7 +31,25 @@ from the bound tenant, never from the request (R5, R11).
   two currencies (§13.0 rule 3). A dismissed fact adds to no total, also when
   ``state=all`` lists it (review round 1).
 * Each amount is a decimal string, so no float rounds it on the way out.
-* The window uses UTC dates. A time zone of the member is a later change.
+* The window uses UTC dates. The period uses the days of the member.
+
+**The period (WS-MIQ MIQ-9c, ``mail_intelligence.md`` §6.2).** ``since`` and
+``until`` filter by the date of the mail that holds the fact, and never by the
+due date or the time of the import. Both days count.
+
+* The zone is the one of the "Now" line of the chat
+  (``acb_common.today.resolve_zone``). A failed read of it raises, because a
+  default zone moves the end of the year with no word.
+* ⚠️ Fold first, then filter. The dates never go into the WHERE of the fold,
+  and :func:`_customers_named` never gets them. Else the twin of a fact in
+  another mailbox can come up, and the fact counts in two periods.
+* ``undated`` counts the facts whose mail has no date. No period holds them.
+  It follows the rule of the ROWS and of ``total_count``, not the one of the
+  totals. So a dismissed fact, or one with no amount, counts in it.
+  ``total_count`` of each period plus ``undated`` is the ``total_count`` with
+  no dates.
+* The keys ``period`` and ``undated`` come only with a date. With no date the
+  route runs the statements of before and no other one.
 
 **The customer of a fact (WS-MIQ MIQ-9b, ``mail_intelligence.md`` §6.2).** With
 ``EMAIL_THREAD_COUNTERPARTS_ORGS`` on for the org, each row gains ``customer``:
@@ -58,6 +76,7 @@ Fence: ``tests/unit/test_email_insights_route.py`` (R8, as the role
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -65,6 +84,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common.email_thread_counterparts_flag import email_thread_counterparts_on
+from acb_common.today import resolve_zone
 from fastapi import Depends, HTTPException, Query
 from gateway.db import current_tenant
 from gateway.kb_entities import visibility
@@ -204,6 +224,73 @@ def _window_sql(window: str, params: dict[str, Any]) -> str | None:
     return "em.due_on BETWEEN :today AND :until"
 
 
+# ── The period (MIQ-9c) ─────────────────────────────────────────────────────
+
+#: ``date.fromisoformat`` also takes ``20260101`` and ``2026-W01-1``.
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+#: The mail of a row ``f0`` of the fold.
+_DATED_SQL = ("email_messages dm ON dm.id = f0.message_id "
+              "AND dm.account_id = f0.account_id")
+
+
+def _mail_days(since: str | None, until: str | None) -> tuple[date | None, date | None]:
+    """The two days of the period, or a 422. A range that ends before it
+    starts is refused, because an empty total would read as "no orders"."""
+    out: list[date | None] = []
+    for name, value in (("since", since), ("until", until)):
+        day = None
+        if value is not None:
+            try:
+                day = date.fromisoformat(value) if _DAY.fullmatch(value) else None
+            except ValueError:
+                day = None
+            # The first and the last day of the calendar have no bounds.
+            if day is None or not date.min < day < date.max:
+                raise _bad(f"{name} must be a date as YYYY-MM-DD, for example 2026-01-31")
+        out.append(day)
+    first, last = out
+    if first and last and last < first:
+        raise _bad("until must not be before since")
+    return first, last
+
+
+async def _member_zone(email: str) -> str:
+    """The zone of the "Now" line of the chat for this member. ⚠️ Not
+    ``chat_brief._member_zone``: that one hides a failed read behind the
+    default zone, and a total of money must not."""
+    from gateway.routes.chat_brief import _ZONES_SQL
+
+    async with _tenant_session() as db:
+        row = (await db.execute(
+            text(_ZONES_SQL), {"org": current_tenant(), "m": email})).one()
+    return resolve_zone(*row)
+
+
+def _of_period(
+    folded: str, first: date | None, last: date | None, zone: str, params: dict[str, Any],
+) -> str:
+    """The rows of *folded* whose OWN mail is of the days *first* to *last* in
+    *zone*. It wraps the finished fold, so it never picks another survivor."""
+    from gateway.routes.projects.focus_sessions import day_bounds
+
+    parts = []
+    if first:
+        params["mail_start"] = day_bounds(first, zone)[0]
+        parts.append("dm.received_at >= :mail_start")
+    if last:
+        params["mail_end"] = day_bounds(last, zone)[1]
+        parts.append("dm.received_at < :mail_end")
+    return (f"SELECT f0.* FROM ({folded}) f0 JOIN {_DATED_SQL} "
+            f"WHERE {' AND '.join(parts)}")
+
+
+def _undated_sql(folded: str) -> str:
+    """The count of the rows of *folded* whose mail has no date."""
+    return (f"SELECT count(*) FROM ({folded}) f0 LEFT JOIN {_DATED_SQL} "
+            "WHERE dm.received_at IS NULL")
+
+
 def _like(value: str) -> str:
     """``value`` as an ILIKE pattern that matches it as plain text."""
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -251,6 +338,8 @@ async def list_insights(
     state: str = Query("open"),
     limit: int = Query(20, ge=1, le=MAX_LIMIT),
     offset: int = Query(0, ge=0),
+    since: str | None = Query(None),
+    until: str | None = Query(None),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The facts of the caller's mailboxes, and the totals from SQL (§13.8).
@@ -259,6 +348,10 @@ async def list_insights(
     each mailbox of the member that is not kept separate. The answer is
     ``{available, enabled, rows, total_count, truncated, totals}``. A row holds
     ``customer`` only while the org has MIQ-9b on (module docstring).
+
+    ``since`` and ``until`` are days as ``YYYY-MM-DD``, and both count. One
+    alone leaves the other end open. With one of them the answer also holds
+    ``period: {since, until, zone}`` and ``undated``.
     """
     if domain is not None and domain not in DOMAINS:
         raise _bad(f"domain must be one of {', '.join(DOMAINS)}")
@@ -268,6 +361,7 @@ async def list_insights(
         raise _bad(f"window must be one of {', '.join(WINDOWS)}")
     if state not in STATES:
         raise _bad(f"state must be one of {', '.join(STATES)}")
+    first, last = _mail_days(since, until)
     # The shared reader (account_ref). Only an address opens a session.
     account_id = await resolve_account_filter(
         None, account_id, user.email or "anonymous")
@@ -316,6 +410,13 @@ async def list_insights(
         f"SELECT DISTINCT ON (em.dedupe_key) {_COLUMNS} "
         f"FROM email_insights em WHERE {' AND '.join(where)} "
         "ORDER BY em.dedupe_key, em.created_at, em.id")
+    # MIQ-9c: only now, on the finished fold, and after the read of the
+    # customers. The zone session closes before the next one opens.
+    undated_sql, zone = "", ""
+    if first or last:
+        undated_sql = _undated_sql(folded)
+        zone = await _member_zone(params["uid"])
+        folded = _of_period(folded, first, last, zone, params)
 
     async with _tenant_session() as db:
         # D-EM-76: each mailbox of the scope, with or without a settings
@@ -350,6 +451,7 @@ async def list_insights(
             f"SELECT em.id, c.id AS company, c.name {_FACT_CUSTOMER_SQL}"
             "em.id = ANY(CAST(:facts AS uuid[]))"),
             {"facts": [str(r.id) for r in rows]})).fetchall()
+        undated = (await db.execute(text(undated_sql), params)).scalar() if zone else 0
 
     listed = [_row(r) for r in rows]
     if linked:
@@ -357,6 +459,11 @@ async def list_insights(
         for r, row in zip(rows, listed, strict=True):
             row["customer"] = named.get(r.id)
 
+    period = {} if not zone else {
+        "period": {"since": first.isoformat() if first else None,
+                   "until": last.isoformat() if last else None, "zone": zone},
+        "undated": int(undated or 0),
+    }
     return {
         "available": True,
         "enabled": bool(enabled),
@@ -369,4 +476,5 @@ async def list_insights(
              "amount": _money(t.amount), "count": int(t.count)}
             for t in totals
         ],
+        **period,
     }
