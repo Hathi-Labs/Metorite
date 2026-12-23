@@ -110,6 +110,10 @@ export default function NodePalette({
   const [open, setOpen] = useState<Record<string, boolean>>({
     agent: true, tool: true, module: true, logic: true, output: false,
   });
+  // WB-46b-2: the catalog lists the step only for an org with WhatsApp events.
+  const messageWaitOffered = Boolean(
+    catalog?.node_types?.some((t) => t.type === "wait_for_message"),
+  );
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -357,7 +361,8 @@ export default function NodePalette({
           )}
 
           {section(
-            "logic", "Logic", themedIcon("GitBranch"), studioWriteOffered ? 7 : 5,
+            "logic", "Logic", themedIcon("GitBranch"),
+            (studioWriteOffered ? 7 : 5) + (messageWaitOffered ? 1 : 0),
             <>
               {item(
                 "logic:condition",
@@ -380,6 +385,12 @@ export default function NodePalette({
                 { nodeType: "wait", label: "Wait", config: { seconds: 3600 } },
                 "Wait", "pause for a duration, then continue", "logic",
               )}
+              {messageWaitOffered &&
+                item(
+                  "logic:wait_for_message",
+                  { nodeType: "wait_for_message", label: "Wait for a message", config: {} },
+                  "Wait for a message", "pause until the next WhatsApp message", "logic",
+                )}
               {item(
                 "logic:human_step", humanStepDrop(),
                 "Human step", "give a member a task, wait until it is done", "logic",

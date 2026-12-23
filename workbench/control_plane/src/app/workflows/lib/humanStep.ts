@@ -119,5 +119,9 @@ export function readOnlyNote(type: string): string | null {
   if (type === "pm_task" || type === "pm_lifecycle") {
     return "This step cannot run in a workflow yet.";
   }
+  // WB-46b-2: the step has no settings. The trigger holds its wait time.
+  if (type === "wait_for_message") {
+    return "Pauses the run until the same person sends the next WhatsApp message.";
+  }
   return null;
 }

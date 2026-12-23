@@ -75,6 +75,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "The event door (H-328 part (c)). The org is `current_tenant()`, read "
         "once at entry. Only a member request that emits binds it. No tenant "
         "or an org that is not listed starts nothing. Never the payload.",
+    ("../whatsapp/org_handover.py", "_rule_5a_resume", "resume_run"):
+        "The WhatsApp consumer (WB-46b-2). The org is the org of the PASS, from "
+        "the org list, never from the message. It names the pause that the "
+        "claim read in that org, and it passes four ids and no text.",
     ("runs.py", "run_workflow", "start_run"):
         "The manual door (H-328 part (c)). The org is the org of the WORKFLOW "
         "ROW that the member read in the member's own tenant. A person "

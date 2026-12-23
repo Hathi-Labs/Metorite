@@ -44,6 +44,18 @@ WB-46b-1 (task 6518), the engine of a conversation:
 * ``wb46b-idle``: the scan ends an idle run and a lost run, also for an org
   on no list, and it leaves a healthy run alone.
 
+WB-46b-2 (task 6519), the consumer of a conversation. The lines a to e of rule
+5a:
+
+* ``wb46b-c``: the second message of a chat resumes its run, and starts none,
+  also when no workflow is published any more. A resume that raises never
+  stops the others. When none wins, a person gets the message.
+* ``wb46b-b``: a message waits while a run of its chat is busy, or while a row
+  of the chat is claimed. After 10 minutes a person gets it.
+* ``wb46b-a``: a message never goes before an older held one of its chat, and
+  the held rows of one chat never stop another chat.
+* ``wb46b-d``: a run at another gate gives the message to a person.
+
 Run (real Postgres)::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -145,6 +157,7 @@ _WORKFLOWS = {
     "Agent flow in A": ("A", "agent"),
     "Flow in B": ("B", "trivial"),
     "Talk in A": ("A", "talk"),
+    "Talk 2 in A": ("A", "talk"),
     "Talk in B": ("B", "talk"),
 }
 
@@ -910,3 +923,235 @@ def test_the_idle_time_of_the_trigger_reaches_the_pause(world, flows):
     # The second wait of the run has the idle time of the first.
     assert _resume(p, p.org_b, started["run_id"], pause.id, _payload(str(uuid.uuid4())))["ok"]
     assert [x.snapshot["idle_timeout_minutes"] for x in _pauses(p, started["run_id"])] == [5, 5]
+
+
+# ── WB-46b-2: the consumer of a conversation ────────────────────────────────
+
+
+def _error(p: Any, row: str) -> tuple[str, str | None, int]:
+    r = _one(p, "SELECT state, error_code, tries FROM wa_event WHERE id = CAST(:i AS uuid)",
+             i=row)
+    return r.state, r.error_code, r.tries
+
+
+def _force(p: Any, run_id: str, status: str) -> None:
+    _exec(p, "UPDATE workflow_runs SET status = :s WHERE id = CAST(:i AS uuid)",
+          s=status, i=run_id)
+
+
+def _older(p: Any, row: str, seconds: int) -> None:
+    _exec(p, "UPDATE wa_event SET received_at = received_at - make_interval(secs => :n) "
+          "WHERE id = CAST(:i AS uuid)", n=seconds, i=row)
+
+
+@pytest.fixture()
+def asked(world, flows, calls, meta) -> tuple[Any, str, str]:  # noqa: F811
+    """A chat of org A whose first message started a run that now waits."""
+    p = world.p
+    _only(p, flows, "Talk in A")
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", "to_flow")
+    [run] = _runs(p, flows, "Talk in A")
+    assert _state(p, run.id).status == "paused"
+    return p, chat, run.id
+
+
+def test_the_second_message_continues_the_run_and_a_second_chat_gets_its_own(
+    asked, world, flows, calls, meta,  # noqa: F811
+):
+    p, chat, run_id = asked
+    # Line c needs no published workflow: the run that waits still gets it.
+    _only(p, flows)
+    row, wamid = world.message(chat)
+    _run(p, world.org)
+
+    assert _ledger(p, row) == ("done", "to_flow")
+    assert [r.id for r in _runs(p, flows, "Talk in A")] == [run_id]
+    msg = _one(p, "SELECT id::text AS id FROM wa_messages WHERE wa_message_id = :w", w=wamid)
+    got = _state(p, run_id).node_results["ask"]["output"]
+    assert got == {"wa_event_id": row, "account_id": world.account, "chat_id": chat,
+                   "message_id": msg.id}
+    assert len(calls) == 1, "the second message started a run"
+    # No message goes to the contact, and no task opens.
+    assert meta["payloads"] == [] and _tasks(p, chat) == []
+
+    _only(p, flows, "Talk in A")
+    other, _ = world.chat()
+    world.message(other)
+    _run(p, world.org)
+    assert len(_runs(p, flows, "Talk in A")) == 2
+
+
+def test_three_messages_reach_the_run_in_their_order(world, flows, calls, meta):  # noqa: F811
+    p = world.p
+    _only(p, flows, "Talk in A")
+    chat, _ = world.chat()
+    rows = [world.message(chat)[0] for _ in range(3)]
+    for i, row in enumerate(rows):
+        _older(p, row, 30 - 10 * i)
+    for _ in range(6):
+        _run(p, world.org)
+    assert [_ledger(p, r) for r in rows] == [("done", "to_flow")] * 3
+    [run] = _runs(p, flows, "Talk in A")
+    done = _state(p, run.id)
+    assert done.status == "succeeded"
+    assert [done.node_results[n]["output"]["wa_event_id"] for n in ("ask", "ask2")] == rows[1:]
+
+
+def test_a_message_waits_while_the_run_is_busy_and_goes_on_after_it(asked, world, flows):
+    p, chat, run_id = asked
+    _force(p, run_id, "running")
+    first, _ = world.message(chat)
+    second, _ = world.message(chat)
+    _older(p, first, 20)
+    _older(p, second, 10)
+    _run(p, world.org)
+    for row in (first, second):
+        assert _error(p, row) == ("received", "flow_busy", 0)
+    _force(p, run_id, "paused")
+    # Line a: the older one goes first, also when the younger one is read first.
+    _exec(p, "UPDATE wa_event SET updated_at = now() + interval '1 hour' "
+          "WHERE id = CAST(:i AS uuid)", i=first)
+    _run(p, world.org)
+    assert _error(p, first)[:2] == ("done", "to_flow")
+    assert _error(p, second)[:2] == ("received", "flow_busy")
+    _run(p, world.org)
+    assert _error(p, second)[:2] == ("done", "to_flow")
+    assert _state(p, run_id).status == "succeeded"
+    assert _tasks(p, chat) == []
+
+
+def test_a_paused_run_with_no_pause_row_is_busy(asked, world):
+    p, chat, run_id = asked
+    _exec(p, "DELETE FROM workflow_run_pauses WHERE run_id = CAST(:i AS uuid)", i=run_id)
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _error(p, row)[:2] == ("received", "flow_busy")
+
+
+def test_a_claimed_row_of_the_chat_holds_the_next_one(world, flows, calls, meta):  # noqa: F811
+    p = world.p
+    _only(p, flows, "Talk in A")
+    chat, _ = world.chat()
+    claimed, _ = world.message(chat)
+    _exec(p, "UPDATE wa_event SET state = 'running', error_code = 'flow_due', "
+          "updated_at = now() WHERE id = CAST(:i AS uuid)", i=claimed)
+    row, _ = world.message(chat)
+    other, _ = world.chat()
+    free, _ = world.message(other)
+    _run(p, world.org)
+    assert _error(p, row)[:2] == ("received", "flow_busy")
+    assert _ledger(p, free) == ("done", "to_flow"), "another chat waited"
+
+
+def test_a_row_held_for_ten_minutes_goes_to_a_person(asked, world, flows, meta):  # noqa: F811
+    p, chat, run_id = asked
+    _force(p, run_id, "running")
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _error(p, row)[:2] == ("received", "flow_busy") and _tasks(p, chat) == []
+    _older(p, row, 601)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None)
+    assert len(_tasks(p, chat)) == 1
+    assert [r.id for r in _runs(p, flows, "Talk in A")] == [run_id]
+
+
+def test_25_held_rows_of_one_chat_never_stop_another_chat(asked, world, flows):
+    p, chat, run_id = asked
+    _force(p, run_id, "running")
+    held = [world.message(chat)[0] for _ in range(25)]
+    _run(p, world.org)
+    _run(p, world.org)
+    assert {_error(p, r)[:2] for r in held} == {("received", "flow_busy")}
+    other, _ = world.chat()
+    row, _ = world.message(other)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", "to_flow")
+
+
+def test_a_run_at_another_gate_gives_the_message_to_a_person(asked, world, flows, calls):
+    p, chat, run_id = asked
+    _exec(p, "UPDATE workflow_run_pauses SET reason = 'approval' "
+          "WHERE run_id = CAST(:i AS uuid)", i=run_id)
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None) and len(_tasks(p, chat)) == 1
+    assert _state(p, run_id).status == "paused" and len(calls) == 1
+
+
+def test_past_the_cap_a_message_resumes_nothing(asked, world, monkeypatch):
+    from gateway.routes.whatsapp import org_handover
+
+    p, chat, run_id = asked
+    monkeypatch.setattr(org_handover, "FLOW_CAP", 1)
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None) and len(_tasks(p, chat)) == 1
+    assert _state(p, run_id).status == "paused"
+
+
+def _two_runs(world: Any, flows: dict[str, str]) -> tuple[str, list[str]]:
+    """One chat with a waiting run of each of two conversation workflows."""
+    p = world.p
+    _only(p, flows, "Talk in A", "Talk 2 in A")
+    chat, _ = world.chat()
+    world.message(chat)
+    _run(p, world.org)
+    ids = [_runs(p, flows, n)[0].id for n in ("Talk in A", "Talk 2 in A")]
+    assert [_state(p, i).status for i in ids] == ["paused", "paused"]
+    return chat, ids
+
+
+@pytest.mark.parametrize("faults", [1, 2])
+def test_one_resume_that_raises_never_stops_the_other(
+    world, flows, calls, meta, monkeypatch, faults,  # noqa: F811
+):
+    from gateway.routes.workflows import service
+
+    p = world.p
+    chat, ids = _two_runs(world, flows)
+    real, left = service.resume_run, [faults]
+
+    async def _raise(*a, **kw):
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("no")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(service, "resume_run", _raise)
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    moved = sum("output" in _state(p, i).node_results["ask"] for i in ids)
+    if faults == 1:
+        assert moved == 1 and _ledger(p, row) == ("done", "to_flow")
+        assert _tasks(p, chat) == []
+    else:  # none won, so a person gets it
+        assert moved == 0 and _ledger(p, row) == ("done", "flow_fallback")
+        assert len(_tasks(p, chat)) == 1
+    assert meta["payloads"] == []
+
+
+def test_a_message_after_the_idle_end_starts_a_new_run(asked, world, flows):
+    p, chat, run_id = asked
+    [pause] = _pauses(p, run_id)
+    _expire(p, pause.id)
+    assert _idle_scan(p, world.org) == 1
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", "to_flow")
+    assert len(_runs(p, flows, "Talk in A")) == 2
+
+
+def test_the_flag_that_goes_off_gives_a_held_row_to_a_person(asked, world, monkeypatch):
+    p, chat, run_id = asked
+    _force(p, run_id, "running")
+    row, _ = world.message(chat)
+    _run(p, world.org)
+    assert _error(p, row)[:2] == ("received", "flow_busy")
+    both = f"{p.org_a},{p.org_b}"
+    _set_flags(monkeypatch, bots=both, events="", unattended=both)
+    _run(p, world.org)
+    assert _ledger(p, row) == ("done", None) and len(_tasks(p, chat)) == 1

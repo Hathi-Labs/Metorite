@@ -67,6 +67,8 @@ consumer (``org_handover.py``). This module stays the ONE writer of
 
 * :func:`open_message_events` reads the oldest ``received`` message rows of
   the bound org.
+* :func:`held_message_events` reads the rows that wait for their chat
+  (WB-46b-2), and :func:`hold_message_event` makes a row wait.
 * :func:`move_message_event` ends a row from ``received`` in one conditional
   UPDATE, or claims it as ``running`` with ``reply_due``. False means that
   another sweep took the row first.
@@ -912,6 +914,9 @@ TO_FLOW = "to_flow"
 FLOW_FALLBACK = "flow_fallback"
 #: The ``error_code`` of a row that stayed ``running`` with ``flow_due``.
 FLOW_STALE = "flow_stale"
+#: The ``error_code`` of a ``received`` row that waits, because a workflow
+#: run of its chat is busy (WB-46b-2, the lines a and b of rule 5a).
+FLOW_BUSY = "flow_busy"
 #: A row in ``running`` with ``flow_due`` older than this, in minutes, is
 #: stale (§14.3 WB-46, "The path of rule 5a" step 6).
 STALE_FLOW_MINUTES = 10
@@ -923,8 +928,35 @@ _MOVE_STATES = frozenset({"running", "done", "ignored", "failed"})
 
 _OPEN_MESSAGES_SQL = """SELECT id, account_id, event_id, received_at FROM wa_event
  WHERE kind = 'message' AND state = 'received' AND account_id IS NOT NULL
+   AND error_code IS DISTINCT FROM 'flow_busy'
  ORDER BY received_at, id
  LIMIT :n"""
+
+#: The held rows take turns: each hold writes ``updated_at``.
+_HELD_MESSAGES_SQL = """SELECT id, account_id, event_id, received_at FROM wa_event
+ WHERE kind = 'message' AND state = 'received' AND account_id IS NOT NULL
+   AND error_code = 'flow_busy'
+ ORDER BY updated_at, received_at, id
+ LIMIT :n"""
+
+_HOLD_SQL = """UPDATE wa_event SET error_code = 'flow_busy', updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
+ RETURNING id"""
+
+#: True when another row of the chat goes first: an older held row, or a row
+#: that a pass claimed for a workflow. ``wa_event`` holds no chat id, so the
+#: read finds the chat by the ``wamid`` after the first colon of the id.
+_CHAT_WAITS_SQL = """SELECT EXISTS (
+  SELECT 1 FROM wa_event e JOIN wa_messages m
+      ON m.account_id = e.account_id
+     AND m.wa_message_id = substr(e.event_id, strpos(e.event_id, ':') + 1)
+   WHERE e.account_id = CAST(:account AS uuid) AND e.kind = 'message'
+     AND m.chat_id = CAST(:chat AS uuid) AND e.id <> CAST(:id AS uuid)
+     AND ((e.state = 'running' AND e.error_code = 'flow_due')
+          OR (e.state = 'received' AND e.error_code = 'flow_busy'
+              AND (e.received_at, e.id) < (
+                  SELECT o.received_at, o.id FROM wa_event o
+                   WHERE o.id = CAST(:id AS uuid)))))"""
 
 _MOVE_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
  WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
@@ -977,10 +1009,31 @@ _TRY_SQL = """UPDATE wa_event SET tries = tries + 1,
 
 
 async def open_message_events(db: Any, limit: int) -> list[Any]:
-    """The oldest ``received`` message rows of the bound org, at most
-    *limit*. Each row has ``id``, ``account_id``, ``event_id`` and
+    """The oldest ``received`` message rows of the bound org that do not wait
+    for their chat, at most *limit*. Each row has ``id``, ``account_id``, ``event_id`` and
     ``received_at``."""
     return list((await db.execute(text(_OPEN_MESSAGES_SQL), {"n": int(limit)})).fetchall())
+
+
+async def held_message_events(db: Any, limit: int) -> list[Any]:
+    """The held rows of the bound org (:data:`FLOW_BUSY`), at most *limit*,
+    in the shape of :func:`open_message_events`. The row that waited longest
+    since its last look comes first, so no chat blocks another one."""
+    return list((await db.execute(text(_HELD_MESSAGES_SQL), {"n": int(limit)})).fetchall())
+
+
+async def chat_waits(db: Any, account_id: Any, chat_id: str, event_pk: str) -> bool:
+    """True when another row of *chat_id* goes before *event_pk* (the lines a
+    and b of rule 5a). The caller holds the lock of the chat row."""
+    return bool((await db.execute(text(_CHAT_WAITS_SQL), {
+        "account": str(account_id), "chat": str(chat_id), "id": str(event_pk)})).scalar())
+
+
+async def hold_message_event(db: Any, event_pk: str) -> bool:
+    """Keep one row ``received`` with :data:`FLOW_BUSY`, for a later pass. It
+    adds nothing to ``tries``. False when another sweep moved the row."""
+    row = (await db.execute(text(_HOLD_SQL), {"id": str(event_pk)})).fetchone()
+    return row is not None
 
 
 async def move_message_event(db: Any, event_pk: str, state: str, code: str | None) -> bool:

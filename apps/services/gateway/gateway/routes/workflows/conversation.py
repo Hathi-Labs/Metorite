@@ -173,6 +173,45 @@ def of_resume(run: Any, snapshot: dict[str, Any]) -> Conversation | None:
     return Conversation(key=str(key), idle_minutes=idle_minutes_of(snapshot.get(IDLE_FIELD)))
 
 
+# ── The runs of one chat ─────────────────────────────────────────────────────
+
+#: Each live run of one chat, with its pending pause. The key ends with the
+#: chat id, and FORCE RLS keeps the read in the bound org.
+_LIVE_RUNS_SQL = """SELECT r.id::text AS run_id, p.id::text AS pause_id, p.reason
+  FROM workflow_runs r
+  LEFT JOIN workflow_run_pauses p
+    ON p.run_id = r.id AND p.status = 'pending' AND r.status = 'paused'
+ WHERE r.conversation_key IS NOT NULL AND r.status IN ('queued', 'running', 'paused')
+   AND right(r.conversation_key, 37) = ':' || CAST(:chat AS text)
+ ORDER BY r.started_at, r.id"""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatRuns:
+    """The live runs of one chat, as rule 5a of the hand-over consumer reads
+    them (WB-46b-2). *busy*: a run goes, or it is paused with no pending
+    pause. *waiting*: ``(run_id, pause_id)`` of each run that waits for a
+    message. *held*: a run waits at another gate."""
+
+    busy: bool = False
+    waiting: tuple[tuple[str, str], ...] = ()
+    held: bool = False
+
+    @property
+    def any(self) -> bool:
+        return bool(self.busy or self.waiting or self.held)
+
+
+async def live_runs(db: Any, chat_id: str) -> ChatRuns:
+    """The live runs of *chat_id*, in the caller's bound session."""
+    rows = (await db.execute(text(_LIVE_RUNS_SQL), {"chat": str(chat_id)})).fetchall()
+    return ChatRuns(
+        busy=any(r.pause_id is None for r in rows),
+        waiting=tuple((r.run_id, r.pause_id) for r in rows if r.reason == REASON),
+        held=any(r.pause_id is not None and r.reason != REASON for r in rows),
+    )
+
+
 # ── The scan ────────────────────────────────────────────────────────────────
 
 _LIVE = "r.conversation_key IS NOT NULL AND r.status IN ('running', 'paused')"
