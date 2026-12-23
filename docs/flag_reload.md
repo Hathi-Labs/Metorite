@@ -2416,6 +2416,17 @@ Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
 `STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
 stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CHAT_RENDER_ORGS` lets Mira make the PDF of one Studio record from the
+chat (`ai_studio_rows/BRAIN-3.md`). The member approves one card first. The door
+then makes the PDF and writes it in a file field of the record. `*` lists every
+org, and the default is empty. Empty means that the door opens no card for a
+render, and the tool refuses `pdf_field`.
+
+The one reader of `STUDIO_CHAT_RENDER_ORGS` is
+`acb_common.studio_flags.chat_render_on`. The render also needs `STUDIO_ORGS`,
+`STUDIO_DOCUMENTS_ORGS` and `APP_REQUESTS_ORGS`. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
