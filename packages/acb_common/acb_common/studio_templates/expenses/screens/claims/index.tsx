@@ -179,7 +179,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readClaim(door, record);
       if (run !== openRun.current) return;
-      lost.current.delete(row.id);
+      if (!failed) lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
     } catch {
       if (run !== openRun.current) return;
@@ -342,7 +342,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       stored = true;
       await reopen(form.id ?? createdId(res.data), at);
       setTried(null);
-      setNotice(res.edited ? { tone: "error", title: `Check claim ${form.number}`, text: FIRST_SAVE_TEXT } : send
+      setNotice(res.edited ? { tone: "error", title: "Check the claim", text: FIRST_SAVE_TEXT } : send
         ? { tone: "success", title: `Claim ${form.number} is sent for approval`, text: "Another person approves it on the Approvals page." }
         : { tone: "success", title: `Claim ${form.number} is saved` });
     } catch {

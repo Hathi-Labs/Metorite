@@ -211,7 +211,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readTicket(door, record);
       if (run !== openRun.current) return;
-      lost.current.delete(row.id);
+      if (!failed) lost.current.delete(row.id);
       show(form, true);
     } catch {
       if (run !== openRun.current) return;
@@ -355,7 +355,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       stored = true;
       await reopen(form.id ?? createdId(res.data), true, at);
       setTried(false);
-      setNotice(res.edited ? { tone: "error", title: ["Check ticket", form.number].join(" "), text: FIRST_SAVE_TEXT }
+      setNotice(res.edited ? { tone: "error", title: "Check the ticket", text: FIRST_SAVE_TEXT }
         : { tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);

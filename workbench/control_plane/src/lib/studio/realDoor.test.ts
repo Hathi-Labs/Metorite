@@ -437,10 +437,10 @@ describe("a click write (STU-L1e)", () => {
     const { impl, calls } = fakeFetch(200, {});
     const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "pdf", uses: "object:visit.render" }], fetchImpl: impl });
     for (const action of ["object:visit.delete", "object:visit.render", "add", "close_visit", "object:visit.list", "tasks.create"]) {
-      expect(await door.run(action, { id: "r1" }, { click: KEY })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+      expect(await door.run(action, { id: "r1" }, { click: KEY })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE, status: 403 });
     }
     for (const bad of ["", "x", KEY.toUpperCase(), `${KEY}&ask=1`]) {
-      expect(await door.run("object:visit.create", {}, { click: bad })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+      expect(await door.run("object:visit.create", {}, { click: bad })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE, status: 403 });
     }
     expect(calls).toEqual([]);
     // A run with no key is the Save of a block, as before: no query.

@@ -7,7 +7,7 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
+  SAMPLE_PEOPLE, isSample, leaveOf, isRequest, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
 import { FIRST_SAVE_TEXT, sendOnce, type LostWrites } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
@@ -79,7 +79,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email", "team"],
       (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
   };
-  const openRequest = () => { if (!requesting) requestRun.current += 1; setRequesting(true); };
+  // The data of a request whose answer was lost. When the list shows it, it is no clash with itself, so "Send request" can look for it.
+  const [lostRequest, setLostRequest] = useState<Record<string, unknown> | null>(null);
+  const openRequest = () => { if (!requesting) { requestRun.current += 1; setLostRequest(null); } setRequesting(true); };
   const startPerson = () => { if (editing !== "new") personRun.current += 1; setEditing("new"); };
   /** Say that a change may not be stored, and show the lists as they are now. */
   const unsure = async (what: string, text?: string) => {
@@ -175,7 +177,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.create", { data: requestData(draft) });
-      if (res.unsure) return await unsure("The request", res.message);
+      if (res.unsure) {
+        setLostRequest(lost.current.get(`request-${requestRun.current}`)?.data ?? null);
+        return await unsure("The request", res.message);
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
@@ -280,7 +285,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
         </Alert>
       ) : null}
-      <RequestForm open={requesting} people={allPeople} leaves={allLeaves} today={today} sending={busy}
+      <RequestForm open={requesting} people={allPeople} leaves={allLeaves.filter((l) => !isRequest(l, lostRequest))} today={today} sending={busy}
         initial={{ startsOn: nextWorkingDay(today), endsOn: nextWorkingDay(today) }}
         onClose={() => setRequesting(false)} onSend={(d) => void sendRequest(d)} />
       <PersonForm open={editing !== null} person={editing === "new" ? null : editing} saving={busy}

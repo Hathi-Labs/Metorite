@@ -504,14 +504,14 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
   // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
   // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
   async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<DoorAnswer> {
-    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 403 };
     const id = verbs[action];
-    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 403 };
     try {
       const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
       return doorAnswer(out.status, out.body, out.wait);
     } catch (err) {
-      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 400 };
       // Task 6499: status 0 says that the answer was lost, so the card model can ask again with the same key.
       return { ok: false, message: ACTION_FAILED, status: 0 };
     }

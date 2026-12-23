@@ -169,7 +169,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = await readRequest(door, record);
-      lost.current.delete(row.id);
+      if (!failed) lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
       setChoice(firstChoice(form, today));
     } catch {
@@ -277,7 +277,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       stored = true;
       await reopen(form.id ?? createdId(res.data), "view");
       setTried(null);
-      setNotice(res.edited ? { tone: "error", title: `Check request ${form.number}`, text: FIRST_SAVE_TEXT } : send
+      setNotice(res.edited ? { tone: "error", title: "Check the request", text: FIRST_SAVE_TEXT } : send
         ? { tone: "success", title: `Request ${form.number} is sent for approval`, text: "It waits on the Approvals page." }
         : { tone: "success", title: `Request ${form.number} is saved` });
     } catch {

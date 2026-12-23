@@ -9,7 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, sameStored, savePlan, type QuoteForm, type QuoteRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, STORED_NOW, sendOnce, type LostWrites } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { QuoteDocument } from "./document";
 import { QuoteEditor, rupees } from "./editor";
 import { STATUSES, dayText, isExpired, isoDay, statusOf } from "./quote";
@@ -83,7 +83,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const formRun = useRef(0);
   // A quote names no author, so each text of its head must match.
   const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost.current, String(args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), { action, args },
-    ["number", "customer", "company", "email", "issued_on", "valid_until", "address", "terms"],
+    ["number", "customer", "company", "email", "phone", "issued_on", "valid_until", "address", "terms"],
     (records ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -143,7 +143,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = quoteFormOf(record, await readLines(door, row.id));
-      lost.current.delete(row.id);
+      if (!failed) lost.current.delete(row.id);
       setOpen({ mode, form, before: form });
     } catch {
       setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
@@ -222,7 +222,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setSamplesHidden(false);
       setOpen(saved ? { mode: open.mode, form: saved, before: saved } : null);
       setTried(false);
-      setNotice(res.edited ? { tone: "error", title: `Check quote ${form.number}`, text: FIRST_SAVE_TEXT } : { tone: "success", title: `Quote ${form.number} is saved` });
+      setNotice(res.edited ? { tone: "error", title: "Check the quote", text: FIRST_SAVE_TEXT } : { tone: "success", title: `Quote ${form.number} is saved` });
     } catch {
       if (stored) {
         // The write landed, and only the read after it failed. The editor closes, because a second save would store it twice.
@@ -254,7 +254,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setOpen({ ...open, form, before: form });
       await load();
     } catch {
-      setNotice({ tone: "error", title: "The list did not load again", text: "Check the connection, then try again." });
+      setNotice(lost.current.has(form.id as string) ? { tone: "error", title: "The sent mark may be saved", text: READ_FAILED }
+        : { tone: "error", title: "The list did not load again", text: "Check the connection, then try again." });
     } finally {
       setSaving(false);
     }

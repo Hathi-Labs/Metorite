@@ -36,7 +36,7 @@
  */
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
-import type { DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { ActionResult, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { UNSURE_SENTENCE } from "@/lib/studio/screenMemberWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
@@ -161,7 +161,9 @@ export async function runClickWrite(
   if (gone.aborted) throw gone.reason;
   const send = async (): Promise<DoorAnswer> => {
     try {
-      return await limited(door.run(action, args, { click: key }), callMs);
+      const out: ActionResult & { status?: number } = await limited(door.run(action, args, { click: key }), callMs);
+      // The live door gives a status with each click write. An answer with none is a refusal of the door itself.
+      return { ...out, status: out.status ?? (out.ok ? 200 : 400) };
     } catch {
       return { ok: false, message: ACTION_FAILED, status: 0 };
     }

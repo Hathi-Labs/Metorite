@@ -287,7 +287,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readCandidate(door, record);
       if (at !== openRun.current) return;
-      lostSave.current.delete(row.id);
+      if (!failed) lostSave.current.delete(row.id);
       setOpen(viewOf({ kind: "candidate", form }));
       setPanel(then);
     } catch {
@@ -298,6 +298,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const openOpening = (id: string) => {
     turn();
+    if (!failed) lostSave.current.delete(id);
     const record = realOpenings.length ? records?.openings.find((r) => String(r.id) === id) : undefined;
     const form = record ? openingFormOf(record) : sampleForms.openings.find((f) => f.id === id);
     if (form) setOpen(viewOf({ kind: "opening", form }));
