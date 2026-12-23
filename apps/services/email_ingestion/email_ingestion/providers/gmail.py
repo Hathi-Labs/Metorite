@@ -1656,8 +1656,7 @@ class GmailProvider(BaseEmailProvider):
         small letter, and a user label id has one (``Label_12``). So a system
         id that Gmail does not list is never unknown (task 6640)."""
         return {lid for lid in label_ids
-                if lid != lid.upper() and lid not in self._listed_label_ids
-                and lid not in self._label_names_by_id}
+                if lid != lid.upper() and lid not in self._listed_label_ids}
 
     async def _learn_new_labels(self, raw: dict[str, Any]) -> None:
         """Read the label list again when the mail *raw* has a user label that

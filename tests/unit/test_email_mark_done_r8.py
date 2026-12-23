@@ -2215,6 +2215,21 @@ async def test_an_empty_answer_for_the_gmail_list_teaches_nothing(
     assert server.label_reads() == 2, "one for the sync, one for Label_1"
 
 
+async def test_a_label_list_that_never_answers_costs_no_more_than_main(
+    db, monkeypatch, provider,
+):
+    """(6640) Gmail answers 503 for its list. The sync asks once for each
+    mail, as on main, and an unknown id adds no second read."""
+    server = _GmailServer(503)
+    w = _gmail_world(db, monkeypatch, server)
+    mids = [w.mail(["Newsletter"], ["INBOX", "Label_1"]) for _ in range(2)]
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+    assert [_labels(db, m) for m in mids] == [{"Newsletter"}] * 2
+    assert server.label_reads() == 2
+
+
 def _outlook_world(db, monkeypatch, answer: Any) -> Any:
     """:func:`_label_world` over Outlook. ``answer`` is the list of category
     names, a status code or a raw body. ``reads`` counts the list reads."""
