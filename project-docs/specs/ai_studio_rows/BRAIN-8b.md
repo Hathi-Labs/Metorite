@@ -25,6 +25,7 @@ Task: 6611
 
 - A manifest `table` view needs an object of the app, so it cannot show CRM records. That is BRAIN-8b-2.
 - `projects.list_tasks` gives `status_id` and no name of the status.
+- A screen gets the sentence of a refusal only when `STUDIO_CODE_FIRST_ORGS` holds the organization. With that flag off it gets the general sentence for the author, as each other refused read does today.
 - A screen can still send what it read to an outside address (`L1.md`, "Accepted limit"). The control is the approval of the version. So an organization needs `STUDIO_CODE_APPROVAL_ORGS` before it gets this flag together with `STUDIO_CODE_SCREENS_ORGS`.
 - The instructions of Mira do not name the core reads for a screen yet.
 
