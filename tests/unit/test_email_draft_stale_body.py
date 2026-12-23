@@ -1649,7 +1649,8 @@ def test_the_reflowed_search_is_linear(piece: str) -> None:
 
 @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
 async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on) -> None:
-    """The sent text is a live read. With the flag off, the strip is main's."""
+    """The sent text is a live read, and the member edited it. With the flag
+    off, the strip is main's, so the model reads the signature too."""
     from unittest.mock import AsyncMock, MagicMock
 
     from gateway.routes.email.signature import SignatureForms
@@ -1674,9 +1675,11 @@ async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on
         drafting, "_account_forms", AsyncMock(return_value=SignatureForms(stored=sig, full=sig)))
     monkeypatch.setattr(drafting, "_llm_extract_reply_memories", extract)
 
-    await drafting._learn_from_sent("acc", "t1", "Hi Ravi,\n\nThanks!\n\nAsha | Contoso")
+    await drafting._learn_from_sent(
+        "acc", "t1", "Hi Ravi,\n\nMany thanks!\n\nAsha | Contoso")
 
-    assert bool(learned) is not on
+    kept = "" if on else "\n\nAsha | Contoso"
+    assert [a[2] for a in learned] == [f"Hi Ravi,\n\nMany thanks!{kept}"]
 
 
 def test_main_keeps_its_dedupe_with_no_spaced_keyword() -> None:

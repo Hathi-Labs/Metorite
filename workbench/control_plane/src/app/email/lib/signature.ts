@@ -97,9 +97,10 @@ export async function getSignatureText(
 const NEXT_WORD = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+([^ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\r\n]+)/uy;
 /** A word of a contact line: an address, a link, a domain or a label. */
 const CONTACT_WORD = /[@:/]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
-/** What makes the word before it a label: "+", ":" or a phone number of six
- *  digits or more, as in "m +91 98..." and "t 020 7946 0000". */
-const AFTER_LABEL = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+(?:[+:]|\(?[0-9](?:[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000.()-]*[0-9]){5})/uy;
+/** What makes the word before it a label: ":", "+" or a phone number of six
+ *  digits or more, as in "m +91 98..." and "t 020 7946 0000". "(" and "-" can
+ *  stand before the "+" or the first digit: "m (+91) 98...", "m - 98...". */
+const AFTER_LABEL = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+(?::|(?:[(-][ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*){0,3}(?:\+|[0-9](?:[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000.()-]*[0-9]){5}))/uy;
 
 /** True when the sentence goes on at `end`: the next word has a small first
  *  letter, is no contact word, and is no label of a phone number. "Ravi Kumar

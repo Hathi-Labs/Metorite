@@ -25647,8 +25647,9 @@ none, and the HTML had the signature block inside the sentence.
   inner dot.
 - **A phone label is no sentence.** The match also counts when "+", ":" or a phone number comes
   directly after that one word. A phone number has six digits or more, with only spaces, "-", ".",
-  "(" and ")" between them, and it can start with "(". So "Ravi Kumar m 98450 12345" and
-  "Ravi Kumar mobile : +91…" stay signed. "Ravi Kumar has 3 questions" stays a sentence.
+  "(" and ")" between them. "(" and "-" can stand before the "+" or the first digit (task 6661).
+  So "Ravi Kumar m (+91) 98450 12345", "Ravi Kumar m - 98450 12345" and "Ravi Kumar mobile : +91…"
+  stay signed. "Ravi Kumar has 3 questions" and "Ravi Kumar arrived - 3 of us waited" stay sentences.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
   copy. `signatureCases.json` runs both.
 - **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
@@ -25684,6 +25685,16 @@ none, and the HTML had the signature block inside the sentence.
   "Thanks, Ravi kumar" is one more, for the signature "Ravi".
 - **Known limit, as on main.** "Ravi Kumar paid 100000 rupees" counts as signed, because six digits
   read as a phone number.
+- **Known limit, a date.** "Ravi Kumar arrived 23.12.2026 in Pune" counts as signed, because the
+  date reads as a phone number. Such a mail gets no signature.
+- **Known limit, "mob no.".** The rule reads one word before the number. So "Ravi Kumar mob no.
+  98450 12345" counts as a sentence, and the mail gets a second signature.
+- **Known limit, a dash in a sentence (task 6661).** A sentence can have "(" or "-" before a "+"
+  or a phone number. It now counts as signed, for example "Ravi Kumar replied - +2 more". Such a
+  mail gets no signature.
+- **The learning compares two ways (task 6661).** `_learn_from_sent` also compares both texts with
+  `_fold_own`. So a line end at the signature name teaches nothing. The model still gets each text
+  with its own line ends.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.
