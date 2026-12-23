@@ -15,6 +15,9 @@
  *   3. It type-checks each file of each reference app against the types of the kit (`@cc/ui/blocks`), as
  *      `npm run check` of the outside kit does: `studio_kit/types/ui-kit.d.ts`, made from `artifactUiBlocks.ts`.
  *
+ *   4. It holds one save to one record after a lost answer (task 6499): each app has the same `lost.ts` and sends each
+ *      write through it.
+ *
  * Mutations, each turns a case red: break a total in `quote.ts`; import `left-pad` in a screen; pass a number
  * where the kit takes text.
  */
@@ -26,12 +29,23 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { checkFolderScreens, folderScreenPath } from "./outsideKit/screenCheck";
+import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { compileWithEsbuild } from "./screenCompile";
 
 const APP_ROOT = path.resolve(__dirname, "../../..");
 const TEMPLATES = path.resolve(APP_ROOT, "../../packages/acb_common/acb_common/studio_templates");
 const KIT_TYPES = path.resolve(APP_ROOT, "../../packages/acb_playbook/acb_playbook/studio_kit/types");
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
+
+/** `lost.ts` of each reference app. It imports types only, so it runs here. */
+interface LostFile {
+  sendOnce: (
+    door: StudioDataDoor, lost: Map<string, unknown>, at: string, plan: { action: string; args: Record<string, unknown> },
+    keys: readonly string[], known: Iterable<string>, count: () => void,
+  ) => Promise<ActionResult & { edited?: boolean }>;
+  LOOK_FAILED: string;
+}
+const lostFiles = import.meta.glob<LostFile>("../../../../../packages/acb_common/acb_common/studio_templates/*/screens/*/lost.ts", { eager: true });
 
 type TestKit = { test: typeof it; expect: typeof expect };
 const suites = import.meta.glob<{ default: (kit: TestKit) => void }>(
@@ -63,7 +77,7 @@ const APPS = apps();
 
 describe("the reference apps (task 5554)", () => {
   it("finds the reference apps and a test file in each", () => {
-    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "leave_planner", "purchasing", "quote_builder"]));
+    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting"]));
     for (const app of APPS) {
       expect(Object.keys(app.files).some((p) => /^screens\/[^/]+\/tests\/[^/]+\.test\.ts$/.test(p)), app.name).toBe(true);
     }
@@ -107,4 +121,140 @@ describe("the reference apps (task 5554)", () => {
     });
     expect(problems).toEqual([]);
   }, 120_000);
+});
+
+// Task 6499. A save whose answer is lost never makes a second record. Mutations, each turns a case red: send again with
+// no look; take a record that the page held before; send when the look fails; call `door.run` in an app.
+describe("one save makes one record (task 6499)", () => {
+  const create = (data: Record<string, unknown>) => ({ action: "object:claim.create", args: { data } });
+  const KEYS = ["number", "title"];
+  const CLAIM = { number: "EXP-7", title: "Taxi", total: 100 };
+
+  /** A store that keeps each create, and a door that loses the answers that `lose` names (counted from 1). */
+  function world(opts: { lose?: number[]; drop?: number[]; rows?: Row[]; readFails?: () => boolean } = {}) {
+    const rows: Row[] = [...(opts.rows ?? [])];
+    const reads: unknown[] = [];
+    let sends = 0;
+    const door: StudioDataDoor = {
+      scope: "t",
+      read: async (source) => {
+        reads.push(source);
+        if (opts.readFails?.()) throw new Error("offline");
+        return rows;
+      },
+      run: async (action, args) => {
+        sends += 1;
+        if (opts.drop?.includes(sends)) return { ok: false, unsure: true };
+        if (/create$/.test(action)) rows.push({ id: `r${sends}`, ...(args?.data as Record<string, unknown>) } as Row);
+        return opts.lose?.includes(sends) ? { ok: false, unsure: true } : { ok: true, data: { record: { id: `r${sends}` } } };
+      },
+    };
+    return { door, rows, reads, sends: () => sends };
+  }
+
+  it("each app holds the same lost.ts, and sends each write through it", () => {
+    const copies = APPS.map((a) => Object.entries(a.files).filter(([p]) => /^screens\/[^/]+\/lost\.ts$/.test(p)).map(([, t]) => t));
+    expect(copies.map((c) => c.length)).toEqual(APPS.map(() => 1));
+    expect(new Set(copies.flat()).size).toBe(1);
+    for (const app of APPS) {
+      const code = Object.entries(app.files).filter(([p]) => /\.tsx?$/.test(p) && !/\/tests\/|\/lost\.ts$/.test(p));
+      expect(code.filter(([, t]) => /door\.run\(/.test(t)).map(([p]) => p), app.name).toEqual([]);
+      expect(code.some(([, t]) => /sendOnce\(/.test(t) && /\.unsure\)/.test(t)), app.name).toBe(true);
+    }
+  });
+
+  const { sendOnce, LOOK_FAILED } = Object.values(lostFiles)[0];
+
+  it("a lost answer of a create that was stored is a success with its id", async () => {
+    const w = world({ lose: [1] });
+    expect(await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" } });
+    expect(w.reads).toEqual([{ action: "object:claim.list", args: { filter: [{ field: "number", op: "eq", value: "EXP-7" }], limit: 100, offset: 0 } }]);
+    expect(w.rows).toHaveLength(1);
+  });
+
+  it("a second save finds the record of the first one, sends nothing, and says when the member typed more", async () => {
+    for (const [again, edited] of [[CLAIM, false], [{ ...CLAIM, title: "Taxi and bus" }, true]] as const) {
+      let offline = true;
+      const w = world({ lose: [1], readFails: () => offline });
+      const lost = new Map<string, unknown>();
+      let counted = 0;
+      expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => { counted += 1; })).unsure).toBe(true);
+      // The look fails too, so the page cannot know. It sends nothing.
+      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [], () => { counted += 1; })).toEqual({ ok: false, unsure: true, message: LOOK_FAILED });
+      offline = false;
+      expect(await sendOnce(w.door, lost, "new-1", create(again), KEYS, [], () => { counted += 1; })).toEqual({ ok: true, data: { id: "r1" }, edited });
+      expect([w.rows.length, w.sends(), counted]).toEqual([1, 1, 1]);
+    }
+  });
+
+  it("a create that never arrived goes again, and makes one record", async () => {
+    const w = world({ drop: [1] });
+    const lost = new Map<string, unknown>();
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).unsure).toBe(true);
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).ok).toBe(true);
+    expect(w.rows).toHaveLength(1);
+    expect(lost.size).toBe(0);
+  });
+
+  it("a record that the page held before, or another title, is not the lost one", async () => {
+    const rows = [{ id: "old", ...CLAIM }, { id: "other", number: "EXP-7", title: "Hotel" }] as unknown as Row[];
+    const w = world({ drop: [1], rows });
+    expect((await sendOnce(w.door, new Map(), "new-1", create(CLAIM), KEYS, ["old"], () => undefined)).unsure).toBe(true);
+  });
+
+  // The review of task 6499. Mutations: drop the test of `at` in `sendOnce`; drop the author from the keys of an app.
+  it("a lost create of one form never counts for the next form", async () => {
+    let offline = true;
+    const w = world({ lose: [1], readFails: () => offline });
+    const lost = new Map<string, unknown>();
+    expect((await sendOnce(w.door, lost, "new-1", create(CLAIM), KEYS, [], () => undefined)).unsure).toBe(true);
+    offline = false;
+    const other = { number: "EXP-8", title: "Hotel" };
+    expect(await sendOnce(w.door, lost, "new-2", create(other), KEYS, [], () => undefined)).toEqual({ ok: true, data: { record: { id: "r2" } } });
+    expect(w.rows.map((r) => (r as Record<string, unknown>).title)).toEqual(["Taxi", "Hotel"]);
+  });
+
+  // Mutation: keep one lost write for the page and not one for each form.
+  it("a lost write of another form does not replace the lost create of this one", async () => {
+    let offline = true;
+    const w = world({ lose: [1], drop: [2], readFails: () => offline });
+    const lost = new Map<string, unknown>();
+    await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, [], () => undefined);
+    await sendOnce(w.door, lost, "a", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, [], () => undefined);
+    offline = false;
+    expect(await sendOnce(w.door, lost, "request-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" }, edited: false });
+    expect(w.sends()).toBe(2);
+  });
+
+  it("a number that the member changed counts as an edit, and the next number of a sample copy does not", async () => {
+    for (const [at, edited] of [["new-1", true], ["copy-1", false]] as const) {
+      let offline = true;
+      const w = world({ lose: [1], readFails: () => offline });
+      const lost = new Map<string, unknown>();
+      await sendOnce(w.door, lost, at, create(CLAIM), KEYS, [], () => undefined);
+      offline = false;
+      expect(await sendOnce(w.door, lost, at, create({ ...CLAIM, number: "EXP-9" }), KEYS, [], () => undefined)).toEqual({ ok: true, data: { id: "r1" }, edited });
+    }
+  });
+
+  it("a record of another member with the same number is not the lost one, and each app names the author", async () => {
+    const w = world({ drop: [1], rows: [{ id: "b", ...CLAIM, claimant_email: "b@example.com" }] as unknown as Row[] });
+    const mine = create({ ...CLAIM, claimant_email: "a@example.com" });
+    expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [], () => undefined)).unsure).toBe(true);
+    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"]]) {
+      const files = APPS.find((a) => a.name === app)!.files;
+      const send = Object.entries(files).find(([p]) => /\/index\.tsx$/.test(p))![1].split("sendOnce(door,")[1].slice(0, 400);
+      expect(send, app).toContain(`"${author}"`);
+    }
+  });
+
+  it("a lost update stays unsure, and a refusal keeps its words and reads nothing", async () => {
+    const w = world({ lose: [1] });
+    const lost = new Map<string, unknown>();
+    expect((await sendOnce(w.door, lost, "new-1", { action: "object:claim.update", args: { id: "a", data: {} } }, KEYS, [], () => undefined)).unsure).toBe(true);
+    expect(lost.get("new-1")).toMatchObject({ data: null });
+    const no = { ...w.door, run: async () => ({ ok: false, message: "The member declined this change." }) };
+    expect(await sendOnce(no, new Map(), "new-1", create(CLAIM), KEYS, [], () => undefined)).toEqual({ ok: false, message: "The member declined this change." });
+    expect(w.reads).toEqual([]);
+  });
 });

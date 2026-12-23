@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader,
@@ -7,8 +7,9 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
+  SAMPLE_PEOPLE, isSample, leaveOf, isRequest, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
+import { FIRST_SAVE_TEXT, LOOK_FAILED, findLost, sendOnce, type LostWrites } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
 import {
   addDays, balanceOf, clashes as findClashes, clashesWith, dayText, daysText, isActive, kindOf, monthDays, monthTitle, rangeText,
@@ -47,6 +48,9 @@ function notSaved(message: string | undefined, what: string): Notice {
 
 const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/** The fields that name one leave request. The first one has an index. */
+const REQUEST_KEYS = ["starts_on", "ends_on", "kind", "teammate"];
+
 export default function Screen({ door }: { door: StudioDataDoor }) {
   const me = useMe();
   const today = localDay(new Date());
@@ -67,9 +71,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  // The number of the last request form and of the last person form that opened. Both can be open at once, and a press of
+  // the button of an open form changes nothing, so each form keeps its own number until it closes.
+  const requestRun = useRef(0);
+  const personRun = useRef(0);
   const run = (action: string, args: Record<string, unknown>) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(action, args);
+    const request = action.startsWith("object:leave.");
+    return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? REQUEST_KEYS : ["name", "email", "team"],
+      (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
+  };
+  // The data of a request whose answer was lost. When the list shows it, it is no clash with itself, so "Send request" can look for it.
+  const [lostRequest, setLostRequest] = useState<Record<string, unknown> | null>(null);
+  const openRequest = () => { if (!requesting) { requestRun.current += 1; setLostRequest(null); } setRequesting(true); };
+  const startPerson = () => { if (editing !== "new") personRun.current += 1; setEditing("new"); };
+  /** Say that a change may not be stored, and show the lists as they are now. */
+  const unsure = async (what: string, text?: string) => {
+    const read = await load();
+    setNotice({ tone: "error", title: `${what} may not be saved`,
+      text: text ?? (read ? "The connection dropped. The list shows what is stored now. Decide again if it still waits."
+        : "The connection dropped, and the page could not read the list again. Reload the page before you decide again.") });
   };
 
   // A success notice closes after 6 s. An error stays until the next action.
@@ -94,9 +116,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setPeople(p.map((r) => personOf(r as Record<string, unknown>)).sort((a, b) => a.name.localeCompare(b.name)));
       setLeaves(l.map((r) => leaveOf(r as Record<string, unknown>)));
       setFailed(null);
+      return true;
     } catch (e) {
       setFailed(e instanceof Error && e.message ? e.message : "The leave did not load.");
       setPeople((p) => p ?? []);
+      return false;
     }
   }, [door]);
   useEffect(() => {
@@ -131,6 +155,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.update", { id: leave.id, data: { status, decided_by: decidedBy || null } });
+      if (res.unsure) return await unsure("The decision");
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -154,13 +179,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     try {
+      const at = `request-${requestRun.current}`;
       const res = await run("object:leave.create", { data: requestData(draft) });
+      if (res.unsure) {
+        const mark = lost.current.get(at);
+        // The first look can fail and the lists still load. Look once more then, so the words never deny what the calendar shows.
+        const read = res.message !== LOOK_FAILED && await load();
+        const id = read && mark?.data ? await findLost(door, mark, REQUEST_KEYS).catch(() => null) : null;
+        if (!id) {
+          // The member can have closed this form and opened a new one by now. The new form knows no lost request.
+          if (at === `request-${requestRun.current}`) setLostRequest(mark?.data ?? null);
+          return await unsure("The request", res.message);
+        }
+        lost.current.delete(at);
+        res.ok = true;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
       }
-      setRequesting(false);
-      setNotice({ tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
+      if (at === `request-${requestRun.current}`) setRequesting(false);
+      setNotice(res.edited ? { tone: "error", title: "Check the request", text: FIRST_SAVE_TEXT } : { tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
       await load();
     } finally {
       setBusy(false);
@@ -176,12 +215,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const res = person
         ? await run("object:teammate.update", { id: person.id, data: personData(draft, true) })
         : await run("object:teammate.create", { data: personData(draft, false) });
+      if (res.unsure) return await unsure(draft.name.trim() || "The person", res.message);
       if (!res.ok) {
         setNotice(notSaved(res.message, draft.name.trim() || "The person"));
         return;
       }
       setEditing(null);
-      setNotice({ tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
+      setNotice(res.edited ? { tone: "error", title: "Check the person", text: FIRST_SAVE_TEXT } : { tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
       await load();
     } finally {
       setBusy(false);
@@ -198,7 +238,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(true)}>Hide the sample</Button>
-          <Button variant="secondary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+          <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
         </div>
       </div>
     </Alert>
@@ -222,7 +262,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       action={
         <div className="flex flex-wrap justify-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the sample team</Button>
-          <Button variant="primary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+          <Button variant="primary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
         </div>
       } />
   ) : null;
@@ -258,7 +298,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
         </Alert>
       ) : null}
-      <RequestForm open={requesting} people={allPeople} leaves={allLeaves} today={today} sending={busy}
+      <RequestForm open={requesting} people={allPeople} leaves={allLeaves.filter((l) => !isRequest(l, lostRequest))} today={today} sending={busy}
         initial={{ startsOn: nextWorkingDay(today), endsOn: nextWorkingDay(today) }}
         onClose={() => setRequesting(false)} onSend={(d) => void sendRequest(d)} />
       <PersonForm open={editing !== null} person={editing === "new" ? null : editing} saving={busy}
@@ -358,7 +398,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ) : (
             <EmptyState icon="CalendarCheck" title={`Nobody is away in ${monthTitle(month.year, month.month)}`}
               description="Leave that is approved, or that waits for a decision, shows here."
-              action={<Button variant="secondary" size="sm" icon="Plus" onClick={() => setRequesting(true)}>Request leave</Button>} />
+              action={<Button variant="secondary" size="sm" icon="Plus" onClick={openRequest}>Request leave</Button>} />
           )}
 
           {monthClashes.length ? (
@@ -575,9 +615,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         actions={
           <>
             {page === "balances" && allPeople.length ? (
-              <Button variant="secondary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+              <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
             ) : null}
-            <Button variant="primary" size="sm" icon="Plus" disabled={!allPeople.length} onClick={() => setRequesting(true)}>Request leave</Button>
+            <Button variant="primary" size="sm" icon="Plus" disabled={!allPeople.length} onClick={openRequest}>Request leave</Button>
           </>
         }
       >

@@ -10,6 +10,7 @@ export interface ActionResult {
     ok: boolean;
     message?: string;
     data?: unknown;
+    unsure?: boolean;
 }
 
 export declare function Alert(props: KitAlertProps): ReactElement;
