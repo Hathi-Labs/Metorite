@@ -405,7 +405,7 @@ _REQUEST_SELECT = (
     "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
     "                WHERE u.run_id = e.run_id AND u.type = 'action'"
     "                  AND u.content->>'action' = 'app_request_refused') AS unrun,"
-    f"       {store.UNSURE_SQL.format(run='e.run_id')} AS unsure"
+    f"       {store.UNSURE_WHEN.format(run='e.run_id')} AS unsure"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("

@@ -78,8 +78,10 @@ SENDING_ACTION = "app_request_sending"
 DONE_ACTION = "app_request_done"
 
 #: True when a write left and no answer of the app is on record. ``{run}`` is a
-#: column of the caller's statement, never a value.
-UNSURE_SQL = (
+#: column of the caller's statement, never a value. It is a part of a statement
+#: and not a statement: each caller reads one run that its own WHERE binds to
+#: the org.
+UNSURE_WHEN = (
     "(EXISTS (SELECT 1 FROM pm_agent_run_activities s"
     " WHERE s.run_id = {run} AND s.type = 'action'"
     " AND s.content->>'action' = 'app_request_sending')"
@@ -378,7 +380,7 @@ _CLASSIFY_SQL = (
     "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
     "                WHERE u.run_id = r.id AND u.type = 'action'"
     "                  AND u.content->>'action' = 'app_request_refused') AS unrun,"
-    f"       {UNSURE_SQL.format(run='r.id')} AS unsure"
+    f"       {UNSURE_WHEN.format(run='r.id')} AS unsure"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     " WHERE e.id = CAST(:rid AS uuid) AND e.type = 'elicitation'"
@@ -460,7 +462,7 @@ __all__ = [
     "SOURCES",
     "SPEND_ACTION",
     "SPEND_SQL",
-    "UNSURE_SQL",
+    "UNSURE_WHEN",
     "Spent",
     "binding_connection",
     "body_bytes",
