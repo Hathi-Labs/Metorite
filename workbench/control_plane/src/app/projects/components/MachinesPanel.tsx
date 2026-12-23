@@ -22,6 +22,10 @@
  * FORGE-W10b (task 6154): a live account with an `initial` adds one line, its
  * masked name and its week ("Account v…@…, 47% of the week, resets 18 Dec").
  *
+ * CLI-3a (task 6676): a row lists each coding CLI of the machine with its
+ * version. The server sends the list only while the flag holds the
+ * organization. Display only.
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -46,11 +50,14 @@ import {
 import {
   type AgentMachine,
   type LastSwitch,
+  type MachineCli,
   MACHINES_COPY,
   MACHINES_EMPTY,
   MACHINES_READ_FAILED,
   MACHINES_TITLE,
+  MACHINE_CLIS_TITLE,
   MACHINE_NOT_REPORTED,
+  cliWords,
   machineName,
   offlineWords,
   quotaChip,
@@ -160,6 +167,27 @@ function LastSwitchBlock({
       >
         {switchTestWords(last.test)}
       </span>
+    </span>
+  );
+}
+
+/** CLI-3a: the coding CLIs of the machine, one line each. Spans only, as above. */
+function CliBlock({ clis, muted }: { clis: MachineCli[]; muted: boolean }) {
+  return (
+    <span
+      data-machine-clis=""
+      className={`flex min-w-0 flex-col gap-0.5 border-t border-border pt-2 text-xs text-muted-foreground ${muted ? "opacity-60" : ""}`}
+    >
+      <span>{MACHINE_CLIS_TITLE}</span>
+      {clis.map((cli) => (
+        <span
+          key={cli.agent}
+          data-machine-cli={cli.agent}
+          className="min-w-0 whitespace-normal break-words text-foreground"
+        >
+          {cliWords(cli)}
+        </span>
+      ))}
     </span>
   );
 }
@@ -296,6 +324,9 @@ function MachineRow({
             {roomWords(machine)}
           </span>
         </span>
+        {machine.clis?.length ? (
+          <CliBlock clis={machine.clis} muted={off} />
+        ) : null}
         <AccountBlock view={account} muted={off} />
         {machine.last_switch ? (
           <LastSwitchBlock
