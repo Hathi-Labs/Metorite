@@ -61,6 +61,20 @@
     }
   },
   {
+    "id": "a2: a greeting with no comma",
+    "text": "Cheers Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Cheers -- Ravi, Home",
+      "full": "Cheers -- Ravi, Home",
+      "short": "Cheers -- Ravi, Home",
+      "none": "Cheers -- Ravi, Home"
+    }
+  },
+  {
     "id": "b: a note after it",
     "text": "Ravi Kumar\nAcme (on leave Friday)",
     "pasted": "Ravi Kumar\nAcme",

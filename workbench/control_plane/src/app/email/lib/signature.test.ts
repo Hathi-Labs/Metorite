@@ -86,6 +86,9 @@ describe("the form that a body holds", () => {
     expect(heldSignature(signed(FULL), forms(SHORT))).toBe(FULL);
     expect(heldSignature(signed(SHORT), forms(SHORT))).toBe(SHORT);
     expect(heldSignature("Hi Ravi.", forms(""))).toBe("");
+    // In the trailing quote, a pasted form counts and a layout form does not.
+    expect(heldSignature(`Hi.\n\n> ${SHORT}`, one(SHORT))).toBe(SHORT);
+    expect(heldSignature(`Hi.\n\n> ${SHORT}`, forms(SHORT))).toBe("");
   });
 
   it("takes the longest, because the compact text can start the full one", () => {
@@ -209,6 +212,13 @@ describe("the text that the composer opens with", () => {
     (_m, f, held) => {
       expect(openingBody("Hi Ravi.", f, true)).toBe(signed(held));
     });
+
+  it("signs above an Outlook quote that ends in a quote mark, as the server does", () => {
+    const quote = "From: Lee\nSent: Monday\n\n> Hi.";
+    expect(openingBody(`Yes.\n\n${quote}`, forms(SHORT), true)).toBe(`Yes.\n\n${SHORT}\n\n${quote}`);
+    // One form: at the end, as on main. The server puts it above the quote.
+    expect(openingBody(`Yes.\n\n${quote}`, one(FULL), true)).toBe(`Yes.\n\n${quote}\n\n${FULL}`);
+  });
 
   it.each(MODES)("seeds a fresh mail with the full form, in %s", (_m, f) => {
     expect(openingBody("", f, false)).toBe(FULL);

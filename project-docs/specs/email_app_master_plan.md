@@ -25442,26 +25442,32 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - "Draft with AI" still asks for the `new` form. It now takes the form that the text of the
   composer holds, so a compact draft gets one signature and not two.
 - **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
-  call. `heldSignature` gives the form that a text holds, and the longest one wins. A form counts
-  only on whole lines, and the last one above the quote counts. So a name inside a sentence stays.
-  The server still counts such a name (task 6608).
+  call. `heldSignature` answers "is this text signed?" as the server does. A pasted form counts
+  anywhere in the text, and a layout form counts above the trailing quote only. So a name inside
+  a sentence counts as signed on both sides (task 6608).
+- **One table holds both sides.** `signatureCases.json` gives what the composer opens with, for a
+  pasted form and for each `reply_mode`. `_signed_draft` and `openingBody` give the same text.
 - **Each form in any mode.** The settings answer names each form that a stored draft can hold, in
   any `reply_mode` (`signature_texts_held`, from `SignatureForms.held`). `for_body` searches the
   same forms for a layout mailbox. So the composer knows a compact draft after the mode changed.
 - **The full composer shows what the server will send** (`openingBody`). A text that holds a known
   form opens as it is. A stored reply with none gets the reply form of the mode now, above the
-  quote, and that form is empty in `none` mode. A mailbox with one form opens as on main. The save
-  names the draft and no kind, so the row keeps its kind.
+  quote, and that form is empty in `none` mode. A mailbox with one form opens as on main, with the same
+  search. The save names the draft and no kind, so the row keeps its kind.
+- An undo splits the mail where the trailing quote starts, as the server does. So the words that
+  the member wrote under a `>` line stay in the text, with their signature.
 - A stored reply is a reply in the same conversation, or a sent reply that comes back. A saved
   forward, a reply from another mailbox and new mail are `new` at the server, so the composer
   shows that form.
 - The pop-out of a stored reply reads the forms again. A failed read keeps the forms that the
   session knows. A read that ends after a change of From, or after the window opened again, signs
   nothing.
-- A change of From swaps the form that the text holds for the `new` form of the new mailbox
-  (decision 8). A text with none gets that form in two cases (`moveSignature`). The reply form of
-  the old mailbox is empty, or the first read did not end yet. The label "Draft" or "Improve"
-  ignores whichever form the text holds.
+- A change of From swaps the signature for the `new` form of the new mailbox (decision 8). It takes
+  the last match above the trailing quote. The match stands on whole lines, or after a greeting
+  ("Thanks, <form>"), or before a note in brackets. A form of two or more lines counts beside any
+  words. A name inside a sentence stays, and so does a form in the quote. A text with none gets that
+  form in two cases (`moveSignature`). The reply form of the old mailbox is empty, or the first read
+  did not end yet. The label "Draft" or "Improve" ignores whichever form the text holds.
 - **The people of a rule draft.** Outlook puts the Reply-To of the mail on the draft of a rule.
   In `none` mode the local row now holds the people that the provider made. Else a send from a
   chat card answers 409 for a draft that nobody changed. A mailbox with no signature keeps that
@@ -25469,6 +25475,14 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - In `none` mode, `/drafts/send` decides about the live read with the same spacing rule as the
   signature. With `EMAIL_DRAFT_STALE_BODY_ORGS` on, an edit in Outlook is what goes. With the flag
   off, that holds only when the stored text holds no form, because the send then writes no body.
+- **Known limit, as on main.** A stored reply of a pasted signature can hold a quote and no
+  signature. The composer then adds it under the quote, and the server adds it above.
+- **Known limit, as on main.** Two changes of From inside one wait, to another mailbox and back,
+  end on the other mailbox.
+- **Known limit.** The composer sees a layout by its two forms. When the full and the compact
+  text are equal, it reads the mailbox as one pasted form.
+- **Known limit.** After a From change, a text can keep the old name, as in a sentence. The save
+  then adds the signature of the new mailbox, and the window does not show it.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
 - **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft
@@ -25500,6 +25514,7 @@ person who flips it names the flag and the box in the same message.
 | Each server writer and `/drafts/send` give the form of the kind, once, above the quote. In `none` mode they give none. A chat-card send of a compact or an unsigned reply goes | `tests/unit/test_email_draft_kind_r8.py` (R8) and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A digest of main still sends, for each kind and each `reply_mode` | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A pop-out of a stored draft gets no second form, also after a change of the mode, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
+| The composer and the server give one answer to "is this text signed?" | `signatureCases.json`, read by `src/app/email/lib/signature.test.ts` and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
