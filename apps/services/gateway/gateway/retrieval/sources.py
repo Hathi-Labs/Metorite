@@ -150,6 +150,10 @@ class Hit:
     #: related step takes one place for each thread. :meth:`as_dict` never
     #: emits it, so no answer and no text holds it.
     thread: str | None = None
+    #: The refs that a Studio record names in its relation fields, as the
+    #: member reads it (BRAIN-7). Internal: ``visibility.shown_links`` reads it,
+    #: and :meth:`as_dict` never emits it.
+    names: frozenset[str] = frozenset()
 
     def as_dict(self, *, stamp: bool = False, find: bool = False) -> dict[str, Any]:
         """The hit for a consumer. *stamp* adds ``stamp`` as the ninth key.
@@ -1002,6 +1006,23 @@ async def _studio(user: UserContext, q: str, k: int) -> list[Hit]:
     return out
 
 
+async def _studio_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """BRAIN-7. The Studio records of *refs* that the door gives the member
+    (``gateway.studio.graph_records``), behind ``GRAPH_STUDIO_ORGS``."""
+    from gateway.studio import graph_records
+
+    ids = _ids_of(refs, ("studio_record",)).get("studio_record", [])
+    if not ids or not holds(user, "studio") or not _studio_open(user):
+        return []
+    return [
+        Hit(app="studio", kind="studio_record", id=r.record_id, title=_title(r.title),
+            hint=f"{r.package_name} · {r.object_label}" if r.package_name else r.object_label,
+            href=f"/apps/{quote(r.package_id, safe='')}",
+            when=_when(r.updated_at), stamp=_when(r.updated_at), names=r.names)
+        for r in await graph_records.open_records(user, ids)
+    ]
+
+
 # ── chat ────────────────────────────────────────────────────────────────────
 
 async def _chat(user: UserContext, q: str, k: int, *, current: str | None = None) -> list[Hit]:
@@ -1494,7 +1515,8 @@ REGISTRY: dict[str, Source] = {
         Source("knowledge", "knowledge", "Knowledge", _knowledge, meaning=True,
                by_meaning=_knowledge_by_meaning, reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
                kinds=("page",)),
-        Source("studio", "studio", "Studio apps", _studio, gate=_studio_open),
+        Source("studio", "studio", "Studio apps", _studio, gate=_studio_open,
+               open=_studio_opened, kinds=("studio_record",)),
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),
