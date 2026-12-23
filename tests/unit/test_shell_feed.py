@@ -359,13 +359,15 @@ class TestOneRegistry:
         # needs source `studio_connections`, after `integrations`. CSY-12 adds
         # the needs source `mcp_health`, after `studio_connections`. CRM-FORMS S8
         # adds the needs source `crm_forms`, after `studio_timers`.
+        # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
                                         "studio_connections", "mcp_health", "studio", "studio_timers",
                                         "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
                                         "email_followups", "crm", "people", "chat",
-                                        "agent_questions", "idle_work", "knowledge"]
+                                        "agent_questions", "idle_work", "org_usage",
+                                        "knowledge"]
         again = shell.Provider("tasks", ("projects",), shell.REGISTRY["tasks"].run,
                                frozenset({"overdue"}))
         with pytest.raises(ValueError, match="registers twice"):
@@ -1230,7 +1232,8 @@ class TestTheCallsStayInStep:
         # The Calendar provider, the read, the task kinds of MD-3c, the mail
         # kinds of MD-3d, the CRM kinds of MD-3e, the people provider of
         # MD-3f. The reminders provider left for needs.py in WS-66 RM-2b.
-        assert inspect.getsource(feed).count("needs._now()") == 6
+        # ORG-USAGE-4a adds the weekly usage card, which shows on a Monday.
+        assert inspect.getsource(feed).count("needs._now()") == 7
 
     def test_the_calendar_provider_opens_no_session_of_its_own(self):
         source = inspect.getsource(feed)
@@ -1758,6 +1761,27 @@ class TestThePermissionGate:
         assert not p.held_by(member(*FULL))
         assert p.held_by(admin(*FULL))
         assert _feed_only("y", feed._calendar).held_by(member(*FULL))
+
+    def test_the_usage_card_needs_the_audit_read_and_the_admin_floor(self):
+        """ORG-USAGE-4a (``launch_surface.md`` §12.4): the gates of the report
+        route. A manager holds the admin floor and not ``admin:audit:read``."""
+        p = shell.REGISTRY["org_usage"]
+        assert p.gated and not p.needs and p.admin and p.permission == "admin:audit:read"
+
+        def holder(*grants: str) -> UserContext:
+            return UserContext(email=ME, role=UserRole.EMPLOYEE,
+                               access=EffectiveAccess(role_granted=frozenset(
+                                   {"feature:chat", *grants})))
+
+        assert p.held_by(holder(shell.ADMIN_PERMISSION, "admin:audit:read"))
+        assert p.held_by(holder("*"))
+        assert not p.held_by(holder(shell.ADMIN_PERMISSION))
+        assert not p.held_by(holder("admin:audit:read"))
+        assert not p.held_by(holder())
+        # The feature gate is the one every member of the shell holds.
+        assert not p.held_by(UserContext(email=ME, role=UserRole.EMPLOYEE,
+                                         access=EffectiveAccess(role_granted=frozenset(
+                                             {shell.ADMIN_PERMISSION, "admin:audit:read"}))))
 
 
 class TestTheReminderCards:

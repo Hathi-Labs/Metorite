@@ -115,7 +115,7 @@ FEED_RUN_SLUGS = {
 # equal to the gated sources of needs.REGISTRY.
 FEED_SOURCES = frozenset({
     "agent_questions", "chat", "crm", "decisions", "email_followups",
-    "idle_work", "knowledge", "people", "tasks_followups",
+    "idle_work", "knowledge", "org_usage", "people", "tasks_followups",
 })
 # The other fields of a feed run line that leave, each with the only form its
 # value may have. A field that is not here, or a value of another form, goes.
