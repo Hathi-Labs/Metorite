@@ -292,6 +292,14 @@ def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
     return may_write(viewer, object_name) and not core
 
 
+async def door_saves(db: Any, app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
+    """BRAIN-8b. :func:`may_save` for one object, for the action door and the upload.
+    It reads the versions only when the roles write the object, so a refused write of
+    a viewer with no such role costs no query."""
+    return may_write(viewer, object_name) and may_save(
+        viewer, object_name, await core_app(db, app))
+
+
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:
     """The verbs that the actions of the installed version declare, by object."""
     out: dict[str, set[str]] = {}
