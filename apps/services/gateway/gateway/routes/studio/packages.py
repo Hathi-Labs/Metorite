@@ -1302,13 +1302,15 @@ def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
                                     else o for o in objects]}
 
 
-def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
+def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
     version and its manifest, with no sample rows. It names no owner, no slug
-    and no draft. The hash is the hash of the installed version."""
+    and no draft. The hash is the hash of the installed version. SHARE-1f: *can*
+    is ``viewer.can_do`` of the session member. With None the answer has no
+    ``can``, as before SHARE-1f."""
     return {"id": app.id, "name": app.name, "description": app.description,
             "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
-            "manifest_hash": manifest_hash(app.manifest)}
+            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can})}
 
 
 def _live_out(package: store.Package, app: viewer.InstalledApp,
@@ -1359,7 +1361,9 @@ async def get_package(
 
     J2a: a member who does not own the package reads the installed version
     that the member sees (``package_host/viewer.py``), while
-    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404."""
+    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
+    ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
+    member may do on each object."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1373,9 +1377,11 @@ async def get_package(
                 raise _not_found()
             names = app.object_names
             # The installed version only: its objects, and their fields and rules (fix round 1).
-            shown = [app.project(o) for o in await objects_store.list_objects(db, pid)
-                     if o.name in names]
-            return {"package": _viewer_out(app), "objects": [_object_out(o) for o in shown]}
+            rows = await objects_store.list_objects(db, pid)
+            shown = [app.project(o) for o in rows if o.name in names]
+            can = viewer.can_do(
+                app, viewer.row_viewer(user.email, app, user.organization_id), rows)
+            return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
@@ -3721,7 +3727,9 @@ async def set_install_roles(
     The body is ``{"scope": "org", "group:<slug>" or "private", "role_map":
     {"<role>": ["<subject>", ...]} or null}``. A body never names the org or the
     caller (R5). 200 with the same answer as the GET. The audit row names the
-    roles and the counts of their subjects, and no address."""
+    roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
+    one subject also holds ``place``: its ``role``, and its ``position`` in the
+    list that the caller sent, from 1."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
