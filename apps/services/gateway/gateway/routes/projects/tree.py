@@ -33,6 +33,7 @@ from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
     ASSIGN_ADD_REFUSED,
+    GRANT_IN_USE,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,

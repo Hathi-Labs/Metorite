@@ -3295,8 +3295,9 @@ async def _organize(
         if moved_subtasks is not None:
             # D-PM-38 — the caller emits one "moved" event per subtask.
             moved_subtasks.extend(shifted.get("subtask_ids", []))
-        if members_added is not None:
-            members_added.extend(shifted.get("members_added", []))
+        # PJM-4: the route tells the client who joined the project.
+        (members_added if members_added is not None else []).extend(
+            shifted.get("members_added", []))
         task = await load_visible_task(db, vis, task_id)
 
     # ── 2. The shared facts — one deadline, one estimate, on the task ───────
