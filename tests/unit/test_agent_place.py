@@ -9,8 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from acb_common import get_settings
 from gateway import agent_places as ap
-from gateway.routes.projects import agent_runs
+from gateway.routes.projects import agent_runs, forge_checks
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 WRITE = ("projects:read", "projects:write")
@@ -167,3 +168,59 @@ class TestTheSessionNameIsWorkedOutOnTheRead:
 
         src = inspect.getsource(agent_runs.start_agent_run)
         assert "session_name" not in src and "task_session_label" not in src
+
+
+class TestTheGroups:
+    """CLD-1 (§19.1): the group, the kind and the state of each place."""
+
+    def rows(self):
+        return [
+            box("b1", "aroh-dev-1", ago(minutes=1)),
+            box("b2", "old-box", datetime(2026, 12, 8, 9, 0, tzinfo=UTC)),
+            Row("e1", last_used_at=ago(hours=1)),
+            Row("e2", last_used_at=ago(hours=2)),
+            Row("e3", last_used_at=ago(hours=3)),
+        ]
+
+    def uses(self):
+        return {
+            "e1": [ap.RunUse(host="Ingenuity", kind="computer", newest=ago(hours=1))],
+            "e2": [ap.RunUse(host="vps-7", kind="server", newest=ago(hours=2))],
+            "e3": [ap.RunUse(host="web", kind="cloud", newest=ago(hours=3))],
+        }
+
+    def grouped(self):
+        return ap.make_places(self.rows(), self.uses(), NOW, grouped=True)
+
+    def test_each_place_has_one_group_kind_and_state(self) -> None:
+        got = {k: (p["group"], p["kind"], p["state"]) for k, p in self.grouped().items()}
+        assert got == {
+            "b1": ("machines", "server", "ready"),
+            "b2": ("machines", "server", "asleep"),
+            "e1": ("computers", "computer", "waits"),
+            "e2": ("machines", "server", "waits"),
+            "e3": ("cloud", "claude_cloud", "waits"),
+        }
+
+    def test_an_editor_with_no_claim_is_a_computer(self) -> None:
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["price"]) == ("computers", None)
+
+    def test_a_silent_box_reads_asleep(self) -> None:
+        assert self.grouped()["b2"]["starts_text"] == "Asleep since 8 Dec"
+
+    def test_off_the_place_is_as_before(self) -> None:
+        plain = places(self.rows(), self.uses())
+        assert plain["b2"]["starts_text"] == "Not connected since 8 Dec"
+        for place in plain.values():
+            assert set(place) == {"name", "detail", "starts", "starts_text", "offer", "order"}
+
+    def test_the_flag_reader_is_per_org_and_off_by_default(self, monkeypatch) -> None:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "forge_places_orgs", "")
+        assert not forge_checks.places_allowed("org-a")
+        monkeypatch.setattr(settings, "forge_places_orgs", "org-a")
+        assert forge_checks.places_allowed("org-a")
+        assert not forge_checks.places_allowed("org-b")
+        assert not forge_checks.places_allowed(None)
+

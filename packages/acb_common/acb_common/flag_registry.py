@@ -314,6 +314,19 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_agent_ready_r8.py.
     agent_ready_orgs: str = ""
 
+    # ── Metorite Forge: the place picker (CLD-1, task 6560,
+    #    metorite_forge.md §19) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-access/connections` gives each place as before. On, each
+    # place also has `group`, `kind`, `state` and `price`, and the picker
+    # draws one heading for each group. It adds no start and no credential.
+    # The one reader is
+    # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
+    # applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_place.py.
+    forge_places_orgs: str = ""
+
     # `agent_registry_orgs` (2026-10-11, found in the WS-54 IN-7 review) lists
     # the organization ids that may change the agent registry: register, pull,
     # delete and patch on `/agent`. Grammar of `crm_orgs`: ids with a comma
@@ -3813,6 +3826,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
     agent_ready_orgs
+    forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     app_home_orgs

@@ -888,6 +888,15 @@ class AgentPlaceOut(BaseModel):
     starts_text: str
     offer: bool
     order: int
+    # CLD-1 (§19.1). Sent only while ``FORGE_PLACES_ORGS`` holds the org.
+    group: str | None = None
+    kind: str | None = None
+    state: str | None = None
+    price: str | None = None
+
+
+#: CLD-1. The keys of a place that leave the answer while the flag is off.
+_GROUPED_KEYS = ("group", "kind", "state", "price")
 
 
 class AgentConnectionOut(BaseModel):
@@ -1043,6 +1052,7 @@ def _not_found() -> HTTPException:
 
 async def _places_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
+    *, grouped: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
     the editor rows. The read lives in ``agent_runs.place_uses``, the module
@@ -1063,7 +1073,7 @@ async def _places_of(
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
                 newest=r.newest))
-    return agent_places.make_places(rows, uses, now)
+    return agent_places.make_places(rows, uses, now, grouped=grouped)
 
 
 @router.get("/connections", response_model=AgentConnectionsOut)
@@ -1079,13 +1089,20 @@ async def list_my_connections(
     org = str(current_tenant())
     rows = await agent_tokens.list_connections(org, member_email=email)
     await audit_new_addresses(org, rows)
-    places = await _places_of(rows, email, datetime.now(UTC))
+    grouped = forge_checks.places_allowed(org)
+    places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped)
     body = AgentConnectionsOut(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
         quick_start=forge_checks.forge_allowed(org),
     )
-    return JSONResponse(body.model_dump(), headers=_NO_STORE)
+    out = body.model_dump()
+    if not grouped:
+        # Off, each place reads as it did before CLD-1.
+        for connection in out["connections"]:
+            for key in _GROUPED_KEYS:
+                (connection.get("place") or {}).pop(key, None)
+    return JSONResponse(out, headers=_NO_STORE)
 
 
 @router.delete("/connections/{connection_id}", status_code=204)

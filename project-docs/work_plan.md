@@ -7753,6 +7753,13 @@ and one thing that cannot be written until a second person exists.
 > Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
 >
+> **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
+> *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
+> With the flag on, the "Where to run" picker shows the places in groups. It
+> adds no start and no credential. Off, the default, the read is as before. The
+> flip changes what each member of the org sees, so it is an owner act under
+> `specs/metorite_forge.md` §19, fenced by `tests/unit/test_agent_place.py`.
+>
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*
 > With the flag on, a list row says Ready when the newest run of its task
