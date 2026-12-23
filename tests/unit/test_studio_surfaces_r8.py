@@ -1,6 +1,6 @@
 """SHARE-2c-1 (task 6587): where a sensitive value may go, on a real database (R8).
 
-Spec: ``project-docs/specs/ai_studio_rows/SHARE-2c-1.md``. Code: ``studio_access.withheld_keys``,
+Spec: ``project-docs/specs/ai_studio_rows/SHARE-2.md``. Code: ``studio_access.withheld_keys``,
 ``gateway/studio/objects_store.py`` and the door ``gateway/routes/studio/invoke.py``. The first half
 reads the store with each surface. The second half runs the real door, the real tools of Mira, the
 search, a logic run and the PDF, in two organizations as the app role with no BYPASSRLS. The pure half
