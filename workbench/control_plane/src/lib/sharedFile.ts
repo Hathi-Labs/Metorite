@@ -3,8 +3,9 @@
  *
  * Spec: `project-docs/specs/team_chats.md` §7.14. `public/share-worker.js`
  * keeps the file in the browser, and `takeSharedFile` gives it to the dialog
- * once. The file waits for `KEEP_MS` at most, and a sign-out or a switch of the
- * account deletes it (`clearOutbox` calls `dropSharedFile`).
+ * once. The page takes no file that waited longer than `KEEP_MS`. A file that
+ * nobody took goes when Team chats opens again, at a sign-out and at a switch of
+ * the account (`clearOutbox` calls `dropSharedFile`).
  *
  * Dark. `NEXT_PUBLIC_TEAM_CHATS_SHARE=1` at build puts the app in the share
  * sheet (`app/manifest.ts`) and lets the page register the worker. It is a
@@ -26,11 +27,20 @@ export function shareTargetOn(): boolean {
   return process.env.NEXT_PUBLIC_TEAM_CHATS_SHARE === "1";
 }
 
-/** Let this installed app take a file from the share sheet. It never throws. */
+/**
+ * Let this installed app take a file from the share sheet. With the flag off, a
+ * phone that has the worker from before loses it. It never throws.
+ */
 export async function readyForShare(): Promise<void> {
-  if (!shareTargetOn() || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   try {
-    await navigator.serviceWorker.register(SHARE_WORKER_URL, { scope: SHARE_PATH });
+    if (shareTargetOn()) {
+      await navigator.serviceWorker.register(SHARE_WORKER_URL, { scope: SHARE_PATH });
+      return;
+    }
+    // With no worker of its own, this path gives the push worker of the scope `/`.
+    const found = await navigator.serviceWorker.getRegistration(SHARE_PATH);
+    if (found && new URL(found.scope).pathname === SHARE_PATH) await found.unregister();
   } catch {
     // The admin picks the file in the dialog then, as before.
   }

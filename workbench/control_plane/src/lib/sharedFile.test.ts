@@ -152,15 +152,29 @@ describe("a member who leaves this browser", () => {
 });
 
 describe("the worker of the share sheet", () => {
-  const register = vi.fn(async (_url: string, _options: { scope: string }) => undefined);
+  const register = vi.fn(async (...given: [string, { scope: string }]) => void given);
+  const unregister = vi.fn(async () => true);
+  let found: { scope: string; unregister: () => Promise<boolean> } | undefined;
   beforeEach(() => {
     register.mockClear();
-    vi.stubGlobal("navigator", { serviceWorker: { register } });
+    unregister.mockClear();
+    found = undefined;
+    vi.stubGlobal("navigator", { serviceWorker: { register, getRegistration: async () => found } });
   });
-  it("does not register while the flag is off", async () => {
+  it("does not register while the flag is off, and takes itself off a phone that has it", async () => {
     vi.stubEnv("NEXT_PUBLIC_TEAM_CHATS_SHARE", "");
     await readyForShare();
+    expect(unregister).not.toHaveBeenCalled();
+    found = { scope: `${ORIGIN}${SHARE_PATH}`, unregister };
+    await readyForShare();
+    expect(unregister).toHaveBeenCalledTimes(1);
     expect(register).not.toHaveBeenCalled();
+  });
+  it("never takes off the worker of push", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TEAM_CHATS_SHARE", "");
+    found = { scope: `${ORIGIN}/`, unregister };
+    await readyForShare();
+    expect(unregister).not.toHaveBeenCalled();
   });
   it("registers for its own path only, so no other request starts it", async () => {
     vi.stubEnv("NEXT_PUBLIC_TEAM_CHATS_SHARE", "1");

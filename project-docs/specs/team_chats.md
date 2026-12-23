@@ -934,10 +934,12 @@ Fences: `src/lib/sharedFile.test.ts`, `src/app/manifest.test.ts`, `src/proxy.tes
 4. **Who gets the worker.** An admin who opens Team chats in the installed app. Before that, the POST reaches a route that reads no body. It opens the page, which registers the worker and asks for the share again.
 5. **The dialog opens with the file.** It goes to "Bring in a newer file" when exactly one group that the admin reads has the name of the file. Else it goes to "Add a group". It sends nothing before the admin presses the button.
 6. **A member who is no admin** sees one sentence, and the file goes.
-7. **The file does not stay.** The page reads it once and deletes it. The page refuses a file that waited more than 10 minutes. A sign-out and a switch of the account delete it.
-8. **What the sheet offers.** A `.txt` file and a `.zip` file only. A photo does not show the app.
+7. **The file does not stay.** The page reads it once and deletes it. The page refuses a file that waited more than 10 minutes. A file that nobody took goes when Team chats opens again, at a sign-out and at a switch of the account.
+8. **Only the installed app takes a file.** The share sheet opens that app. A form on another site opens a tab of the browser, and a tab takes no file. So another site cannot put false messages in the dialog.
+9. **The flag off.** The page ignores `shared` in the address. A phone that has the worker loses it when Team chats opens.
+10. **What the sheet offers.** A `.txt` file and a `.zip` file only. A photo does not show the app.
 
-⚠️ **Known limits.** The app also shows in the share sheet of a member who is no admin, because the manifest is the same for everybody. Safari on iPhone has no share target, so an iPhone keeps the steps of today. No real phone tested this yet. WhatsApp can use another file type for "Include media", and then the app does not show for that choice.
+⚠️ **Known limits.** The app also shows in the share sheet of a member who is no admin, because the manifest is the same for everybody. Safari on iPhone has no share target, so an iPhone keeps the steps of today. No real phone tested this yet. A phone that has the app already shows it in the sheet only after Android reads the new manifest, which can take a day or more. A person who shares while signed out and never opens Team chats again leaves the file in the storage of the browser. WhatsApp can use another file type for "Include media", and then the app does not show for that choice.
 
 
 ## 8. The page and the Shell manifest (R9)

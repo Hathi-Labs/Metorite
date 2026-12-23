@@ -29,7 +29,7 @@ import { openAssistant } from "@/lib/shell/assistant";
 import { ShellJob } from "@/lib/shell/doJob";
 import { fetchDirectory } from "@/lib/rooms";
 import { isStandalone } from "@/lib/shell/installPrompt";
-import { dropSharedFile, readyForShare, takeSharedFile } from "@/lib/sharedFile";
+import { dropSharedFile, readyForShare, shareTargetOn, takeSharedFile } from "@/lib/sharedFile";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
@@ -75,9 +75,13 @@ type Dialog =
  * A file from the Android share sheet (TC-L7, `team_chats.md` §7.14). The
  * address holds `shared`, and `onFile` gets the file once, or null when it did
  * not arrive. A member who is no admin gets `onRefused`, and the file goes.
+ *
+ * Only the installed app takes a file. The share sheet opens that app, and a
+ * form on another site opens a tab, so such a form cannot fill the dialog.
  */
 function useSharedFile(o: {
   shared: string | null;
+  /** The list answered. */
   ready: boolean;
   canManage: boolean;
   onFile: (file: File | null) => void;
@@ -87,13 +91,30 @@ function useSharedFile(o: {
   // An admin opened the page in the installed app, so the next share stays here.
   useEffect(() => {
     if (canManage && isStandalone(window as never)) void readyForShare();
+    else if (!shareTargetOn()) void readyForShare();
   }, [canManage]);
   const taken = useRef(false);
+  // Nobody waits for a file when the page opens with no `shared`, so one that is
+  // left goes. Once only: a later share must not meet a delete of this page.
+  const opened = useRef(false);
   useEffect(() => {
-    if (shared === null) taken.current = false;
-    if (shared === null || !ready || taken.current) return;
+    if (opened.current) return;
+    opened.current = true;
+    if (shareTargetOn() && shared === null) dropSharedFile();
+  }, [shared]);
+  useEffect(() => {
+    if (!shareTargetOn()) return;
+    if (shared === null) {
+      taken.current = false;
+      return;
+    }
+    if (!ready || taken.current) return;
     taken.current = true;
-    if (canManage) void takeSharedFile().then(onFile);
+    if (canManage && isStandalone(window as never)) void takeSharedFile().then(onFile);
+    else if (canManage) {
+      dropSharedFile();
+      onFile(null);
+    }
     else {
       dropSharedFile();
       onRefused();
@@ -236,7 +257,8 @@ export default function TeamChats() {
       router.replace("/team-chats", { scroll: false });
     },
     onRefused: () => {
-      toast.show({ key: "team-chats:shared", variant: "error", title: errorWords("not_allowed") });
+      // With Team chats off, the page itself says why.
+      if (list.data?.on) toast.show({ key: "team-chats:shared", variant: "error", title: errorWords("not_allowed") });
       router.replace("/team-chats", { scroll: false });
     },
   });

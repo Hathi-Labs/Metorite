@@ -323,18 +323,17 @@ test.describe("team chats", () => {
 test.describe("a file from the share sheet", () => {
   test.setTimeout(90_000);
 
-  async function shareFile(page: Page, name: string, worker: boolean) {
-    if (worker) {
-      await page.evaluate(async () => {
-        const found = await navigator.serviceWorker.register("/share-worker.js", { scope: "/team-chats/share" });
-        const one = found.installing ?? found.waiting;
-        if (one && one.state !== "activated") {
-          await new Promise<void>((done) => {
-            one.addEventListener("statechange", () => one.state === "activated" && done());
-          });
-        }
-      });
-    }
+  /** The installed app. `isStandalone` reads this flag, and Playwright has no display mode. */
+  const installed = (page: Page) =>
+    page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
+
+  const hasWorker = (page: Page) =>
+    page.evaluate(async () => {
+      const found = await navigator.serviceWorker.getRegistration("/team-chats/share");
+      return found?.active?.state === "activated" && found.scope.endsWith("/team-chats/share");
+    });
+
+  async function shareFile(page: Page, name: string) {
     await page.evaluate((fileName) => {
       const form = document.createElement("form");
       form.method = "POST";
@@ -353,8 +352,10 @@ test.describe("a file from the share sheet", () => {
   }
 
   test("opens the dialog with the file, and sends nothing before the admin does", async ({ page }) => {
+    await installed(page);
     const world = await openTeamChats(page);
-    await shareFile(page, "WhatsApp Chat with Sales.txt", true);
+    await expect.poll(() => hasWorker(page)).toBe(true);
+    await shareFile(page, "WhatsApp Chat with Sales.txt");
     const dialog = page.getByRole("dialog", { name: "Add a group" });
     await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Sales", { timeout: 30_000 });
     await expect(page).toHaveURL(/\/team-chats$/);
@@ -370,8 +371,10 @@ test.describe("a file from the share sheet", () => {
   });
 
   test("goes to the group that has the name of the file", async ({ page }) => {
+    await installed(page);
     await openTeamChats(page);
-    await shareFile(page, "WhatsApp Chat with Dispatch.txt", true);
+    await expect.poll(() => hasWorker(page)).toBe(true);
+    await shareFile(page, "WhatsApp Chat with Dispatch.txt");
     await expect(page.getByRole("dialog", { name: "Bring in a newer file for Dispatch" })).toBeVisible({
       timeout: 30_000,
     });
@@ -379,15 +382,39 @@ test.describe("a file from the share sheet", () => {
 
   test("asks for the share again when the phone has no worker yet", async ({ page }) => {
     const world = await openTeamChats(page);
-    await shareFile(page, "WhatsApp Chat with Sales.txt", false);
+    expect(await hasWorker(page)).toBe(false);
+    await shareFile(page, "WhatsApp Chat with Sales.txt");
     await expect(page.getByText("The file did not arrive.")).toBeVisible({ timeout: 30_000 });
     expect(world.sent).toEqual([]);
   });
 
+  test("a tab takes no file, so a form on another site cannot fill the dialog", async ({ page, context }) => {
+    const app = await context.newPage();
+    await installed(app);
+    await openTeamChats(app);
+    await expect.poll(() => hasWorker(app)).toBe(true);
+    await app.close();
+
+    await openTeamChats(page);
+    await shareFile(page, "WhatsApp Chat with Dispatch.txt");
+    await expect(page.getByText("The file did not arrive.")).toBeVisible({ timeout: 30_000 });
+    expect(await page.evaluate(() => caches.has("shared-file"))).toBe(false);
+  });
+
+  test("a file that nobody took goes when the page opens again", async ({ page }) => {
+    await installed(page);
+    await openTeamChats(page);
+    await page.evaluate(async () => (await caches.open("shared-file")).put("/shared-file", new Response("x")));
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => caches.has("shared-file")), { timeout: 30_000 }).toBe(false);
+  });
+
   test("tells a member who is no admin, and opens no dialog", async ({ page }) => {
+    await installed(page);
     const world = await openTeamChats(page);
+    await expect.poll(() => hasWorker(page)).toBe(true);
     world.list = { status: 200, body: { chats: [CHAT], can_manage: false } };
-    await shareFile(page, "WhatsApp Chat with Sales.txt", true);
+    await shareFile(page, "WhatsApp Chat with Sales.txt");
     await expect(page.getByText("Only an admin can do this.").first()).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("dialog", { name: "Add a group" })).toBeHidden();
     expect(await page.evaluate(() => caches.has("shared-file"))).toBe(false);
