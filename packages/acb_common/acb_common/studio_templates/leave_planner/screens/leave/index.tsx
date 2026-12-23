@@ -9,7 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, sendOnce, type LostWrites } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
 import {
   addDays, balanceOf, clashes as findClashes, clashesWith, dayText, daysText, isActive, kindOf, monthDays, monthTitle, rangeText,
@@ -68,17 +68,19 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lost = useRef<Lost | null>(null);
-  // The number of the last form that opened, so a lost request never counts for the next one.
-  const formRun = useRef(0);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  // The number of the last request form and of the last person form that opened. Both can be open at once, and a press of
+  // the button of an open form changes nothing, so each form keeps its own number until it closes.
+  const requestRun = useRef(0);
+  const personRun = useRef(0);
   const run = (action: string, args: Record<string, unknown>) => {
     const request = action.startsWith("object:leave.");
-    return sendOnce(door, lost, String(args.id ?? `new-${formRun.current}`), { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email", "team"],
+    return sendOnce(door, lost.current, String(args.id ?? (request ? `request-${requestRun.current}` : `person-${personRun.current}`)), { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email", "team"],
       (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
   };
-  const openRequest = () => { formRun.current += 1; setRequesting(true); };
-  const startPerson = () => { formRun.current += 1; setEditing("new"); };
+  const openRequest = () => { if (!requesting) requestRun.current += 1; setRequesting(true); };
+  const startPerson = () => { if (editing !== "new") personRun.current += 1; setEditing("new"); };
   /** Say that a change may not be stored, and show the lists as they are now. */
   const unsure = async (what: string, text?: string) => {
     const read = await load();

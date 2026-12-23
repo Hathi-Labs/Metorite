@@ -11,7 +11,7 @@ import {
   NO_VIEWER_EDIT, paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
-import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { MAX_RECEIPTS, RECEIPT_TYPES, STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
@@ -94,9 +94,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lost = useRef<Lost | null>(null);
-  const run = (plan: Plan, at: number) => sendOnce(door, lost, String(plan.args.id ?? `new-${at}`), plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)),
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `${sample ? "copy" : "new"}-${at}`), plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -179,6 +179,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readClaim(door, record);
       if (run !== openRun.current) return;
+      lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
     } catch {
       if (run !== openRun.current) return;
@@ -272,7 +273,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (at: number): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
-    const unread: Notice = lost.current?.at === open.form.id ? { tone: "error", title: `The change to claim ${open.form.number} may be saved`, text: READ_FAILED }
+    const unread: Notice = lost.current.has(open.form.id) ? { tone: "error", title: `The change to claim ${open.form.number} may be saved`, text: READ_FAILED }
       : { tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
     if (!fresh) {
@@ -290,8 +291,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (changedSince(open.before, now)) {
       if (openRun.current === at) setLeaving(null);
       setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
-      if (now && lost.current?.at === open.form.id) {
-        lost.current = null;
+      if (now && lost.current.has(open.form.id)) {
+        lost.current.delete(open.form.id);
         setNotice({ tone: "error", title: `Check claim ${open.form.number}`, text: STORED_NOW });
         return null;
       }

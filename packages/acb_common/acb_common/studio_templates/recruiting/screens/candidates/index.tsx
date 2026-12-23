@@ -12,7 +12,7 @@ import {
   type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
   type Plan,
 } from "./data";
-import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { CandidateEditor, OpeningEditor, plural } from "./editor";
 import {
   OPENING_STATUSES, STAGES, dayText, daysInStage, daysText, isActive, isDay, isStuck, isoDay, longestFirst, moveKind, openingStatusOf,
@@ -147,13 +147,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lostSave = useRef<Lost | null>(null);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lostSave = useRef<LostWrites>(new Map());
   const run = async (plan: Plan, at: number) => {
     const candidate = plan.action.startsWith("object:candidate.");
     setWaiting(true);
     try {
-      return await sendOnce(door, lostSave, String(plan.args.id ?? `new-${at}`), plan,
+      return await sendOnce(door, lostSave.current, String(plan.args.id ?? `new-${at}`), plan,
         candidate ? ["name", "email", "opening", "added_by_email"] : ["title", "team", "location"],
         ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
     } finally {
@@ -287,6 +287,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readCandidate(door, record);
       if (at !== openRun.current) return;
+      lostSave.current.delete(row.id);
       setOpen(viewOf({ kind: "candidate", form }));
       setPanel(then);
     } catch {
@@ -399,7 +400,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       current = await readShown(what, before.form.id);
     } catch {
-      setNotice(lostSave.current?.at === before.form.id
+      setNotice(lostSave.current.has(before.form.id)
         ? { tone: "error", title: ["The change to", nameOf(before), "may be saved"].join(" "), text: READ_FAILED }
         : { tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
@@ -410,8 +411,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const lost = !own ? "" : edited || notKept(partsOf(drafts).filter((p) => p !== "owner" || !current));
       if (own) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
-      if (current && lostSave.current?.at === before.form.id) {
-        lostSave.current = null;
+      if (current && lostSave.current.has(before.form.id)) {
+        lostSave.current.delete(before.form.id);
         setNotice({ tone: "error", title: ["Check", nameOf(before)].join(" "), text: STORED_NOW });
         void load();
         return false;

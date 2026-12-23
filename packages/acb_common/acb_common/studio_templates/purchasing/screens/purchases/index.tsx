@@ -6,7 +6,7 @@ import {
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
-import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import {
   approvePlan, changedSince, createdId, firstChoice, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf,
   requestRowOf, rowOf, savePlan, type Plan, type RequestForm, type RequestRow,
@@ -86,11 +86,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lost = useRef<Lost | null>(null);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
   // The number of the last form or record that the member opened, so a lost write never counts for another one.
   const formRun = useRef(0);
-  const run = (plan: Plan) => sendOnce(door, lost, String(plan.args.id ?? `new-${formRun.current}`), plan, ["number", "title", "requester_email"], (records ?? []).map((r) => String(r.id)),
+  const run = (plan: Plan) => sendOnce(door, lost.current, String(plan.args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), plan, ["number", "title", "requester_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -169,6 +169,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = await readRequest(door, record);
+      lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
       setChoice(firstChoice(form, today));
     } catch {
@@ -211,7 +212,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const checkFresh = async (): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
     const rows = await load();
-    const unread: Notice = lost.current?.at === open.form.id ? { tone: "error", title: `The change to request ${open.form.number} may be saved`, text: READ_FAILED }
+    const unread: Notice = lost.current.has(open.form.id) ? { tone: "error", title: `The change to request ${open.form.number} may be saved`, text: READ_FAILED }
       : { tone: "error", title: "The request could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     if (!rows) {
       setNotice(unread);
@@ -228,8 +229,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (changedSince(open.before, now)) {
       setOpen(now ? { mode: "view", form: now, before: now } : null);
       if (now) setChoice(firstChoice(now, today));
-      if (now && lost.current?.at === open.form.id) {
-        lost.current = null;
+      if (now && lost.current.has(open.form.id)) {
+        lost.current.delete(open.form.id);
         setNotice({ tone: "error", title: `Check request ${open.form.number}`, text: STORED_NOW });
         return null;
       }

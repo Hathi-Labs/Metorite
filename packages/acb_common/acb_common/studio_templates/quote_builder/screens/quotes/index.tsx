@@ -9,7 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, sameStored, savePlan, type QuoteForm, type QuoteRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, STORED_NOW, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { QuoteDocument } from "./document";
 import { QuoteEditor, rupees } from "./editor";
 import { STATUSES, dayText, isExpired, isoDay, statusOf } from "./quote";
@@ -77,12 +77,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lost = useRef<Lost | null>(null);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
   // The number of the last form or record that the member opened, so a lost write never counts for another one.
   const formRun = useRef(0);
   // A quote names no author, so each text of its head must match.
-  const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost, String(args.id ?? `new-${formRun.current}`), { action, args },
+  const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost.current, String(args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), { action, args },
     ["number", "customer", "company", "email", "issued_on", "valid_until", "address", "terms"],
     (records ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
@@ -143,6 +143,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = quoteFormOf(record, await readLines(door, row.id));
+      lost.current.delete(row.id);
       setOpen({ mode, form, before: form });
     } catch {
       setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
@@ -168,13 +169,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * so show the quote as it is stored. A second save of the same new lines would add them twice. Answers true when it showed it.
    */
   const landed = async (): Promise<boolean> => {
-    if (!open?.form.id || !open.before || lost.current?.at !== open.form.id) return false;
+    if (!open?.form.id || !open.before || !lost.current.has(open.form.id)) return false;
     const id = open.form.id;
     const fresh = await readAll(door, "object:quote.list");
     const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
     const now = record ? quoteFormOf(record, await readLines(door, id)) : null;
     if (now && sameStored(now, open.before)) return false;
-    lost.current = null;
+    lost.current.delete(open.form.id);
     setRecords(fresh);
     setOpen(now ? { ...open, form: now, before: now } : null);
     setNotice(now ? { tone: "error", title: `Check quote ${open.form.number}`, text: STORED_NOW }

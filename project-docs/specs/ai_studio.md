@@ -1905,7 +1905,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The fault.** A write that lost its answer looked like a refusal. The app said "is not saved", and a second save could store the record twice.
 - **The result.** `ActionResult` has the field `unsure`. It is true when nobody knows if the write ran, and `ok` is then false. A refusal never has it. L1c and L1e in `ai_studio_rows/L1.md` hold the rules of the card and of the click write.
 - **The apps.** Each reference app sends each write through `sendOnce` of its own `lost.ts`. After a lost create, the page looks for the new record by its identity fields and opens it. When it finds none, it says "may not be saved" and keeps the typed text. The next save looks again before it sends. When it cannot look, it sends nothing.
-- **One form.** A lost write belongs to the form or the record that sent it. It never counts for another one.
+- **One form.** A lost write belongs to the form or the record that sent it. It never counts for another one, and it never replaces the lost write of another one.
 - **The author.** The identity fields hold the author of a claim, a purchase request, a ticket and a candidate. A quote has no author, so each text of its head must match. An opening, a leave request and a person of the leave planner have no author.
 - **An update.** The app reads the record again and compares it. When the record changed, the page shows it as it is stored now, and says that later text is not kept. When the page cannot read it, it says that the change may be saved.
 - **A failed read after a good save.** The editor closes and the page says that the record is saved, because a second save would store it twice.

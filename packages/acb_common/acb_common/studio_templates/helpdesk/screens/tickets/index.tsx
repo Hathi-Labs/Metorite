@@ -10,7 +10,7 @@ import {
   savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
-import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type Lost } from "./lost";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { TicketEditor, plural } from "./editor";
 import {
   PRIORITIES, STATUSES, channelLabel, dueText, isOpenWork, isOverdue, isoTime, priorityOf, queueOrder, statusOf, summaryOf, timeOf,
@@ -111,9 +111,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
-  const lost = useRef<Lost | null>(null);
-  const run = (plan: Plan, at: number) => sendOnce(door, lost, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)),
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)),
     () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
@@ -211,6 +211,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readTicket(door, record);
       if (run !== openRun.current) return;
+      lost.current.delete(row.id);
       show(form, true);
     } catch {
       if (run !== openRun.current) return;
@@ -289,7 +290,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (typed: string, at: number): Promise<boolean> => {
     if (!open?.form.id || !open.before) return true;
-    const unread: Notice = lost.current?.at === open.form.id
+    const unread: Notice = lost.current.has(open.form.id)
       ? { tone: "error", title: ["The change to ticket", open.form.number, "may be saved"].join(" "), text: READ_FAILED }
       : { tone: "error", title: "The ticket could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
@@ -307,8 +308,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
-      if (current && lost.current?.at === open.form.id) {
-        lost.current = null;
+      if (current && lost.current.has(open.form.id)) {
+        lost.current.delete(open.form.id);
         setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: STORED_NOW });
         return false;
       }

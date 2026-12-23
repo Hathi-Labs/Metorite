@@ -8,17 +8,18 @@ import type { ActionResult, Row, StudioDataDoor } from "@cc/ui/blocks";
  * each later send. Each reference app holds the same copy of this file, and `referenceApps.test.ts` compares them.
  */
 
-/**
- * A write whose answer was lost. `at` names the form or the record that sent it: the id of a stored record, or a name of
- * its own for each new form. So the write never counts for another form or another record. `data` is null for an update:
- * the app compares the record itself before a write.
- */
+/** A write whose answer was lost. `data` is null for an update: the app compares the record itself before a write. */
 export interface Lost {
-  at: string;
   action: string;
   data: Record<string, unknown> | null;
   known: ReadonlySet<string>;
 }
+
+/**
+ * The lost writes of a page. The key names the form or the record that sent the write: the id of a stored record, or a
+ * name of its own for each new form. So a write never counts for another form, and it never replaces the write of one.
+ */
+export type LostWrites = Map<string, Lost>;
 
 /** The answer of one send. `edited`: the record is stored as the FIRST send had it, without the edits made after it. */
 export type Sent = ActionResult & { edited?: boolean };
@@ -56,12 +57,13 @@ export async function findLost(door: StudioDataDoor, lost: Lost, keys: readonly 
 
 /** Send one write of the form or the record `at`. An answer with `unsure` holds the words for the member. `known` gives the ids that the page held before it, and `count` counts a change that goes out. */
 export async function sendOnce(
-  door: StudioDataDoor, lost: { current: Lost | null }, at: string, plan: { action: string; args: Record<string, unknown> },
+  door: StudioDataDoor, lost: LostWrites, at: string, plan: { action: string; args: Record<string, unknown> },
   keys: readonly string[], known: Iterable<string>, count: () => void,
 ): Promise<Sent> {
   const create = /\.create$/.test(plan.action);
   const data = create ? ((plan.args.data ?? {}) as Record<string, unknown>) : null;
-  const first = lost.current?.at === at && lost.current.action === plan.action ? lost.current : null;
+  const before = lost.get(at);
+  const first = before?.action === plan.action ? before : null;
   if (create && first?.data) {
     let id: string | null;
     try {
@@ -70,28 +72,28 @@ export async function sendOnce(
       return { ok: false, unsure: true, message: LOOK_FAILED };
     }
     if (id) {
-      lost.current = null;
-      return { ok: true, data: { id }, edited: typed(first.data) !== typed(data) };
+      lost.delete(at);
+      return { ok: true, data: { id }, edited: typed(first.data, at) !== typed(data, at) };
     }
   }
   const held = first?.data ? first.known : new Set(known);
   count();
   const res = await door.run(plan.action, plan.args);
   if (!res.unsure) {
-    if (res.ok && lost.current?.at === at) lost.current = null;
+    if (res.ok) lost.delete(at);
     return res;
   }
-  const mark: Lost = { at, action: plan.action, data, known: held };
-  lost.current = mark;
+  const mark: Lost = { action: plan.action, data, known: held };
+  lost.set(at, mark);
   const open: Sent = { ok: false, unsure: true, message: UNSURE_TEXT };
   if (!create) return open;
   const id = await findLost(door, mark, keys).catch(() => null);
   if (!id) return open;
-  if (lost.current === mark) lost.current = null;
+  lost.delete(at);
   return { ok: true, data: { id } };
 }
 
-/** What the member typed, without the time and the number that the page can give again to each send. */
-function typed(data: unknown): string {
-  return JSON.stringify(data, (k, v: unknown) => (k === "number" || /_(at|since)$/.test(k) ? undefined : v));
+/** What the member typed, without the time of a send. A copy of a sample (`copy-`) takes its number at each send, so it does not count there. */
+function typed(data: unknown, at: string): string {
+  return JSON.stringify(data, (k, v: unknown) => ((k === "number" && at.startsWith("copy-")) || /_(at|since)$/.test(k) ? undefined : v));
 }
