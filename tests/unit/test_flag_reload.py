@@ -391,6 +391,7 @@ _READERS = {
     "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
+    "STUDIO_CORE_READS_ORGS": ("gateway.routes.studio.flags", "core_reads_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),

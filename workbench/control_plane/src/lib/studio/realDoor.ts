@@ -33,6 +33,9 @@
  *    exactly `{id}`, an update `{id, data}`, so a re-pointed id still cannot match a write.
  * 5. The runs body (STU-D22c-2): the same rule as the history, with `RUNS_KEYS` (`runsBody`). The
  *    body holds `id` and ALWAYS a `limit`, so it is never the `{id}` of a delete.
+ * 6. The core reads (BRAIN-8b): `isCoreRead` of `doorVet.ts` names the ten reads of CRM records and tasks,
+ *    and guard 1 lets them pass too. The door refuses the keys `id` and `data` in their arguments with no
+ *    network call (`coreBody`), so a re-pointed id cannot match a write.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -68,7 +71,7 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { unknownActionMessage } from "./doorVet";
+import { isCoreRead, unknownActionMessage } from "./doorVet";
 import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
 import {
   FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
@@ -130,6 +133,10 @@ export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
  * refuses each write of a viewer with 403 `read_only`.
  */
 export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
+/** BRAIN-8b. The 403 of a core read: the CRM or Projects does not open its records to this member. */
+export const CORE_DENIED_SENTENCE = "You do not have access to these records. Ask an admin of your workspace for access.";
+/** BRAIN-8b. The arguments of a core read hold a key of a write. */
+export const CORE_ARGS_SENTENCE = "This screen asks for these records in a way that is not open. Ask Mira to fix the screen.";
 
 /**
  * What a failed read means for the member, from the sentence of `mapAnswer` (a cached read keeps
@@ -137,13 +144,14 @@ export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can cha
  */
 export function refusalOf(message: string | null | undefined): "sign-in" | "forbidden" | null {
   if (message === SIGN_IN_SENTENCE) return "sign-in";
-  if (message === NOT_OPEN_SENTENCE || message === NOT_DECLARED_SENTENCE || message === READ_ONLY_SENTENCE) return "forbidden";
+  if (message === NOT_OPEN_SENTENCE || message === NOT_DECLARED_SENTENCE || message === READ_ONLY_SENTENCE
+    || message === CORE_DENIED_SENTENCE) return "forbidden";
   return null;
 }
 
 /** Does `source` name a read? The only test the guard makes. */
 export function isReadSource(action: unknown): action is string {
-  return typeof action === "string" && READ_SOURCE.test(action);
+  return typeof action === "string" && (READ_SOURCE.test(action) || isCoreRead(action));
 }
 
 /** One action that the manifest of the package declares. */
@@ -165,19 +173,19 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
     if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
     if (a.set !== undefined && a.set !== null) continue;
     if (!ACTION_ID.test(a.id)) continue;
-    if (!READ_SOURCE.test(a.uses) && !WRITE_ACTION.test(a.uses)) continue;
+    if (!isReadSource(a.uses) && !WRITE_ACTION.test(a.uses)) continue;
     if (!(a.uses in out)) out[a.uses] = a.id;
   }
   return out;
 }
 
 /**
- * J2a. The actions that a viewer may use: the reads (`list` and `get`) only. A page
+ * J2a. The actions that a viewer may use: the reads only, and a core read is one (BRAIN-8b). A page
  * builds the door of a viewer from them, so a write of a viewer never reaches the
  * network, and the blocks offer no edit.
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
-  return (actions ?? []).filter((a) => !!a && typeof a.uses === "string" && READ_SOURCE.test(a.uses));
+  return (actions ?? []).filter((a) => !!a && isReadSource(a.uses));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -274,6 +282,45 @@ export function treeBody(args: Record<string, unknown> | undefined): Record<stri
   const out: Record<string, unknown> = {};
   for (const k of TREE_KEYS) if (args && args[k] !== undefined) out[k] = args[k];
   return out;
+}
+
+/** BRAIN-8b. The most rows of one page of a core read: `MAX_ROWS` of `routes/studio/door_op.py`. */
+export const CORE_PAGE = 50;
+/** BRAIN-8b. A screen asks for more rows than one page of the door holds. */
+export const CORE_PAGE_SENTENCE = `One page holds at most ${CORE_PAGE} rows. Ask Mira to fix the screen.`;
+/** BRAIN-8b. The rows of the page are over the byte cap of one answer, and no smaller page of the door has them all. */
+export const CORE_BIG_SENTENCE = "These records are too large to show together. Ask Mira to show fewer on one page.";
+/** BRAIN-8b. The values of `near` that run no near pass: `_NEAR_WORDS` of `routes/crm/records.py`. */
+const NEAR_OFF: ReadonlySet<string> = new Set(["", "false", "0", "no", "off"]);
+/** BRAIN-8b. The most reads that put one cut page together. */
+export const CORE_PARTS = 5;
+
+/**
+ * BRAIN-8b. The body of a core read, or null when the arguments hold a key of a write (`id`, `data`).
+ * A write of an object takes exactly `{data}`, `{id, data}` or `{id}`, so this body never matches one.
+ */
+export function coreBody(args: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  const out = { ...(args ?? {}) };
+  return "id" in out || "data" in out ? null : out;
+}
+
+/** BRAIN-8b. The rows of the `rows` list of a CRM or a Projects answer, or null. */
+export function coreRows(result: unknown): Row[] | null {
+  if (!isObject(result) || !Array.isArray(result.rows)) return null;
+  return result.rows.filter((r): r is Row => isObject(r) && typeof r.id === "string");
+}
+
+/**
+ * BRAIN-8b. The smaller pages that hold the same rows as page `page` of `size` rows, when `fits` rows fit in
+ * one answer. The part size divides `size`, so the paging of the screen stays as the screen counts it. Null
+ * when more than `CORE_PARTS` reads are necessary.
+ */
+export function corePages(page: number, size: number, fits: number): { size: number; pages: number[] } | null {
+  let part = Math.min(size, Math.floor(fits));
+  while (part > 1 && size % part !== 0) part -= 1;
+  const count = size / part;
+  if (!(part >= 1) || part >= size || count > CORE_PARTS) return null;
+  return { size: part, pages: Array.from({ length: count }, (_, i) => (page - 1) * count + 1 + i) };
 }
 
 /** The key of a tree row that holds the id of its parent in the read, or null. */
@@ -516,6 +563,59 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     }
   }
 
+  // BRAIN-8b. One core read. A 403 of the CRM or of Projects gets one fixed sentence, and each other failure
+  // gets the sentence of `mapAnswer`.
+  async function corePost(id: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const out = await post(id, body);
+    if (out.status < 200 || out.status >= 300) {
+      const code = detailOf(out.body).code;
+      const denied = out.status === 403 && typeof code !== "string";
+      throw new DoorReadError(denied ? CORE_DENIED_SENTENCE : mapAnswer(out.status, out.body, out.wait).message ?? ACTION_FAILED, out.status);
+    }
+    return isObject(out.body) ? out.body : {};
+  }
+
+  // BRAIN-8b. The rows of a core read. A get gives one row. A list gives its page, with the count of all rows.
+  // When the byte cap of the door cut the page, the door reads the same page again in smaller parts.
+  // The bridge to a code screen drops the hidden facts of the rows (`withMeta`). So a list is whole, or the read
+  // fails with a sentence. It never gives a page with rows missing. A cut record holds the plain key `truncated`.
+  async function coreRead(action: string, id: string, args: Record<string, unknown> | undefined): Promise<Row[]> {
+    const body = coreBody(args);
+    if (!body) throw new DoorReadError(CORE_ARGS_SENTENCE, 0);
+    // The door lowers a larger page to 50 rows, and a screen that counts on its own size then misses rows.
+    if (Number(body.page_size) > CORE_PAGE) throw new DoorReadError(CORE_PAGE_SENTENCE, 0);
+    const first = await corePost(id, body);
+    if (action.includes(".get_")) {
+      if (!isObject(first.result) || typeof first.result.id !== "string") throw new DoorReadError(ACTION_FAILED, 502);
+      return [first.truncated === true ? { ...first.result, truncated: true } : first.result];
+    }
+    const rows = coreRows(first.result);
+    if (!rows) throw new DoorReadError(ACTION_FAILED, 502);
+    const total = (first.result as Record<string, unknown>).total;
+    const meta = typeof total === "number" ? { total } : {};
+    const size = Math.min(CORE_PAGE, Math.trunc(Number(body.page_size ?? CORE_PAGE)));
+    if (first.truncated !== true) return withMeta(rows, meta);
+    // The near pass of the CRM answers page 1 only, so smaller parts of it lose rows. It can also add up to 5
+    // rows to a full page. The row cap then takes only those, and each exact row of the page is there.
+    const near = !NEAR_OFF.has(String(body.near ?? "").trim().toLowerCase());
+    if (near && typeof first.page_size_fits !== "number" && rows.length >= size) return withMeta(rows, meta);
+    const plan = typeof first.page_size_fits === "number" && !near
+      ? corePages(Math.max(1, Math.trunc(Number(body.page ?? 1))), size, first.page_size_fits) : null;
+    if (!plan) throw new DoorReadError(CORE_BIG_SENTENCE, 0);
+    const all = new Map<string, Row>();
+    for (const page of plan.pages) {
+      const part = await corePost(id, { ...body, page, page_size: plan.size });
+      const got = coreRows(part.result);
+      if (!got) throw new DoorReadError(ACTION_FAILED, 502);
+      // A part is under the row cap, so `truncated` means that the byte cap took a row of it.
+      if (part.truncated === true) throw new DoorReadError(CORE_BIG_SENTENCE, 0);
+      // A record that moved between two reads comes one time.
+      for (const r of got) all.set(String(r.id), r);
+      if (got.length < plan.size) break;
+    }
+    return withMeta([...all.values()], meta);
+  }
+
   return {
     scope: `${opts.packageId}:live`,
 
@@ -527,6 +627,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (!isReadSource(source?.action)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
+      if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
       // The marker is the second guard (see the file header). Only a get carries it.
       const isGet = source.action.endsWith(".get");
       const isAggregate = source.action.endsWith(".aggregate");

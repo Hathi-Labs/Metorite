@@ -3266,6 +3266,18 @@ class FlagRegistry(BaseSettings):
     # ai_studio_rows/REL-R4a.md.
     studio_core_names_orgs: str = ""
 
+    # STU BRAIN-8a (task 6541): STUDIO_CORE_READS_ORGS lists the org ids where
+    # a Studio app reads CRM records and project tasks (`crm.<op>` and
+    # `projects.<op>`), as the member who uses it. `*` opens every org. Empty,
+    # the default, opens none, and the catalog and the door answer as before.
+    # The door also needs STUDIO_DOOR_OPS_ORGS. Reader:
+    # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip. An app
+    # that declares one saves no record for a member who is not its owner
+    # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
+    # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
+    studio_core_reads_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
