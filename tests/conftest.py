@@ -11,6 +11,8 @@ import uuid
 
 import pytest
 
+from tests._kept_fakes import KeptFakes
+
 # ── CIV-4e-2 (task 4499): a test id never holds a random value ──────────────
 #
 # Under pytest-xdist each worker collects the tree, and every worker must find
@@ -952,3 +954,34 @@ def _reset_job_worker_stop_flag():
     _clear()
     yield
     _clear()
+
+
+# ── CIV-8p (task 6648): no product module keeps a fake after its file ───────
+
+_kept_fakes: KeptFakes | None = None
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item, nextitem):
+    """Fail the last test of a file when a product module keeps a fake."""
+    global _kept_fakes
+    result = yield
+    if _kept_fakes is not None:
+        _kept_fakes.after_test(item.nodeid)
+        if nextitem is None or nextitem.path != item.path:
+            kept = _kept_fakes.end_of_file()
+            if kept:
+                pytest.fail(
+                    "A product module keeps a fake of this file. Import the module "
+                    "before the patch (tests/_kept_fakes.py):\n  " + "\n  ".join(kept),
+                    pytrace=False,
+                )
+    return result
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtestloop(session):
+    """Start the check after the collection, so its imports are not new."""
+    global _kept_fakes
+    _kept_fakes = KeptFakes()
+    return (yield)
