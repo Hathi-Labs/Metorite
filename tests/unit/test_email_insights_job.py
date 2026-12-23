@@ -1612,12 +1612,19 @@ class TestTheStoredText:
                               text="Invoice INV-300 for INR 700 is due on 3 Feb 2027.")
         two = self._add_file(w, mid, name="two.pdf", ocr=True,
                              text="Invoice INV-400 for INR 800 is due on 4 Feb 2027.")
-        real, tried = job.write_facts, []
+        real, tried, errors = job.write_facts, [], []
 
         async def _fails(db, aid, m, att, version, facts):
             tried.append(att)
             if att == one and fault == "error":
-                await db.execute(text("SELECT 1/0"))
+                # The error text holds the bound quote, as an error of the
+                # real upsert does. So the log assert below can fail.
+                try:
+                    await db.execute(text("SELECT 1/0 WHERE CAST(:q AS text) <> ''"),
+                                     {"q": "Invoice INV-300 for INR 700"})
+                except Exception as exc:
+                    errors.append(str(exc))
+                    raise
             if att == one:
                 return store.WriteResult(refused="not_opted_in")
             return await real(db, aid, m, att, version, facts)
@@ -1628,6 +1635,7 @@ class TestTheStoredText:
         if fault == "error":
             assert tried == [None, one, two] and refs == {"INV-204", "INV-400"}
             assert (stats.failed, row.insights_tries, stats.stopped) == (1, 1, None)
+            assert len(errors) == 1 and "INV-300" in errors[0]
             assert "INV-" not in repr(w.log)
         else:
             assert tried == [None, one] and refs == {"INV-204"}
