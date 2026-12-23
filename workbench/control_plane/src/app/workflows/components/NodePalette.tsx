@@ -389,7 +389,7 @@ export default function NodePalette({
                 item(
                   "logic:wait_for_message",
                   { nodeType: "wait_for_message", label: "Wait for a message", config: {} },
-                  "Wait for a message", "pause until the next WhatsApp message", "logic",
+                  "Wait for a message", "until the next message", "logic",
                 )}
               {item(
                 "logic:human_step", humanStepDrop(),
