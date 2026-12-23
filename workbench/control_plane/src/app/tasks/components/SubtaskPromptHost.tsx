@@ -20,18 +20,57 @@
  * row, so a click inside it never reaches a card's own click handler.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { CompleteSubtasksDialog, IncludeSubtasksBox } from "@/components/SubtaskCascade";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { CASCADE_DEFAULTS } from "@/lib/subtaskCascade";
 
 import { useTaskStore } from "../lib/taskStore";
+import { isRepeatPress, type Press } from "./InboxDoneButton";
+
+const PRESS_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "touchstart", "touchend", "click"];
+
+/**
+ * MW-1. The second press of a double click, or of a double tap, lands on the
+ * question that the first one opened. It would answer it unseen: the backdrop
+ * means "Only this task", and at 390 px a button can be under the finger. So
+ * while a question is open, a press on the SAME spot, at once, goes nowhere.
+ * A press elsewhere, and the keyboard, work at once.
+ *
+ * It listens on the capture phase, so it runs before the dialog does.
+ * Returns the function that removes it.
+ */
+export function installPressGate(target: EventTarget, asking: () => boolean): () => void {
+  let opener: Press | null = null;
+  let swallow = false;
+  const gate = (e: Event) => {
+    const p = e as PointerEvent;
+    if (e.type === "pointerdown") {
+      const press = { x: p.clientX, y: p.clientY, at: e.timeStamp };
+      swallow = asking() && isRepeatPress(opener, press);
+      if (!swallow) opener = press;
+    }
+    // A keyboard click reports a `detail` of 0.
+    if (!swallow || (e.type === "click" && p.detail === 0)) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const options = { capture: true, passive: false };
+  for (const type of PRESS_EVENTS) target.addEventListener(type, gate, options);
+  return () => {
+    for (const type of PRESS_EVENTS) target.removeEventListener(type, gate, options);
+  };
+}
 
 export function SubtaskPromptHost() {
   const prompt = useTaskStore((s) => s.subtaskPrompt);
   const answer = useTaskStore((s) => s.answerSubtaskPrompt);
   const cancel = useTaskStore((s) => s.cancelSubtaskPrompt);
+  useEffect(
+    () => installPressGate(window, () => useTaskStore.getState().subtaskPrompt?.kind === "complete"),
+    [],
+  );
   const archiving = prompt?.kind === "archive";
   // Keyed on the question, so each archive dialog opens with the box ticked.
   const key = prompt ? `${prompt.kind}:${prompt.ids.join(",")}` : "none";

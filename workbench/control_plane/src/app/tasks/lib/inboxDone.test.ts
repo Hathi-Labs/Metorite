@@ -10,8 +10,18 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createElement, Fragment } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The props of each button that a test draws. `vitest` runs with no DOM. */
+const drawn = vi.hoisted(() => [] as Array<{ onClick: (e: unknown) => void }>);
+vi.mock("@/components/ui/Button", () => ({
+  default: (props: { onClick: (e: unknown) => void }) => {
+    drawn.push(props);
+    return null;
+  },
+}));
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
   return {
@@ -31,7 +41,8 @@ vi.mock("./lens", async (importOriginal) => {
   };
 });
 
-import { isRepeatPress } from "../components/InboxDoneButton";
+import { InboxDoneButton, isRepeatPress } from "../components/InboxDoneButton";
+import { installPressGate } from "../components/SubtaskPromptHost";
 import { apiBulkDispose, apiPatchItem, fetchItems } from "./api";
 import { inboxRows } from "./inbox";
 import { lensGetItem, lensSetStatusId } from "./lens";
@@ -272,6 +283,115 @@ describe("a second press on the same spot", () => {
       "utf8",
     );
     expect(src).toContain("e.detail > 1 || isRepeatPress(lastPress, press)");
+  });
+});
+
+describe("two presses on the real button", () => {
+  const press = (at: number, x = 300) => ({
+    detail: 1,
+    clientX: x,
+    clientY: 200,
+    timeStamp: at,
+    stopPropagation: () => {},
+  });
+  const rows = () => {
+    drawn.length = 0;
+    renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(InboxDoneButton, { id: "a", title: "A" }),
+        createElement(InboxDoneButton, { id: "b", title: "B" }),
+      ),
+    );
+    return drawn.slice(-2);
+  };
+
+  it("write once when the second lands on the same spot at once", async () => {
+    const [a, b] = rows();
+    a.onClick(press(10_000));
+    b.onClick(press(10_200));
+    await flush();
+    expect(apiBulkDispose).toHaveBeenCalledTimes(1);
+    expect(inboxIds()).toEqual(["b"]);
+  });
+
+  it("write twice when they are two presses", async () => {
+    const [a, b] = rows();
+    a.onClick(press(20_000));
+    b.onClick(press(21_000));
+    await flush();
+    expect(apiBulkDispose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the subtask question and the second press", () => {
+  /** A window and a dialog behind the gate. `got` is what the dialog hears. */
+  function setup() {
+    const target = new EventTarget();
+    let asking = false;
+    const remove = installPressGate(target, () => asking);
+    const got: string[] = [];
+    for (const type of ["pointerdown", "click"]) target.addEventListener(type, (e) => got.push(e.type));
+    const send = (type: string, at: number, x = 300, detail = 1) => {
+      const e = new Event(type, { cancelable: true });
+      Object.defineProperties(e, {
+        clientX: { value: x },
+        clientY: { value: 200 },
+        detail: { value: detail },
+        timeStamp: { value: at },
+      });
+      target.dispatchEvent(e);
+    };
+    const open = () => {
+      send("pointerdown", 1000);
+      send("click", 1000);
+      asking = true;
+      got.length = 0;
+    };
+    return { send, open, got, remove };
+  }
+
+  it("does not reach the dialog", () => {
+    const { send, open, got } = setup();
+    open();
+    send("pointerdown", 1150);
+    send("click", 1150);
+    expect(got).toEqual([]);
+  });
+
+  it("is the only press that is held: elsewhere, later and the keyboard pass", () => {
+    for (const [at, x, detail] of [[1150, 600, 1], [1700, 300, 1]]) {
+      const { send, open, got } = setup();
+      open();
+      send("pointerdown", at, x, detail);
+      send("click", at, x, detail);
+      expect(got).toEqual(["pointerdown", "click"]);
+    }
+    const { send, open, got } = setup();
+    open();
+    send("pointerdown", 1150);
+    send("click", 1160, 0, 0);
+    expect(got).toEqual(["click"]);
+  });
+
+  it("is not held with no question open, and not after the gate is removed", () => {
+    const { send, got, remove, open } = setup();
+    send("pointerdown", 1000);
+    send("pointerdown", 1100);
+    expect(got).toHaveLength(2);
+    open();
+    remove();
+    send("pointerdown", 1150);
+    expect(got).toEqual(["pointerdown"]);
+  });
+
+  it("is installed by the one host", () => {
+    const src = readFileSync(
+      join(fileURLToPath(new URL("../components/", import.meta.url)), "SubtaskPromptHost.tsx"),
+      "utf8",
+    );
+    expect(src).toContain("installPressGate(window,");
   });
 });
 
