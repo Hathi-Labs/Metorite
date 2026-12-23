@@ -496,6 +496,8 @@ async def _draft_reply_signed(m: SimpleNamespace, mp: pytest.MonkeyPatch,
 
 _FWD = ("---------- Forwarded message ----------\nFrom: " + RAVI +
         "\nSubject: Quote\n\nCan you check?")
+#: The quoted chain that the composer puts back under the text.
+_CHAIN = "On Mon, 9 Nov 2026 10:00:00 +0000, Ravi wrote:\n> Can you check?"
 
 
 @_DB_GATE
@@ -566,6 +568,24 @@ async def test_an_edit_signs_with_the_stored_kind_and_a_named_kind_wins(
     await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body="Again.", kind="new")
     [named] = _drafts(m)
     assert (named.body_text, named.draft_kind) == (_signed("Again.", _FULL), "new")
+
+
+@_DB_GATE
+@MODES
+async def test_a_pop_out_save_and_send_gives_one_form(m, monkeypatch, mode) -> None:
+    """The full composer opens the draft with its own text. Its save names the
+    draft and no kind, and it carries the quote. The row keeps ``reply``, and
+    the mail holds the form of the mode once."""
+    _template(m, monkeypatch, mode)
+    left = _sender(m, monkeypatch)
+    await _draft_reply_signed(m, monkeypatch)
+    [row] = _drafts(m)
+    body = f"Dear Ravi. {row.body_text}\n\n{_CHAIN}"
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=body)
+    [saved] = _drafts(m)
+    assert (saved.id, saved.body_text, saved.draft_kind) == (row.id, body, "reply")
+    await _send(m, row.id)
+    assert left == [_signed("Dear Ravi. Drafted.", _FORM[mode], _CHAIN)]
 
 
 @_DB_GATE

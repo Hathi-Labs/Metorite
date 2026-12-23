@@ -19,7 +19,7 @@ import { mailboxLabel } from "./MailboxChip";
 import { useDraftSession } from "../lib/useDraftSession";
 import { DraftAssistant } from "./DraftAssistant";
 import { splitQuotedText } from "../lib/quoting";
-import { appendSignature, getSignatureText, stripSignature } from "../lib/signature";
+import { getSignatureForms, heldSignature, NO_FORMS, openingBody, stripSignature } from "../lib/signature";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
@@ -59,6 +59,9 @@ interface ComposePanelProps {
   defaultCc?: string;
   /** Seeds the editable body (e.g. text carried over from a popped-out reply). */
   replyToBody?: string;
+  /** `replyToBody` is the text of a draft on the server, or a send that came
+   *  back. The composer adds no signature to it (WS-17 SG-5b). */
+  keptBody?: boolean;
   /** A pop-out hands over an edit that the inline reply did not save. The
    *  composer opens dirty, so its own save keeps it (EM-G3c-2 review round 1). */
   unsavedEdit?: boolean;
@@ -95,6 +98,7 @@ export function ComposePanel({
   defaultSubject = "",
   defaultCc = "",
   replyToBody,
+  keptBody,
   unsavedEdit,
   aiFilled,
   handOver,
@@ -174,13 +178,13 @@ export function ComposePanel({
     onError: setSendError,
   });
 
-  // The signature's plain text — it lives IN the editable body (seeded below),
+  // Each form of the signature's plain text — it lives IN the editable body (seeded below),
   // not a separate card, so the auto-saved draft carries it upstream too.
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(fromId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(fromId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -201,9 +205,10 @@ export function ComposePanel({
     setSubject(defaultSubject);
     setBody(replyToBody || "");
     // Seed the signature into the body (idempotent — a popped-out reply or an
-    // undo-send reopen may already carry it). Async: never clobber typing.
-    void getSignatureText(defaultFromId || accountId).then((sig) => {
-      if (sig) setBody((prev) => appendSignature(prev, sig));
+    // undo-send reopen may already carry it, in any form). Async: never
+    // clobber typing. A stored draft keeps its own text (`openingBody`).
+    void getSignatureForms(defaultFromId || accountId).then((forms) => {
+      setBody((prev) => openingBody(prev, forms, Boolean(keptBody)));
     });
     sessionRef.current += 1;
     draftIdRef.current = null;
@@ -457,8 +462,8 @@ export function ComposePanel({
     // save or a hand-over that settles in that wait then counts its draft as
     // stale (EM-G3c-3 review round 1).
     liveFromRef.current = next;
-    const [oldSig, newSig] = await Promise.all([
-      getSignatureText(fromId), getSignatureText(next),
+    const [oldForms, newForms] = await Promise.all([
+      getSignatureForms(fromId), getSignatureForms(next),
     ]);
     if (draftIdRef.current) {
       // A save that settled in the wait can have put this draft on the list.
@@ -468,7 +473,8 @@ export function ComposePanel({
     // The next save makes a new draft in the new mailbox, with no file.
     draftHasFileRef.current = false;
     dirty.current = true;
-    setBody((prev) => swapSignature(prev, oldSig, newSig));
+    // From another mailbox a reply goes as new mail, so it takes that form.
+    setBody((prev) => swapSignature(prev, heldSignature(prev, oldForms), newForms.new));
     setFromPick({ base: accountId, id: next });
   };
 
@@ -752,7 +758,7 @@ export function ComposePanel({
             instruction={aiInstruction}
             onInstruction={setAiInstruction}
             busy={ai.busy}
-            hasText={stripSignature(body, sigText).trim().length > 0}
+            hasText={stripSignature(body, sigForms).trim().length > 0}
             hasDraft={ai.hasDraft}
             steps={ai.steps}
             thinking={ai.thinking}

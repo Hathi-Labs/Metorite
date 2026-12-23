@@ -558,6 +558,9 @@ interface EmailState {
     to: string;
     subject: string;
     replyToBody?: string;
+    /** `replyToBody` is the text of a draft on the server, or a send that came
+     *  back. The composer adds no signature to it (WS-17 SG-5b). */
+    keptBody?: boolean;
     /** A pop-out hands over an edit that the inline reply did not save yet.
      *  The composer opens dirty, so it saves that edit (EM-G3c-2). */
     unsavedEdit?: boolean;
@@ -668,7 +671,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */
@@ -886,6 +889,8 @@ function reopenDefaults(p: api.SendEmailParams) {
     to: p.to.join(", "),
     subject: p.subject,
     replyToBody: main,
+    // It opens as the member sent it.
+    keptBody: true,
     quote: quoted || undefined,
     replyToMessageId: p.replyToMessageId,
     cc: p.cc?.length ? p.cc.join(", ") : undefined,

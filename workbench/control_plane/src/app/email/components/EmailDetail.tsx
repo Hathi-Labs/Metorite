@@ -40,7 +40,7 @@ import { ComposerBody, ComposerExpandButton, useComposerSize } from "./ComposerS
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, seededBody, stripSignature } from "../lib/signature";
+import { getSignatureForms, getSignatureText, heldSignature, NO_FORMS, seededBody, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -141,11 +141,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // The account signature's plain text — it lives IN the reply body (seeded on
   // open, no separate card); kept here to judge whether the user has typed
   // anything beyond it (the AI bar's Draft-vs-Improve).
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(fromId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(fromId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -1229,8 +1229,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
     if (!email || !next || next === fromId) return;
-    const [oldSig, newSig] = await Promise.all([
-      getSignatureText(fromId), getSignatureText(next),
+    const [oldForms, newForms] = await Promise.all([
+      getSignatureForms(fromId), getSignatureForms(next),
     ]);
     if (draftIdRef.current) {
       staleDraftsRef.current.push(draftIdRef.current);
@@ -1239,7 +1239,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The next save makes a new draft in the new mailbox, with no file.
     replyHasFileRef.current = false;
     replyDirty.current = true;
-    setReplyBody((prev) => swapSignature(prev, oldSig, newSig));
+    // From another mailbox a reply goes as new mail, so it takes that form.
+    setReplyBody((prev) => swapSignature(prev, heldSignature(prev, oldForms), newForms.new));
     setFromPick({ mail: email.id, id: next });
   };
 
@@ -1301,6 +1302,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       cc: replyCc,
       subject: replySubject(),
       replyToBody: replyBody,   // the typed new text
+      // The server holds this reply and signs it by its kind, so the composer
+      // adds no signature to it (WS-17 SG-5b).
+      keptBody: draftIdRef.current !== null,
       // The composer opens dirty in each case, so its first save writes the
       // text that the member sees, at the cost of one save. The drain cannot
       // tell a save that failed, and this closure cannot see `draftStatus`
@@ -1995,7 +1999,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 instruction={aiInstruction}
                 onInstruction={setAiInstruction}
                 busy={ai.busy}
-                hasText={stripSignature(replyBody, sigText).trim().length > 0}
+                hasText={stripSignature(replyBody, sigForms).trim().length > 0}
                 hasDraft={ai.hasDraft}
                 steps={ai.steps}
                 thinking={ai.thinking}

@@ -24975,8 +24975,9 @@ holds items a, b and d.
 - c. The flag is off. Each composer seeds the text of main.
 - d. The owner preview has the four captures and the `Visual review:` line.
 - e. "Draft with AI" in reply or forward mode writes the form of its kind (answer e of SG-5b).
-- f. A pop-out of a draft that holds the compact form, or a reply in `none` mode, gets no full
-  form from the composer (the limit of "SG-5b part 2 as built", 23.6).
+- f. `getSignatureForms` (`lib/signature.ts`) reads the three texts now. SG-5b part 2 built it,
+  with the pop-out of a stored draft. What is left is the seed of a fresh reply and of a forward,
+  the `kind` of the save, and item e above.
 
 #### 23.3.7 The chat
 
@@ -25320,7 +25321,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - The sync never names the column. `persist._EMPTY_OTHER_MAIL` clears it when a new mail takes
   an IMAP row over.
 - `GET` and `PUT /email/assistant/settings` answer `signature_text_reply` and
-  `signature_text_forward` (decision 11). No client reads them until SG-5c.
+  `signature_text_forward` (decision 11). The Email app reads them since part 2.
 - Part 1 read `draft_kind` nowhere. Part 2 below reads it.
 - **Known limit until SG-5c.** The Email app names no `kind`. So a forward from the composer
   stores `new`, or `reply` when the request holds `reply_to_message_id`.
@@ -25360,13 +25361,21 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   part of it.
 - "Draft with AI" still asks for the `new` form. It now takes the form that the text of the
   composer holds, so a compact draft gets one signature and not two.
-- **Known limit until SG-5c.** The Email app knows the full form only. A pop-out of a draft with
-  the compact form adds the full form under it, so the text then holds two. In `none` mode, a
-  reply that starts in the Email app still opens with the full form, and it goes with it.
+- **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
+  call. `heldSignature` gives the form that a text holds, and the longest one wins.
+- **The full composer adds no form to a stored draft** (`openingBody`). A pop-out of a reply with
+  a draft on the server, and a send that comes back, open with their own text. The save names the
+  draft and no kind, so the row keeps its kind. A mailbox with one form opens as on main.
+- A change of From swaps the form that the text holds for the `new` form of the new mailbox
+  (decision 8). The label "Draft" or "Improve" ignores whichever form the text holds.
+- **Known limit until SG-5c.** A reply that starts in the Email app still opens with the full
+  form in each mode, and it goes with that one form.
+- **Known limit until SG-5c.** "Draft with AI" in the composer gives the full form to a text that
+  holds none. So in `none` mode, a reply that a member improves there gets one signature.
 - **Known limit.** A rule FORWARD with no note puts its form at the end of the forwarded text,
   as before (the first known limit of SG-5a).
-- Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8)
-  and `test_email_draft_kind_calls.py` (the scans).
+- Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8),
+  `test_email_draft_kind_calls.py` (the scans), and the two files of the Email app in 23.7.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -25385,6 +25394,7 @@ person who flips it names the flag and the box in the same message.
 | Each `_signed_draft(` and `draft_form(` call names the kind. Only a named path signs with no kind | `tests/unit/test_email_draft_kind_calls.py` (SG-5b part 2) |
 | Each server writer and `/drafts/send` give the form of the kind, once, above the quote. In `none` mode they give none. A chat-card send of a compact or an unsigned reply goes | `tests/unit/test_email_draft_kind_r8.py` (R8) and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A digest of main still sends, for each kind and each `reply_mode` | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
+| A pop-out of a stored draft gets no second form, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |

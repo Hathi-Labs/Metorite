@@ -196,9 +196,9 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
   it("sends, drafts and signs from the chosen mailbox", () => {
     expect(compose).toContain("accountId: fromId,");
     expect(compose).toContain("await sendDraft(fromId, saved.id);");
-    expect(compose).toContain("void getSignatureText(fromId)");
+    expect(compose).toContain("void getSignatureForms(fromId)");
     expect(detail).toContain("await sendDraft(fromId, saved.id);");
-    expect(detail).toContain("void getSignatureText(fromId)");
+    expect(detail).toContain("void getSignatureForms(fromId)");
     const page = codeOnly(read("page.tsx"));
     expect(page).toContain("await sendEmail({ ...params, accountId: sender });");
   });
@@ -237,7 +237,7 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
   it("keeps the From of the inline reply in the pop-out", () => {
     expect(detail).toContain("fromAccountId: fromId && fromId !== mailboxId ? fromId : undefined,");
     expect(compose).toContain("setFromPick(defaultFromId && defaultFromId !== accountId");
-    expect(compose).toContain("void getSignatureText(defaultFromId || accountId)");
+    expect(compose).toContain("void getSignatureForms(defaultFromId || accountId)");
     expect(codeOnly(read("page.tsx"))).toContain("defaultFromId={composeDefaults?.fromAccountId}");
   });
 

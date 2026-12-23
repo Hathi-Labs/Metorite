@@ -744,6 +744,10 @@ export interface AssistantSettings {
    *  recognises it (a client-side re-derivation could drift by whitespace and
    *  get double-signed). */
   signature_text?: string;
+  /** The text of the signature of a reply and of a forward (WS-17 SG-5b). ""
+   *  means that the member chose none. An older gateway sends neither. */
+  signature_text_reply?: string;
+  signature_text_forward?: string;
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */
