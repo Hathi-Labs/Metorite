@@ -160,3 +160,15 @@ describe("the words of a row", () => {
     expect(machinesButtonText(null)).toBe("Machines");
   });
 });
+
+describe("the coding CLIs of the read (CLI-3a)", () => {
+  it("keeps the key apart from a null, and drops an item with no key or a second one", () => {
+    expect("clis" in machine("a")).toBe(false);
+    expect(machine("a", { clis: null }).clis).toBeNull();
+    const clis = [{ agent: "claude", version: "1.0" }, { agent: "claude", version: "2.0" }, { version: "3" }, "codex", { agent: "gemini", version: 4 }];
+    expect(machine("a", { clis }).clis).toEqual([
+      { agent: "claude", version: "1.0" },
+      { agent: "gemini", version: null },
+    ]);
+  });
+});
