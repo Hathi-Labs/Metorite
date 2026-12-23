@@ -767,7 +767,7 @@ export function TaskDetail({
                     and the Stage card below — not a standalone Done button,
                     which read as "this task is complete" even when it
                     wasn't. */}
-                <StatusPicker item={item} place={removal.canPurge(item) ? "mine" : "board"} onPick={(d) => quickDispose(item.id, d)} />
+                <StatusPicker item={item} place={removal.place(item)} onPick={(d) => quickDispose(item.id, d)} />
                 <SourceBadge source={item.source} provider={item.provider} />
                 {isSynced && item.providerUrl && (
                   <a

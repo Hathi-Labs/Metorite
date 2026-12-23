@@ -22,7 +22,7 @@ import { type TaskPlace, shortDispositionWord } from "@/app/tasks/lib/viewTitles
 
 export function MineDispositionStrip({
   disposition,
-  place = "mine",
+  place = "unknown",
   onPick,
 }: {
   disposition: Disposition;

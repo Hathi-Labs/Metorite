@@ -37,11 +37,12 @@ export const TASK_WORDS = {
   /** An act that the member picks. The state is `keptAsNote`. */
   keepAsNote: "Keep as a note",
   keptAsNote: "Kept as a note",
-  /** An act that the member picks. The state is `deleted`. */
+  /** An act that the member picks. The state is one of the three words below. */
   delete: "Delete",
+  /** The TRASH state, by what the code KNOWS about the task (§9f.4 item 7). */
   deleted: "Deleted",
-  /** The TRASH state of a board task: the board keeps it (`removal.ts`). */
-  removed: "Removed from my lists",
+  removedFromLists: "Removed from my lists",
+  removed: "Removed",
   details: "Details",
   whatFirst: "What do you do first?",
   looksRight: "Looks right",
@@ -52,6 +53,8 @@ export const TASK_WORDS = {
  * The STATE of a task: one word per stored disposition that §9f.4 renames, plus
  * Next action. A label that says where a task is reads these. `skill_my_tasks`
  * holds a copy (`_LIST_WORDS`), and `test_skill_task_lens.py` holds them equal.
+ * TRASH holds the word that is true for each task. `dispositionWord` says more
+ * when the caller knows the place.
  */
 export const DISPOSITION_WORDS = {
   INBOX: VIEW_TITLES.inbox,
@@ -59,7 +62,7 @@ export const DISPOSITION_WORDS = {
   WAITING: VIEW_TITLES.waiting,
   SOMEDAY: VIEW_TITLES.someday,
   REFERENCE: TASK_WORDS.keptAsNote,
-  TRASH: TASK_WORDS.deleted,
+  TRASH: TASK_WORDS.removed,
 } as const;
 
 /** The ACT that gives a task that state. A menu that the member picks from reads these. */
@@ -69,20 +72,33 @@ export const DISPOSITION_ACTS = {
   TRASH: TASK_WORDS.delete,
 } as const;
 
-/** Whose task a state word is for. A board task in TRASH still exists. */
-export type TaskPlace = "mine" | "board";
+/**
+ * Whose task a state word is for. A board task in TRASH still exists, so only
+ * a caller that KNOWS the task is personal says "mine". `placeOf` in
+ * `removal.ts` answers it. "unknown" is also the answer for a mixed selection.
+ */
+export type TaskPlace = "mine" | "board" | "unknown";
+
+/** What a removal of `count` tasks says after the act. No count: one task, with no number. */
+export function removalReceipt(place: TaskPlace, count?: number): string {
+  if (count === undefined) return dispositionWord("TRASH", place);
+  const items = `${count} item${count === 1 ? "" : "s"}`;
+  if (place === "mine") return `${TASK_WORDS.deleted} ${items}`;
+  return `${TASK_WORDS.removed} ${items}${place === "board" ? " from my lists" : ""}`;
+}
 
 /** The state word for a stored disposition, in any case. Another value stays as it is. */
-export function dispositionWord(raw: string, place: TaskPlace = "mine"): string {
+export function dispositionWord(raw: string, place: TaskPlace = "unknown"): string {
   const id = raw.trim().toUpperCase();
-  if (id === "TRASH" && place === "board") return TASK_WORDS.removed;
+  if (id === "TRASH" && place === "mine") return TASK_WORDS.deleted;
+  if (id === "TRASH" && place === "board") return TASK_WORDS.removedFromLists;
   return Object.hasOwn(DISPOSITION_WORDS, id)
     ? DISPOSITION_WORDS[id as keyof typeof DISPOSITION_WORDS]
     : raw;
 }
 
 /** The short form for a narrow strip or chip, where "Next" needs no "action". */
-export function shortDispositionWord(raw: string, place: TaskPlace = "mine"): string {
+export function shortDispositionWord(raw: string, place: TaskPlace = "unknown"): string {
   const id = raw.trim().toUpperCase();
   if (id === "NEXT") return "Next";
   const word = dispositionWord(id, place);

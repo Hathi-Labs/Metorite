@@ -213,8 +213,9 @@ export function TaskPanel({
   // Fix round 1 — the flag gates both. The store is a singleton that a
   // `/tasks` visit hydrates, so holding the task proves nothing here.
   const enabled = myWorkEnabled();
-  // A board task that I removed still exists, so its state never reads "Deleted".
-  const place = personalTask === false ? "board" : "mine";
+  // A board task that I removed still exists. A host that does not know the
+  // task's home (the My Day peek) passes nothing, and the state reads "Removed".
+  const place = personalTask === undefined ? "unknown" : personalTask ? "mine" : "board";
   const strip = showMyWorkStrip({
     enabled,
     stored: !!stored,

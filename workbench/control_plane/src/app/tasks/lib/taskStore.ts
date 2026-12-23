@@ -37,8 +37,8 @@ import {
 } from "./promote";
 import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
-import { VIEW_TITLES } from "./viewTitles";
-import { type RemovalScope, canPurge, purgeable } from "./removal";
+import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
+import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -861,9 +861,9 @@ export const DEMO_LANES: readonly LensLane[] = (
   category,
 }));
 
-/** Friendly past-tense label for a one-tap disposition (undo toast). */
+/** Friendly past-tense label for a one-tap disposition (undo toast). TRASH is
+ *  not here: its word depends on the task (`removalReceipt`). */
 const DISPOSE_LABEL: Partial<Record<Disposition, string>> = {
-  TRASH: "Deleted",
   SOMEDAY: `Moved to ${VIEW_TITLES.someday}`,
   REFERENCE: "Kept as a note",
   DONE: "Marked done",
@@ -871,10 +871,19 @@ const DISPOSE_LABEL: Partial<Record<Disposition, string>> = {
   WAITING: `Moved to ${VIEW_TITLES.waiting}`,
 };
 
+/** Where the tasks of `ids` live, as far as the store knows (`removal.ts`). */
+function placeOfIds(
+  s: { items: MyTask[]; personalRootId: string | null; areas: { id: string }[] },
+  ids: readonly string[],
+): TaskPlace {
+  const picked = new Set(ids);
+  return placeOf(s.items.filter((i) => picked.has(i.id)), removalScope(s));
+}
+
 /** Friendly label for a clarify decision (undo toast). */
-function clarifyLabel(d: ClarifyDecision, onBoard: boolean): string {
+function clarifyLabel(d: ClarifyDecision, place: TaskPlace): string {
   switch (d.kind) {
-    case "trash": return onBoard ? "Removed from my lists" : "Deleted";
+    case "trash": return removalReceipt(place);
     case "reference": return "Kept as a note";
     case "someday": return `Moved to ${VIEW_TITLES.someday}`;
     case "do-now": return "Marked done";
@@ -2283,7 +2292,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         projects: s.projects,
         processed: s.processedThisSession,
         selectedItemId: s.selectedItemId,
-        label: clarifyLabel(decision, s.items.some((i) => i.id === id && !canPurge(i, removalScope(s)))),
+        label: clarifyLabel(decision, placeOfIds(s, [id])),
         changedIds: [id],
       };
       // A "From Projects" row: undo clears the stated triage and puts it back
@@ -2567,7 +2576,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           projects: s.projects,
           processed: s.processedThisSession,
           selectedItemId: s.selectedItemId,
-          label: DISPOSE_LABEL[disposition] ?? "Filed",
+          label:
+            disposition === "TRASH"
+              ? removalReceipt(placeOfIds(s, [id]))
+              : DISPOSE_LABEL[disposition] ?? "Filed",
           changedIds: [id],
           // D79 — DONE completes, and an open disposition reopens a closed
           // task. Only then does Undo put the server's prior status back.
@@ -2668,7 +2680,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           projects: s.projects,
           processed: s.processedThisSession,
           selectedItemId: s.selectedItemId,
-          label: `${DISPOSE_LABEL[disposition] ?? "Filed"} ${affected} item${affected === 1 ? "" : "s"}`,
+          label:
+            disposition === "TRASH"
+              ? removalReceipt(placeOfIds(s, ids), affected)
+              : `${DISPOSE_LABEL[disposition] ?? "Filed"} ${affected} item${affected === 1 ? "" : "s"}`,
           changedIds: ids,
           cascadeRevert: cascade
             ? cascade.then((done) => done.flatMap((d) => d.changes))

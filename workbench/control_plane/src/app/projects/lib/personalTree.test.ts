@@ -18,6 +18,7 @@ import {
   firstTeamSpaceId,
   personalEmptyLine,
   personalHeading,
+  isPersonalProject,
   personalPlaceCount,
   lookupRoots,
   moveDestinationRoots,
@@ -268,5 +269,15 @@ describe("the Folders and projects tile", () => {
     const filed = node("filed", { archived_at: "2026-10-30", children: [node("inside")] });
     expect(personalPlaceCount(node("root", { children: [deep, filed, node("p3")] }))).toBe(3);
     expect(personalPlaceCount(node("root"))).toBe(0);
+  });
+});
+
+describe("isPersonalProject (§9f.4 item 7)", () => {
+  it("answers only for a project that one of the two trees holds, at any depth", () => {
+    const mine = [node("root", { children: [node("area", { children: [node("deep")] })] })];
+    const team = [node("space", { children: [node("project")] })];
+    expect(["deep", "project", "hidden"].map((id) => isPersonalProject(id, mine, team))).toEqual([true, false, undefined]);
+    // Before the tree is read, the page knows nothing.
+    expect(isPersonalProject("project", [], [])).toBeUndefined();
   });
 });

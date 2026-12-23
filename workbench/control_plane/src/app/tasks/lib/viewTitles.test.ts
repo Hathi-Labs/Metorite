@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { MY_WORK_VIEWS } from "@/app/projects/lib/myWork";
 
 import { DISPOSITION_ACT_LABEL, DISPOSITION_LABEL, myListLabel } from "./utils";
-import { DISPOSITION_ACTS, DISPOSITION_WORDS, TASK_WORDS, VIEW_TITLES, dispositionWord, shortDispositionWord } from "./viewTitles";
+import { DISPOSITION_ACTS, DISPOSITION_WORDS, TASK_WORDS, VIEW_TITLES, type TaskPlace, dispositionWord, removalReceipt, shortDispositionWord } from "./viewTitles";
 
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 
@@ -64,19 +64,19 @@ describe("the plain words of §9f.4", () => {
 
   it("maps a stored disposition, in any case, and keeps any other value", () => {
     expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map((d) => dispositionWord(d))).toEqual([
-      "To sort", "Next action", "Waiting on someone", "Maybe later", "Kept as a note", "Deleted",
+      "To sort", "Next action", "Waiting on someone", "Maybe later", "Kept as a note", "Removed",
     ]);
     expect(["CALENDAR", "DONE", "none", "constructor"].map((d) => dispositionWord(d))).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
     expect(["NEXT", "SOMEDAY", "DONE"].map((d) => shortDispositionWord(d))).toEqual(["Next", "Maybe later", "Done"]);
   });
 
   it("says a state as a state, and an act as an act", () => {
-    // "Your triage now: Delete" reads as an order. It says "Deleted".
-    expect([DISPOSITION_WORDS.REFERENCE, DISPOSITION_WORDS.TRASH]).toEqual(["Kept as a note", "Deleted"]);
+    // "Your triage now: Delete" reads as an order. It says a state.
+    expect([DISPOSITION_WORDS.REFERENCE, DISPOSITION_WORDS.TRASH]).toEqual(["Kept as a note", "Removed"]);
     expect([DISPOSITION_ACTS.REFERENCE, DISPOSITION_ACTS.TRASH]).toEqual(["Keep as a note", "Delete"]);
-    expect(shortDispositionWord("TRASH")).toBe("Deleted");
+    expect(shortDispositionWord("TRASH")).toBe("Removed");
     expect(myListLabel("REFERENCE")).toBe("My list: Kept as a note");
-    expect(DISPOSITION_LABEL.TRASH).toBe("Deleted");
+    expect(DISPOSITION_LABEL.TRASH).toBe("Removed");
     expect(DISPOSITION_ACT_LABEL.REFERENCE).toBe("Keep as a note");
     expect(DISPOSITION_ACT_LABEL.DONE).toBe("Done");
     // The chip of the Projects panel drew the stored id: "REFERENCE · @computer".
@@ -84,15 +84,31 @@ describe("the plain words of §9f.4", () => {
     expect(read("components/ItemDetail.tsx")).toMatch(/\{DISPOSITION_ACT_LABEL\[d\]\}/);
   });
 
-  it("never says that a board task is deleted", () => {
-    // The board keeps the task. Only my lists lost it (`removal.ts`).
+  it('says "Deleted" only for a task that is known to be mine (§9f.4 item 7)', () => {
+    // The board keeps a board task. Only my lists lost it (`removal.ts`).
+    // With no place, or an unknown one, the word is true for each task.
+    expect(TASK_WORDS).toMatchObject({ deleted: "Deleted", removedFromLists: "Removed from my lists", removed: "Removed" });
+    expect([dispositionWord("trash"), dispositionWord("trash", "unknown"), myListLabel("TRASH")]).toEqual(["Removed", "Removed", "My list: Removed"]);
+    expect(dispositionWord("trash", "mine")).toBe("Deleted");
+    expect(["mine", "board", "unknown"].map((p) => removalReceipt(p as TaskPlace))).toEqual(["Deleted", "Removed from my lists", "Removed"]);
+    expect(["mine", "board", "unknown"].map((p) => removalReceipt(p as TaskPlace, 2))).toEqual(["Deleted 2 items", "Removed 2 items from my lists", "Removed 2 items"]);
+    expect(removalReceipt("board", 1)).toBe("Removed 1 item from my lists");
     expect(dispositionWord("trash", "board")).toBe("Removed from my lists");
     expect(shortDispositionWord("TRASH", "board")).toBe("Removed from my lists");
     expect(myListLabel("TRASH", "board")).toBe("My list: Removed from my lists");
     expect(myListLabel("TRASH", "mine")).toBe("My list: Deleted");
     expect(dispositionWord("REFERENCE", "board")).toBe("Kept as a note");
-    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/place = personalTask === false \? "board" : "mine"/);
-    expect(read("components/ItemDetail.tsx")).toMatch(/place=\{removal\.canPurge\(item\) \? "mine" : "board"\}/);
+    expect(read("../projects/components/TaskPanel.tsx")).toMatch(/place = personalTask === undefined \? "unknown" : personalTask \? "mine" : "board"/);
+    expect(read("components/ItemDetail.tsx")).toMatch(/place=\{removal\.place\(item\)\}/);
+    // The chat and the peek do not know the home, so they pass no place.
+    expect(read("../../components/tasks/TaskToolCards.tsx")).toMatch(/dispositionWord\(disposition\)/);
+    expect(read("../../components/CardFieldValue.tsx")).toMatch(/dispositionWord\(formatPlain\(text\)\)/);
+    // A hint on a board row names the act that the row takes.
+    for (const f of ["InboxCard", "InboxTable"]) expect(read(`components/${f}.tsx`)).toMatch(/kind === "board" \? .*REMOVE_LABEL/);
+    // No other file types the word of a removal.
+    for (const f of ["lib/taskStore.ts", "lib/utils.ts", "components/InboxCard.tsx", "components/InboxView.tsx", "components/ItemDetail.tsx"]) {
+      expect(read(f), f).not.toMatch(/TRASH: "(Deleted|Removed)|"Removed from my lists"/);
+    }
   });
 
   it("no screen types an old name again", () => {

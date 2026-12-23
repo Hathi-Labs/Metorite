@@ -694,13 +694,14 @@ _VIEW_QUERY: dict[str, dict[str, str]] = {
 #: The words the app draws for the STATE of a task, one per stored disposition
 #: (one_projects_app.md §9f.4). A copy of `DISPOSITION_WORDS` in `viewTitles.ts`
 #: with no NEXT, because the lists here say "next". The stored ids stay.
+#: TRASH says "Removed", because a count can hold personal and board tasks.
 #: Fence: ``test_skill_task_lens.py::test_the_list_words_are_the_app_words``.
 _LIST_WORDS: dict[str, str] = {
     "INBOX": "To sort",
     "WAITING": "Waiting on someone",
     "SOMEDAY": "Maybe later",
     "REFERENCE": "Kept as a note",
-    "TRASH": "Deleted",
+    "TRASH": "Removed",
 }
 
 

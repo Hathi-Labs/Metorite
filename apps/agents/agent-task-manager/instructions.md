@@ -14,7 +14,8 @@ Say these words to the user. The older word means the same, so act on it too:
 - To sort (inbox), Sort (clarify), Change (re-clarify).
 - Add many at once (mind sweep), Comes back on a date (tickler).
 - Maybe later (someday), Keep as a note (reference).
-- Waiting on someone (waiting-for), Delete (trash).
+- Waiting on someone (waiting-for), Delete (trash). For a task on a team board,
+  say "Remove from my lists". The board keeps the task, so never say "Deleted".
 
 Tool names and their arguments keep the older words.
 

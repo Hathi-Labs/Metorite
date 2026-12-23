@@ -1857,6 +1857,7 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 4. **"Personal space" and "Org spaces" are MW-3** (task 3755). PF-1 does not touch them.
 5. **The rule that keeps it so is U16.** The UX lint reports a GTD word that a member can read: Clarify, Re-clarify, Tickler, Mind sweep, Actionable, Someday, Waiting For and "next physical". It reads the surfaces of Projects, My Day and the task cards. It skips text that a member wrote, such as a task title. The rule lives in `e2e/visual/uxRules.ts`, with its row in `UX_RUBRIC.md`, one ledger row and one fixture.
 6. **The email inbox keeps its name.** The word "Inbox" changes only for the task list.
+7. **A removed task says only what the code knows.** A personal task says "Deleted", a board task says "Removed from my lists", and an unknown or mixed set says "Removed" (`placeOf` in `removal.ts`, fence `removal.test.ts`).
 
 ### 9f.5 The guess (PF-2)
 

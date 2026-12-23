@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 
-import { type RemovalScope, canPurge, removalLabel, removalLabelFor } from "./removal";
+import { type RemovalScope, canPurge, placeOf, removalLabel, removalLabelFor } from "./removal";
 import { useTaskStore } from "./taskStore";
 import type { MyTask } from "./types";
 
@@ -20,6 +20,7 @@ export function useRemoval() {
   return {
     scope,
     canPurge: (item: Pick<MyTask, "projectId">) => canPurge(item, scope),
+    place: (item: Pick<MyTask, "projectId" | "rootProjectId">) => placeOf([item], scope),
     label: (item: Pick<MyTask, "projectId">) => removalLabel(item, scope),
     labelFor: (items: readonly Pick<MyTask, "projectId">[]) => removalLabelFor(items, scope),
   };

@@ -10,6 +10,7 @@ import { type InboxKind, inboxRowActions } from "../lib/inbox";
 import { promoteAllowed } from "../lib/promote";
 import { relativeTime } from "../lib/utils";
 import { InboxOrigin } from "./InboxOrigin";
+import { REMOVE_LABEL } from "../lib/removal";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // Chip styling per SORT bucket: do-now reads loud (primary), reference/someday
@@ -144,7 +145,7 @@ export function InboxTable({
                             SORT_CHIP[s.sort],
                           ].join(" ")}
                         >
-                          {s.sortLabel}
+                          {s.sort === "trash" && kind === "board" ? REMOVE_LABEL : s.sortLabel}
                         </span>
                         {(s.sizeLabel || s.delegate) && (
                           <span className="text-[10px] text-muted-foreground">

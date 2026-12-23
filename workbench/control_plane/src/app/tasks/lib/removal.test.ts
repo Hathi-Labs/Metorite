@@ -38,6 +38,7 @@ import {
   REMOVE_LABEL,
   UNDO_WINDOW_SECONDS,
   canPurge,
+  placeOf,
   purgeable,
   removalCopy,
   removalLabel,
@@ -201,6 +202,61 @@ describe("delete in Next Actions", () => {
     expect(apiBulkDispose).toHaveBeenCalledWith(["board-task"], "TRASH");
     expect(apiPurgeItem).toHaveBeenCalledTimes(1);
     expect(apiPurgeItem).toHaveBeenCalledWith("my-task");
+  });
+
+  // §9f.4 item 7: "Deleted" needs proof that the task is mine, and "Removed
+  // from my lists" needs proof that a board holds it.
+  const label = () => useTaskStore.getState().undoSnapshot?.label;
+  const rows = [
+    task("mine-1", { disposition: "INBOX", rootProjectId: ROOT }),
+    task("mine-2", { disposition: "INBOX", projectId: AREA, rootProjectId: ROOT }),
+    task("board-1", { disposition: "INBOX", projectId: "p-1", rootProjectId: "space-1" }),
+    task("board-2", { disposition: "INBOX", projectId: "p-2", rootProjectId: "space-1" }),
+    // In a personal project below an Area: /my/areas does not list it.
+    task("nested", { disposition: "INBOX", projectId: "deep-1", rootProjectId: ROOT }),
+    task("no-root", { disposition: "INBOX", projectId: "p-9" }),
+  ];
+
+  it.each([
+    ["mine-1", "Deleted"],
+    ["mine-2", "Deleted"],
+    ["board-1", "Removed from my lists"],
+    ["nested", "Removed"],
+    ["no-root", "Removed"],
+  ])("the one-tap toast and the Sort toast of %s say %s", async (id, word) => {
+    vi.mocked(apiBulkDispose).mockResolvedValue([]);
+    useTaskStore.setState({ items: rows });
+    // "Not mine" on a row is this same call (`inbox.test.ts` pins it).
+    useTaskStore.getState().quickDispose(id, "TRASH");
+    expect(label()).toBe(word);
+    useTaskStore.setState({ items: rows, undoSnapshot: null, backend: "demo" });
+    useTaskStore.getState().clarify(id, { kind: "trash" });
+    expect(label()).toBe(word);
+    await vi.runAllTimersAsync();
+  });
+
+  it.each([
+    [["mine-1", "mine-2"], "Deleted 2 items"],
+    [["board-1"], "Removed 1 item from my lists"],
+    [["board-1", "board-2"], "Removed 2 items from my lists"],
+    [["mine-1", "board-1"], "Removed 2 items"],
+    [["board-1", "nested"], "Removed 2 items"],
+  ])("the toast of the selection %j says %s", async (ids, words) => {
+    vi.mocked(apiBulkDispose).mockResolvedValue([]);
+    useTaskStore.setState({ items: rows });
+    useTaskStore.getState().bulkDispose(ids, "TRASH");
+    expect(label()).toBe(words);
+    await vi.runAllTimersAsync();
+  });
+
+  it("claims nothing about a task while my own root is not read", () => {
+    const unread = { personalRootId: null, areaIds: [] };
+    expect(placeOf([rows[2]], unread)).toBe("unknown");
+    expect(placeOf([rows[0]], unread)).toBe("unknown");
+    expect(placeOf([], scope)).toBe("unknown");
+    useTaskStore.setState({ items: rows, personalRootId: null, areas: [], backend: "demo" });
+    useTaskStore.getState().quickDispose("board-1", "TRASH");
+    expect(label()).toBe("Removed");
   });
 
   it("the purge refuses a board row before any request, whatever put it there", async () => {

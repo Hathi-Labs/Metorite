@@ -193,9 +193,10 @@ function parseListRows(result: string): TaskRow[] {
       .map((s) => s.trim())
       .filter((s) => s && !s.startsWith("id="));
     const tag = tagM?.[1] ?? "";
-    // The tool prints the stored id. The member reads its word.
+    // The tool prints the stored id. The member reads its word. LOCAL and TEAM
+    // say who wrote the text, not where the task lives, so TRASH reads "Removed".
     const [disposition, ...source] = tag.split("·");
-    const shown = [dispositionWord(disposition, source[0] === "TEAM" ? "board" : "mine"), ...source].join("·");
+    const shown = [dispositionWord(disposition), ...source].join("·");
     rows.push({
       id: m[1],
       title: title || "(untitled)",

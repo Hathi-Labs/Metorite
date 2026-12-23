@@ -26,7 +26,7 @@ import { type TaskPlace, shortDispositionWord } from "@/app/tasks/lib/viewTitles
 /** The dispositions a member sets by hand on an open task. */
 export const STRIP_DISPOSITIONS: readonly Disposition[] = ["NEXT", "WAITING", "SOMEDAY"];
 
-export function MyWorkStrip({ taskId, place = "mine" }: { taskId: string; place?: TaskPlace }) {
+export function MyWorkStrip({ taskId, place = "unknown" }: { taskId: string; place?: TaskPlace }) {
   const item = useTaskStore((s) => s.items.find((i) => i.id === taskId));
   const quickDispose = useTaskStore((s) => s.quickDispose);
   if (!item) return null;

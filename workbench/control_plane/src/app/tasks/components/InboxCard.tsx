@@ -15,6 +15,7 @@ import { AttachmentChips } from "./AttachmentComposer";
 import { ContextMenu, type CtxItem } from "./ContextMenu";
 import { InboxOrigin } from "./InboxOrigin";
 import { useCardActions } from "../lib/useCardActions";
+import { REMOVE_LABEL } from "../lib/removal";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // The assistant's at-a-glance read of a capture — shown on the card so you see
@@ -88,8 +89,8 @@ export function InboxCard({
   });
 
   const hint = useMemo(
-    () => buildHint(item, people, projects, providers),
-    [item, people, projects, providers],
+    () => buildHint(item, kind, people, projects, providers),
+    [item, kind, people, projects, providers],
   );
 
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -395,12 +396,15 @@ export function InboxCard({
 /** Build the compact "what this will become" hint for a capture. */
 function buildHint(
   item: MyTask,
+  kind: InboxKind,
   people: Person[],
   projects: MyTasksProject[],
   providers: ConnectedProvider[],
 ) {
   const p = proposeClarification(item, people, projects);
-  const base = DISP_HINT[p.disposition];
+  const hint = DISP_HINT[p.disposition];
+  // A board task only leaves my lists, so its hint never says "Delete".
+  const base = p.disposition === "TRASH" && kind === "board" ? { ...hint, label: REMOVE_LABEL } : hint;
   const parts: string[] = [];
   if (p.disposition === "WAITING" && p.suggestedAssignee) {
     parts.push(p.suggestedAssignee.name);

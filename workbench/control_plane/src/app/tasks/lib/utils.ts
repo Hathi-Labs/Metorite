@@ -75,7 +75,7 @@ export const DISPOSITION_ACT_LABEL: Record<Disposition, string> = {
  * shared with the board. "My list: Next action" says which is which, where a
  * bare "NEXT ACTION" beside a Status of "In review" read as a second status.
  */
-export function myListLabel(disposition: Disposition, place: TaskPlace = "mine"): string {
+export function myListLabel(disposition: Disposition, place: TaskPlace = "unknown"): string {
   const word = disposition === "TRASH" ? dispositionWord(disposition, place) : DISPOSITION_LABEL[disposition];
   return `My list: ${word}`;
 }

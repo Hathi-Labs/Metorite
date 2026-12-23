@@ -1751,10 +1751,14 @@ def test_the_old_and_the_new_words_of_the_task_inbox_load_projects() -> None:
     for words in (
         "Clarify my inbox", "clarify my tasks", "show my task inbox",
         "sort my tasks", "show my To sort", "what is in To sort?", "What's in To sort?",
-        "open the To sort list", "show To sort", "show me To sort",
-        "how many are in To sort", "add this to To sort", "put it in To sort",
+        "open the To sort list", "show the To sort list", "add this to my To sort list",
+        "put it in the To sort list",
     ):
         assert tp.matched_layer("projects", words) == "words", words
     for words in ("I need to sort my mail", "help me to sort this out", "show my inbox",
-                  "log in to sort the invoices", "how to sort list items in Excel"):
+                  "log in to sort the invoices", "how to sort list items in Excel",
+                  "log it in to sort the invoices", "sign them in to sort the files",
+                  "fill it in to sort by vendor", "pull that in to sort out later",
+                  "show me to sort a column in Excel",
+                  "there are not many in to sort the boxes", "I need to to sort this"):
         assert tp.matched_layer("projects", words) is None, words

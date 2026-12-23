@@ -26,6 +26,7 @@
 
 import { isPersonalTask } from "./clarify";
 import type { MyTask } from "./types";
+import type { TaskPlace } from "./viewTitles";
 
 /** My root and my Areas: what decides whether a task is mine to purge. */
 export interface RemovalScope {
@@ -40,6 +41,26 @@ export interface RemovalScope {
  */
 export function canPurge(item: Pick<MyTask, "projectId">, scope: RemovalScope): boolean {
   return isPersonalTask(item, scope.personalRootId, scope.areaIds);
+}
+
+/**
+ * What the code KNOWS about where these tasks live, for the word of a removal
+ * (§9f.4 item 7). "Not purgeable" does not prove a board task: my root may not
+ * be read yet, and `/my/areas` lists no archived and no nested personal
+ * project. The root of the task's own tree proves it. A mixed set is unknown.
+ */
+export function placeOf(
+  items: readonly Pick<MyTask, "projectId" | "rootProjectId">[],
+  scope: RemovalScope,
+): TaskPlace {
+  const places = new Set(
+    items.map((i): TaskPlace => {
+      if (canPurge(i, scope)) return "mine";
+      const known = scope.personalRootId !== null && !!i.rootProjectId;
+      return known && i.rootProjectId !== scope.personalRootId ? "board" : "unknown";
+    }),
+  );
+  return places.size === 1 ? [...places][0] : "unknown";
 }
 
 /**
