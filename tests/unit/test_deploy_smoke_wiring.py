@@ -52,6 +52,14 @@ def jobs() -> dict:
     return yaml.safe_load(_read(WORKFLOW))["jobs"]
 
 
+def _own_tmp(step: str, repo: Path) -> str:
+    """The step with a /tmp of its own. On a shared box another user can own
+    /tmp/smoke.log, and two runs at the same time would share it."""
+    tmp = repo / "tmp"
+    tmp.mkdir(exist_ok=True)
+    return step.replace("/tmp/", f"{tmp.as_posix()}/")
+
+
 def _smoke_step(jobs: dict) -> str:
     steps = jobs["chat-smoke"]["steps"]
     return next(s["run"] for s in steps if "smoke_chat.sh" in s.get("run", ""))
@@ -601,7 +609,7 @@ def runner(tmp_path: Path):
 
     def run(jobs: dict, **extra: str) -> subprocess.CompletedProcess:
         step = repo / "step.sh"
-        step.write_text(_smoke_step(jobs), encoding="utf-8", newline="\n")
+        step.write_text(_own_tmp(_smoke_step(jobs), repo), encoding="utf-8", newline="\n")
         env = dict(os.environ)
         env.update(PATH=f"{binr}{os.pathsep}{env.get('PATH', '')}", FAKE=fake.as_posix(),
                    HOME=home.as_posix(), SSH_HOST="10.0.0.1", SSH_USER="acb",
@@ -924,7 +932,7 @@ def test_the_health_step_over_the_unit_states(tmp_path: Path, state_rc: str, pro
                      (HOST_KEY_LIB, repo / "scripts" / HOST_KEY_LIB.name),
                      (PINNED, repo / "deploy" / "hostinger" / PINNED.name)):
         shutil.copy(src, dst)
-    (repo / "step.sh").write_text(_health_step(), encoding="utf-8", newline="\n")
+    (repo / "step.sh").write_text(_own_tmp(_health_step(), repo), encoding="utf-8", newline="\n")
     env = dict(os.environ, PATH=f"{binr}{os.pathsep}{os.environ.get('PATH', '')}",
                FAKE=fake.as_posix(), HOME=home.as_posix(), SSH_HOST="10.0.0.1",
                SSH_USER="acb", SSH_PORT="22", SSH_KEY="k", CONNECT_BUDGET="30",

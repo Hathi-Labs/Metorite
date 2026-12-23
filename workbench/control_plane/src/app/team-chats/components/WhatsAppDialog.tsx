@@ -43,6 +43,7 @@ import {
   POLL_MS,
   RISK_WORDS,
   SCAN_STEPS,
+  allReaders,
   groupSize,
   holeLines,
   lastMessageLine,
@@ -54,6 +55,7 @@ import {
   stateLine,
   stateTitle,
   stateTone,
+  stayingReaders,
   type Screen,
 } from "../lib/connect";
 import { keepDays, type Keep, type Person } from "../lib/words";
@@ -62,12 +64,15 @@ import PeoplePicker from "./PeoplePicker";
 
 export default function WhatsAppDialog({
   me,
+  chats,
   first,
   onClose,
   onStatus,
   onLinked,
 }: {
   me: Person;
+  /** The groups of the page. A link again keeps the readers of its group. */
+  chats: readonly TeamChat[];
   /** The answer that showed the entry, so the dialog opens with no wait. */
   first: WaStatus | null;
   onClose: () => void;
@@ -160,6 +165,7 @@ export default function WhatsAppDialog({
           <PickForm
             group={picked}
             me={me}
+            chats={chats}
             onBack={() => setPicked(null)}
             onLinked={(chat) => {
               onLinked(chat, picked.title);
@@ -456,21 +462,30 @@ function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
 export function PickForm({
   group,
   me,
+  chats,
   onBack,
   onLinked,
 }: {
   group: WaGroup;
   me: Person;
+  chats: readonly TeamChat[];
   onBack: () => void;
   onLinked: (chat: TeamChat) => void;
 }) {
   const [people, setPeople] = useState<Person[]>([]);
   const [keep, setKeep] = useState<Keep>("365");
-  const [posted, setPosted] = useState(false);
+  /**
+   * The words that the admin says they posted. A change of the readers gives
+   * other words, also when another admin makes it, so the tick is off again.
+   */
+  const [postedWords, setPostedWords] = useState<string | null>(null);
   const [join, setJoin] = useState(group.file_channel_id !== null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const notice = pickNotice(people, me);
+  const stay = stayingReaders(group, join, chats);
+  const notice = people.length > 0 && stay !== null ? pickNotice(allReaders(stay, people), me) : null;
+  const posted = notice !== null && postedWords === notice;
+  const goesOn = Boolean(group.kept_channel_id) || (join && group.file_channel_id !== null);
 
   async function send() {
     if (sending) return;
@@ -491,7 +506,7 @@ export function PickForm({
         readers: people.map((p) => p.email),
         keep_days: keepDays(keep),
         notice_confirmed: true,
-        ...(join && group.file_channel_id ? { join_channel_id: group.file_channel_id } : {}),
+        ...(join && group.file_channel_id && !group.kept_channel_id ? { join_channel_id: group.file_channel_id } : {}),
       });
       onLinked(chat);
     } catch (err) {
@@ -516,14 +531,15 @@ export function PickForm({
         <PeoplePicker
           people={people}
           me={me.email}
-          onChange={(next) => {
-            // A new list makes a new notice, so the admin posts it and ticks again.
-            setPeople(next);
-            setPosted(false);
-          }}
+          onChange={setPeople}
+          already={stay ?? []}
           disabled={sending}
         />
-        {group.file_channel_id ? (
+        {group.kept_channel_id ? (
+          <p className="text-xs text-muted-foreground">
+            This group was linked before. New messages go to the same group, and it keeps its time.
+          </p>
+        ) : group.file_channel_id ? (
           <label className="flex items-start gap-2 text-sm text-foreground">
             <Checkbox checked={join} onChange={(e) => setJoin(e.target.checked)} className="mt-0.5" />
             <span className="flex flex-col gap-0.5">
@@ -535,7 +551,7 @@ export function PickForm({
             </span>
           </label>
         ) : null}
-        {join && group.file_channel_id ? null : (
+        {goesOn ? null : (
           <div className="flex flex-col gap-1.5">
             <label htmlFor="wa-keep" className="text-xs font-medium text-foreground">
               Keep messages for
@@ -543,13 +559,17 @@ export function PickForm({
             <KeepSelect id="wa-keep" value={keep} onChange={setKeep} disabled={sending} />
           </div>
         )}
-        {notice === null ? (
+        {stay === null ? (
+          <p role="alert" className="text-xs text-destructive">
+            The people who read this group did not load yet. Wait a minute, or open the page again.
+          </p>
+        ) : notice === null ? (
           <p className="rounded-lg bg-muted px-3 py-3 text-sm text-muted-foreground">{NO_READER_LINE}</p>
         ) : (
           <>
             <Notice text={notice} />
             <label className="flex items-center gap-2 text-sm text-foreground">
-              <Checkbox checked={posted} onChange={(e) => setPosted(e.target.checked)} />I posted this notice
+              <Checkbox checked={posted} onChange={(e) => setPostedWords(e.target.checked ? notice : null)} />I posted this notice
               in the group
             </label>
           </>
@@ -564,7 +584,7 @@ export function PickForm({
         <Button type="button" variant="ghost" size="sm" onClick={onBack} disabled={sending}>
           Back
         </Button>
-        <Button type="submit" size="sm" loading={sending} disabled={!mayLink(people, posted, sending)}>
+        <Button type="submit" size="sm" loading={sending} disabled={stay === null || !mayLink(people, posted, sending)}>
           Link group
         </Button>
       </footer>

@@ -7,8 +7,7 @@
  * opens Team chats, which reads the file once and deletes it.
  *
  * - Its scope is `/team-chats/share`, and `src/lib/sharedFile.ts` registers it.
- *   So no other request of the app starts it. `sw.js` keeps its scope `/`, and
- *   it still has no fetch handler.
+ *   `sw.js` keeps its scope `/`, and it still has no fetch handler.
  * - The file does not leave the phone here. The admin sends it from the dialog.
  * - It answers one method and one path. Each other request goes to the server.
  *

@@ -311,6 +311,11 @@ class TestTheResolverOnRealSql:
         assert drafted == about_sig == main
         assert got["signature"] == main
         assert got["signature_text"] == put["signature_text"] == sig.signature_text(main)
+        # SG-5b: with the flag off, the text of a reply and of a forward is
+        # the text of new mail.
+        for body in (got, put):
+            assert {body[f"signature_text_{k}"] for k in ("reply", "forward")} == {
+                body["signature_text"]}
 
     async def test_the_settings_answers_seed_the_template_text(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
@@ -333,6 +338,35 @@ class TestTheResolverOnRealSql:
             release_tenant(token)
         assert got["signature"] == _STORED
         assert got["signature_text"] == signature_render.render("classic", _FIELDS)[1]
+
+    @pytest.mark.parametrize("reply_mode", ["full", "short", "none"])
+    async def test_the_settings_answers_carry_the_text_of_a_reply_and_a_forward(
+        self, promoted, app_engine, monkeypatch, reply_mode,  # noqa: F811
+    ):
+        """SG-5b, §23.3.6 decision 11. The GET and the PUT give the text of
+        each kind, and the text of new mail stays the full layout."""
+        _flag(monkeypatch, "*")
+        owner, acc = _box(promoted)
+        _seed_settings(promoted.admin_engine, org=promoted.org_b, account_id=acc,
+                       reply_mode=reply_mode)
+        user = UserContext(
+            email=owner, role=UserRole.EMPLOYEE, organization_id=promoted.org_b,
+            access=EffectiveAccess(role_granted=frozenset({"feature:email"})))
+        token = bind_tenant(promoted.org_b)
+        try:
+            async with tenant_engine_scope(_app_dsn(promoted)):
+                got = await assistant_mod.get_assistant_settings(account_id=acc, user=user)
+                put = await assistant_mod.put_assistant_settings(
+                    AssistantSettingsModel(account_id=acc, signature=_STORED), user=user)
+        finally:
+            release_tenant(token)
+        full = signature_render.render("classic", _FIELDS)[1]
+        short = signature_render.render(signature_render.SHORT_LAYOUT, _FIELDS)[1]
+        assert full != short
+        want = {"full": full, "short": short, "none": ""}[reply_mode]
+        for body in (got, put):
+            assert (body["signature_text"], body["signature_text_reply"],
+                    body["signature_text_forward"]) == (full, want, want)
 
 
 # ── The writer of SG-3a (§23.3.10) ──────────────────────────────────────────

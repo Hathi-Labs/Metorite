@@ -96,6 +96,8 @@ def test_each_line_names_its_policy_or_says_no_policy_recorded() -> None:
         "Sent you a reminder as a push (no policy recorded)")
     assert gather.sent_line(_row("due_summary", "web_push")) == (
         "Sent you the summary of what is due as a push (no policy recorded)")
+    assert gather.sent_line(_row("groups_summary", "web_push")) == (
+        "Sent you the counts of your team chats as a push (no policy recorded)")
 
 
 def test_acted_claims_are_built_by_code_ranked_and_counted() -> None:

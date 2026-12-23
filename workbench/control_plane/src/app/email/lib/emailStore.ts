@@ -2506,7 +2506,14 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   replaceAccount: (account) => {
     const before = get().accounts;
-    set({ accounts: before.map((a) => (a.id === account.id ? account : a)) });
+    // EM-S11: only the list read carries the run in flight. An answer about
+    // one mailbox keeps the run that the store holds, so a rename in the
+    // middle of a run does not read as its end.
+    set({
+      accounts: before.map((a) =>
+        a.id === account.id ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob } : a,
+      ),
+    });
     // A copy from the server can carry another flag of the pool, so the one
     // reconciliation runs here too (EM-T8g-2 review round 2).
     get().applyPoolChange(before);

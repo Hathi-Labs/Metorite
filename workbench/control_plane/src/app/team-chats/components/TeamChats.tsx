@@ -42,7 +42,7 @@ import {
   type TeamChat,
   type WaStatus,
 } from "../lib/api";
-import { showsBrief } from "../lib/brief";
+import { briefDay, showsBrief } from "../lib/brief";
 import { entryLabel, entryShows } from "../lib/connect";
 import { groupOfFile } from "../lib/dialog";
 import { startListPoll } from "../lib/listPoll";
@@ -372,7 +372,10 @@ export default function TeamChats() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {ownBar ? null : <AppTopBar title="Team chats" actions={addButton} />}
-      {list.data?.on === true && routeId === null && showsBrief(chats) ? <DailyBrief /> : null}
+      {list.data?.on === true && routeId === null && showsBrief(chats) ? (
+        // A new link, such as a tap on the morning push, starts the brief again.
+        <DailyBrief key={query.get("brief") ?? ""} first={briefDay(query.get("brief"))} />
+      ) : null}
       {body}
       {/* The shell jobs (`team_chats.md` §8). "Add a group" opens no form for a member who cannot manage. */}
       <ShellJob id="add-group" ready={!list.loading} onOpen={() => canManage && setDialog({ act: "add" })} />
@@ -395,6 +398,7 @@ export default function TeamChats() {
       {dialog?.act === "whatsapp" ? (
         <WhatsAppDialog
           me={me}
+          chats={chats}
           first={whatsapp.status}
           onClose={close}
           onStatus={whatsapp.setStatus}

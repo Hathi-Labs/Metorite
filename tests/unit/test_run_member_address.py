@@ -481,6 +481,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "the address argument of an admin tool, not the run identity",
     ("org_admin_tools.py", "_email_arg", "text.partition('@')"):
         "the address argument of an admin tool, not the run identity",
+    ("whatsapp_group_tools.py", "_person_name", "address.split('@')"):
+        "a reader of a WhatsApp group, for the name on the card (task 6470)",
 }
 
 #: The string methods that test or split on an ``@``.

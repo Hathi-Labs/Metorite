@@ -420,3 +420,50 @@ test.describe("a file from the share sheet", () => {
     expect(await page.evaluate(() => caches.has("shared-file"))).toBe(false);
   });
 });
+
+/** Link a group that was here before (TC-WA-3, §7.12.6 item 4, task 6470). */
+test.describe("a WhatsApp group that goes on", () => {
+  test.setTimeout(90_000);
+
+  test("the notice names the readers who stay, and a new reader takes the tick off", async ({ page }) => {
+    const world = await openTeamChats(page);
+    await page.route("**/api/team-chats/whatsapp", (route) =>
+      route.fulfill({
+        json: {
+          state: "connected", name: "Shop front", last_message_at: null, risk_read: true,
+          holes: { count: 0, oldest_from: null, shown: [] },
+        },
+      }),
+    );
+    await page.route("**/api/team-chats/whatsapp/groups", (route) =>
+      route.fulfill({
+        json: {
+          groups: [
+            { id: "g1@g.us", title: "Dispatch", size: 6, linked: false, file_channel_id: null, kept_channel_id: ID },
+          ],
+        },
+      }),
+    );
+    await page.reload();
+    await page.getByRole("button", { name: /WhatsApp/ }).first().click();
+    await page.getByRole("button", { name: "Pick Dispatch" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByPlaceholder("Add a person").click();
+    await page.keyboard.type("Asha");
+    await page.getByRole("option", { name: /Asha Rao/ }).click();
+    await expect(dialog.getByText("These people can look it up: Arun Nair, Meena Iyer and Asha Rao.")).toBeVisible();
+    const tick = dialog.getByRole("checkbox", { name: "I posted this notice in the group" });
+    const link = dialog.getByRole("button", { name: "Link group" });
+    await tick.click();
+    await expect(link).toBeEnabled();
+
+    // Another admin adds Ravi. The list reads again, so the words are not the posted ones.
+    const RAVI = reader("ravi@acme.example", "Ravi Shah");
+    world.list = { status: 200, body: { chats: [{ ...CHAT, readers: [ARUN, MEENA, RAVI] }], can_manage: true } };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(dialog.getByText("Arun Nair, Meena Iyer, Ravi Shah and Asha Rao.")).toBeVisible();
+    await expect(tick).not.toBeChecked();
+    await expect(link).toBeDisabled();
+    expect(world.sent).toEqual([]);
+  });
+});

@@ -95,8 +95,9 @@ def test_item1_the_gateway_serves_the_door_and_caddy_routes_no_internal_path() -
 
     served = {ctx.path for ctx in iter_route_contexts(app.routes)
               if ctx.path.startswith("/internal/team-chats")}
-    assert served == {kit.INGEST, kit.EVENT}
-    assert {kit.INGEST, kit.EVENT} <= PUBLIC_ROUTES
+    paths = {kit.INGEST, kit.EVENT, "/internal/team-chats/voice"}
+    assert served == paths
+    assert paths <= PUBLIC_ROUTES
     for name in ("Caddyfile", "Caddyfile.staging"):
         caddy = (_ROOT / "deploy" / "hostinger" / "caddy" / name).read_text(encoding="utf-8")
         assert "@internal path /internal/*" in caddy and "respond @internal 404" in caddy

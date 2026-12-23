@@ -32,7 +32,7 @@ function fakeCaches() {
       stores.set(name, store);
       return {
         put: async (key: string, res: Response) => void store.set(key, res),
-        match: async (key: string) => store.get(key),
+        match: async (key: string) => store.get(key)?.clone(),
         delete: async (key: string) => store.delete(key),
       };
     },

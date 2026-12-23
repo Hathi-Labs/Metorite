@@ -109,7 +109,7 @@ export function importPanelShows(account: StageFields & Pick<EmailAccount, "impo
  *  `connect.ts` needs `initialSyncDone` false, and a Resync keeps it true, so
  *  until then a `resyncing` row does not refresh. The fence is
  *  `email-sync-banner-polls` in `onboarding.test.ts`. */
-export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing" | "history";
+export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing" | "history" | "sorting";
 
 /** The words of each phase. Each one says that the sync still runs. */
 export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
@@ -120,7 +120,15 @@ export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
   // HIST-3 (task 5264, §14.4.5b): the run of older mail after an extend.
   // The row holds Stop.
   history: "Importing older mail",
+  // EM-S11 (D-EM-73, §14.4.6b): a run of the rules over older mail.
+  sorting: "Sorting with your rules",
 };
+
+/** The line of a sorting row while the run fetches the older mail. */
+export const SORT_DOWNLOADING_LINE = "Getting older mail to sort";
+
+/** What the bar of a sorting row names, for assistive technology. */
+export const SORT_PROGRESS_LABEL = "Sorting progress";
 
 /** The phase that EM-S6 adds: the mailbox waits for the member to choose a
  *  range, so no sync runs and no row draws. */
@@ -153,7 +161,7 @@ type BannerFields = Pick<EmailAccount, "id"> &
   Partial<
     Pick<
       EmailAccount,
-      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate"
+      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate" | "rulesJob"
     >
   >;
 
@@ -173,6 +181,36 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
   if (phase === null || phase === undefined) return "starting";
   if (phase === "counting" || phase === "importing") return phase;
   return null;
+}
+
+/**
+ * The row of a run of the rules over older mail (EM-S11, §14.4.6b), or null.
+ *
+ * An import or a Resync row wins, so the mailbox has one row at most. The
+ * header and the rules step both draw from this.
+ */
+export function sortingRow<A extends BannerFields>(
+  account: A,
+  opts: { locale?: string } = {},
+): SyncBannerRow<A> | null {
+  const job = account.rulesJob;
+  if (!job || bannerPhase(account)) return null;
+  const phase = "sorting" as const;
+  if (job.phase === "downloading") {
+    return { account, phase, line: SORT_DOWNLOADING_LINE, percent: null, detail: "" };
+  }
+  const line = SYNC_BANNER_LINES.sorting;
+  // No total: no number is true, so the row draws the words only.
+  if (!(job.total > 0)) return { account, phase, line, percent: null, detail: "" };
+  const fmt = new Intl.NumberFormat(opts.locale);
+  const done = Math.max(0, Math.min(job.processed, job.total));
+  return {
+    account,
+    phase,
+    line,
+    percent: Math.min(SYNC_BANNER_MAX_PERCENT, Math.floor((done / job.total) * 100)),
+    detail: `${fmt.format(done)} of ${fmt.format(job.total)} ${job.total === 1 ? "email" : "emails"}`,
+  };
 }
 
 /**
@@ -196,17 +234,25 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
  * The progress: with an estimate above 0, the percent is
  * `importCount / importEstimate`, capped at 99. With no estimate, the row
  * shows the count.
+ *
+ * EM-S11: a mailbox with no import row and a run of the rules in flight gets
+ * a `sorting` row (`sortingRow`). The mailbox of the rules step
+ * (`rulesStep`) gets none, because the step draws it.
  */
 export function syncBanners<A extends BannerFields & StageFields>(
   accounts: ReadonlyArray<A>,
   inView: string | null = null,
-  opts: { locale?: string } = {},
+  opts: { locale?: string; rulesStep?: string | null } = {},
 ): SyncBannerRow<A>[] {
   const fmt = new Intl.NumberFormat(opts.locale);
   const rows: SyncBannerRow<A>[] = [];
   for (const account of accounts) {
     const phase = bannerPhase(account);
-    if (!phase) continue;
+    if (!phase) {
+      const sorting = account.id === opts.rulesStep ? null : sortingRow(account, opts);
+      if (sorting) rows.push(sorting);
+      continue;
+    }
     if (account.id === inView && importPanelShows(account)) continue;
     const count =
       typeof account.importCount === "number" && account.importCount > 0 ? account.importCount : 0;

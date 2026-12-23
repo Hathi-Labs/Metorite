@@ -1716,6 +1716,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_recycle_r8.py.
     crm_recycle_bin_orgs: str = ""
 
+    # `crm_rule_fields_orgs` (WS-53 CRM-Q34-8, task 3702, 2026-12-22) lists the
+    # organization ids whose business rules may name one field
+    # (`crm_platform.md` §18.17.3), in the grammar of `crm_orgs`. Default empty
+    # means NO organization (fail closed). An org needs a place on
+    # `crm_answer_first_orgs` too. Off the list, a proposal takes no field and
+    # each route answers as before. The gateway reader is
+    # `gateway.routes.crm.flags.rule_fields_allowed`, and the run side is
+    # `acb_skills.crm_tools.rule_fields_org_on`. A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_rule_fields_r8.py.
+    crm_rule_fields_orgs: str = ""
+
     # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
     # ids whose members save a funnel and pin it to the CRM Home
     # (`crm_complete.md` §7a, 5e), in the grammar of `crm_orgs`. Default empty
@@ -3467,6 +3479,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_chats_connect_orgs: str = ""
 
+    # ── The morning push of the groups (TC-9d, task 6328) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and WEB_PUSH_ENABLED on too, a
+    # member who reads a group gets one push on a working morning, with the
+    # counts of yesterday. It holds no text and no name. The one reader is
+    # `gateway.team_channels.flags.team_chats_day_push_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it,
+    # because it reaches a real person (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_team_chats_day_push_r8.py, tests/unit/test_flag_reload.py.
+    team_chats_day_push_orgs: str = ""
+
     # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty closes no
@@ -3491,6 +3515,20 @@ class FlagRegistry(BaseSettings):
     # because it stores the words of real people and a model reads them.
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
+
+    # ── The voice notes of a linked group (TC-8b, task 6464) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway asks the link service for the audio of a voice note of
+    # a linked group, and a speech service turns it into text. The org pays.
+    # Off, no audio is asked for and the door of the audio answers a signed
+    # 404. The one reader is
+    # `gateway.team_channels.flags.team_chats_voice_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_team_chats_voice_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_voice_orgs: str = ""
 
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
@@ -3841,8 +3879,10 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_day_push_orgs
     team_chats_off_orgs
     team_chats_orgs
+    team_chats_voice_orgs
     teams_orgs
     today_rule_orgs
     tool_search_orgs

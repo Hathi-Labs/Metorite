@@ -229,3 +229,85 @@ class TestTheChatRootReaders:
              "children": []}]})
         out = await skill_projects.projects_tree()
         assert "[project]" in out and "[space]" not in out
+
+    async def test_a_create_at_the_top_finds_no_twin_under_a_hidden_parent(self, monkeypatch):
+        """``writes._same_name_sibling`` (task 3885). A node under a hidden parent
+        has no parent id now. Before the skip, it read as a top-level twin of a
+        new space with its name, and the create stopped on a false twin."""
+        fake_gateway(monkeypatch, lambda call: {"total": 2, "rows": [
+            {"id": CHILD, "name": "Granted", "kind": "project", **SLICE_TWO,
+             "children": []},
+            {"id": SPACE, "name": "Sales", "kind": "project",
+             "parent_project_id": None, "parent_hidden": False, "children": []}]})
+        assert await W._same_name_sibling("granted", None) is None
+        twin = await W._same_name_sibling("sales", None)
+        assert twin is not None and twin["id"] == SPACE
+
+
+class TestTheGatewayHidesTheId:
+    """Task 3885, slice 2: the gateway sends no id of a hidden parent. The R8
+    file runs the real routes. These pin the one seam with a fake read."""
+
+    @staticmethod
+    def _reads(monkeypatch, seen: set[str]) -> list[set[str]]:
+        from gateway.routes.projects import tree
+
+        asked: list[set[str]] = []
+
+        async def fake(db, vis, ids):
+            ids = {str(i) for i in ids if i}
+            asked.append(ids)
+            return ids & seen
+
+        monkeypatch.setattr(tree, "visible_parent_ids", fake)
+        return asked
+
+    async def test_a_hidden_parent_id_goes_null_and_a_seen_one_stays(self, monkeypatch):
+        from gateway.routes.projects.tree import attach_parent_hidden
+
+        self._reads(monkeypatch, {SPACE})
+        hidden = {"id": "n1", "parent_project_id": CHILD}
+        seen = {"id": "n2", "parent_project_id": SPACE}
+        root = {"id": "n3", "parent_project_id": None}
+        await attach_parent_hidden(None, None, [hidden, seen, root])
+        assert hidden == {"id": "n1", "parent_project_id": None, "parent_hidden": True}
+        assert seen["parent_project_id"] == SPACE and seen["parent_hidden"] is False
+        assert root["parent_project_id"] is None and root["parent_hidden"] is False
+
+    async def test_a_known_parent_needs_no_read_and_keeps_its_id(self, monkeypatch):
+        from gateway.routes.projects.tree import attach_parent_hidden
+
+        asked = self._reads(monkeypatch, set())
+        node = {"id": "n1", "parent_project_id": CHILD}
+        await attach_parent_hidden(None, None, [node], known=[CHILD])
+        assert node["parent_project_id"] == CHILD and node["parent_hidden"] is False
+        assert asked == [set()]
+
+    async def test_the_412_body_names_no_hidden_parent(self, monkeypatch):
+        """``tree.require_node_precondition``: the ``current`` row of a 412."""
+        from fastapi import HTTPException
+        from gateway.routes.projects import tree
+
+        self._reads(monkeypatch, set())
+
+        def stale(row, if_match, current):
+            raise HTTPException(status_code=412, detail={"current": current})
+
+        monkeypatch.setattr(tree, "require_precondition", stale)
+        monkeypatch.setattr(tree, "row_to_dict",
+                            lambda row, model: {"id": "n1", "parent_project_id": CHILD})
+        with pytest.raises(HTTPException) as caught:
+            await tree.require_node_precondition(None, None, object(), "W/\"x\"")
+        assert caught.value.status_code == 412
+        assert caught.value.detail["current"] == {
+            "id": "n1", "parent_project_id": None, "parent_hidden": True}
+
+    async def test_a_write_that_passes_reads_no_visibility(self, monkeypatch):
+        from gateway.routes.projects import tree
+
+        asked = self._reads(monkeypatch, set())
+        monkeypatch.setattr(tree, "require_precondition", lambda row, if_match, current: None)
+        monkeypatch.setattr(tree, "row_to_dict", lambda row, model: {"id": "n1"})
+        await tree.require_node_precondition(None, None, object(), None)
+        assert asked == []
+
