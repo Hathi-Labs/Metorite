@@ -174,10 +174,22 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
  */
 
+/**
+ * The version of a CLI for the wire. The number comes out of the line first:
+ * a cut of the whole line can end inside the number, and a part of a number
+ * reads as another version (§20.5). @param {unknown} line
+ */
+export function wireVersion(line) {
+  if (typeof line !== 'string') return '';
+  const plain = line.replace(/[\p{C}]/gu, ' ').trim();
+  const number = /\d+(?:\.\d+)+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?/.exec(plain);
+  return (number ? number[0] : plain).slice(0, WIRE.VERSION_MAX).trim();
+}
+
 /** The CLIs of this machine, as the report names them (§7). @returns {AgentRow[]} */
 export function agentRows() {
   return agentsReport().agents.filter((a) => a.found && CLI_KEY.test(a.id)).slice(0, WIRE.AGENTS_MAX).map((a) => {
-    const v = typeof a.version === 'string' ? a.version.replace(/[\p{C}]/gu, ' ').trim().slice(0, WIRE.VERSION_MAX).trim() : '';
+    const v = wireVersion(a.version);
     return { agent: a.id, version: v || null, signed_in: a.signedIn, proof: a.proof.start };
   });
 }
