@@ -2481,7 +2481,10 @@ It also opens `replace` of `studio_push` and `studio_check`, so an agent can
 overwrite a draft of its member with a whole folder (STU-MCP S2). An agent whose
 member can open an app and does not own it then reads the address of the owner.
 Flip it together with `STUDIO_REVISIONS_ORGS`, because the member undoes an
-overwrite in the history of Studio. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
+overwrite in the history of Studio.
+
+The one reader of `STUDIO_MCP_PUBLISH_ORGS` is
+`acb_auth.agent_oauth.studio_publish_allowed`, which
 `gateway.routes.studio.flags.mcp_publish_allowed` calls.
 
 The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
