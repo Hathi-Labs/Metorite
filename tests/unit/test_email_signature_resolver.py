@@ -1970,6 +1970,14 @@ def test_6608_a_strip_leaves_the_sentence_and_takes_the_signature() -> None:
         assert drafting._fold_own(forms, gone) != drafting._fold_own(forms, _CALL)
 
 
+def test_6608_only_a_compare_folds_the_white_space_first() -> None:
+    """A seal of main does not find a form that a line end splits. A digest
+    that did would refuse the old card."""
+    split = "Please ask Ravi\nKumar."
+    assert drafting._fold_draft(_NAME, split) == "please ask ."
+    assert drafting._fold_draft(_NAME, split, seal=True) == "please ask ravi kumar."
+
+
 @pytest.mark.parametrize("sentence", ["so {} will call you at five.", "{} will call you."])
 def test_6608_a_wrapped_copy_of_a_draft_folds_the_same(sentence: str) -> None:
     """The live HTML of Outlook wraps a line straight after the name."""

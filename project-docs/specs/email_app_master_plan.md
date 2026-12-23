@@ -25529,23 +25529,36 @@ The text "Ravi Kumar will call you at five." then held the signature, so the mai
 none, and the HTML had the signature block inside the sentence.
 
 - **The rule.** A match of a form of ONE line does not count when white space and then a word with
-  a small first letter follow it on the same line. Each other match counts as before. A form of two or more lines counts
-  everywhere. The text is signed when any match counts, and the HTML swap takes the first one.
+  a small first letter follow it on the same line. Each other match counts as before. A form of two
+  or more lines counts everywhere. The text is signed when any match counts, and the HTML swap takes the first one.
 - **A contact word is no sentence.** The match counts when that one next word holds `@`, `:` or `/`,
   or a dot with a letter or a digit on both sides. So "Ravi Kumar ravi@example.com",
   "Ravi Kumar contoso.com" and "Ravi Kumar mobile: +91…" stay signed. The dot in "will." is no
   inner dot.
+- **A phone label is no sentence.** The match also counts when "+", ":" or a phone number comes
+  directly after that one word. A phone number has six digits or more, with only spaces, "-", ".",
+  "(" and ")" between them, and it can start with "(". So "Ravi Kumar m 98450 12345" and
+  "Ravi Kumar mobile : +91…" stay signed. "Ravi Kumar has 3 questions" stays a sentence.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
   copy. `signatureCases.json` runs both.
 - **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
   signed, and that rule gives them two signatures.
-- The HTML of a Gmail draft takes the same rule (`_holds_signature`). The strips take it too, so
+- The HTML of a Gmail draft takes the same rule (`_holds_signature`). There, the start of a block
+  and a table cell also end the line. The strips take the rule too, so
   "Draft with AI" gets the whole sentence.
 - **A change of From** takes the first match that counts. A sentence that holds only the name stays.
+- **Two copies of one draft fold the same.** Outlook can wrap the live text straight after the name.
+  `_fold_own` reads a form of one line, and the text, with single spaces before the strip. So
+  Discard and the next chat draft still know the draft of the chat. A seal never does this.
 - **The seals keep the rule of main.** `held_form(seal=True)` and `_fold_draft(seal=True)` count each
   match, so a card or a schedule from before the release keeps its digest and sends. The mail
-  holds the approved words. An unsigned text gets the signature at its end, as each unsigned draft
-  does. A seal accepts no text that it did not accept before.
+  holds the approved words. An unsigned text gets the signature under the new text and
+  above a quote, as each unsigned draft does. A reply with `reply_mode` `none` gets none. A seal accepts no text that it did not accept before.
+- **Known limit, a second try of a card.** A card holds such an unsigned text, and its send fails in
+  the middle. The second try can then answer that the text changed. Nothing is sent, nothing is
+  lost, and a new card works.
+- **Known limit, as on main.** A mailbox with one form searches the quote too. So the name in the
+  header of a quote ("On Monday, Ravi Kumar wrote:") can still count.
 - **Known limit, as on main.** The digest takes the first match of the name out. So an edit that only
   removes the first name after the card keeps the digest.
 - **Known limit, as on main.** "Please ask Ravi Kumar.", "Ravi Kumar's team will call" and a
@@ -25555,9 +25568,15 @@ none, and the HTML had the signature block inside the sentence.
   as "says:" or "and/or". The rule
   takes only a small letter (Unicode `Ll`), because "Ravi Kumar Acme Ltd" is a contact line. A
   second signature is worse than a missing one.
-- **Known limit, the one new cost.** A contact line that goes on with a small letter gets a second
-  signature when the form is only the name and the next word is no contact word. An example is
-  "Ravi Kumar from Contoso".
+- **Known limit, the one new cost.** The form is only a name, and a small normal word follows it in
+  the same line. The mail then gets a second signature. Examples are "Ravi Kumar from Contoso",
+  "Ravi Kumar sales lead", "Ravi Kumar sent from my phone" in one line and "Ravi Kumar ext. 42".
+  "Thanks, Ravi kumar" is one more, for the signature "Ravi".
+- **Known limit, as on main.** "Ravi Kumar paid 100000 rupees" counts as signed, because six digits
+  read as a phone number.
+- **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
+  starts with a small letter comes directly under it. The two copies then read as different, so the
+  draft counts as the one of the member and stays.
 - Fences: section 12 of `test_email_signature_resolver.py`, and
   `test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence` in `test_email_draft_kind_r8.py`
   (R8).
