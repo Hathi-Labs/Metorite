@@ -31,6 +31,7 @@ vi.mock("./lens", async (importOriginal) => {
   };
 });
 
+import { isRepeatPress } from "../components/InboxDoneButton";
 import { apiBulkDispose, apiPatchItem, fetchItems } from "./api";
 import { inboxRows } from "./inbox";
 import { lensGetItem, lensSetStatusId } from "./lens";
@@ -162,12 +163,124 @@ describe("Done on an inbox row", () => {
   });
 });
 
+/** A promise that the test answers when it wants to. */
+function later<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((ok, no) => {
+    resolve = ok;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("a Done that the server took, when the read after it fails", () => {
+  it("keeps Undo, and Undo reopens the task", async () => {
+    // `lensBulkDispose` answers no rows then, and it does not throw.
+    vi.mocked(apiBulkDispose).mockImplementationOnce(async () => {
+      status.a = "done";
+      return [];
+    });
+    state().quickDispose("a", "DONE");
+    await flush();
+    expect(state().undoSnapshot?.changedIds).toEqual(["a"]);
+    state().undoLastChange();
+    await flush();
+    expect(status.a).toBe("todo");
+    expect(inboxIds()).toEqual(["a", "b"]);
+  });
+});
+
+describe("a list read that is older than the Done", () => {
+  const stale = () => [capture(), capture({ id: "b" })];
+
+  it("does not draw the done row again, and a later read wins", async () => {
+    const read = later<MyTask[]>();
+    vi.mocked(fetchItems).mockReturnValueOnce(read.promise);
+    const reload = state().reloadItems();
+    state().quickDispose("a", "DONE");
+    await flush();
+    read.resolve(stale());
+    await reload;
+    expect(inboxIds()).toEqual(["b"]);
+
+    // Somebody else reopened it since. A read that starts now says so.
+    vi.mocked(fetchItems).mockResolvedValueOnce(stale());
+    await state().reloadItems();
+    expect(inboxIds()).toEqual(["a", "b"]);
+  });
+
+  it("does not draw it while the Done is still on its way", async () => {
+    const write = later<MyTask[]>();
+    vi.mocked(apiBulkDispose).mockReturnValueOnce(write.promise);
+    state().quickDispose("a", "DONE");
+    await flush();
+    vi.mocked(fetchItems).mockResolvedValueOnce(stale());
+    await state().reloadItems();
+    expect(inboxIds()).toEqual(["b"]);
+    status.a = "done";
+    write.resolve([serverRow("a")]);
+    await flush();
+  });
+
+  it("does not hide the row that Undo brought back", async () => {
+    state().quickDispose("a", "DONE");
+    await flush();
+    const read = later<MyTask[]>();
+    vi.mocked(fetchItems).mockReturnValueOnce(read.promise);
+    const reload = state().reloadItems();
+    state().undoLastChange();
+    await flush();
+    read.resolve([capture({ disposition: "DONE" }), capture({ id: "b" })]);
+    await reload;
+    expect(inboxIds()).toEqual(["a", "b"]);
+  });
+});
+
+describe("a late refusal of the first of two Dones", () => {
+  it("leaves the count right, and Undo of the second keeps the first", async () => {
+    const first = later<MyTask[]>();
+    vi.mocked(apiBulkDispose).mockReturnValueOnce(first.promise);
+    state().quickDispose("a", "DONE");
+    await flush();
+    state().quickDispose("b", "DONE");
+    await flush();
+    vi.mocked(fetchItems).mockResolvedValueOnce([capture(), serverRow("b")]);
+    first.reject(new Error("The server said no."));
+    await flush();
+    expect(state().processedThisSession).toBe(1);
+    state().undoLastChange();
+    await flush();
+    expect(inboxIds()).toEqual(["a", "b"]);
+    expect(state().processedThisSession).toBe(0);
+  });
+});
+
+describe("a second press on the same spot", () => {
+  const press = { x: 300, y: 200, at: 1000 };
+
+  it("is ignored at once, and only there", () => {
+    expect(isRepeatPress(press, { x: 310, y: 205, at: 1200 })).toBe(true);
+    expect(isRepeatPress(press, { x: 300, y: 260, at: 1200 })).toBe(false);
+    expect(isRepeatPress(press, { x: 300, y: 200, at: 1600 })).toBe(false);
+    expect(isRepeatPress(null, press)).toBe(false);
+  });
+
+  it("and a double click by its count", () => {
+    const src = readFileSync(
+      join(fileURLToPath(new URL("../components/", import.meta.url)), "InboxDoneButton.tsx"),
+      "utf8",
+    );
+    expect(src).toContain("e.detail > 1 || isRepeatPress(lastPress, press)");
+  });
+});
+
 describe("the card and the table draw the one control", () => {
   const read = (name: string) =>
     readFileSync(join(fileURLToPath(new URL("../components/", import.meta.url)), name), "utf8");
 
   it.each(["InboxCard.tsx", "InboxTable.tsx"])("%s", (file) => {
-    expect(read(file)).toContain("<InboxDoneButton id={item.id} />");
+    expect(read(file)).toContain("<InboxDoneButton id={item.id} title={item.title} />");
   });
 
   it("which calls the store's DONE path and keeps Enter off the row", () => {

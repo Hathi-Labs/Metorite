@@ -255,7 +255,7 @@ export function InboxCard({
       />
 
       <div className="min-w-0 flex-1 cursor-pointer">
-        <p className="text-sm leading-snug text-foreground">{item.title}</p>
+        <p className="break-words text-sm leading-snug text-foreground">{item.title}</p>
         <HintRow hint={hint} />
         {item.notes && (
           <p className="mt-1 flex items-start gap-1 text-xs leading-snug text-muted-foreground">
@@ -355,7 +355,7 @@ export function InboxCard({
           on touch and desktop. A personal row: Move to project, Delete. A
           board row: Not mine, Open on board. */}
       <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
-        <InboxDoneButton id={item.id} />
+        <InboxDoneButton id={item.id} title={item.title} />
         {actions.map((a) => (
           <button
             key={a.id}

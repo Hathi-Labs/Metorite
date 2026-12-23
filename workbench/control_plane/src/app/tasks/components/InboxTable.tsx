@@ -22,6 +22,9 @@ const SORT_CHIP: Record<SortBucket, string> = {
   trash: "border-destructive/30 bg-destructive/10 text-destructive",
 };
 
+/** MW-1. The pinned Done column. Opaque, on the surface the table sits on. */
+const PINNED = "sticky right-0 bg-grouped md:bg-card";
+
 // Dense Notion-style list view for the inbox: one row per task with the
 // attributes that matter at triage time as columns — far more items on
 // screen than the card view. Someday · clarify reveal on hover. The kind's
@@ -56,7 +59,8 @@ export function InboxTable({
   const router = useRouter();
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    // The right scroll padding keeps a focused control clear of the pinned Done.
+    <div className="overflow-x-auto scroll-pr-24 rounded-lg border border-border">
       <table className="w-full min-w-[640px] border-collapse text-left">
         <thead>
           <tr className="border-b border-border bg-secondary/40 text-[10px] uppercase tracking-wide text-muted-foreground">
@@ -67,7 +71,7 @@ export function InboxTable({
             <th className="w-44 px-2 py-1.5 font-medium">Where</th>
             <th className="w-20 px-2 py-1.5 font-medium">Age</th>
             <th className="w-28 px-2 py-1.5 font-medium" aria-label="Actions" />
-            <th className="w-20 px-2 py-1.5 font-medium max-sm:sticky max-sm:right-0 max-sm:bg-card" aria-label="Done" />
+            <th className={`w-20 px-2 py-1.5 font-medium ${PINNED} bg-linear-to-r from-secondary/40 to-secondary/40`} aria-label="Done" />
           </tr>
         </thead>
         <tbody>
@@ -166,7 +170,9 @@ export function InboxTable({
                   {item.origin?.kind === "email" ? (
                     <span
                       className="inline-flex max-w-full items-center gap-1"
-                      title={item.origin.subject}
+                      title={[item.origin.fromName || item.origin.fromEmail, item.origin.subject]
+                        .filter(Boolean)
+                        .join(" — ")}
                     >
                       <Icon name="Mail" className="h-3 w-3 shrink-0" />
                       <span className="truncate">
@@ -231,10 +237,18 @@ export function InboxTable({
                     ))}
                   </span>
                 </td>
-                {/* MW-1. On a phone the table scrolls sideways, so Done stays
-                    at the right edge of the screen. */}
-                <td className="px-2 py-1.5 text-right max-sm:sticky max-sm:right-0 max-sm:bg-background">
-                  <InboxDoneButton id={item.id} />
+                {/* MW-1. The table scrolls sideways, so Done stays at the right
+                    edge. The row's tint is a second layer on the opaque cell. */}
+                <td
+                  className={[
+                    "px-2 py-1.5 text-right",
+                    PINNED,
+                    cursorId === item.id
+                      ? "bg-linear-to-r from-primary/5 to-primary/5"
+                      : "from-secondary/50 to-secondary/50 group-hover:bg-linear-to-r",
+                  ].join(" ")}
+                >
+                  <InboxDoneButton id={item.id} title={item.title} />
                 </td>
               </tr>
             );
