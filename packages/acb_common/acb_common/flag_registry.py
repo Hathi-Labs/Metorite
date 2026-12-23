@@ -3407,6 +3407,16 @@ class FlagRegistry(BaseSettings):
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
 
+    # WS-STU BRAIN-2 (task 6534): STUDIO_RECORD_SUMS_ORGS lists the org ids
+    # where the chat tool studio_record_list also counts, sums and groups the
+    # records of a Studio app, and opens one record. `*` opens every org. Empty
+    # opens none, and a call with a new argument reads nothing. Reader:
+    # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
+    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    studio_record_sums_orgs: str = ""
+
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for
     # any org). It only adds refusals: a listed org's health app may use a

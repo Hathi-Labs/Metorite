@@ -6,6 +6,11 @@ sibling ``*_ORGS`` flags: a comma list of organization ids, ``*`` for every
 org, and empty for none. The reader runs on each call, so a SIGHUP reload
 takes effect with no restart (``docs/flag_reload.md``).
 
+``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
+the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
+``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
+with a new argument reads nothing.
+
 ``STUDIO_NUM_F8_ORGS`` (C2c) adds the float8 test to a number filter of the
 object query. Default OFF.
 
@@ -69,6 +74,20 @@ def num_f8_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_num_f8_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def record_sums_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, or holds ``*``
+    (BRAIN-2, task 6534). Default OFF. The one reader of the setting. The
+    caller passes the bound tenant of the run, never a value from request
+    input (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_record_sums_orgs", "") or ""))
+    except Exception:  # no new mode after a fault
+        return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
