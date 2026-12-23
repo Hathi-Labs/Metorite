@@ -43,7 +43,7 @@ object at all. The action door asks it, and the store decides each record.
 verbs of the member for each object. It is an answer only: no route takes it
 from a body, and no table stores it. It holds no address, no group and no role.
 It asks the same helpers as the door: :func:`row_viewer`, :func:`may_save` and
-``scope_for``. Fence: ``test_r8_can_equals_what_the_door_allows``.
+``objects_store.object_scope``. Fence: ``test_r8_can_equals_what_the_door_allows``.
 
 **Tenancy (R5).** The caller opens the session with ``tenant_session()``,
 and the viewer is ``user.email``, never request input. The read folds the
@@ -76,16 +76,14 @@ from acb_common.studio_access import (
     Grant,
     Scope,
     Viewer,
-    scope_for,
     stored_access,
 )
-from acb_common.studio_fields import NORMAL
 from acb_common.studio_flags import app_roles_on
 from acb_common.studio_manifest import manifest_hash, parse_uses, reads_core
 from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
-from gateway.studio.objects_store import Record, StudioObject
+from gateway.studio.objects_store import Record, StudioObject, object_scope
 from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill
 
 _log = get_logger(__name__)
@@ -275,14 +273,6 @@ def may_save(app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
     (BRAIN-8a). The upload and :func:`can_do` ask it. ``invoke._check`` asks the
     same two functions, because it also refuses a logic module. Pure."""
     return may_write(viewer, object_name) and not reads_core(app.manifest)
-
-
-def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
-    """SHARE-1f. The scope of *viewer*, who does not own the app, on the STORED
-    object row *obj*, as the store builds it for a read and a write. Raises
-    ``AccessChanged`` when the stored grants differ from the installed ones."""
-    return scope_for(obj.access, viewer, owner=False, rules=obj.constraints, name=obj.name,
-                     sensitive={f.key for f in obj.fields if f.level != NORMAL})
 
 
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:

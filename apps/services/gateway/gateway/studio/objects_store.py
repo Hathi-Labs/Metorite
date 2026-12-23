@@ -3033,6 +3033,15 @@ async def get_record(db: Any, object_id: str, record_id: str, *,
 ANY_READER = Viewer("any-reader@studio.invalid")
 
 
+def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
+    """SHARE-1f. The scope of *viewer*, who does not own the app, on the STORED
+    object row *obj*, as the store builds it for a read and a write. Raises
+    ``AccessChanged`` when the stored grants differ from the installed ones.
+    It runs no statement. ``viewer.can_do`` and the upload ask it."""
+    return scope_for(obj.access, viewer, owner=False, rules=obj.constraints, name=obj.name,
+                     sensitive={f.key for f in obj.fields if f.level != NORMAL})
+
+
 async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
     """D13c. Each key of the object *object_id* that SOME reader may not see
     on SOME record, or None when the package holds no such object.

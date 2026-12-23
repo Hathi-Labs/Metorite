@@ -129,7 +129,7 @@ create or update of the member claims it (Q3). Dark behind
 **The upload of a member who does not own the app (SHARE-1f, task 6600).** While
 ``STUDIO_APP_ROLES_ORGS`` holds the org, :func:`_viewer_refusal` opens the route
 for a member whose role writes the object. It asks the helpers of the door:
-``viewer.may_save`` and ``viewer.object_scope``. A field that is no file field
+``viewer.may_save`` and ``objects_store.object_scope``. A field that is no file field
 of the INSTALLED version gets the one text of a field that takes no file. A key
 that no write of the member sets (``Scope.closed_keys``) is refused. That holds a
 sensitive key too, if a file field ever takes a level (SHARE-2a refuses one
@@ -716,7 +716,7 @@ def _viewer_refusal(app: _viewer.InstalledApp, who: Viewer, up: _Upload,
         return _refused(FIELD_INVALID, UPLOAD_FIELD_TEXT.format(key=up.field), field=up.field)
     try:
         # The stored grants equal the installed ones that ``may_save`` read.
-        scope = _viewer.object_scope(who, obj)
+        scope = objects_store.object_scope(who, obj)
     except AccessChanged:
         return _access_changed()
     if up.field in scope.closed_keys():
