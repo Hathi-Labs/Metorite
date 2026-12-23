@@ -2682,6 +2682,16 @@ Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
 Each request asks it, so a reload applies at once. Any value other than empty
 is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_DAY_PUSH_ORGS` sends the morning push of the groups to each reader
+in a listed org (`team_chats.md` §7.13.5, TC-9d). It needs `TEAM_CHATS_ORGS`,
+`WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS` too. The push holds the counts of
+yesterday, and no text and no name. `*` lists every org, and the default is
+empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_day_push_allowed`. The
+send step asks it again, so a reload also stops a push that is planned. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
 `TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
 chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every

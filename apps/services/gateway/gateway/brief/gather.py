@@ -303,6 +303,7 @@ _REACH_WORDS: dict[str, str] = {
     "reminder_check": "Sent you a reminder check",
     "reminder_unconfirmed": "Sent you a reminder that waits for you",
     "due_summary": "Sent you the summary of what is due",
+    "groups_summary": "Sent you the counts of your team chats",
 }
 _CHANNEL_WORDS: dict[str, str] = {"whatsapp": "on WhatsApp", "web_push": "as a push"}
 

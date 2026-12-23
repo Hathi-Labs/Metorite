@@ -3456,6 +3456,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_chats_connect_orgs: str = ""
 
+    # ── The morning push of the groups (TC-9d, task 6328) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and WEB_PUSH_ENABLED on too, a
+    # member who reads a group gets one push on a working morning, with the
+    # counts of yesterday. It holds no text and no name. The one reader is
+    # `gateway.team_channels.flags.team_chats_day_push_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner flips it,
+    # because it reaches a real person (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_team_chats_day_push_r8.py, tests/unit/test_flag_reload.py.
+    team_chats_day_push_orgs: str = ""
+
     # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty closes no
@@ -3844,6 +3856,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_day_push_orgs
     team_chats_off_orgs
     team_chats_orgs
     team_chats_voice_orgs

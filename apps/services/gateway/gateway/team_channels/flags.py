@@ -32,6 +32,11 @@ fourth list of the same form. :func:`team_chats_voice_allowed` is its one
 reader, and it also needs the two lists above. It lets the gateway send the
 voice notes of a linked group to the speech service. The flip is the owner's
 only.
+
+``TEAM_CHATS_DAY_PUSH_ORGS`` (TC-9d, D-TCH-13, §7.13.5) is one more list of the
+same form. :func:`team_chats_day_push_allowed` is its one reader, and it also
+needs ``TEAM_CHATS_ORGS``. It gates the morning push of the groups, which
+reaches the phone of a person. The flip is the owner's only.
 """
 
 from __future__ import annotations
@@ -80,4 +85,11 @@ def team_chats_voice_allowed(organization_id: str | None) -> bool:
     """True when ``TEAM_CHATS_VOICE_ORGS`` opens the org, and Connect WhatsApp
     is open for it too (``team_chats.md`` §7.11 item 10)."""
     return _listed("team_chats_voice_orgs", organization_id) and team_chats_connect_allowed(
+        organization_id)
+
+
+def team_chats_day_push_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_DAY_PUSH_ORGS`` AND ``TEAM_CHATS_ORGS`` open the
+    org. The plan and the claim of the morning push ask it."""
+    return _listed("team_chats_day_push_orgs", organization_id) and team_chats_allowed(
         organization_id)
