@@ -181,20 +181,34 @@ async def _provider_for_account(db: Any, account_id: str):
     Returns ``(provider, store, row)`` or raises 404. Unscoped (no user filter) —
     the callers are the send path (already user-scoped upstream) and background
     webhook tasks (no request user).
+
+    WS-20 WA-C4a (``reauth.py``): a number whose token Meta refused raises
+    ``NumberNeedsReauth`` (409) before the decrypt. The driver carries
+    ``account_ref``, the row and the exact ciphertext that it uses. Each module
+    that calls this gives the error of a driver call to ``reauth.note_refusal``
+    after its session closed.
     """
+    from gateway.routes.whatsapp import reauth
     from sqlalchemy import text
+    from whatsapp_ingestion.providers.base import AccountRef
     row = (await db.execute(
-        text("""SELECT credentials_encrypted, phone_number_id, provider
+        text("""SELECT credentials_encrypted, phone_number_id, provider,
+                       id, organization_id, sync_status
                 FROM wa_accounts WHERE id = :id"""),
         {"id": account_id},
     )).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="WhatsApp account not found")
+    if reauth.is_held(row):
+        raise reauth.NumberNeedsReauth()
     from acb_llm.key_store import get_key_store
     store = get_key_store()
     creds = json.loads(store.decrypt(row.credentials_encrypted))
     provider = _instantiate_provider(
         getattr(row, "provider", None) or "cloud_api", creds)
+    provider.account_ref = AccountRef(
+        account_id=str(row.id), organization_id=str(row.organization_id),
+        ciphertext=row.credentials_encrypted)
     return provider, store, row
 
 

@@ -23,6 +23,7 @@ from whatsapp_ingestion.providers.base import (
     MediaFetchError,
     MediaRef,
 )
+from whatsapp_ingestion.providers.failure import graph_error_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +302,8 @@ class WhatsAppCloudProvider(BaseWhatsAppProvider):
         if not is_media_id(wa_media_id):
             raise MediaFetchError("bad_media_id")
         reason: str | None = None
+        code: int | None = None
+        subcode: int | None = None
         meta: Any = None
         try:
             async with self._media_client() as client:
@@ -310,6 +313,7 @@ class WhatsAppCloudProvider(BaseWhatsAppProvider):
                 )
                 if resp.status_code != 200:
                     reason = "http_error"
+                    code, subcode = graph_error_numbers(resp)
                 else:
                     try:
                         meta = resp.json()
@@ -319,7 +323,7 @@ class WhatsAppCloudProvider(BaseWhatsAppProvider):
             reason = "transport_error"
         # Raised outside the `except`, so no httpx error rides on it.
         if reason is not None:
-            raise MediaFetchError(reason)
+            raise MediaFetchError(reason, meta_code=code, meta_subcode=subcode)
         url = meta.get("url") if isinstance(meta, dict) else None
         if not isinstance(url, str) or not url:
             raise MediaFetchError("bad_reply")
