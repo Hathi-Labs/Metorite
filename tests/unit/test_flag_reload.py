@@ -407,7 +407,11 @@ _READERS = {
     "TEAM_CHATS_CONNECT_ORGS": (
         "gateway.team_channels.flags", "team_chats_connect_allowed",
     ),
+    "TEAM_CHATS_DAY_PUSH_ORGS": (
+        "gateway.team_channels.flags", "team_chats_day_push_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
+    "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
@@ -435,6 +439,8 @@ _NEEDS = {
     ),
     "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
 
 
@@ -1627,3 +1633,11 @@ def test_the_fences_can_fail(tmp_path, monkeypatch) -> None:
     with pytest.raises(AssertionError) as got:
         test_no_module_keeps_a_copy_of_the_settings()
     assert "pkg/m.py:3" in str(got.value)
+
+
+def test_the_attachment_text_note_of_env_example_has_no_old_line() -> None:
+    """A merge left an old line of the comment after its new version (MIQ-3)."""
+    note = (_ROOT / ".env.example").read_text(encoding="utf-8")
+    note = note[note.index("# MIQ-2 (task 5656"):note.index("\nEMAIL_ATTACHMENT_TEXT_ORGS=")]
+    assert note.count("job also needs JOB_QUEUE") == 1
+    assert note.count("A SIGHUP applies a") == 1

@@ -592,6 +592,21 @@ async def test_the_old_cached_bytes_are_never_served(monkeypatch) -> None:
     assert await box.download(row) == PDF, "the second read is not from the cache"
 
 
+async def test_the_open_of_a_member_keeps_the_file_for_the_full_time(monkeypatch) -> None:
+    """Only a background read keeps it for the short ``BACKGROUND_KEEP_S``."""
+    box = _Mailbox(monkeypatch, _nested())
+    [row] = await box.rows()
+    real, times = box.redis.setex, []
+
+    async def _setex(name: str, seconds: int, value: bytes) -> bool:
+        times.append(seconds)
+        return await real(name, seconds, value)
+
+    monkeypatch.setattr(box.redis, "setex", _setex)
+    assert await box.download(row) == PDF
+    assert times == [m.ATTACHMENT_CACHE_TTL_SECS]
+
+
 # ── The guards: never a wrong file ──────────────────────────────────────────
 
 

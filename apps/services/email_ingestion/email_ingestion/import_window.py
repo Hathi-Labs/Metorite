@@ -28,7 +28,8 @@ This module is the ONE owner of three rules. Do not copy them:
 **History (WS-17 HIST-2, D-EM-74).** An extend of the window brings in
 older mail, and that mail is history. :func:`history_sql` is the ONE
 predicate of history, and :func:`sweep_floor` keeps the recurring sweep
-above ``history_before``. No other module writes a copy of either.
+above ``history_before``. :func:`history_cut_sql` is the ONE test of a history
+run that a Stop ended. No other module writes a copy of any of the three.
 
 The sync core passes the floor on every sync, deep or shallow, and drops a
 message older than the floor before it writes (:func:`below_floor`). Fence:
@@ -50,6 +51,7 @@ __all__ = [
     "below_floor",
     "ceiling",
     "first_connect_columns",
+    "history_cut_sql",
     "history_sql",
     "is_import_months",
     "since_for_months",
@@ -215,4 +217,30 @@ def history_sql(alias: str = "em") -> str:
         " AND hist_ea.history_before IS NOT NULL"
         f" AND {alias}.received_at < hist_ea.history_before"
         f" AND {alias}.created_at >= hist_ea.history_set_at)"
+    )
+
+
+def history_cut_sql(alias: str = "ea") -> str:
+    """The SQL test that the last history run of the ``email_accounts`` row
+    ``alias`` was cut before its date (WS-MIQ MIQ-3, ``mail_intelligence.md``
+    §5.2).
+
+    A Stop of the member and the storage limit both write ``import_since =
+    import_reached_at`` with the phase ``done``, so the two look the same. A run
+    that ends at its date writes only the phase, so ``import_since`` is before
+    ``import_reached_at``. Each other pair of dates reads as cut: a NULL, and an
+    ``import_since`` that a later removal of older mail moved up
+    (``storage.advance_import_since``). The answer is never NULL.
+
+    ⚠️ It fails closed in one state that the columns cannot tell apart: a run that
+    ended at its date, and then a removal of mail past ``import_reached_at``, has
+    the columns of a Stop with the same removal. Fence: ``test_email_attachment_backfill_r8.py`` (R8),
+    with the real statement of Stop.
+    """
+    if not alias.isidentifier():
+        raise ValueError("history_cut_sql takes a plain table alias")
+    return (
+        f"({alias}.history_before IS NOT NULL"
+        f" AND COALESCE({alias}.import_phase, '') = 'done'"
+        f" AND ({alias}.import_since < {alias}.import_reached_at) IS NOT TRUE)"
     )

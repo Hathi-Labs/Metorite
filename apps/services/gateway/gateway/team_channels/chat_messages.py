@@ -71,6 +71,9 @@ class ChatMessage:
     sender: str | None = field(default=None, repr=False)
     body: str = field(default="", repr=False)
     media_name: str | None = field(default=None, repr=False)
+    #: What became of a voice note (``ingest.VOICE_STATES``), or None when
+    #: nobody tried to read it (TC-8d).
+    voice: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +124,7 @@ class _Cursor:
 
 #: The columns of a message, and the minute that holds it.
 _COLUMNS = """m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label, m.sender_address,
-         m.body, m.media_name, m.edited, m.source, m.created_at, m.organization_id,
+         m.body, m.media_name, m.voice_state, m.edited, m.source, m.created_at, m.organization_id,
          date_trunc('minute', m.sent_at) AS minute"""
 
 
@@ -272,7 +275,7 @@ def _message(row: Any) -> ChatMessage:
         id=str(m["id"]), channel_id=str(m["channel_id"]), sent_at=m["sent_at"],
         kind=m["kind"], edited=bool(m["edited"]),
         sender=m["sender_label"] or (f"+{address}" if address else None),
-        body=m["body"], media_name=m["media_name"],
+        body=m["body"], media_name=m["media_name"], voice=m["voice_state"],
     )
 
 

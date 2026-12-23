@@ -31,6 +31,11 @@ so it has no reminder id and stays out of :data:`KINDS`. The title gives the
 counts and the body gives the first title. With the details hidden, the body
 is the org name: a count says nothing about a task.
 
+**The morning push of the groups** (TC-9d, ``team_chats.md`` §7.13.5).
+:func:`build_groups` makes the push of ``reach/groups_push.py``. It takes numbers
+and the org only. So it holds no text, no name and no group, and a hidden push
+is the same push.
+
 **An interrupt** (PUSH-ASK, task 4960, ``calendar_events_reminders.md``
 §10.5). :func:`build_interrupt` makes the push of one bell row of an interrupt
 kind: an agent question, a decision, an assignment or a mention. The title is
@@ -84,6 +89,10 @@ DUE_SUMMARY = "due_summary"
 DUE_TTL_S = 4 * 3600
 #: A new summary replaces yesterday's on the device, so summaries do not stack.
 DUE_TAG = "due-summary"
+#: The kind of the morning push of the team chats (TC-9d).
+GROUPS_SUMMARY = "groups_summary"
+#: The two morning pushes. Each one waits for the reminders of its tick.
+SUMMARIES = frozenset({DUE_SUMMARY, GROUPS_SUMMARY})
 #: My Day is the home of the app.
 MY_DAY_URL = "/"
 
@@ -111,7 +120,7 @@ def ttl_of(kind: str) -> int:
     """The time to live of *kind*, in seconds. The send step of RE-9b skips a
     planned row older than this (``reach/push_channel.py``), so a late retry
     never sends a push that the push service would already drop."""
-    if kind == DUE_SUMMARY:
+    if kind in SUMMARIES:
         return DUE_TTL_S
     if kind == INTERRUPT:
         return INTERRUPT_TTL_S
@@ -211,6 +220,25 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
     return PushMessage(title=due_title(due_today, overdue, capped=capped), body=body,
                        url=MY_DAY_URL, tag=DUE_TAG, urgency="normal", ttl=DUE_TTL_S,
                        renotify=True)
+
+
+def _counted(n: int, one: str) -> str:
+    return f"{n:,} {one}" if n == 1 else f"{n:,} {one}s"
+
+
+def build_groups(*, messages: int, groups: int, open_points: int, org_name: str,
+                 org_id: str) -> PushMessage:
+    """The morning push of the team chats: counts and the name of the member's
+    own org. A tap opens the Daily brief on the tab Yesterday, in that org. The
+    tag names the org, so the push of one org never replaces that of another."""
+    counts = f"{_counted(messages, 'message')} in {_counted(groups, 'group')}"
+    if open_points > 0:
+        counts = f"{counts}, {_counted(open_points, 'open point')}"
+    org = (org_name or "").strip() or branded("Metorite")
+    return PushMessage(
+        title="Your groups yesterday", body=f"{counts} · {org}",
+        url=f"/team-chats?brief=yesterday&org={quote(str(org_id), safe='')}",
+        tag=f"groups-summary-{org_id}", urgency="normal", ttl=DUE_TTL_S, renotify=True)
 
 
 def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,

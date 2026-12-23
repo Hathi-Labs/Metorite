@@ -13,6 +13,7 @@ Spec: ``project-docs/specs/team_chats.md`` §4, §5 and §7.2. Dark behind
 * ``my_day``: three insights in My Day, and the two acts on one (TC-6).
 * ``sweep``: the hourly delete of the messages that are older than the period
   of their group. ``main.py`` starts it.
+* ``voice``: the words of a voice note, for the door ``wa_door`` (TC-8b).
 
 The store, the one read rule and the SQL are in ``gateway.team_channels``.
 """
