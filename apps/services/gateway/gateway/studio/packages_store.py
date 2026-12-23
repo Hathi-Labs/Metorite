@@ -1175,17 +1175,19 @@ def _manifest_text(doc: dict[str, Any]) -> str:
     return encoded
 
 
-def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = ()) -> str:
+def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = (),
+                   package_id: str | None = None) -> str:
     """Validate *doc* as a package manifest. Answers its JSON text.
 
     The order: an object, then :func:`validate_manifest` with no catalog
     (structure only), then the checks of the JSON text. Each refusal raises
     one :class:`PackageStoreError` with every path that A2 names. *held* is
-    the held targets of the stored app (REL-R4a), as A2 reads them.
+    the held targets of the stored app (REL-R4a), as A2 reads them. *package_id*
+    is the stored package of *doc*, so A2 refuses a read of its own exports (BRAIN-9a).
     """
     if not isinstance(doc, dict):
         raise _refuse("$", "A manifest is a JSON object.")
-    errors = validate_manifest(doc, held=held)
+    errors = validate_manifest(doc, held=held, package_id=package_id)
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
     return _manifest_text(doc)
@@ -2001,7 +2003,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     # Before the database, each check but the held targets (REL-R4a): the
     # manifest may keep each dotted target that it names, for now.
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked)
+    encoded = check_manifest(manifest, held=asked, package_id=pid)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
@@ -2018,7 +2020,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
         kept = _stored_pictures(kept, current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked)
+        encoded = check_manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -2113,13 +2115,13 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
         raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
 
 
-def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str]) -> str:
+def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str) -> str:
     """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog.
 
     *doc* is a stored manifest: the stored draft, or an old version for a
     rollback. So A2 takes each held target that *doc* holds (REL-R4a)."""
     held = held_targets(doc)
-    encoded = check_manifest(doc, held=held)
+    encoded = check_manifest(doc, held=held, package_id=package_id)
     errors = validate_manifest(doc, catalog=catalog, held=held)
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
@@ -2658,7 +2660,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                 "m": m, "id": pid, "v": current.live_version})).first()
             if live is not None and is_tool_version(live[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
-    encoded = _check_publishable(current.manifest, known)
+    encoded = _check_publishable(current.manifest, known, pid)
     revision: int | None = None
     if name_revision:
         if draft_files is None:
@@ -2745,7 +2747,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     # holds now, as a revert does. The rollback writes the copy to the draft and the new version.
     restored = await _held_pictures(
         db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
-    encoded = _check_publishable(restored, known)
+    encoded = _check_publishable(restored, known, pid)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]
@@ -2906,7 +2908,7 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(manifest), known)
+    encoded = _check_publishable(_json_doc(manifest), known, pid)
     version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     await _audit(db, m, pid, version.version, "publish", {
@@ -3099,7 +3101,7 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(row[3]), known)
+    encoded = _check_publishable(_json_doc(row[3]), known, pid)
     version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
     if pin is None:
         await install_store.install(
@@ -4897,7 +4899,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
-    encoded = check_manifest(restored, held=held_targets(restored))
+    encoded = check_manifest(restored, held=held_targets(restored), package_id=pid)
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
@@ -5052,7 +5054,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     pid = _package_id(package_id)
     who = _author(author)
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked)
+    encoded = check_manifest(manifest, held=asked, package_id=pid)
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
@@ -5071,7 +5073,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     kept = _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked)
+        encoded = check_manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored

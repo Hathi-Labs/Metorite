@@ -1,0 +1,223 @@
+"""BRAIN-9a: one Studio app reads the records that another Studio app exports.
+
+Spec: ``project-docs/specs/ai_studio_rows/BRAIN-9.md``. An action of app B
+declares ``app:<package uuid>.<object>.list`` or ``.get``. App A declares
+``exports`` in its manifest. This module holds the A side of that read, and the
+action door (``routes/studio/invoke.py``) is its one caller for a record.
+
+**The rules.**
+
+* The read runs as the calling member, from the session. The owner of A reads
+  the PUBLISHED version, and never the draft. Each other member reads the
+  version of A that is installed for them. That version names the export.
+* The viewer of A comes from the install of A (``viewer.row_viewer``). A role
+  of B never gives a right in A.
+* Each miss is one None: another org, no install, a paused, an archived or a
+  draft app, no export, or an object that is not exported. The door answers one
+  404, and it logs no reason.
+* A filter and a sort take only an exported field that the member may read.
+  Each other key gets the refusal of a key that does not exist.
+* An answer holds the record id and the exported fields. It holds no writer, no
+  name of a related record and no time.
+
+Flag: ``STUDIO_APP_EXPORTS_ORGS`` (``routes/studio/flags.app_exports_allowed``).
+Fence: ``tests/unit/test_studio_exports_r8.py``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+from acb_common import studio_query
+from acb_common.studio_access import AccessChanged, Viewer
+from acb_common.studio_manifest import EXPORT_OPS, exported_fields
+
+from gateway.package_host import resolve
+from gateway.package_host import viewer as _viewer
+from gateway.package_host.flags import package_host_allowed
+from gateway.studio import app_index, objects_store
+from gateway.studio.reach import live_package, reach_package
+
+__all__ = ["Export", "app_names", "catalog_rows", "check_list", "get", "list_page", "reach"]
+
+#: The words of a catalog row whose app has no name that may show.
+OTHER_APP = "another app"
+
+
+@dataclasses.dataclass(frozen=True)
+class Export:
+    """One export that a member reaches now: the app A, its object, the fields
+    that the version of the member exports, and the viewer of A."""
+
+    package_id: str
+    #: The version of A that the member reads.
+    version: int
+    object: str
+    fields: frozenset[str]
+    viewer: Viewer
+    manifest: Mapping[str, Any]
+    #: The installed app, or None for the owner of A.
+    install: _viewer.InstalledApp | None
+
+
+async def reach(db: Any, *, member: str, org: str, package_id: str,
+                object_name: str) -> Export | None:
+    """The export *object_name* of the app *package_id* as *member* reads it
+    now, or None for each miss.
+
+    *db* is the tenant session of the door. *member* and *org* come from the
+    session, never from request input (R5)."""
+    found = await reach_package(db, member, org, package_id)
+    if found is None or found.paused:
+        return None
+    install = found.app
+    if found.owned is not None:
+        if found.owned.status == "archived":
+            return None
+        live = await live_package(db, found.owned)
+        if live is None or live.live_version is None:
+            return None
+        manifest, version = live.manifest, int(live.live_version)
+    else:
+        assert install is not None
+        manifest, version = install.manifest, install.version
+    fields = exported_fields(manifest, object_name)
+    if fields is None:
+        return None
+    # The roles of A only, from the install of A. The app that asks gives none.
+    viewer = Viewer(member) if install is None else _viewer.row_viewer(member, install, org)
+    return Export(package_id=package_id, version=version, object=object_name, fields=fields,
+                  viewer=viewer, manifest=manifest, install=install)
+
+
+def _shown(export: Export, record: objects_store.Record) -> dict[str, Any]:
+    """The answer for one record: its id and the exported fields that it holds."""
+    return {"id": record.id,
+            "data": {k: v for k, v in record.data.items() if k in export.fields}}
+
+
+async def _object(db: Any, export: Export) -> objects_store.StudioObject | None:
+    try:
+        return await objects_store.get_object_by_name(
+            db, export.object, package_id=export.package_id)
+    except objects_store.ObjectStoreError:
+        return None
+
+
+async def get(db: Any, export: Export, record_id: str) -> dict[str, Any] | None:
+    """The exported fields of one record, or None. A record that the row rules
+    of A hide from the member is None, as a record that does not exist is."""
+    try:
+        obj = await _object(db, export)
+        rec = None if obj is None else await objects_store.get_record(
+            db, obj.id, str(uuid.UUID(record_id)), package_id=export.package_id,
+            viewer=export.viewer)
+    except (AccessChanged, objects_store.ObjectStoreError, ValueError):
+        # The newest publish of A gives other rights than the installed version.
+        return None
+    return None if rec is None else _shown(export, rec)
+
+
+async def list_page(db: Any, export: Export, body: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One page of the exported records, or None for a miss.
+
+    *body* holds ``filter``, ``sort``, ``limit`` and ``offset``. The counts are
+    those of the rows that the member may read (``query_records``). Raises
+    :class:`~acb_common.studio_query.QueryError` for a refused query."""
+    try:
+        obj = await _object(db, export)
+        if obj is None:
+            return None
+        hidden = await objects_store.query_hidden_keys(
+            db, package_id=export.package_id, object_id=obj.id, viewer=export.viewer)
+        if hidden is None:
+            return None
+        # ⚠️ Without this check, the caller finds the value of a hidden field with
+        # one filter after the other. The refusal is that of an unknown key.
+        open_fields = tuple(f for f in obj.fields if f.key in export.fields - hidden)
+        studio_query.parse_query(open_fields, body.get("filter"), body.get("sort"))
+        page = await objects_store.query_records(
+            db, package_id=export.package_id, object_id=obj.id, viewer=export.viewer,
+            filter=body.get("filter"), sort=body.get("sort"), limit=body.get("limit"),
+            offset=body.get("offset"))
+    except (AccessChanged, objects_store.ObjectStoreError):
+        return None
+    if page is None:
+        return None
+    return {"records": [_shown(export, r) for r in page.records], "total": page.total,
+            "total_at_least": page.total_at_least, "offset": page.offset,
+            "limit": page.limit, "line": page.line}
+
+
+def check_list(body: Mapping[str, Any]) -> None:
+    """The part of the query check that needs no app. The door runs it before it
+    reaches A, so a bad shape gets one answer for an app that exists and for one
+    that does not. Raises ``QueryError``."""
+    studio_query.check_shape(body.get("filter"), body.get("sort"))
+    studio_query.page_bounds(body.get("offset"), body.get("limit"))
+
+
+def _rows_of(app: _viewer.InstalledApp, *, owned: bool) -> list[dict[str, Any]]:
+    """The catalog rows of one app: a list and a get of each object that it exports."""
+    entries = app.manifest.get("exports")
+    names = [e.get("object") for e in entries if isinstance(e, Mapping)] if isinstance(
+        entries, list) else []
+    row = app_index.index_row(app, owned=owned) if names else None
+    shown = OTHER_APP if row is None else row.name
+    return [{
+        "id": f"app:{app.id}.{name}.{op}", "title": f"{op.capitalize()} {name} of {shown}",
+        "source": "app_export", "class": "A", "input_schema": None, "output_schema": None,
+        "connection": None, "app": app.id, "tool": None,
+    } for name in dict.fromkeys(n for n in names if isinstance(n, str))
+        if exported_fields(app.manifest, name) is not None for op in EXPORT_OPS]
+
+
+async def catalog_rows(db: Any, *, member: str, org: str | None) -> list[dict[str, Any]]:
+    """The exports that *member* can read now, as rows of the action catalog: the
+    published version of each own app, and the version of each app that is
+    installed for the member. The caller asks the flag."""
+    owned, seen = await app_index.live_apps(db, member, host=package_host_allowed(org))
+    own = [_viewer.version_app(str(p.id), p.live_version, p.manifest)
+           for p in owned if p.status != "archived"]
+    return [r for app, mine in (*((a, True) for a in own), *((a, False) for a in seen))
+            if app is not None for r in _rows_of(app, owned=mine)]
+
+
+async def app_names(db: Any, *, member: str, org: str | None,
+                    ids: frozenset[str]) -> dict[str, dict[str, str]]:
+    """The name and the owner of each app of *ids* that *member* can open, for
+    an install card. An app that the member cannot open is not in the answer, so
+    the card says "another app" and does not say that the app exists.
+
+    The name of an app comes from its author, so the owner always goes with it."""
+    if not ids:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    host = package_host_allowed(org)
+    installs = await resolve.visible_installs(db, viewer=member) if host else []
+    owners = {i.app_id: str(i.owner_email or "") for i in installs}
+    owned, seen = await app_index.live_apps(db, member, host=host, installs=installs)
+    for pkg in owned:
+        name = _plain(pkg.manifest)
+        if str(pkg.id) in ids and name:
+            out[str(pkg.id)] = {"name": name, "owner": str(pkg.owner_email)}
+    for app in seen:
+        name = _plain(app.manifest)
+        if app.id in ids and name and owners.get(app.id):
+            out[app.id] = {"name": name, "owner": owners[app.id]}
+    return out
+
+
+def _plain(manifest: Mapping[str, Any]) -> str:
+    """The name of the version, or nothing when it holds a hidden character."""
+    from acb_skills import skill_packs
+
+    found = manifest.get("name")
+    try:
+        skill_packs.check_viewer_name(found if isinstance(found, str) else "")
+    except ValueError:
+        return ""
+    return found.strip() if isinstance(found, str) else ""

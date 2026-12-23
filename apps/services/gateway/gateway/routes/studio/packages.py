@@ -885,7 +885,8 @@ async def _catalog(user: UserContext) -> Mapping[str, str]:
     (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
     servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user),
+                                                 exports_for=str(user.email))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
