@@ -5,7 +5,7 @@ import { useAgentLensesOn } from "@/lib/shell/shellPrefs";
 import { type AgentMapRead, MAP_ERROR_COPY, PROJECT_MAP_EMPTY_COPY } from "../lib/agentMap";
 import { AgentLenses } from "./AgentLenses";
 import { AgentMapView } from "./AgentMapView";
-import { usePhone } from "./AgentsAtWork";
+import { usePhone } from "@/hooks/usePhone";
 
 /**
  * The Agents canvas of a project (WS-MCP SW-112, `agent_coordination.md` §3.12.7).

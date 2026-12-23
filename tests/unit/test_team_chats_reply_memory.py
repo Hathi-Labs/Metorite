@@ -125,8 +125,8 @@ async def test_the_draft_route_passes_it_on(monkeypatch, remember) -> None:
     async def _files(*_a: Any, **_k: Any) -> Any:
         return types.SimpleNamespace(read_names=list, notices=list)
 
-    async def _about(*_a: Any, **_k: Any) -> tuple[str, str]:
-        return "", ""
+    async def _about(*_a: Any, **_k: Any) -> tuple[str, Any]:
+        return "", drafting._NO_FORMS
 
     async def _only_draft(*_a: Any, **kw: Any) -> str:
         asked.append(kw)
