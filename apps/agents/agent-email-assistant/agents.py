@@ -3562,26 +3562,22 @@ async def query_insights(
     orders, payments and credit notes, and later deadlines and deals.
 
     When it has data, use it first for a question about invoices, payments,
-    deadlines or deals, such as "what invoices are due this week?". If it
-    says that it has no data, use query_inbox, and do not call it again.
+    deadlines or deals. If it says that it has no data, use query_inbox, and
+    do not call it again.
       domain: finance | projects | sales | company
       fact_type: a type of the domain, for example invoice, payment_request,
         purchase_order, payment_confirmation or credit_note
-      window: overdue | next_7_days | next_30_days | open (each open fact) |
-        all (each fact, also done and dismissed)
-      counterpart: part of a company name or a sender address. It also finds
-        the facts of a CRM customer by its name, when mail threads have one.
+      window, by due date: overdue | next_7_days | next_30_days | open |
+        all (also done and dismissed)
+      counterpart: part of a company or CRM customer name, or sender address
       account_id: one mailbox. Leave it out in All inboxes.
-      limit: facts in one page, from 1 to 500 (20 when you give none).
-      offset: facts to skip. The answer names the next offset when more match.
-    The answer gives the totals from the database, one for each currency and
-    direction. Use them as they are, and never add amounts yourself. Each fact
-    names its source mail as email_id, and its quote is text from that mail.
-    "customer" in a fact is the CRM company of its mail thread. A fact with no
-    "customer" has no company that you can name, so do not guess one.
-    No filter by the date of the mail exists: window reads the due date. A
-    total covers mail of all dates. When the user asks about a year or a
-    month, say that the total covers all dates.
+      limit: facts in one page, 1 to 500
+      offset: facts to skip. The answer names the next.
+    The database gives the totals, one for each currency and direction.
+    Never add amounts yourself. No filter by mail date exists, so say that a
+    total covers all dates. email_id is the source mail of a fact, and its
+    quote is text from that mail. "customer" is the CRM company of the
+    thread. With none, name no customer.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
