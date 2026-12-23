@@ -11,7 +11,16 @@
 > 3. **A label that the member deleted or renamed.** A renamed Gmail label keeps its id, so it did not move. When the provider took a label that we still store, the scheduler reads the label list once (`labels_listed_now`). A label that is not in it makes the whole mail teach nothing. So an Outlook mailbox that refuses its category list (403) teaches no removal.
 > 4. **An empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
 
-> **What stays open.** A sync that read the mail before our push erases our label here. After the push, the next read brings it back, and that teaches a false LABEL_ADDED, as before this task. The column cannot tell it from an add by the member. In both cases the label is new in the read, and it is not stored here. A row with a NULL label set teaches nothing until its next honest read. A rule label that the member removes before the first sync after the rule wrote it teaches nothing.
+> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns the last three.
+>
+> 1. A sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
+> 2. The label is at the provider, and the local write commits later. `apply_label` does this while an AI draft follows in the same block. A sync in between stores a false LABEL_ADDED.
+> 3. The label is off at the provider, and the local write commits later. `remove_label` does this inside a Fix, also with `pin_sender` False. A sync in between stores a false LABEL_REMOVED, which is an EXCLUDE pattern.
+> 4. The member removes a rule label in Metorite. A sync that read the mail before the push writes the label back here. The push then removes it, and the next sync stores a false LABEL_REMOVED.
+>
+> **What teaches nothing, on purpose.** A row with a NULL label set teaches nothing until its next honest read. A rule label that the member removes before the first sync after the rule wrote it teaches nothing. When a label went and the label list does not answer, the mail teaches nothing, also not its added label.
+
+> **The undo of a rule (review of PR 4899).** `undo_execution` took the labels off at the provider only. So each undo stored a false EXCLUDE pattern at the next sync. It now also calls `actions.mirror_removal`, after the provider took them. When the provider refuses, our copy keeps the labels.
 
 > The stored copy of a mail follows the next honest read of that mail. So a deleted label leaves our copy when the sync reads the mail again. For Gmail, that is when its history names the mail, or at a resync. A deleted Outlook category stays on a mail for as long as Graph still sends it. Fences: sections 6c and 6d of `tests/unit/test_email_mark_done_r8.py` (R8), `tests/unit/test_gmail_parse.py`, and the writer scan in `tests/unit/test_email_persist_refuse.py`.
 

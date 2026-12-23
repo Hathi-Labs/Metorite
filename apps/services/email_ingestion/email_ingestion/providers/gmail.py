@@ -1672,8 +1672,10 @@ class GmailProvider(BaseEmailProvider):
             return
         self._asked_label_ids |= unknown
         # Labels are optional for a sync, as in ``_ensure_label_names``.
-        with contextlib.suppress(Exception):
+        try:
             await self._label_name_id_map(refresh=True)
+        except Exception as exc:
+            logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
 
     def _share_spent(self) -> bool:
         """True when this cycle read its ``IMPORT_CYCLE_MAILS`` (EM-G4b-f3)."""

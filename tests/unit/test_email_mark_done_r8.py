@@ -2181,11 +2181,12 @@ async def test_a_label_newer_than_the_cached_list_is_read_again(
 
 @pytest.mark.parametrize("second", [{"Label_7": "Other"}, 503, {"body": {}}])
 async def test_a_label_id_that_stays_unknown_teaches_nothing(
-    db, monkeypatch, provider, second,
+    db, monkeypatch, provider, second, caplog,
 ):
     """(6640, 1) The second read of the list does not know the id, or it
     fails. The mail then says nothing about its labels, and the sync asks no
-    third time. A mail with known labels beside it still teaches."""
+    third time. A mail with known labels beside it still teaches. A failed read
+    logs one warning, with the type of the error and nothing else."""
     server = _GmailServer({"Label_7": "Other", **_NEWS}, second,
                           {"Label_7": "Other", **_NEWS})
     w = _gmail_world(db, monkeypatch, server)
@@ -2199,6 +2200,9 @@ async def test_a_label_id_that_stays_unknown_teaches_nothing(
     assert [_labels(db, m) for m in mids] == [{"Newsletter"}] * 3
     assert _labels(db, tips) == {"Other"}
     assert server.label_reads() == 2
+    assert [r.getMessage() for r in caplog.records
+            if "label_list_failed" in r.getMessage()] == (
+        ["gmail.label_list_failed error=HTTPStatusError"] if second == 503 else [])
 
 
 async def test_a_sync_with_no_unknown_label_reads_the_list_once(
@@ -2303,6 +2307,23 @@ async def test_a_label_list_that_never_answers_costs_no_more_than_main(
     assert server.label_reads() == 2
 
 
+async def test_a_gmail_label_renamed_and_named_back_during_a_sync_teaches_nothing(
+    db, monkeypatch, provider,
+):
+    """(6640, 3) The first list has the new name, so the read has no
+    "Newsletter". The second list has the old name again. The mail wears the
+    label id all the time, so nobody took it off."""
+    server = _GmailServer({"Label_1": "Digest"}, {**_NEWS, "Label_7": "Other"})
+    w = _gmail_world(db, monkeypatch, server)
+    mid = w.mail(["Newsletter"], ["INBOX", "Label_1"])
+    w.mail([], ["INBOX", "Label_7"], "tips@example.com")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        assert w.patterns() == set()
+        assert await w.next_mail_matches()
+    assert _labels(db, mid) == {"Digest"}, "our copy follows the read"
+
+
 def _outlook_world(db, monkeypatch, answer: Any) -> Any:
     """:func:`_label_world` over Outlook. ``answer`` is the list of category
     names, a status code or a raw body. ``reads`` counts the list reads."""
@@ -2356,11 +2377,13 @@ async def test_an_outlook_category_teaches_only_while_the_list_names_it(
 async def test_an_outlook_sync_with_no_removal_reads_no_category_list(
     db, monkeypatch, provider,
 ):
-    """(6640) An unchanged mail and an added label cost no call. An old name
-    of a label ("To Reply") is no removal of its new name."""
+    """(6640) An unchanged mail and an added label cost no call. A name that
+    only changed its case is no removal. An old name of a label ("To Reply") is
+    no removal of its new name."""
     w = _outlook_world(db, monkeypatch, ["Newsletter"])
     for sender, labels, remote in (
             (_SENDER, ["Newsletter"], ["Newsletter"]),
+            ("shop@example.com", ["Newsletter"], ["newsletter"]),
             ("buyer@example.com", ["Needs Reply"], ["To Reply"]),
             ("tips@example.com", [], ["Newsletter"])):
         mid, pid, w.mails[pid] = _stored(
@@ -2600,6 +2623,83 @@ async def test_a_label_that_only_metorite_removed_teaches_no_add(
         rows = c.execute(text("SELECT count(*) FROM email_rule_patterns "
                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box})
         assert rows.scalar_one() == 1, "Tips came back, and it is no add"
+
+
+def _label_run(db, box: str, label: str, pid: str, mid: str | None) -> str:
+    """The one rule of *box* put *label* on the mail *pid*. Returns the id of
+    the run in the History."""
+    with db.admin_engine.begin() as c:
+        rid = c.execute(text(
+            "UPDATE email_actions SET label = :l WHERE rule_id = (SELECT id "
+            "FROM email_rules WHERE account_id = CAST(:a AS uuid)) "
+            "RETURNING rule_id"), {"a": box, "l": label}).scalar_one()
+        return str(c.execute(text(
+            "INSERT INTO email_executed_rules (account_id, rule_id, message_id, "
+            "provider_message_id, actions_taken, organization_id) VALUES "
+            "(CAST(:a AS uuid), :r, CAST(:m AS uuid), :p, '[\"LABEL\"]', "
+            "CAST(:o AS uuid)) RETURNING id"),
+            {"a": box, "r": rid, "m": mid, "p": pid, "o": db.org_b}).scalar_one())
+
+
+async def test_the_undo_of_a_rule_works_when_our_row_of_the_mail_is_gone(
+    db, monkeypatch, provider,
+):
+    """(6640, 2) The run then has no message. Undo still takes the label off at
+    the provider."""
+    from gateway.routes.email.automation import runner
+
+    w = _live_world(db, monkeypatch, "gmail")
+    monkeypatch.setattr(
+        runner, "_instantiate_provider", lambda *_a: w.server.provider())
+    pid = w.arrive("Newsletter")
+    async with _as_member(db, db.org_b):
+        run = _label_run(db, w.box, "Newsletter", pid, None)
+        got = await runner.undo_execution(run, user=SimpleNamespace(email=ME))
+    assert got["reversed"] == ["removed label(s): Newsletter"]
+    assert _LIVE["Newsletter"] not in w.server.mails[pid][2]
+
+
+@pytest.mark.parametrize(("kind", "label", "push"), [
+    pytest.param("gmail", "Newsletter", True, id="gmail"),
+    pytest.param("gmail", "newsletter", True, id="gmail_other_case"),
+    pytest.param("gmail", "Newsletter", False, id="gmail_push_fails"),
+    pytest.param("microsoft", "Newsletter", True, id="graph"),
+    pytest.param("microsoft", "Newsletter", False, id="graph_push_fails"),
+])
+async def test_the_undo_of_a_rule_teaches_nothing(
+    db, monkeypatch, provider, kind, label, push,
+):
+    """(6640, 2) Undo in the History of the rules takes the label off at the
+    provider, so it takes it off here too. The other label of the mail stays.
+    When the provider refuses, the label stays on both sides. The next sync
+    finds no act of the member in either case."""
+    from gateway.routes.email.automation import runner
+
+    w = _live_world(db, monkeypatch, kind)
+    monkeypatch.setattr(
+        runner, "_instantiate_provider", lambda *_a: w.server.provider())
+    pid = w.arrive("Tips")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await w.rule(pid, "Newsletter")
+        w.reads(pid)
+        await w.sync()
+        run = _label_run(db, w.box, label, pid, w.mid(pid))
+        if not push:
+            async def _refuses(*_a: Any, **_kw: Any) -> None:
+                raise RuntimeError("the provider refuses")
+
+            monkeypatch.setattr(type(w.server.provider()), "set_labels", _refuses)
+        got = await runner.undo_execution(
+            run, user=SimpleNamespace(email=ME))
+        assert got == {"status": "UNDONE", "reversed": (
+            [f"removed label(s): {label}"] if push else [])}
+        left = {"Tips"} if push else {"Tips", "Newsletter"}
+        here = w.stored(pid)
+        w.reads(pid)
+        await w.sync()
+        assert (w.patterns(), here, w.stored(pid)) == (set(), left, left)
+        assert await w.next_mail_matches()
 
 
 @pytest.mark.parametrize(("kind", "before", "labels", "remote", "want"), [

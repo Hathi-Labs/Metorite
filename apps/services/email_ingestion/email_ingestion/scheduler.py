@@ -1138,7 +1138,7 @@ async def _judge_label_moves(
         if before is None:
             continue
         missing = _label_names(old) - _label_names(msg.categories or [])
-        gone = {i for i in before
+        gone = {i for i in before - now
                 if _label_names([provider.label_name(i)]) & missing}
         msg.label_moves = (
             _label_names(provider.label_name(i) for i in now - before), set())

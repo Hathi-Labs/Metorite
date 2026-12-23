@@ -103,9 +103,20 @@ async def _learn_from_label_changes(
     label back after our push and before the next sync, and the provider set then
     looks unmoved. ``stale_labels`` judges a stale status label (task 6501).
 
-    ⚠️ One case is still open. A sync that read the mail before our push erases
-    our label here. The next sync brings it back, and that looks like an add of
-    the user.
+    ⚠️ A pattern can still be wrong, an EXCLUDE pattern too. Four races of our
+    own label writes are open, as before task 6640:
+
+    * A sync reads the mail before our push, and it erases our label here. The
+      next sync brings the label back: a false add.
+    * A label is at the provider, and its local write commits later
+      (``apply_label``, while an AI draft follows in the same block). A sync in
+      between sees a false add.
+    * A label is off at the provider, and its local write commits later
+      (``remove_label`` in a Fix, also with ``pin_sender`` False). A sync in
+      between sees a false removal: a false EXCLUDE.
+    * The user removes a rule label in Metorite. A sync that read the mail before
+      the push writes the label back here. The push then removes it, and the
+      next sync sees a false removal: a false EXCLUDE.
 
     Conversation-status rules (Reply / Awaiting / FYI / Done) are NEVER
     sender-pinned: a person's mail flows between those states per-thread, so a
