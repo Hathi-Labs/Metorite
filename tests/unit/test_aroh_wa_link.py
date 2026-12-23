@@ -1362,7 +1362,7 @@ def test_the_unit_holds_the_memory_of_the_cap_and_the_runbook_names_both():
     runbook = _read(ROOT / "docs" / "team_chats_runbook.md")
     section = runbook[runbook.index("## 6c. ") : runbook.index("## 7. ")]
     assert f"holds {cap} numbers at most" in section
-    assert f"`MemoryMax` is {wall} MB" in section
+    assert f"`MemoryMax` is {wall} MB, for {cap} numbers" in section
     assert "WA_GROUP_TRIAL_MAX_DEVICES" in section
     # The words that the admin reads at the cap.
     words = _read(ROOT / "workbench/control_plane/src/app/team-chats/lib/words.ts")

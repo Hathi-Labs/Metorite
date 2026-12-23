@@ -19,7 +19,7 @@
 #
 # No command prints a secret, a key, a message, a name or a phone.
 #
-# Five settings, for a host that is not the Hostinger box. Each default
+# Six settings, for a host that is not the Hostinger box. Each default
 # gives the Hostinger behaviour:
 #   APP_DIR          the checkout that holds the service and the unit file.
 #                    Give a clone that root owns, where one exists.
@@ -241,5 +241,5 @@ case "${1:-}" in
     sleep 3
     systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
     echo "    $unit is active with the binary of this commit" ;;
-  *) sed -n '2,36p' "$0"; exit 2 ;;
+  *) sed -n '2,38p' "$0"; exit 2 ;;
 esac

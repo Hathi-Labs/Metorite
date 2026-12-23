@@ -246,7 +246,8 @@ after it proves the arm.
 **A flag flip on Aroh lasts until the next render.** The render writes `.env`
 again at each boot and each `redeploy`. So `flag_flip.sh --off` of a parity
 key comes back as `*` at the next boot. To close a flag for good, take it out
-of the overlay, or turn `aroh-metorite-parity` off.
+of the overlay, or turn `aroh-metorite-parity` off. To keep Team chats closed
+for one org, set the key `aroh-team-chats-off-orgs` too (task 6472).
 
 **Credit stops email triage.** With decide on, `email.rule_match` and
 `email.thread_status` run in `on` for every org, as on Metorite. When the
