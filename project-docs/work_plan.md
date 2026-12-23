@@ -7775,10 +7775,14 @@ and one thing that cannot be written until a second person exists.
 >
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*
-> With the flag on, the "Where to run" picker shows the places in groups. It
-> adds no start and no credential. Off, the default, the read is as before. The
-> flip changes what each member of the org sees, so it is an owner act under
-> `specs/metorite_forge.md` §19, fenced by `tests/unit/test_agent_place.py`.
+> With the flag on, the "Where to run" picker shows the places in groups. A
+> member can also store a Claude cloud place (CLD-3a, task 6562). That record
+> holds no credential, and it opens no run. Off, the default, the read is as
+> before, and `/agent-access/cloud-places` answers 404.
+>
+> The flip changes what each member of the org sees, so it is an owner act under
+> `specs/metorite_forge.md` §19. The fences are `tests/unit/test_agent_place.py`
+> and `tests/unit/test_cloud_places_r8.py`.
 >
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*

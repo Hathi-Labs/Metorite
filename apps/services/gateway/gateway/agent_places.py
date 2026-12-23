@@ -41,6 +41,15 @@ RUN_WINDOW = timedelta(days=30)
 WRITE_SCOPE = "projects:write"
 
 NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
+
+#: CLD-3a (§19.1). The state of a place where the member sends the prompt.
+HAND_OFF = "hand_off"
+
+#: CLD-3a (§19.4). The name and the detail of a cloud place with no
+#: connection, by the kind of its record.
+_CLOUD_PLACES = {
+    "claude_cloud": ("Claude cloud", "Your Claude plan, opens on claude.ai"),
+}
 _RANK = {NOW: 0, WHEN_OPEN: 1, OFFLINE: 2}
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -276,4 +285,23 @@ def make_places(
             **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
         }
         for i, d in enumerate(drafts)
+    }
+
+
+def make_cloud_place(place_id: str, kind: str) -> dict[str, Any] | None:
+    """The row of one cloud place (CLD-3a, spec §19.1), or ``None`` for a kind
+    that no slice draws yet.
+
+    A cloud place has no connection, so it is a row of its own and never a
+    ``place`` of :func:`make_places`. ``starts`` is ``when_open``, so the chat
+    never picks it by itself (§11.5 C5).
+    """
+    words = _CLOUD_PLACES.get(kind)
+    if words is None:
+        return None
+    name, detail = words
+    return {
+        "cloud_place_id": place_id, "name": name, "detail": detail,
+        "group": "cloud", "kind": kind, "state": HAND_OFF,
+        "starts": WHEN_OPEN, "starts_text": "You press send", "price": None,
     }

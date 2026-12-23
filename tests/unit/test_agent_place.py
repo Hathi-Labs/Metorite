@@ -309,3 +309,22 @@ class TestTheRoutes:
         self.check(place, on)
         assert place.get("group") == ("machines" if on else None)
 
+
+class TestTheCloudPlace:
+    """CLD-3a (§19.1): the row of a cloud place that has no connection."""
+
+    def test_the_claude_cloud_row(self) -> None:
+        assert ap.make_cloud_place("p-1", "claude_cloud") == {
+            "cloud_place_id": "p-1", "name": "Claude cloud",
+            "detail": "Your Claude plan, opens on claude.ai", "group": "cloud",
+            "kind": "claude_cloud", "state": "hand_off", "starts": "when_open",
+            "starts_text": "You press send", "price": None,
+        }
+
+    def test_a_kind_that_no_slice_draws_gives_no_row(self) -> None:
+        """CLD-6 draws a codespace. Until then a row of that kind is left out."""
+        assert ap.make_cloud_place("p-1", "codespace") is None
+
+    def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
+        row = ap.make_cloud_place("p-1", "claude_cloud")
+        assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]

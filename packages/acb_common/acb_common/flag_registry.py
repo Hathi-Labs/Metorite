@@ -2185,11 +2185,13 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*`. Empty, the default, is off:
     # `GET /agent-access/connections` gives each place as before. On, each
     # place also has `group`, `kind`, `state` and `price`, and the picker
-    # draws one heading for each group. It adds no start and no credential.
-    # The one reader is
+    # draws one heading for each group. CLD-3a: the same read then has the key
+    # `cloud_places`, and a member adds or removes the record of a Claude
+    # cloud place (`/agent-access/cloud-places`, else 404). The record holds
+    # no credential, and it opens no run. The one reader is
     # `gateway.routes.projects.forge_checks.places_allowed`. A SIGHUP reload
     # applies a change. The flip is owner-only (`enforcement-flip`).
-    # Fence: tests/unit/test_agent_place.py.
+    # Fences: tests/unit/test_agent_place.py, tests/unit/test_cloud_places_r8.py.
     forge_places_orgs: str = ""
 
     # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of

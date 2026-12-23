@@ -1489,6 +1489,7 @@ class TestTheStructuralFences:
         # MCP-P1a added the two list routes of the app door (spec §19.4).
         # MCP-P1b-1 added the four routes of an app request (spec §19.5).
         # EA-19c added the four box-token routes (spec §10.9).
+        # CLD-3a added the two cloud-place routes (metorite_forge.md §19.5).
         assert set(routes) == {"/agent-access/authorize/check",
                                "/agent-access/authorize/approve",
                                "/agent-access/connections",
@@ -1502,7 +1503,9 @@ class TestTheStructuralFences:
                                "/agent-access/box-tokens/check",
                                "/agent-access/box-tokens",
                                "/agent-access/box-tokens/{connection_id}/rotate",
-                               "/agent-access/box-tokens/revoke-all"}, (
+                               "/agent-access/box-tokens/revoke-all",
+                               "/agent-access/cloud-places",
+                               "/agent-access/cloud-places/{place_id}"}, (
             "the router did not mount — main.py swallows an import error")
         for path, route in routes.items():
             assert _is_guarded(route), path
