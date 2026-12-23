@@ -362,7 +362,7 @@ test('the loop never spins: each wait is at least 2 seconds, and a failure waits
 test('the CLIs of the report come from the adapters, short and plain', T, () => world(async (w) => {
   const rows = w.m.agentRows();
   const claude = rows.find((r) => r.agent === 'claude');
-  assert.deepEqual(claude, { agent: 'claude', version: '9.9.9 (Fake Claude)', signed_in: 'yes', proof: 'live' });
+  assert.deepEqual(claude, { agent: 'claude', version: '9.9.9', signed_in: 'yes', proof: 'live' });
   for (const r of rows) { assert.match(r.agent, w.m.CLI_KEY); assert.ok(r.version === null || r.version.length <= 20); }
 }));
 
@@ -643,3 +643,12 @@ test('a Foreman made with no option reads its own account', T, () => world(async
   assert.equal(w.make().accounts, reportedAccounts);
   assert.equal(w.make({ accounts: null }).accounts, null);
 }));
+
+test('the number leaves the version line before the cut, so a cut never changes it', async () => {
+  const { wireVersion } = await import('../src/forge.mjs');
+  assert.equal(wireVersion('GitHub Copilot CLI 1.0.100.'), '1.0.100');
+  assert.equal(wireVersion('2.1.357 (Claude Code)'), '2.1.357');
+  assert.equal(wireVersion('codex-cli 0.128.0-alpha.3'), '0.128.0-alpha.3');
+  assert.equal(wireVersion('nightly build'), 'nightly build');
+  assert.equal(wireVersion(null), '');
+});

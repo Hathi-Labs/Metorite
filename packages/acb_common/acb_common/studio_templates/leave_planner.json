@@ -9,7 +9,7 @@
       "name": "teammate",
       "label": "Person",
       "fields": [
-        {"key": "name", "type": "text", "label": "Name", "required": true},
+        {"key": "name", "type": "text", "label": "Name", "required": true, "hot": true},
         {"key": "team", "type": "text", "label": "Team"},
         {"key": "email", "type": "email", "label": "Email"},
         {"key": "allowance_days", "type": "number", "label": "Leave days a year"}
@@ -21,7 +21,7 @@
       "fields": [
         {"key": "teammate", "type": "relation", "label": "Person", "to": "teammate", "required": true},
         {"key": "kind", "type": "select", "label": "Type", "options": ["annual", "casual", "sick", "unpaid"]},
-        {"key": "starts_on", "type": "date", "label": "First day", "required": true},
+        {"key": "starts_on", "type": "date", "label": "First day", "required": true, "hot": true},
         {"key": "ends_on", "type": "date", "label": "Last day", "required": true},
         {"key": "status", "type": "select", "label": "Status", "options": ["requested", "approved", "declined", "cancelled"]},
         {"key": "reason", "type": "longText", "label": "Reason"},

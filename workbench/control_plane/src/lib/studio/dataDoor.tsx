@@ -135,6 +135,17 @@ export interface ActionResult {
   ok: boolean;
   message?: string;
   data?: unknown;
+  /**
+   * Task 6499. True when the answer was lost, so the change may be stored. `ok` is false. Read the record again
+   * before a second try: a second create can store the record twice.
+   */
+  unsure?: boolean;
+}
+
+/** Task 6459. What the page can still send. `card` is true while an approval card waits for the member. */
+export interface PageChanges {
+  left: number;
+  card: boolean;
 }
 
 /**
@@ -191,6 +202,8 @@ export interface StudioDataDoor {
    * when the member cancels. No byte goes from the frame to the parent.
    */
   pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** Task 6459. The door of a screen frame only: ask the parent how many changes this page can still send. Read it with `useChangesLeft`. */
+  changes?(): Promise<PageChanges>;
   /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
   download?(ref: FileRef): Promise<boolean>;
   /**
