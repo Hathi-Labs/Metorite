@@ -19717,11 +19717,17 @@ The owner asked on 2026-11-14 (task 3165). A run of the rules over older mail mo
 | The end state | When `rules_job` goes from present to absent, the page reads the status route once (`lib/sortRun.ts`). A failed read gets two more tries. After that, the page shows no line |
 | The mail that the AI did not decide | `processed` is less than `total`. The done line adds "N emails could not be sorted. Run it again in AI settings." With `processed` 0, it reads "Sorting stopped: the AI was not available." |
 | A range with nothing to sort | "No email needed sorting." |
-| The cause of a failed run | The status answer adds `error_cause`, a fixed sentence. The banner never shows `error` |
-| A failed sign-in of the mailbox | The job now ends as `error`, not `done`, because it applied nothing |
+| The cause of a failed run | The status answer adds `error_cause`, a fixed sentence, and `error_code` (`sign_in`, `download`, `busy` or `unknown`). No surface shows `error` |
+| A refused sign-in in the download | `is_auth_failure` reads the failed download, so the cause is the sign-in. `SIGN_IN_FAILED_ERROR` is the one text of a refused `authenticate` |
+| The step after a refused sign-in | "Reconnect to sign in again, then run it again in AI settings." A mailbox with no reconnect button gets the line of the reconnect banner, then "After that, run it again in AI settings." |
+| A failed sign-in after the download | The job ends as `error` before the first model call. It writes no History row, no thread status and no stamp |
+| AI settings and the inbox | Both read `sortEndOf` and `sortEndLine`, so they say the same words. A test run keeps its own words. After five lost reads, AI settings says that the end is not known |
 | A stop with no known total | "Sorting stopped. Run it again in AI settings. It skips the mail that is already sorted." |
 | A test run that took over the tracker | No line. The answer proves nothing about the run before it |
-| A second run | A new `rules_job` removes the old line, and a late answer about the old run drops |
+| A second run | A new `rules_job` removes the old line, and a late answer about the old run drops. The limit of three re-reads starts again |
+| An answer about one mailbox | A PATCH answer has no `rules_job`. The store keeps the run that it holds, so a rename is no end |
+| The page leaves | The retry timers stop |
+| Focus after a close | Focus goes to the page body, as it does on the other closable rows of the banner. EM-S11 changes none of them |
 | A page load | The page watches only the lists that it reads itself. The list that the store kept from an earlier visit starts no end line |
 | A member stop | No stop route exists for this run, so the row has no Stop |
 | The rules step | The step draws the running row. The end line stays in the header, because the step has no end line |

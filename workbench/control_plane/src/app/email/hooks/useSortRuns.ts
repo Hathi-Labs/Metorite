@@ -14,19 +14,19 @@ import type { EmailAccount } from "../lib/types";
 
 export function useSortRuns(accounts: ReadonlyArray<EmailAccount>, reread: () => unknown) {
   const [ends, setEnds] = useState<ReadonlyMap<string, SortEnd>>(() => new Map());
-  // The list that the store held when the page mounted. It can be from an
-  // earlier visit, so a run that it names is no proof that the member saw it.
-  const [atMount] = useState(() => accounts);
   const [watcher] = useState(() =>
     sortRunWatcher({
       status: getProcessPastStatus,
       reread: () => void reread(),
       emit: setEnds,
+      atMount: accounts,
     }),
   );
   useEffect(() => {
-    if (accounts !== atMount) watcher.observe(accounts);
-  }, [accounts, atMount, watcher]);
+    watcher.start();
+    return () => watcher.stop();
+  }, [watcher]);
+  useEffect(() => watcher.observe(accounts), [accounts, watcher]);
   const dismiss = useCallback((id: string) => watcher.dismiss(id), [watcher]);
   return { ends, dismiss };
 }

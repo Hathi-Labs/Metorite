@@ -929,6 +929,46 @@ async def test_a_refresh_during_a_sync_then_a_failure_writes_the_new_token(
     )
 
 
+async def test_a_refused_sign_in_in_the_download_names_the_sign_in(monkeypatch):
+    """EM-S11: the usual refused sign-in. The real ``_sync_account`` meets it
+    in the download of a Process past run, and the run names the sign-in, so
+    the app says to reconnect and not to run it again alone."""
+    from acb_llm import key_store
+    from gateway.routes.email.automation import runner as runner_mod
+
+    class _Refuses:
+        quota_mailbox = None
+
+        async def authenticate(self) -> bool:
+            return False
+
+        def credentials_dirty(self) -> bool:
+            return False
+
+        def export_credentials(self) -> dict:
+            return {}
+
+    monkeypatch.setattr(sched, "tenant_session", _logged_sessions([]))
+    monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+    monkeypatch.setattr(sched, "build_provider", lambda name, creds: _Refuses())
+    real = sched._sync_account
+
+    async def _in_org(account_id, **kw):
+        return await real(account_id, organization_id="org-1", **kw)
+
+    monkeypatch.setattr(sched, "_sync_account", _in_org)
+    token = runner_mod._past_job_start(
+        "acc-1", "owner@contoso.example", 0, False, downloading=True)
+    try:
+        await runner_mod._process_past_emails_job(
+            "acc-1", None, None, 10, False, "owner@contoso.example", job_token=token)
+        job = runner_mod._PAST_JOBS.get("acc-1")
+        assert (job["status"], job["error_code"]) == ("error", "sign_in")
+        assert job["error_cause"] == runner_mod.PAST_CAUSE_SIGN_IN
+    finally:
+        runner_mod._PAST_JOBS.pop("acc-1", None)
+
+
 async def test_a_failed_sync_with_no_refresh_writes_no_credentials(monkeypatch):
     """The error path writes the credentials only when they changed."""
     from acb_llm import key_store

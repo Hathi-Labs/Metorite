@@ -2126,6 +2126,8 @@ export type ProcessPastStatus = {
   error?: string | null;
   /** A plain sentence for a member, with an `error` status (EM-S11). */
   error_cause?: string | null;
+  /** The code of that cause: `sign_in`, `download`, `busy` or `unknown`. */
+  error_code?: string | null;
 };
 
 /** Poll the live progress of the background "Process past emails" job. */

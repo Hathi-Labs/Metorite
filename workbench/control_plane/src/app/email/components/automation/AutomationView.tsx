@@ -56,6 +56,8 @@ interface AutomationViewProps {
   onHistoryOpened?: () => void;
   /** EM-S11: a run of Process past emails started in AI settings. */
   onPastRunStarted?: () => void;
+  /** EM-S11: the step after a refused sign-in of the mailbox in view. */
+  signInStep?: string;
 }
 
 const META: Record<
@@ -191,6 +193,7 @@ export function AutomationView({
   openHistory,
   onHistoryOpened,
   onPastRunStarted,
+  signInStep,
 }: AutomationViewProps) {
   return (
     <div className="flex flex-col h-full w-full bg-background">
@@ -220,6 +223,7 @@ export function AutomationView({
             openHistory={openHistory}
             onHistoryOpened={onHistoryOpened}
             onPastRunStarted={onPastRunStarted}
+            signInStep={signInStep}
             onCleanOlder={onNavigate ? () => onNavigate("unsubscribe") : undefined}
           />
         )}

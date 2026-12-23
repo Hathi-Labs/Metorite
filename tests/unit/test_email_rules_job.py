@@ -123,6 +123,10 @@ def test_a_failed_run_holds_a_plain_cause_and_a_done_run_none() -> None:
 def test_a_failed_download_names_its_cause() -> None:
     from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
 
+    token = "Client error '401 Unauthorized' for url 'https://login.microsoftonline.com/common/oauth2/v2.0/token'"
+    for refused in ("Provider authentication failed", token, "invalid_grant"):
+        assert (runner._download_cause(f"The download of older mail failed: {refused}")
+                == runner.PAST_CAUSE_SIGN_IN), refused
     assert runner._download_cause(DOWNLOAD_BUSY_ERROR) == runner.PAST_CAUSE_BUSY
     assert (runner._download_cause("The download of older mail failed: x@contoso.example")
             == runner.PAST_CAUSE_DOWNLOAD)
@@ -147,6 +151,8 @@ async def test_a_run_with_a_failed_sign_in_does_not_read_done(
     provider.credentials_dirty.return_value = False
     store = MagicMock()
     store.decrypt.return_value = "{}"
+    match = AsyncMock(return_value=None)
+    apply = AsyncMock()
     token = runner._past_job_start(A, ME, total=1, dry_run=False)
     with patch.object(runner, "_tenant_session", bind_db(db)), \
             patch.object(runner, "_download_past_range", AsyncMock(return_value=None)), \
@@ -157,11 +163,16 @@ async def test_a_run_with_a_failed_sign_in_does_not_read_done(
             patch.object(runner, "resolve_self_addresses", AsyncMock(return_value=[])), \
             patch.object(runner, "_attachment_summaries", AsyncMock(return_value={})), \
             patch.object(runner, "email_dict_from_row", return_value={}), \
-            patch.object(runner, "_match_email_to_rule", AsyncMock(return_value=None)), \
-            patch.object(runner, "_apply_matches", AsyncMock()), \
+            patch.object(runner, "_match_email_to_rule", match), \
+            patch.object(runner, "_apply_matches", apply), \
             patch.object(runner, "_stamp_processed_watermark", AsyncMock()):
         await runner._process_past_emails_job(
             A, None, None, 10, False, ME, False, token)
     job = runner._PAST_JOBS.get(A)
     assert job["status"] == status
+    assert job["error_code"] == (None if signed_in else "sign_in")
     assert job["error_cause"] == (None if signed_in else runner.PAST_CAUSE_SIGN_IN)
+    # A refused sign-in stops the run before the first model call.
+    assert match.await_count == int(signed_in)
+    assert apply.await_count == int(signed_in)
+    assert job["applied"] == 0

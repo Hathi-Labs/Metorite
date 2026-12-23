@@ -884,6 +884,7 @@ def _past_job_start(
         finished_at=None if running else _now_iso(),
         error=None,
         error_cause=None,
+        error_code=None,
     )
 
 
@@ -894,6 +895,15 @@ PAST_CAUSE_UNKNOWN = "something went wrong while it ran"
 PAST_CAUSE_DOWNLOAD = "the older mail could not be downloaded from your mailbox"
 PAST_CAUSE_BUSY = "another sync of this mailbox was still running"
 PAST_CAUSE_SIGN_IN = "your mailbox sign-in failed"
+
+#: The code of each cause (``error_code``). The app picks the next step from
+#: the code, never from the sentence.
+PAST_CAUSE_CODES = {
+    PAST_CAUSE_UNKNOWN: "unknown",
+    PAST_CAUSE_DOWNLOAD: "download",
+    PAST_CAUSE_BUSY: "busy",
+    PAST_CAUSE_SIGN_IN: "sign_in",
+}
 
 
 def rules_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
@@ -956,7 +966,9 @@ def _past_job_finish(
         return  # gone, or a newer run replaced this one — leave it running
     job["status"] = "error" if error else "done"
     job["error"] = error
-    job["error_cause"] = (cause or PAST_CAUSE_UNKNOWN) if error else None
+    cause = (cause or PAST_CAUSE_UNKNOWN) if error else None
+    job["error_cause"] = cause
+    job["error_code"] = PAST_CAUSE_CODES[cause] if cause else None
     # Report suppressed drafting, so a run that deliberately skipped it doesn't
     # read as one where the rules simply ran in full.
     job["drafts_skipped"] = drafts_skipped
@@ -1708,10 +1720,17 @@ async def _download_past_range(
 
 
 def _download_cause(failure: str) -> str:
-    """The member sentence for a failed download (``download_failure``)."""
+    """The member sentence for a failed download (``download_failure``).
+
+    A refused sign-in comes back from the sync as a failed download. The one
+    classifier of a sign-in failure reads it, as the reconnect banner does.
+    """
+    from email_ingestion.auth_failure import is_auth_failure
     from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
 
-    return PAST_CAUSE_BUSY if failure == DOWNLOAD_BUSY_ERROR else PAST_CAUSE_DOWNLOAD
+    if failure == DOWNLOAD_BUSY_ERROR:
+        return PAST_CAUSE_BUSY
+    return PAST_CAUSE_SIGN_IN if is_auth_failure(failure) else PAST_CAUSE_DOWNLOAD
 
 
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls
@@ -1830,7 +1849,13 @@ async def _process_past_emails_job(
             creds = json.loads(store.decrypt(acc.credentials_encrypted))
             provider = _instantiate_provider(acc.provider, creds)
             if not await provider.authenticate():
-                provider = None
+                # No sign-in, so nothing can be applied. Stop before the first
+                # model call: no History row, no thread status, no stamp. The
+                # run ends as an error, never as "done" (EM-S11).
+                _past_job_finish(account_id, token=job_token,
+                                 error="Provider sign-in failed.",
+                                 cause=PAST_CAUSE_SIGN_IN)
+                return
 
         # How many messages had a drafting action suppressed — surfaced on the
         # job tracker so the UI can say what was skipped rather than let the run
@@ -1903,13 +1928,8 @@ async def _process_past_emails_job(
             await _project_thread_status_for_backfill(
                 provider, account_id, latest_by_thread)
 
-        # A failed sign-in applied nothing, so the run did not sort the mail.
-        # It must not read "done" (EM-S11).
-        signed_out = acc is not None and provider is None
         _past_job_finish(account_id, token=job_token,
-                         drafts_skipped=drafts_skipped,
-                         error="Provider sign-in failed." if signed_out else None,
-                         cause=PAST_CAUSE_SIGN_IN if signed_out else None)
+                         drafts_skipped=drafts_skipped)
     except Exception as e:  # noqa: BLE001 — record failure for the UI, don't crash the worker
         _log.warning("email.process_past_failed", account_id=account_id, error=str(e)[:200])
         _past_job_finish(account_id, token=job_token, error=str(e))

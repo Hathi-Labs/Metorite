@@ -43,6 +43,7 @@ import {
 import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
 import { useSortRuns } from "./hooks/useSortRuns";
+import { sortSignInStep } from "./lib/sortRun";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
 import { AutoRunNotice } from "./components/AutoRunNotice";
@@ -1153,6 +1154,7 @@ export default function EmailPage() {
             openHistory={sortHistory}
             onHistoryOpened={() => setSortHistory(false)}
             onPastRunStarted={() => void refreshAccounts()}
+            signInStep={selectedAccount ? sortSignInStep(reconnectAction(selectedAccount, liveConnect)) : undefined}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
@@ -1367,6 +1369,7 @@ export default function EmailPage() {
           sortEnds={sortEndsShown}
           onSortHistory={openSortHistory}
           onDismissSortEnd={(a) => dismissSortEnd(a.id)}
+          signInStepFor={(a) => sortSignInStep(reconnectAction(a, liveConnect))}
         />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──

@@ -81,6 +81,7 @@ export function SyncBanner<A extends Mailbox>({
   sortEnds = [],
   onSortHistory,
   onDismissSortEnd,
+  signInStepFor,
 }: {
   rows: ReadonlyArray<SyncBannerRow<A>>;
   /** Stop of a run of older mail (HIST-3). Absent draws no Stop. */
@@ -97,6 +98,8 @@ export function SyncBanner<A extends Mailbox>({
   /** Opens the History of AI settings for a mailbox. */
   onSortHistory?: (account: A) => void;
   onDismissSortEnd?: (account: A) => void;
+  /** The step after a refused sign-in of a mailbox (`sortSignInStep`). */
+  signInStepFor?: (account: A) => string;
 }) {
   if (rows.length === 0 && ends.length === 0 && sortEnds.length === 0) return null;
   return (
@@ -194,24 +197,31 @@ export function SyncBanner<A extends Mailbox>({
         >
           {/* The line is a sentence or two, so it wraps and never cuts. On a
               phone only the line with the link takes the whole width, so each
-              other line keeps its close button beside it. */}
+              other line keeps its close button beside it. From `sm` the line
+              takes its own width, so the link stays beside the sentence. */}
           <div
-            className={`flex min-w-0 flex-1 items-start gap-1.5 ${end.kind === "done" ? "basis-full sm:basis-0" : "basis-0"}`}
+            className={`flex min-w-0 items-start gap-1.5 ${end.kind === "done" ? "basis-full sm:basis-auto" : "flex-1 basis-0 sm:flex-initial sm:basis-auto"}`}
           >
-            <Icon
-              name={SORT_END_LOOK[end.kind].icon}
-              size={12}
-              className={`mt-0.5 flex-shrink-0 ${SORT_END_LOOK[end.kind].tone}`}
-              aria-hidden
-            />
-            <MailboxChip account={account} />
+            {/* The icon and the chip sit on the first line of the sentence:
+                each box is as tall as one line of `text-xs`. */}
+            <span className="flex h-4 flex-shrink-0 items-center">
+              <Icon
+                name={SORT_END_LOOK[end.kind].icon}
+                size={12}
+                className={SORT_END_LOOK[end.kind].tone}
+                aria-hidden
+              />
+            </span>
+            <span className="flex h-4 flex-shrink-0 items-center">
+              <MailboxChip account={account} />
+            </span>
             <p role="status" className="min-w-0 text-xs font-medium text-foreground">
               <span className="sr-only">{account.emailAddress}: </span>
-              {sortEndLine(end)}
+              {sortEndLine(end, { signInStep: signInStepFor?.(account) })}
             </p>
           </div>
           {end.kind === "done" && onSortHistory ? (
-            <Button variant="text" size="sm" onClick={() => onSortHistory(account)}>
+            <Button variant="text" size="none" className="text-xs underline" onClick={() => onSortHistory(account)}>
               {SORT_HISTORY_LINK}
             </Button>
           ) : null}
@@ -220,7 +230,7 @@ export function SyncBanner<A extends Mailbox>({
               variant="ghost"
               size="icon-xs"
               icon="X"
-              className="ml-auto sm:ml-0"
+              className="ml-auto"
               aria-label={`Dismiss, ${account.emailAddress}`}
               onClick={() => onDismissSortEnd(account)}
             />
