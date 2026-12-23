@@ -269,7 +269,8 @@ test.describe("team chats", () => {
     await openTeamChats(page);
     await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("tab", { name: "What happened" }).click();
-    await expect(page).toHaveURL(new RegExp(`/team-chats/${ID}\\?view=happened$`));
+    // The dev server compiles the route of one group now, and that can take long.
+    await expect(page).toHaveURL(new RegExp(`/team-chats/${ID}\\?view=happened$`), { timeout: 30_000 });
     const items = page.getByRole("tabpanel").getByRole("listitem");
     await expect(items).toHaveCount(2);
     await expect(items.nth(0)).toContainText("Promised");
