@@ -13,7 +13,7 @@ import {
   toSearchParams,
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
-import { splitQuotedText } from "./quoting";
+import { splitTrailingQuote } from "./quoting";
 import type { DraftHandOver } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
@@ -884,7 +884,7 @@ const UNDO_SEND_MS = 5000;
  *  failed send both use it (UXD-2). The body splits back into the text that
  *  the member wrote and the quoted chain, as the composer keeps them. */
 function reopenDefaults(p: api.SendEmailParams) {
-  const { main, quoted } = splitQuotedText(p.bodyText || "");
+  const { main, quoted } = splitTrailingQuote(p.bodyText || "");
   return {
     accountId: p.accountId,
     to: p.to.join(", "),

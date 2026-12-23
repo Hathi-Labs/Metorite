@@ -10,7 +10,7 @@
  */
 
 import { getAssistantSettings } from "./api";
-import { splitQuotedText } from "./quoting";
+import { splitTrailingQuote, trailingQuoteStart } from "./quoting";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
@@ -82,52 +82,71 @@ export async function getSignatureText(
   return (await getSignatureForms(accountId)).new;
 }
 
-/** The last place at or before `limit` where `sig` stands on whole lines of
- *  `body`, or -1. A compact form can be a name only, and the member can write
- *  that name in a sentence. Those words are no signature. */
-function lastOnLines(body: string, sig: string, limit = Infinity): number {
-  if (!sig) return -1;
-  for (let at = body.lastIndexOf(sig, limit); at >= 0; at = at ? body.lastIndexOf(sig, at - 1) : -1) {
-    const before = body.slice(body.lastIndexOf("\n", at - 1) + 1, at);
-    const after = body.slice(at + sig.length).split("\n", 1)[0];
-    if ((at === 0 || !before.trim()) && !after.trim()) return at;
-  }
-  return -1;
+// Two questions, and two rules (WS-17 SG-5b part 2, round 3).
+//
+// 1. "Is this text signed?" `heldSignature` answers as the server does, with a
+//    plain search. Another answer shows a second signature, or hides one.
+// 2. "Which words go?" `placeOf` answers for the change of From. It is
+//    stricter, because a compact form can be a name only, and the member can
+//    write that name in a sentence.
+
+/** True when only white space stands above the quote, and the match at `at`
+ *  is the last text of `body`. The server signs such a body at its end. */
+const signsAQuote = (body: string, start: number, at: number, sig: string) =>
+  !body.slice(0, start).trim() && body[at - 1] === "\n" && !body.slice(at + sig.length).trim();
+
+/** The form that the server counts as held by `body`, or "". The longest one,
+ *  because the compact text can be the start of the full one. A mailbox with
+ *  one form searches the whole body. A layout has more forms, and a form in
+ *  the trailing quote does not count (`_held_at` in `signature.py`). */
+export function heldSignature(body: string, forms: SignatureForms): string {
+  const text = body || "";
+  const start = forms.held.length > 1 ? trailingQuoteStart(text) : Infinity;
+  const holds = (sig: string) => {
+    const at = text.indexOf(sig);
+    return at >= 0 && (at <= start || signsAQuote(text, start, text.lastIndexOf(sig), sig));
+  };
+  return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
 }
 
-/** The form that `body` holds and its place, or null. THE one rule of a held
- *  form: the opening text, the label and a change of From use it.
+/** The signature that a change of From replaces, and its place, or null: the
+ *  longest form, and its last match above the trailing quote.
  *
- *  The last match above the quote counts, and the longest form wins, because
- *  the compact text can be the start of the full one. A mailbox with one form
- *  also counts a match in the quote, as its send does. */
-function findHeld(body: string, forms: SignatureForms): { form: string; at: number } | null {
-  const text = body || "";
-  const { main, quoted } = splitQuotedText(text);
-  // A signature can start with the line that starts a quote ("_____").
-  const limit = quoted ? text.indexOf(quoted, main.length) : Infinity;
+ *  A match on whole lines comes first. Then a match with a greeting before it
+ *  or a note after it: "Thanks, <form>", "-- <form>", "<form> (mobile)". A
+ *  form of two or more lines is never part of a sentence, so it counts there
+ *  too. A name inside a sentence stays. */
+function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+  const start = trailingQuoteStart(body);
   for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
-    let at = lastOnLines(text, form, limit);
-    if (at < 0 && forms.held.length === 1) at = lastOnLines(text, form);
-    if (at >= 0) return { form, at };
+    const places: number[] = [];
+    for (let at = body.indexOf(form); at >= 0; at = body.indexOf(form, at + 1)) {
+      if (at <= start || signsAQuote(body, start, at, form)) places.unshift(at);
+    }
+    const around = (at: number) => [
+      body.slice(0, at).split("\n").at(-1) ?? "", body.slice(at + form.length).split("\n", 1)[0],
+    ];
+    const whole = places.find((at) => around(at).every((part) => !part.trim()));
+    const at = whole ?? places.find((place) => {
+      const [before, after] = around(place);
+      return form.includes("\n") ||
+        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after));
+    });
+    if (at !== undefined) return { form, at };
   }
   return null;
 }
 
-/** The form that `body` holds, or "" (`findHeld`). */
-export function heldSignature(body: string, forms: SignatureForms): string {
-  return findHeld(body, forms)?.form ?? "";
-}
-
 /** The text that the full composer opens with: what the server will send. A
- *  body that holds a form keeps it. Any other body gets the form of its kind.
+ *  body that the server counts as signed stays as it is. Any other body gets
+ *  the form of its kind.
  *
  *  `storedReply` is the text of a reply that the server holds, or of a sent
  *  reply that comes back. The server signs it as a reply, so it gets the
  *  reply form of the mode now, and nothing in `none`. Any other text is new
  *  mail. A mailbox with one form opens as it did before the kinds. */
 export function openingBody(body: string, forms: SignatureForms, storedReply: boolean): string {
-  if (findHeld(body, forms)) return body;
+  if (heldSignature(body, forms)) return body;
   const sig = storedReply ? forms.reply : forms.new;
   return forms.held.length > 1 ? signAboveQuote(body, sig) : appendSignature(body, sig);
 }
@@ -135,7 +154,7 @@ export function openingBody(body: string, forms: SignatureForms, storedReply: bo
 /** Body with the signature appended (blank line between) — idempotent, so a
  *  re-seeded draft never accumulates copies. A composer calls `openingBody`. */
 export function appendSignature(body: string, sig: string): string {
-  if (!sig || lastOnLines(body || "", sig) >= 0) return body;
+  if (!sig || (body || "").includes(sig)) return body;
   const base = (body || "").replace(/\s+$/, "");
   return base ? `${base}\n\n${sig}` : sig;
 }
@@ -144,36 +163,35 @@ export function appendSignature(body: string, sig: string): string {
  *  puts it. */
 function signAboveQuote(body: string, sig: string): string {
   if (!sig) return body;
-  const { main, quoted } = splitQuotedText(body);
-  const signed = appendSignature(main, sig);
+  const { main, quoted } = splitTrailingQuote(body);
+  const signed = main.trim() ? `${main.trimEnd()}\n\n${sig}` : sig;
   return quoted ? `${signed}\n\n${quoted}` : signed;
 }
 
 /** The body after a change of From, which makes a reply new mail (§23.3.6
- *  decision 8). The form that it holds becomes the `new` form of the next
- *  mailbox. A reply with none gets that form only when the reply form of the
- *  old mailbox is empty: the server adds it to new mail, so the member sees
- *  it first. In each other mailbox the member took the signature out, and
- *  the text stays. */
+ *  decision 8). The signature in it (`placeOf`) becomes the `new` form of the
+ *  next mailbox. A reply with none gets that form only when the reply form of
+ *  the old mailbox is empty: the server adds it to new mail, so the member
+ *  sees it first. In each other mailbox the text stays. */
 export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
-  const held = findHeld(body, from);
-  if (held) {
-    const above = body.slice(0, held.at);
-    const below = body.slice(held.at + held.form.length);
+  const old = placeOf(body, from);
+  if (old) {
+    const above = body.slice(0, old.at);
+    const below = body.slice(old.at + old.form.length);
     return to.new ? above + to.new + below : (above + below).replace(/\s+$/, "");
   }
-  return from.reply || !from.new ? body : signAboveQuote(body, to.new);
+  if (from.reply || !from.new || heldSignature(body, to)) return body;
+  return signAboveQuote(body, to.new);
 }
 
-/** Body without the signature that it holds (`findHeld`), blank runs
- *  collapsed. Used to judge whether the user has actually written anything
- *  ("Draft" vs "Improve" in the AI bar) — the backend strips it again
- *  server-side. */
+/** Body without its signature (`placeOf`), blank runs collapsed. Used to judge
+ *  whether the user has actually written anything ("Draft" vs "Improve" in the
+ *  AI bar) — the backend strips it again server-side. */
 export function stripSignature(body: string, forms: SignatureForms): string {
   const b = body || "";
-  const held = findHeld(b, forms);
-  if (!held) return b;
-  return (b.slice(0, held.at) + b.slice(held.at + held.form.length))
+  const old = placeOf(b, forms);
+  if (!old) return b;
+  return (b.slice(0, old.at) + b.slice(old.at + old.form.length))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

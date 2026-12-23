@@ -7,8 +7,9 @@
  * Mutations caught: `openingBody` knows the form of new mail only, or signs a
  * kept body; `heldSignature` takes the first form and not the longest; the
  * read drops `signature_texts_held`, or a fresh read trusts the cache;
- * `moveSignature` signs no reply of `none`; a form counts inside a sentence,
- * or the first match counts; the pane or the store does not
+ * `moveSignature` signs no reply of `none`, or takes a name out of a
+ * sentence; `openingBody` answers "signed" where the server does not, or the
+ * reverse (`signatureCases.json`); the pane or the store does not
  * name a kept body, or the pane names a forward as one.
  */
 import { readFileSync } from "node:fs";
@@ -22,6 +23,7 @@ import {
   appendSignature, getSignatureForms, getSignatureText, heldSignature, moveSignature,
   NO_FORMS, openingBody, stripSignature, type SignatureForms,
 } from "./signature";
+import cases from "./signatureCases.json";
 
 const FULL = "Asha Rao\nSales Lead\nContoso\n+91 98450 12345";
 const SHORT = "Asha Rao · Sales Lead · Contoso · +91 98450 12345";
@@ -109,12 +111,13 @@ describe("a compact form that is only a name", () => {
   const TEXT = `${NAME} will call you at five.\nAsk for ${NAME}`;
   const QUOTE = `On Mon, Lee wrote:\nHi\n${NAME}`;
 
-  it("is no signature inside a sentence, for each rule", () => {
-    expect(heldSignature(TEXT, f)).toBe("");
-    expect(stripSignature(TEXT, f)).toBe(TEXT);
-    expect(moveSignature(TEXT, f, home)).toBe(TEXT);
-    expect(openingBody(TEXT, f, true)).toBe(`${TEXT}\n\n${NAME}`);
-    expect(openingBody(TEXT, one(NAME), true)).toBe(`${TEXT}\n\n${NAME}`);
+  it("counts as signed in a sentence, as on the server, and the words stay", () => {
+    for (const box of [f, one(NAME)]) {
+      expect(heldSignature(TEXT, box)).toBe(NAME);
+      expect(openingBody(TEXT, box, true)).toBe(TEXT);
+      expect(stripSignature(TEXT, box)).toBe(TEXT);
+      expect(moveSignature(TEXT, box, home)).toBe(TEXT);
+    }
   });
 
   it("counts the last match on whole lines, so the words of the member stay", () => {
@@ -133,6 +136,29 @@ describe("a compact form that is only a name", () => {
   it("finds a signature that starts with the line of a quote", () => {
     const ruled = one("_____\nRavi Kumar");
     expect(moveSignature(`Hi.\n\n${ruled.new}`, ruled, home)).toBe(`Hi.\n\n${home.new}`);
+  });
+});
+
+/** Each row holds a text, what the composer opens with (`opens`), and what a
+ *  change of From gives (`moves`). A missing key is the text unchanged.
+ *  `test_email_signature_resolver.py` proves `opens` with `_signed_draft`. */
+describe.each(cases)("the table of the server: $id", (row) => {
+  const layout = (reply: string): SignatureForms =>
+    ({ new: row.full, reply, forward: reply, held: [row.full, row.short] });
+  const boxes = {
+    pasted: one(row.pasted), full: layout(row.full), short: layout(row.short), none: layout(""),
+  };
+  const opens = row.opens as Record<string, string | undefined>;
+  const moves = row.moves as Record<string, string | undefined>;
+
+  it.each(Object.entries(boxes))("%s", (name, box) => {
+    for (const [kept, key] of [[true, "kept"], [false, "fresh"]] as const) {
+      const want = opens[`${name} ${key}`] ?? row.text;
+      expect(openingBody(row.text, box, kept)).toBe(want);
+      // The text of the box gets nothing more when it opens again.
+      expect(openingBody(want, box, kept)).toBe(want);
+    }
+    expect(moveSignature(row.text, box, one("-- Ravi, Home"))).toBe(moves[name] ?? row.text);
   });
 });
 

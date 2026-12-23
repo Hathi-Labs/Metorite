@@ -35,6 +35,11 @@ const HOME = {
   email_address: "asha@home.example.com", label: "Home",
 };
 const HOME_SIG = "-- Asha, Home";
+/** A third one, for two changes of From. */
+const LAB = {
+  ...ACCOUNT, id: "7c9e6679-7425-40de-944b-e07fc1f90ae9",
+  email_address: "asha@lab.example.com", label: "Lab",
+};
 const MAIL = "0f8fad5b-d9cb-469f-a165-70867728950a";
 const DRAFT = "0f8fad5b-d9cb-469f-a165-70867728950d";
 const FULL = "Asha Rao\nSales Lead\nContoso\n+91 98450 12345";
@@ -75,7 +80,7 @@ const layout = (reply: string) => ({
 });
 
 /** `now` is the answer once the draft is open, when it differs from `first`.
- *  With `slow`, the member has two mailboxes, and the read of the pop-out
+ *  With `slow`, the member has three mailboxes, and the read of the pop-out
  *  waits for `release`. */
 async function openPoppedOut(
   page: Page, reply: string, first: Record<string, unknown> = layout(reply), now = first,
@@ -102,7 +107,7 @@ async function openPoppedOut(
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
   await page.route("**/api/health", (r) => json(r, { gateway: "up" }));
-  await page.route("**/api/email/accounts", (r) => json(r, slow ? [ACCOUNT, HOME] : [ACCOUNT]));
+  await page.route("**/api/email/accounts", (r) => json(r, slow ? [ACCOUNT, HOME, LAB] : [ACCOUNT]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/folders.*/, (r) =>
     json(r, [{ provider_folder_id: "inbox", name: "Inbox", type: "system", message_count: 1, unread_count: 0 }]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/labels.*/, (r) => json(r, []));
@@ -198,7 +203,7 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
   test("slow read, and a change of From: only the new mailbox signs", async ({ page }) => {
     const { box, puts, release } = await openPoppedOut(page, FULL, ONE, ONE, true);
     const want = `${TEXT}\n\n${HOME_SIG}`;
-    await page.getByRole("button", { name: /^Send from/ }).last().click();
+    await page.getByRole("button", { name: "Send from", exact: true }).last().click();
     await page.getByRole("option", { name: /home\.example/ }).click();
     await expect(box).toHaveValue(want);
     release();
@@ -215,12 +220,50 @@ test.describe("A pop-out of a stored reply carries one signature", () => {
 
   test("slow read, and a From change of an unsigned text: the new mailbox signs", async ({ page }) => {
     const { box, release } = await openPoppedOut(page, "", ONE, ONE, true);
-    await page.getByRole("button", { name: /^Send from/ }).last().click();
+    await page.getByRole("button", { name: "Send from", exact: true }).last().click();
     await page.getByRole("option", { name: /home\.example/ }).click();
     await expect(box).toHaveValue(`${TEXT}\n\n${HOME_SIG}`);
     release();
     await page.waitForTimeout(500);
     await expect(box).toHaveValue(`${TEXT}\n\n${HOME_SIG}`);
+  });
+
+  /** Holds the read of HOME, and changes the From to it. */
+  async function changeToSlowHome(page: Page) {
+    const popped = await openPoppedOut(page, FULL, ONE, ONE, true);
+    let release = () => {};
+    const held = new Promise<void>((done) => { release = done; });
+    await page.route(new RegExp(`assistant/settings.*${HOME.id}`), async (r) => {
+      await held;
+      await r.fallback();
+    });
+    popped.release();
+    const from = page.getByRole("button", { name: "Send from", exact: true }).last();
+    await from.click();
+    await page.getByRole("option", { name: /home\.example/ }).click();
+    return { ...popped, from, release };
+  }
+
+  test("an overtaken From change does nothing: the last choice stays", async ({ page }) => {
+    const { from, release } = await changeToSlowHome(page);
+    await from.click();
+    await page.getByRole("option", { name: /lab\.example/ }).click();
+    await expect(from).toContainText(LAB.email_address);
+    release();
+    await page.waitForTimeout(500);
+    await expect(from).toContainText(LAB.email_address);
+  });
+
+  test("a From change of a closed window does nothing to the next one", async ({ page }) => {
+    const { box, from, release } = await changeToSlowHome(page);
+    await page.getByRole("button", { name: "Close the draft" }).click();
+    await expect(box).toBeHidden();
+    await page.locator('button[title="New Email"]:visible').first().click();
+    await expect(box).toHaveValue(FULL);
+    release();
+    await page.waitForTimeout(500);
+    await expect(from).toContainText(ACCOUNT.email_address);
+    await expect(box).toHaveValue(FULL);
   });
 
   test("slow read, then New in another mailbox: the new mail keeps its own signature", async ({ page }) => {

@@ -26,6 +26,7 @@ real Postgres (R8).
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -1791,3 +1792,24 @@ def test_sg5b_the_stored_draft_compare_drops_each_form(mode: str) -> None:
     for form in (_FULL_TEXT, _SHORT_TEXT):
         assert drafting._fold_own(forms, f"Hi Ravi.\n\n{form}") == bare
     assert drafting._fold_own(forms, f"Hi Lee.\n\n{_SHORT_TEXT}") != bare
+
+
+#: One table for the server and the composer. ``signature.test.ts`` reads it too.
+_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "app"
+     / "email" / "lib" / "signatureCases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("row", _CASES, ids=[r["id"] for r in _CASES])
+def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) -> None:
+    """``openingBody`` of the Email app must answer "is this signed?" as
+    ``_signed_draft`` does. Else the box shows a second signature, or it hides
+    one that the server adds."""
+    boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"])}
+    for mode in ("full", "short", "none"):
+        boxes[mode] = sig.SignatureForms("", row["full"], row["short"], mode, rendered=True)
+    for name, forms in boxes.items():
+        for kind, key in (("reply", "kept"), ("new", "fresh")):
+            want = row["opens"].get(f"{name} {key}", row["text"])
+            assert drafting._signed_draft(forms, row["text"], kind) == want, (name, key)
+            assert drafting._signed_draft(forms, want, kind) == want, (name, key)
