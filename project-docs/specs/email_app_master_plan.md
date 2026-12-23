@@ -2,22 +2,32 @@
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** BUILT, NOT MERGED, on branch `mt-5290bc76-label-removal`. No flag and no migration. It closes the four cases that task 6635 left open.
 
-> The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite. `scheduler._judge_label_moves` compares each new read with it, and writes the labels that the provider added and took on the message (`EmailMessage.label_moves`). The learner stores a sender pattern from those only. The hook still gets each mail, because the cleaner of task 3995 needs a label that came back.
+> The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
+
+> `scheduler._judge_label_moves` compares each new read with that column. It writes the labels that the provider added and took on the message (`EmailMessage.label_moves`). The learner stores a sender pattern from those only. The hook still gets each mail, because the cleaner of task 3995 needs a label that came back.
 
 > A status correction does not read `label_moves`, so a status label works as before this task. The member can put the old status label back after our push and before the next sync. The provider set then looks unmoved, and the status must follow the member. `stale_labels` judges a stale status label (task 6501).
 
-> 1. **A label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. An id that stays unknown makes `categories_authoritative` False, and `persist` keeps the stored labels. A system id is never unknown.
-> 2. **A label that Metorite wrote.** The provider set did not move, so an early read and a failed push teach nothing. The same is true for a label that only Metorite removed.
-> 3. **A label that the member deleted or renamed.** A renamed Gmail label keeps its id, so it did not move. When the provider took a label that we still store, the scheduler reads the label list once (`labels_listed_now`). A label that is not in it makes the whole mail teach nothing. So an Outlook mailbox that refuses its category list (403) teaches no removal.
-> 4. **An empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
+> **Case 1, a label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. A system id is never unknown. An id that stays unknown makes `categories_authoritative` False.
 
-> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns the last three.
->
-> 1. A sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
-> 2. The label is at the provider, and the local write commits later. `apply_label` does this while an AI draft follows in the same block. A sync in between stores a false LABEL_ADDED.
-> 3. The label is off at the provider, and the local write commits later. `remove_label` does this inside a Fix, also with `pin_sender` False. A sync in between stores a false LABEL_REMOVED, which is an EXCLUDE pattern.
-> 4. The member removes a rule label in Metorite. A sync that read the mail before the push writes the label back here. The push then removes it, and the next sync stores a false LABEL_REMOVED.
->
+> Such a read is still news for each label that the list names. `scheduler._add_named_labels` adds those to the stored labels, and they teach. It removes nothing. The provider set takes the named ids only, so the next honest read still finds a removal and the label that had no name.
+
+> **Case 2, a label that Metorite wrote.** The provider set did not move, so a failed push teaches nothing. A label that Metorite takes off teaches nothing when it goes on both sides, and also when the provider never gets the removal.
+
+> **Case 3, a label that the member deleted or renamed.** A renamed Gmail label keeps its id, so it did not move. When the provider took a label that we still store, the scheduler reads the label list once (`labels_listed_now`). One label that went and is not in the list makes the whole mail teach nothing. So an Outlook mailbox that refuses its category list (403) teaches no removal.
+
+> **Case 4, an empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
+
+> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns races 2, 3 and 4.
+
+> Race 1: a sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
+
+> Race 2: the label is at the provider, and the local write commits later. `apply_label` does this while an AI draft follows in the same block. A sync in between stores a false LABEL_ADDED.
+
+> Race 3: the label is off at the provider, and the local write commits later. `remove_label` does this inside a Fix, also with `pin_sender` False. A sync in between stores a false LABEL_REMOVED, which is an EXCLUDE pattern.
+
+> Race 4: the member removes a rule label in Metorite. A sync that read the mail before the push writes the label back here. The push then removes it, and the next sync stores a false LABEL_REMOVED.
+
 > **What teaches nothing, on purpose.** A row with a NULL label set teaches nothing until its next honest read. A rule label that the member removes before the first sync after the rule wrote it teaches nothing. When a label went and the label list does not answer, the mail teaches nothing, also not its added label.
 
 > **The undo of a rule (review of PR 4899).** `undo_execution` took the labels off at the provider only. So each undo stored a false EXCLUDE pattern at the next sync. It now also calls `actions.mirror_removal`, after the provider took them. When the provider refuses, our copy keeps the labels.

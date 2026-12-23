@@ -499,6 +499,17 @@ async def test_each_new_unknown_label_id_reads_the_list_one_time() -> None:
                    "m6": (["New 1", "New 2"], True, 4)}
 
 
+def test_the_parse_names_the_label_ids_that_the_list_does_not_know() -> None:
+    """Task 6640. A system id is never one of them. With no label list, no id
+    is, because the read then knows no name at all."""
+    raw = {**_fixture("f_user_label_only.json"),
+           "labelIds": ["INBOX", "YELLOW_STAR", "Label_lost"]}
+    provider = _provider(_FakeGmail({}))
+    assert provider._parse_gmail_message(raw).unnamed_labels == set()
+    provider._listed_label_ids = {"INBOX"}
+    assert provider._parse_gmail_message(raw).unnamed_labels == {"Label_lost"}
+
+
 async def test_a_label_page_keeps_the_folder_of_the_parse() -> None:
     """GM-7, item 8. "Load older" in a user-label view sends the folder key
     of the view as ``canonical_override``. The old ``list_messages`` filed

@@ -811,6 +811,10 @@ class EmailMessage:
     # not list, when the list answer was empty, and when an Outlook item has no
     # ``categories`` key.
     categories_authoritative: bool = False
+    # The user label ids of the mail that the label list does not name, while it
+    # names others. Then the read can still ADD a label to a stored mail, and it
+    # removes none (``scheduler._add_named_labels``, task 6640).
+    unnamed_labels: set[str] = field(default_factory=set)
     # The label names that the PROVIDER added and took since its last read, as
     # ``(added, taken)``. The scheduler writes it on a stored mail before the
     # label learner runs. None means that nobody judged this mail.

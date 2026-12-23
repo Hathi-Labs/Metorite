@@ -3665,6 +3665,8 @@ class GmailProvider(BaseEmailProvider):
             categories_authoritative=(
                 bool(self._listed_label_ids)
                 and not self._unknown_label_ids(label_ids)),
+            unnamed_labels=(self._unknown_label_ids(label_ids)
+                            if self._listed_label_ids else set()),
             unsubscribe_link=unsubscribe_link,
             received_at=self._parse_internal_date(raw.get("internalDate")),
             raw=raw,

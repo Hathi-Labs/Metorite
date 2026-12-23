@@ -70,7 +70,7 @@ from email_ingestion.auth_failure import (
     SIGN_IN_FAILED_ERROR,
     auth_wait_left,
 )
-from email_ingestion.persist import refusal_class, upsert_message
+from email_ingestion.persist import _canon_categories, refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
     run_hook,
@@ -1073,6 +1073,9 @@ async def _write_kept(
             # Existing rows only — a brand-new message has no prior
             # categories to diff against.
             old_categories = stored_categories.get(pid)
+        if (old_categories is not None and getattr(msg, "unnamed_labels", None)
+                and old_categories.provider_labels is not None):
+            _add_named_labels(msg, old_categories)
         # ONE shared ingest upsert (message + attachments); see
         # email_ingestion.persist.upsert_message.
         # ``None`` (a stubbed upsert) counts as a change, never as a skip.
@@ -1111,6 +1114,22 @@ class _Stored(list):
 def _label_names(raw: Any) -> set[str]:
     """The names *raw* as the label learner compares them."""
     return {str(c).strip().lower() for c in raw if c}
+
+
+def _add_named_labels(msg: Any, old: _Stored) -> None:
+    """Join a read with an unnamed label id to the stored labels *old* (task
+    6640). The label list named some ids of the mail and not all. A label that
+    it named is news, so the read adds it and teaches that. A label that is not
+    in the read can be the one with no name, so nothing goes.
+
+    The provider set takes the named ids only. So the next honest read still
+    finds each label that went, and the label that had no name here."""
+    named = _label_names(_canon_categories(msg.categories))
+    msg.categories = [*(c for c in _canon_categories(old)
+                        if not _label_names([c]) & named), *msg.categories]
+    msg.labels = sorted(old.provider_labels
+                        | (set(msg.labels) - msg.unnamed_labels))
+    msg.categories_authoritative = True
 
 
 async def _judge_label_moves(

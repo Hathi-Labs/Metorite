@@ -2772,6 +2772,110 @@ async def test_a_removal_during_a_sync_with_no_label_list_teaches_later(
         assert (w.stored(pid), w.patterns()) == (set(), _REMOVED)
 
 
+@pytest.mark.parametrize("second", [503, "names_no_new_id"])
+async def test_a_named_label_beside_an_unknown_id_is_still_news(
+    db, monkeypatch, provider, second,
+):
+    """(6640, 1) The member adds "Needs Reply", "Tips" and a brand-new label,
+    and takes "Newsletter" off. The label list never names the new id. The sync
+    adds the two names and teaches them, and it takes nothing off. The next
+    honest read still finds the removal and the new label, each one time."""
+    w = _live_world(db, monkeypatch, "gmail")
+    old, new = w.server.lists[0], {**w.server.lists[0], "Label_9": "Brand New"}
+    _rule(db, w.box, "Needs Reply", "Needs Reply", "REPLY")
+    for name in ("Tips", "Brand New"):
+        _rule(db, w.box, name, name, None)
+
+    def learned() -> set[tuple[str, str]]:
+        with db.admin_engine.connect() as c:
+            return {(r.name, r.source) for r in c.execute(text(
+                "SELECT r.name, p.source FROM email_rule_patterns p JOIN "
+                "email_rules r ON r.id = p.rule_id WHERE p.account_id = "
+                "CAST(:a AS uuid)"), {"a": w.box})}
+
+    pid = w.arrive("Newsletter")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        _set_labels(db, w.mid(pid), ["newsletter"])
+        thread = _message(db, w.mid(pid)).thread_id
+        _status_row(db, w.box, thread, "FYI", w.mid(pid), reason="ai")
+        w.member(pid, add=["Needs Reply", "Tips"], remove=["Newsletter"])
+        w.server.change(pid, add=["Label_9"])
+        w.server.lists = [old, 503 if second == 503 else old]
+        await w.sync()
+        row = _row(db, w.box, thread)
+        assert (row.status, row.reason) == ("NEEDS_REPLY", "Fix correction")
+        assert learned() == {("Tips", "LABEL_ADDED")}
+        assert w.stored(pid) == {"newsletter", "Needs Reply", "Tips"}
+        assert {"Label_1", "Label_2", "Label_5"} <= w.provider_set(pid)
+        assert "Label_9" not in w.provider_set(pid)
+        w.server.lists = [new]
+        w.reads(pid)
+        await w.sync()
+        assert learned() == {
+            ("Tips", "LABEL_ADDED"), ("Brand New", "LABEL_ADDED"),
+            ("Newsletter", "LABEL_REMOVED")}
+        assert w.stored(pid) == {"Needs Reply", "Tips", "Brand New"}
+
+
+async def test_a_named_label_that_we_store_in_another_form_is_not_doubled(
+    db, monkeypatch, provider,
+):
+    """(6640, 1) The same read, over "newsletter" and "Needs Reply" here, and
+    "Newsletter" and the old name "To Reply" at Gmail."""
+    w = _live_world(db, monkeypatch, "gmail")
+    pid = w.arrive("Newsletter", "To Reply")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        _set_labels(db, w.mid(pid), ["newsletter", "Needs Reply"])
+        w.server.change(pid, add=["Label_9"])
+        await w.sync()
+        assert w.patterns() == set()
+    assert sorted(_message(db, w.mid(pid)).categories) == [
+        "Needs Reply", "Newsletter"]
+
+
+async def test_an_unknown_id_on_a_row_with_no_provider_set_changes_nothing(
+    db, monkeypatch, provider,
+):
+    """(6640, 1) The row has nothing to compare with, so it keeps its labels."""
+    w = _live_world(db, monkeypatch, "gmail")
+    pid = w.arrive("Tips")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        _set_labels(db, w.mid(pid), ["Newsletter"])
+        _set_provider_labels(db, w.mid(pid), None)
+        w.server.change(pid, add=["Label_9"])
+        await w.sync()
+        assert (w.stored(pid), w.patterns()) == ({"Newsletter"}, set())
+    assert _message(db, w.mid(pid)).labels is None
+
+
+@_KINDS
+async def test_one_deleted_label_silences_the_whole_mail(
+    db, monkeypatch, provider, kind,
+):
+    """(6640, 3) The member removes "Newsletter" from the mail, and deletes the
+    label "Tips" for the whole mailbox in the same sync. The mail teaches
+    nothing. A mail beside it that lost only "Newsletter" teaches."""
+    w = _live_world(db, monkeypatch, kind)
+    both = w.arrive("Newsletter", "Tips", sender="tips@example.com")
+    one = w.arrive("Newsletter")
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        w.member(both, remove=["Newsletter", "Tips"])
+        w.member(one, remove=["Newsletter"])
+        if kind == "gmail":
+            names = w.server.lists[0]
+            w.server.lists = [names, {
+                i: n for i, n in names.items() if n != "Tips"}]
+        else:
+            w.server.master.remove("Tips")
+        await w.sync()
+        assert w.patterns() == _REMOVED
+    assert (w.stored(both), w.stored(one)) == (set(), set())
+
+
 @_KINDS
 async def test_the_mark_done_cleaner_still_sees_a_label_that_came_back(
     db, monkeypatch, provider, kind,
