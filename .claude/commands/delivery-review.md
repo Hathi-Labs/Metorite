@@ -71,11 +71,17 @@ the command without `--compare`.
 python3 scripts/delivery_metrics.py --days 7 --compare /tmp/delivery_prev.json --out /tmp/delivery_now.json
 ```
 
+Give the command a timeout of 10 minutes. It takes about 3 minutes. It reads
+every run of the week, and the jobs of an even sample of 300 pr-check runs.
+
 The script prints one JSON object. Its keys:
 
 - `pr_check`: `runs`, `median_min`, `p90_min`, `red_rate`, `top_failing_jobs`
-  (name and count over the red runs).
-- `queue_wait`: `jobs`, `median_min`, `p90_min`, `max_min`.
+  (name and count over the red runs that were read) and `red_runs_read`.
+- `queue_wait`: `jobs`, `median_min`, `p90_min`, `max_min`, `runs_read`.
+- `pr_check`, `queue_wait` and `batch_main` also hold `from` and `to`: the span
+  that the numbers cover. When `from` is later than 7 days ago, say so in the
+  report. `red_main_minutes_per_day` uses the span of `batch_main`.
 - `batch_main`: `runs`, `median_min`, `p90_min`, `red_rate`, `no_verdict`. It
   counts the `deploy.yml` runs with event push on `main`. Red and green come
   from the unit batch job of each run, not from the run (CIV-30b). So a run
@@ -93,8 +99,14 @@ The script prints one JSON object. Its keys:
   first) and `oldest_days`.
 - `delta`: this week minus last week, for every number. It exists only with
   `--compare`.
-- `truncated`: a note for each list that the run cap cut short.
-- `errors`: the calls that failed. Their metrics are `null`.
+- `truncated`: a note for each list that a limit cut short. The note of a run
+  list gives the time from which it is complete.
+- `errors`: the calls that failed. A metric that needs all of a failed list is
+  `null`. One unread batch makes `red_main_minutes_per_day` and
+  `selection_misses` `null`. One unread pr-check run only makes the sample
+  smaller: see `runs_read` and `red_runs_read`.
+- A note "the time ended" in `errors` means that the numbers rest on fewer
+  runs. For `batch_main`, `from` is then later.
 
 ### 2. Measure the Metorite items
 

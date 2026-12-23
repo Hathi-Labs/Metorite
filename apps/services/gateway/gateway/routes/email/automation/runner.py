@@ -4,8 +4,8 @@ undo endpoints, and the background run + process-past jobs."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime, timezone
+from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion.import_window import history_sql
@@ -277,6 +277,7 @@ async def rules_history(
     account_id: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     include_deleted: bool = Query(False),
+    since: Annotated[datetime | None, Query()] = None,
     user: UserContext = Depends(get_current_user),
 ):
     """Executed-rule audit log for the user's accounts.
@@ -284,7 +285,13 @@ async def rules_history(
     By default, entries whose underlying message was deleted upstream (moved to
     TRASH by delta reconciliation — e.g. an AI draft the user discarded) are
     hidden, so History reflects the live mailbox. Pass ``include_deleted=true``
-    to see the full immutable log."""
+    to see the full immutable log.
+
+    ``since`` (EM-S11b) is the start time of a run. The route then returns the
+    rows that were written from that time, newest ACT first. Without it the
+    order is that of the mail, so the rows of a sweep of old mail fall under
+    the limit. ``idx_email_executed_rules_account`` serves the filter and the
+    sort for one mailbox."""
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous")
@@ -300,6 +307,14 @@ async def rules_history(
             # never synced; drop only those we know were trashed/deleted.
             scope += (" AND (em.id IS NULL OR "
                       "lower(coalesce(em.folder, '')) NOT IN ('trash', 'deleted'))")
+        # Newest mail first. With ``since``, newest act first.
+        order = "COALESCE(em.received_at, er.created_at) DESC, er.id DESC"
+        if since is not None:
+            params["since"] = since if since.tzinfo else since.replace(tzinfo=UTC)
+            scope += " AND er.created_at >= :since"
+            if account_id:
+                scope += " AND er.account_id = CAST(:aid AS uuid)"
+            order = "er.created_at DESC, er.id DESC"
         rows = (await db.execute(text(
             f"""SELECT er.id, er.rule_id, er.rule_name, er.subject, er.from_address,
                        er.status, er.automated, er.actions_taken, er.reason,
@@ -314,7 +329,7 @@ async def rules_history(
                 LEFT JOIN email_ai_drafts d
                   ON d.account_id = er.account_id AND d.thread_id = em.thread_id
                 WHERE {scope}
-                ORDER BY COALESCE(em.received_at, er.created_at) DESC, er.id DESC
+                ORDER BY {order}
                 LIMIT :limit"""
         ), params)).fetchall()
 
