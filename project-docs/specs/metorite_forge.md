@@ -942,7 +942,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
 | STEER-3 (6528) | Owner preview of STEER-2 | 2 | LOW | AGENT-SAFE | none | STEER-2 | none |
 | CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
-| CLI-2 (6653) | Update each CLI with its vendor's updater, check it, and go back on a failure (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
+| CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
+| CLI-2b (6663) | The daily check in the Foreman, off by default (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
 | CLI-3 (6654) | The machine row shows the version, with "Update now" and the chat act (§20) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-2 | none |
 | CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
@@ -1299,7 +1300,7 @@ Run these for each slice, with the files that §14 names.
 ## 19. Places: where an agent runs (FORGE-CLOUD, task 6532)
 
 **Status: APPROVED by the owner on 2026-12-23 (task 6532, answer 5e833ac8), with the three recommendations of §19.9.**
-CLD-1 is merged (pull requests 4842 and 4856). CLD-3a, the place record of CLD-3, is built (task 6562, migration `agent_cloud_places`). Both are dark behind `FORGE_PLACES_ORGS`. CLD-3b, the hand-off on the screen, is next. The test of a real codespace (CLD-S1) still needs its own yes.
+CLD-1 is merged (pull requests 4842 and 4856). CLD-3 is built (task 6562): CLD-3a is the place record (migration `agent_cloud_places`), and CLD-3b is the hand-off on the screen. All are dark behind `FORGE_PLACES_ORGS`. The test of a real codespace (CLD-S1) still needs its own yes.
 
 **The owner asked on 2026-12-23** to run, open and steer agent sessions in any place. A place is a PC, a company server, a remote PC or a cloud environment. The research with its sources is the CLOUD-0 comment on task 6532 (read 2026-12-23). The mock-up is `project-docs/research/forge_places_2026-12/index.html`.
 
@@ -1361,6 +1362,8 @@ A cloud row shows its size, its price and who pays. The price is a table in the 
 - **No Claude login comes to Metorite.** Metorite collects and stores no `setup-token` and no session token. The vendor forbids it.
 - **The first form is a hand-off.** "Start" copies a short prompt with the task id and opens claude.ai/code. The member sends it there. The session claims the task through the Metorite connector and gives its link as `external_link`. The card then looks like each other run.
 - **The second form is the fire token** of a scheduled task (the API trigger). It starts at once and returns the session link. It is experimental. The vendor does not say whether a product may store such a token. It builds only on a yes of the owner (§19.9 question 2). This place and the chat hand-off DX-8 of `external_agent_dispatch.md` share one job. CLD-3 reuses it when DX-8 builds first.
+- **What CLD-3b built.** The prompt holds the task number, the task id, the task link and the words of the member. It never holds the title, the description or a comment, because other people write those. A copy that fails opens nothing, and the card says so. The card stays open and looks for the claim. Then it shows the run.
+- **Where the member picks it.** The agent block and the short dialog of one task offer it. A bulk ask does not. It is the first choice only for a member with no connection. With the place record, the picker hides a claude.ai connection of the kind `claude_cloud`, so one place gives one row.
 - **Metorite cannot read or stop a cloud session**, because no documented API does it. The state comes from the agent's own reports. "Stop" sends the stop to the run, and the card says "Archive it on claude.ai".
 
 ### 19.5 Codespaces
@@ -1421,7 +1424,7 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 |---|---|---|---|---|
 | CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat tool. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
 | CLD-2 (6561) | "Add a place" on the "AI agents" page, with the computer and server flow of FORGE-8. The Foreman reports the kind of its machine | HIGH | `FORGE_PLACES_ORGS` | CLD-1, FORGE-8 |
-| CLD-3 (6562) | The place record (CLD-3a, built) and the Claude cloud hand-off: the prompt, the link on the run (CLD-3b) | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
+| CLD-3 (6562) | The place record (CLD-3a, built) and the Claude cloud hand-off: the prompt, the link on the run (CLD-3b, built) | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
 | CLD-S1 (6563) | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
 | CLD-4 (6564) | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
 | CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects with a one-time code | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
@@ -1508,6 +1511,78 @@ models work everywhere (chat, 2026-12-23).
 | With no `/proc`, the field is absent and the command still works | The same file |
 | The output shows no path of a session and no argument of a process | The same file |
 
+### 20.4 The update command (CLI-2)
+
+`foreman agents update claude` updates one CLI. A person starts it.
+
+- Only native Claude Code is in this slice. For each other CLI and each other
+  install method, Foreman runs nothing and says why.
+- Foreman reads the version. With no `N.N.N` version, it runs nothing.
+- Foreman runs `claude update`. The vendor gets and installs the program.
+- After it, Foreman runs `claude --version` and `claude --help`, through the same
+  launcher path. Both start no model, so they cost nothing. Both must end with
+  code 0.
+- When a check fails, Foreman runs `claude install <version before> --force`. The
+  return is good only when `claude --version` shows the version before.
+- When `claude update` fails or takes too long, Foreman runs the two checks. If
+  they pass and the version did not change, the result is "failed" and Foreman
+  installs nothing. If a check fails, it returns to the version before.
+- An unchanged version after a good update reads "no newer version".
+- `update` and `install` have a limit of 10 minutes each. Foreman shows the last
+  lines of their output through `redact`. A refusal or a failure ends non-zero.
+- The background updater of the vendor can install the new version again. The
+  output of a return says so.
+- A setting of the vendor can block an update, such as `DISABLE_UPDATES`.
+  Foreman shows the vendor's answer and changes no setting.
+- One update runs at a time for each Foreman home. The lock is its own file and
+  holds the process id. A live process holds it.
+- Foreman stops no session and restarts none. The output shows the live counts
+  from §20.2, so a person sees which versions still run.
+- Foreman has no wire, chat, job or screen path to this command. An agent with a
+  shell can still run it, so for such an agent the rule is advisory (R7).
+
+Built on 2026-12-23 in `src/cliupdate.mjs`. The build adds these details:
+
+- A check fails when `claude --version` gives no `N.N.N` version. Each check has a
+  limit of 60 seconds.
+- `claude install <version before> --force` runs from the program file of the
+  version before, when that file is still there. So a new program that does not start
+  cannot block the return. With no such file, the launcher runs it.
+- When `claude update` fails, the version changed and both checks pass, the result
+  is "failed". Foreman installs nothing and shows both versions.
+- The lock also holds the start time of the process. So another process that gets
+  the same id does not hold it.
+- When the return fails, the output gives the full path of the kept program file
+  and the command to run. With no such file, it names the setup page of the vendor.
+- A signal to Foreman ends the updater and frees the lock.
+
+We measured the return on 2026-12-23 with the real program, versions 2.1.356 and
+2.1.357. It ran in a new `ubuntu:24.04` container with its own home folder.
+
+| Command | Result |
+|---|---|
+| The kept 2.1.356 file runs `install 2.1.356` | Code 0 and a success text. The launcher does not move |
+| The kept 2.1.356 file runs `install 2.1.356 --force` | The launcher moves to 2.1.356, also from a broken launcher. `autoUpdatesChannel` does not change |
+| The launcher is at another version and runs `install 2.1.356` | The launcher moves, also with no `--force` |
+
+Known limits. When a person or a signal stops Foreman between `update` and the
+checks, no return runs. A stop during `install` leaves no good return either. The
+two checks show that the program starts, and not that a model call works. The
+`install` of the vendor can also remove an npm copy or a shell alias of `claude`.
+We read this in the texts of the program, and we did not see it happen.
+
+| Check | Fence |
+|---|---|
+| An npm install, an unknown install and another CLI run no program, and give the reason | `apps/connectors/foreman/test/cli-update.test.mjs`, with a fake `claude` |
+| A good update runs `update` one time, then the two checks, and reports both versions | The same file |
+| A failed check runs `install <version before> --force`, and the result says failed | The same file |
+| A second update at the same time is refused, and a lock of a dead process is not held | The same file |
+| With no readable version nothing runs, a failed `update` with good checks installs nothing, and an unchanged version reads "no newer version" | The same file |
+| No other module of `src/` imports the update module | The same file |
+| No version text that is not `N.N.N` reaches `install` | The same file |
+
+Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
+
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -1527,4 +1602,6 @@ models work everywhere (chat, 2026-12-23).
 - 2026-12-23. CLD-1 (task 6560): the groups and the states of the places are merged (pull requests 4842 and 4856).
 - 2026-12-23. STEER-2 (task 6527): "Open session" and its popover are merged (pull request 4854).
 - 2026-12-23. CLD-3a (task 6562): the place record `agent_cloud_places`, its two routes and the key `cloud_places`, dark behind `FORGE_PLACES_ORGS`. §19.1 now says that a Claude cloud start opens no run. §19.3 and §19.5 say what each slice holds.
+- 2026-12-23. CLD-3b (task 6562): the hand-off to claude.ai, the "Claude cloud" block on the "AI agents" page and the Claude cloud row of the picker, dark behind `FORGE_PLACES_ORGS`. §19.4 says what was built.
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
+- 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.

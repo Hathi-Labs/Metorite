@@ -495,6 +495,11 @@ function describeOne(
         return { kind: "edit", label: "Could not make the app logo", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making the app logo" : "Made the app logo", status };
+    case "studio_image":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {
