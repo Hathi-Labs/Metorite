@@ -475,7 +475,8 @@ export function regionFill(p: MapPalette, max: number): Expression {
 /**
  * The halo of tiny land (task 6429). A country of atolls fits the whole box, and each atoll then
  * draws as a speck of 1 to 3 px. A style cannot read the drawn size of a polygon, so each filled
- * region gets a line in its own fill colour. The line adds 4 px, which lifts a speck to 5 px or more.
+ * region gets a line in its own fill colour. The line is 4 px wide. The atolls of the Maldives then
+ * measure 3 to 6 px across in a chat card (2026-12-23).
  * It fades out from zoom 5 and is gone at zoom 7, where an atoll is large enough to see.
  */
 export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 4, 5, 4, 7, 0];
