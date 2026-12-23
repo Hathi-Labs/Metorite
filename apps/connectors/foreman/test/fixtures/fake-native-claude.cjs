@@ -25,4 +25,8 @@ else if (args[0] === 'update') {
   console.error(plan.said || 'vendor line');
   if (plan.updateCode) process.exitCode = plan.updateCode;
   if (plan.hang) { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
-} else if (args[0] === 'install') { if (plan.installFails) { console.error('no install'); process.exitCode = 1; } else put(args[1]); }
+} else if (args[0] === 'install') { if (plan.installFails) { console.error('no install'); process.exitCode = 1; }
+  // The real 2.1.356 does this: it says success and leaves the launcher where it is.
+  else if (args[1] !== me || args.includes('--force')) put(args[1]);
+  if (!plan.installFails) console.log(`Claude Code ${args[1]} is installed`);
+}

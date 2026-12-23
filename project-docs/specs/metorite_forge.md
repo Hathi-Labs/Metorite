@@ -1510,8 +1510,8 @@ models work everywhere (chat, 2026-12-23).
 - After it, Foreman runs `claude --version` and `claude --help`, through the same
   launcher path. Both start no model, so they cost nothing. Both must end with
   code 0.
-- When a check fails, Foreman runs `claude install <version before>`. The return
-  is good only when `claude --version` shows the version before.
+- When a check fails, Foreman runs `claude install <version before> --force`. The
+  return is good only when `claude --version` shows the version before.
 - When `claude update` fails or takes too long, Foreman runs the two checks. If
   they pass and the version did not change, the result is "failed" and Foreman
   installs nothing. If a check fails, it returns to the version before.
@@ -1533,24 +1533,37 @@ Built on 2026-12-23 in `src/cliupdate.mjs`. The build adds these details:
 
 - A check fails when `claude --version` gives no `N.N.N` version. Each check has a
   limit of 60 seconds.
-- `claude install <version before>` runs from the program file of the version
-  before, when that file is still there. So a new program that does not start
+- `claude install <version before> --force` runs from the program file of the
+  version before, when that file is still there. So a new program that does not start
   cannot block the return. With no such file, the launcher runs it.
 - When `claude update` fails, the version changed and both checks pass, the result
   is "failed". Foreman installs nothing and shows both versions.
 - The lock also holds the start time of the process. So another process that gets
   the same id does not hold it.
+- When the return fails, the output gives the full path of the kept program file
+  and the command to run. With no such file, it names the setup page of the vendor.
 - A signal to Foreman ends the updater and frees the lock.
 
+We measured the return on 2026-12-23 with the real program, versions 2.1.356 and
+2.1.357. It ran in a new `ubuntu:24.04` container with its own home folder.
+
+| Command | Result |
+|---|---|
+| The kept 2.1.356 file runs `install 2.1.356` | Code 0 and a success text. The launcher does not move |
+| The kept 2.1.356 file runs `install 2.1.356 --force` | The launcher moves to 2.1.356, also from a broken launcher. `autoUpdatesChannel` does not change |
+| The launcher is at another version and runs `install 2.1.356` | The launcher moves, also with no `--force` |
+
 Known limits. When a person or a signal stops Foreman between `update` and the
-checks, no return runs. The two checks show that the program starts, and not that
-a model call works. Nobody has run a real return with `claude install` yet.
+checks, no return runs. A stop during `install` leaves no good return either. The
+two checks show that the program starts, and not that a model call works. The
+`install` of the vendor can also remove an npm copy or a shell alias of `claude`.
+We read this in the texts of the program, and we did not see it happen.
 
 | Check | Fence |
 |---|---|
 | An npm install, an unknown install and another CLI run no program, and give the reason | `apps/connectors/foreman/test/cli-update.test.mjs`, with a fake `claude` |
 | A good update runs `update` one time, then the two checks, and reports both versions | The same file |
-| A failed check runs `install <version before>`, and the result says failed | The same file |
+| A failed check runs `install <version before> --force`, and the result says failed | The same file |
 | A second update at the same time is refused, and a lock of a dead process is not held | The same file |
 | With no readable version nothing runs, a failed `update` with good checks installs nothing, and an unchanged version reads "no newer version" | The same file |
 | No other module of `src/` imports the update module | The same file |

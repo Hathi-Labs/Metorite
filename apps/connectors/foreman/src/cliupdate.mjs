@@ -25,11 +25,12 @@ const checkMs = () => testNumber('FOREMAN_UPDATE_MS') ?? 60000;
 const graceMs = () => testNumber('FOREMAN_UPDATE_GRACE_MS') ?? 5000;
 const KEEP_CHARS = 64 * 1024;
 const KEEP_LINES = 20;
+const SETUP_PAGE = 'https://code.claude.com/docs/en/setup.md';
 
 /**
  * @typedef {{code:number,timedOut:boolean,first:string,lines:string[]}} Ran
  * @typedef {{agent:string,result:'updated'|'unchanged'|'failed',returned:boolean|null,before:string,
- *   after:string|null,now:string|null,reason:string|null,note:string|null,output:string[],live:Record<string,number>|null}} UpdateResult
+ *   after:string|null,now:string|null,reason:string|null,note:string|null,repair:string|null,output:string[],live:Record<string,number>|null}} UpdateResult
  */
 
 /** The last lines of an output, with no terminal codes and no token. @param {string} text @param {boolean} cut */
@@ -184,15 +185,18 @@ export async function updateCli(id, { say = () => {} } = {}) {
     const c = await check();
     const why = update.timedOut ? '"claude update" took too long' : `"claude update" failed${update.code >= 0 ? ` with code ${update.code}` : ''}`;
     /** @type {UpdateResult} */
-    const r = { agent: id, result: 'updated', returned: null, before, after: c.version, now: c.version, reason: null, note: null, output: update.lines, live: null };
+    const r = { agent: id, result: 'updated', returned: null, before, after: c.version, now: c.version, reason: null, note: null, repair: null, output: update.lines, live: null };
     if (c.bad) {
       r.result = 'failed';
       r.reason = `${update.code !== 0 ? `${why}, and ` : ''}the check "${c.bad}" failed`;
-      say(`The check "${c.bad}" failed. Running "claude install ${before}". It can take up to 10 minutes.`);
+      say(`The check "${c.bad}" failed. Running "claude install ${before} --force". It can take up to 10 minutes.`);
       const kept = findProgram(oldProgram);
-      const back = await runner.run(kept ?? program, ['install', before], longMs());
+      // With no `--force`, a program that installs its own version says success and does not move the launcher.
+      const back = await runner.run(kept ?? program, ['install', before, '--force'], longMs());
       r.now = versionOf(await runner.run(program, ['--version'], checkMs()));
       r.returned = r.now === before;
+      // The launcher can be broken now, so the repair never names it.
+      if (!r.returned) r.repair = findProgram(oldProgram) ? `Run it yourself: "${oldProgram}" install ${before} --force` : `Install Claude Code again with the installer of its vendor: ${SETUP_PAGE}`;
       r.output = [...update.lines, ...c.lines, ...back.lines].slice(-KEEP_LINES);
       r.note = 'The background updater of Claude Code can install the new version again.';
     } else if (update.code !== 0) {
@@ -213,7 +217,7 @@ export function updateText(r, liveText) {
     : r.result === 'unchanged' ? `Claude Code ${r.before}: no newer version.`
       : r.returned === null ? `The update failed: ${r.reason}. ${r.after === r.before ? `Claude Code is still ${r.before}` : `Claude Code moved from ${r.before} to ${r.after}`}, and both checks passed.`
         : r.returned ? `The update failed: ${r.reason}. Claude Code is back at ${r.before}${r.after && r.after !== r.before ? `, from ${r.after}` : ''}.`
-          : `The update failed: ${r.reason}. The return to ${r.before} failed too, and the version is now ${r.now || 'unknown'}. Run it yourself: claude install ${r.before}`;
+          : `The update failed: ${r.reason}. The return to ${r.before} failed too, and the version is now ${r.now || 'unknown'}. ${r.repair}`;
   return [head, ...(r.note ? [r.note] : []), ...(r.live ? [`running: ${liveText(r.live)}. Foreman stopped no session.${r.result === 'updated' ? ' A session uses the new version at its next start.' : ''}`] : []),
     ...(r.output.length ? ['Claude Code said:', ...r.output.map((l) => `  ${l}`)] : [])].join('\n');
 }

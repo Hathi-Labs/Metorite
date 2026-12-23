@@ -85,7 +85,7 @@ for (const [name, plan] of [
     const r = m.update();
     assert.equal(r.code, 1);
     assert.deepEqual([r.json.result, r.json.returned, r.json.now], ['failed', true, '2.1.0']);
-    assert.deepEqual(m.calls(), ['--version', 'update', ...CHECKS, 'install 2.1.0', '--version']);
+    assert.deepEqual(m.calls(), ['--version', 'update', ...CHECKS, 'install 2.1.0 --force', '--version']);
     assert.match(r.json.note, /background updater/);
   }));
 }
@@ -93,7 +93,7 @@ for (const [name, plan] of [
 test('a new program that does not start still goes back, because the kept program file runs `install`', native, on('native', { next: '2.1.1', brokenNext: true }, (m) => {
   const r = m.update();
   assert.deepEqual([r.code, r.json.result, r.json.returned, r.json.after, r.json.now], [1, 'failed', true, null, '2.1.0']);
-  assert.deepEqual(m.calls(), ['--version', 'update', 'install 2.1.0', '--version']);
+  assert.deepEqual(m.calls(), ['--version', 'update', 'install 2.1.0 --force', '--version']);
 }));
 
 test('a return that does not work says so', native, on('native', { next: '2.1.1', badHelp: ['2.1.1'], installFails: true }, (m) => {
@@ -101,6 +101,17 @@ test('a return that does not work says so', native, on('native', { next: '2.1.1'
   assert.equal(r.code, 1);
   assert.match(r.out, /The return to 2\.1\.0 failed too, and the version is now 2\.1\.1/);
   assert.match(r.out, /background updater/);
+  // The launcher can be broken, so the repair names the kept program file and not `claude`.
+  const kept = path.join(m.env.HOME, '.local', 'share', 'claude', 'versions', '2.1.0');
+  assert.ok(r.out.includes(`Run it yourself: "${kept}" install 2.1.0 --force`), r.out);
+  assert.doesNotMatch(r.out, /yourself: claude install/);
+}));
+
+test('a return that does not work, with no kept program file, names the installer of the vendor', native, on('native', { next: '2.1.1', badHelp: ['2.1.1'], installFails: true, dropOld: true }, (m) => {
+  const r = m.run(['agents', 'update', 'claude']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /installer of its vendor: https:\/\/code\.claude\.com\/docs\/en\/setup\.md/);
+  assert.doesNotMatch(r.out, /yourself/);
 }));
 
 test('a failed `update` with good checks installs nothing', native, on('native', { updateCode: 1, said: 'updates are off here' }, (m) => {
