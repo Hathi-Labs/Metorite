@@ -29,27 +29,16 @@ import {
 import { guideKindOf, type GuideEntry, type GuideKind } from "./connectGuide";
 import { isLinkRow } from "./connectorLink";
 import { BC_KIND } from "./connectorPairing";
-import { viewHref } from "./views";
+import { KINDS, viewHref, type CardKind, type KindFilter } from "./views";
 
 // ── The cards ─────────────────────────────────────────────────────────────
-
-export type CardKind = "apps" | "mcp" | "apis" | "plugins" | "onprem";
 
 export const KIND_LABEL: Record<CardKind, string> = {
   apps: "Apps",
   mcp: "MCP servers",
   apis: "APIs",
-  plugins: "Plugins",
   onprem: "On-prem",
 };
-
-/** One installed plugin, as `GET /api/integrations/plugins` answers it. */
-export interface PluginRow {
-  id: string;
-  name?: string;
-  label?: string;
-  description?: string;
-}
 
 export interface CatalogCard {
   key: string;
@@ -66,7 +55,6 @@ export interface CatalogCard {
   app: Connector | null;
   /** A row whose key the API keys view takes, such as Apollo.io. */
   key_row: Connector | null;
-  plugin: PluginRow | null;
   /** CONN-10c: a system on an office computer. Connect opens the guide of this kind. */
   guide: GuideKind | null;
 }
@@ -114,7 +102,6 @@ function emptyCard(key: string, label: string, line: string, domain: string): Ca
     api: null,
     app: null,
     key_row: null,
-    plugin: null,
     guide: null,
   };
 }
@@ -129,7 +116,6 @@ function addKind(card: CatalogCard, kind: CardKind): void {
  * (task 4670). A card that holds an MCP entry takes its name and its line.
  */
 export function buildCards(
-  plugins: readonly PluginRow[] = [],
   rows: readonly Connector[] = connectorRows(),
   catalog: readonly McpCatalogEntry[] = mcpCatalog(),
   guides: readonly GuideEntry[] = [],
@@ -161,13 +147,6 @@ export function buildCards(
       card.app = row;
       addKind(card, "apps");
     }
-  }
-  for (const plugin of plugins) {
-    const label = plugin.label || plugin.name || plugin.id;
-    const card = emptyCard(`plugin:${plugin.id}`, label, plugin.description || "An installed plugin.", "");
-    card.plugin = plugin;
-    addKind(card, "plugins");
-    cards.push(card);
   }
   return cards.sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -236,30 +215,30 @@ export function searchCards(cards: readonly CatalogCard[], query: string): Catal
 }
 
 /**
- * The card on one page. The MCP servers page shows only the MCP way, and the
- * API connections page only the API way, each with the line of that way. Browse
- * shows one card with each way (§3.10.2).
+ * The card under one filter. "MCP servers" shows only the MCP way, and "APIs"
+ * only the API and the key way, each with the line of that way. The other
+ * filters show one card with each way (§3.10.2).
  */
-export function narrowCard(card: CatalogCard, mode: "browse" | "mcp" | "apis"): CatalogCard {
-  if (mode === "mcp") return { ...card, api: null, app: null, key_row: null };
-  if (mode === "apis") return { ...card, mcp: null, app: null, key_row: null, line: card.api?.unlocks ?? card.line };
+export function narrowCard(card: CatalogCard, kind: KindFilter): CatalogCard {
+  if (kind === "mcp") return { ...card, api: null, app: null, key_row: null };
+  if (kind === "apis") return { ...card, mcp: null, app: null, line: (card.api ?? card.key_row)?.unlocks ?? card.line };
   return card;
 }
-
-export type KindFilter = "all" | CardKind;
 
 export function filterKind(cards: readonly CatalogCard[], kind: KindFilter): CatalogCard[] {
   return kind === "all" ? [...cards] : cards.filter((c) => c.kinds.includes(kind));
 }
 
-/** The pills, each with its count over the searched cards. An empty kind hides. */
-export function kindPills(cards: readonly CatalogCard[]): { id: KindFilter; label: string; count: number }[] {
-  const kinds: CardKind[] = ["apps", "mcp", "apis", "plugins", "onprem"];
+/**
+ * The pills, each with its count over the searched cards. An empty kind hides,
+ * but the active one stays, so a search never takes away the way back.
+ */
+export function kindPills(cards: readonly CatalogCard[], active: KindFilter = "all"): { id: KindFilter; label: string; count: number }[] {
   return [
     { id: "all", label: "All", count: cards.length },
-    ...kinds
+    ...KINDS
       .map((k) => ({ id: k, label: KIND_LABEL[k], count: filterKind(cards, k).length }))
-      .filter((p) => p.count > 0),
+      .filter((p) => p.count > 0 || p.id === active),
   ];
 }
 
@@ -381,6 +360,10 @@ export function cardState(
   for (const c of [card.api, card.app]) {
     if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
   }
+  if (card.key_row) {
+    const service = card.key_row.id.replace(/_/g, "-");
+    states.push(...rows.filter((r) => r.kind === "api_key" && r.provider === service && r.status !== "disconnected").map(appRowState));
+  }
   if (card.guide) {
     const mine = rows.filter((r) => isLinkRow(r) && r.status !== "disconnected" && guideKindOf(r) === card.guide);
     states.push(...mine.map(appRowState));
@@ -412,22 +395,33 @@ export const API_BUTTON = "Connect by API";
 export const WAY_OFF_LINE = "Connecting by API is not on yet for your company.";
 export const WAY_UNKNOWN_LINE = "The API sign-in cannot be checked now. Reload the page to try again.";
 
-/** The way of a row that an app or the API keys view owns. */
-export function appLink(row: Connector): { label: string; href: string } {
-  if (row.id === "mailbox") return { label: "Connect in Email", href: "/email?connect=1" };
-  if (row.id === "zoho") return { label: "Connect in CRM", href: "/crm?tab=settings&section=setup" };
+/**
+ * The way of a row that an app or the API keys view owns. A connected row
+ * offers to open or manage it, and never to connect it again (INT-SHAPE).
+ */
+export function appLink(row: Connector, connected = false): { label: string; href: string } {
+  const go = (app: string, href: string) => ({ label: `${connected ? "Open" : "Connect in"} ${app}`, href });
+  const keys = (service: string, label: string) => ({
+    label: connected ? "Manage in Keys" : label,
+    href: viewHref("keys", { service }, true),
+  });
+  if (row.id === "mailbox") return go("Email", connected ? "/email" : "/email?connect=1");
+  if (row.id === "zoho") return go("CRM", "/crm?tab=settings&section=setup");
   // No page sends a member into the WhatsApp app (D241.18).
-  if (row.id === "whatsapp") return { label: "Open in Keys", href: viewHref("keys", { service: "whatsapp" }, true) };
-  if (row.id === "github") return { label: "Set up in Keys", href: viewHref("keys", { service: "github" }, true) };
-  if (row.owning_app === "calendar") return { label: "Connect in Calendar", href: "/calendar?settings=1" };
-  if (row.owning_app === "knowledge") return { label: "Connect in Knowledge", href: "/knowledge/sources" };
+  if (row.id === "whatsapp") return keys("whatsapp", "Open in Keys");
+  if (row.id === "github") return keys("github", "Set up in Keys");
+  if (row.owning_app === "calendar") return go("Calendar", "/calendar?settings=1");
+  if (row.owning_app === "knowledge") return go("Knowledge", "/knowledge/sources");
   const app = APP_LABEL[row.owning_app as OwningApp] ?? "Integrations";
   return { label: `Open in ${app}`, href: viewHref("connections", {}, true) };
 }
 
 /** The API keys tile of a key row. The tile ids use hyphens. */
-export function keyLink(row: Connector): { label: string; href: string } {
-  return { label: "Add a key", href: viewHref("keys", { service: row.id.replace(/_/g, "-") }, true) };
+export function keyLink(row: Connector, connected = false): { label: string; href: string } {
+  return {
+    label: connected ? "Manage key" : "Add a key",
+    href: viewHref("keys", { service: row.id.replace(/_/g, "-") }, true),
+  };
 }
 
 export function apiProviders(card: CatalogCard): "salesforce" | "zoho_books" | null {

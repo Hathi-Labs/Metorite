@@ -152,6 +152,12 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages/{package_id}/logo"),
     ("POST", "/studio/packages/{package_id}/logo"),
     ("PUT", "/studio/packages/{package_id}/logo"),
+    # STU-ART (task 6523): the graphics of an app.
+    ("GET", "/studio/packages/{package_id}/assets"),
+    ("GET", "/studio/packages/{package_id}/assets/{name}"),
+    ("POST", "/studio/packages/{package_id}/assets/{name}"),
+    ("PUT", "/studio/packages/{package_id}/assets/{name}"),
+    ("DELETE", "/studio/packages/{package_id}/assets/{name}"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -245,6 +251,8 @@ _PARAMS = {
     "server": "github",
     "tool": "get_issue",
     "object_name": "ledger",
+    # STU-ART, the name of one graphic.
+    "name": "urgent",
     # D13b, the file of one record.
     "record_id": str(uuid.uuid4()),
     "file_id": str(uuid.uuid4()),
