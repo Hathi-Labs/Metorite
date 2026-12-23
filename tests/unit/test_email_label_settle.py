@@ -485,6 +485,20 @@ async def test_no_read_comes_before_the_lock(env):
     assert env.db.labels()["p2"] == ["FYI"] == sorted(env.provider.remote["p2"])
 
 
+async def test_an_older_job_leaves_the_labels_of_a_move_back_alone(env):
+    """"Move back" puts "Follow-up" on a thread that needs a reply. The older
+    Fix gets the rows after it, and it changes nothing."""
+    env.db.busy = 1
+
+    def _move_back() -> None:
+        env.db.write("NEEDS_REPLY", mark_done.RESTORED_FOLLOW_UP_REASON)
+
+    env.db.after["SAVE"] = _move_back
+    before = env.db.labels()
+    await _PATHS["fix"][0]()
+    assert env.db.labels() == before and env.provider.sent == []
+
+
 async def test_the_learner_puts_done_back_when_its_look_gave_up(env, monkeypatch):
     """The rows stay busy, so the look ends. A Done by hand that came during
     the push still gets its label (``mark_done.recheck_in_own_block``)."""
