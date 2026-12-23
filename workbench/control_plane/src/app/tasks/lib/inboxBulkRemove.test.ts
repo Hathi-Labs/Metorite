@@ -99,7 +99,7 @@ function press(items: MyTask[], picked: string[]): string {
   Object.assign(useTaskStore.getInitialState(), useTaskStore.getState());
   seen.picked = new Set(picked);
   seen.buttons.length = 0;
-  renderToStaticMarkup(createElement(InboxView, { embedded: true }));
+  renderToStaticMarkup(createElement(InboxView));
   const button = seen.buttons.find((b) => /Delete|Remove/.test(b.text));
   if (!button) throw new Error("the bulk bar drew no delete button");
   button.onClick();
