@@ -2049,6 +2049,26 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The fields wait too.** The fields of the editor and of the decision are off while a write waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
 - **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
 
+### Group BRAIN — Studio apps join the company brain (task 6529)
+
+The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
+
+Each slice extends a present seam: the action door, the `studio` search source, the D128 graph writer and `chat_parity.py`. None adds a second one. BRAIN-0 was a read, and its result is on the task: the packs `studio-approvals`, `studio-workflows`, `studio-views` and `studio-share` are off because only the owner writes `TOOL_PACKS`.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **BRAIN-1** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-1.md) |
+| **BRAIN-2** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2.md) |
+| **BRAIN-2b** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
+| **BRAIN-3** | open | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
+| **BRAIN-4** | open | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
+| **BRAIN-5** | open | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-6** | open | HIGH | AGENT-SAFE. After C9 | [row](ai_studio_rows/BRAIN-6.md) |
+| **BRAIN-7** | open | HIGH | AGENT-SAFE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
+| **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
+| **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
 | Id | Status | Tier | Gate | Row |

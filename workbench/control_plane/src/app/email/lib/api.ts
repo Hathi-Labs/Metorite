@@ -1910,10 +1910,23 @@ export async function submitRuleFeedback(params: {
   sender?: string;
   /** Set when the correction was a conversation-status fix (thread status set
    *  directly, since learned patterns are overridden for those rules). */
-  status_correction?: { ok: boolean; status?: string; label?: string } | null;
+  status_correction?: {
+    ok: boolean;
+    status?: string;
+    label?: string;
+    /** Only sent as `false`: the status was saved, and the thread still has
+     *  its old label. */
+    label_changed?: boolean;
+    /** Why, when the gateway knows it: the provider refused the sign-in, or
+     *  other work held the messages of the thread. */
+    label_problem?: "sign_in" | "busy";
+  } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
   label_correction?: { removed: string[]; added: string[] } | null;
+  /** Only sent as `false`: the thread status was saved, and the rest of the
+   *  correction was not (the explanation, the patterns, the labels). */
+  lesson_saved?: boolean;
 }> {
   return gatewayFetch("/email/rules/feedback", {
     method: "POST",
