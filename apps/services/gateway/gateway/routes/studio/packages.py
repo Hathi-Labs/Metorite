@@ -1701,8 +1701,8 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
     ``store.save_draft_tree``. So a stored file that a newer rule refuses
     does not block a save of the manifest. *name* (the create from a
     folder) replaces the name of ``app.json`` before the validator. *keep_id*
-    (an overwrite, STU-MCP S2) replaces its id, and drops its ``logo``, so the
-    store keeps the stored one.
+    (an overwrite, STU-MCP S2) replaces its id, and drops its ``logo`` and its
+    ``assets``, so the store keeps the stored ones.
 
     Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
     path, message}``, and the manifest is None when a problem exists. A path
@@ -1714,7 +1714,8 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
         if name is not None:
             manifest = {**manifest, "name": name}
         if keep_id is not None:
-            manifest = {k: v for k, v in manifest.items() if k != "logo"} | {"id": keep_id}
+            manifest = {k: v for k, v in manifest.items()
+                        if k not in ("logo", "assets")} | {"id": keep_id}
         # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
         done, added, skipped = complete_record_actions(manifest)
         record.update(added=[a["id"] for a in added], skipped=skipped)
@@ -1920,7 +1921,7 @@ async def save_draft_tree(
     the new ``tree_sha``.
 
     STU-MCP S2 (§6.9): with ``"replace": true``, ``files`` is the whole folder
-    (:func:`_replaced_folder`). The app keeps its id, its logo and its logic
+    (:func:`_replaced_folder`). The app keeps its id, its logo, its graphics and its logic
     files, and the answer adds ``kept``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)

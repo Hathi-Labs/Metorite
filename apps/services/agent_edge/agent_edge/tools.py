@@ -10370,7 +10370,7 @@ _STUDIO_PUSH_INPUT: dict[str, Any] = {
             "type": "boolean",
             "description": "With package_id and base. true overwrites the draft: files is"
                            " the whole folder, and each file that it does not name goes."
-                           " The app keeps its id, its logo and its logic/ files."},
+                           " The app keeps its id, its logo, its graphics and its logic/ files."},
         "idempotency_key": {
             "type": "string", "pattern": idempotency.KEY_PATTERN,
             "description": branded("8 to 128 letters, digits and . _ : -. Use a new key for"

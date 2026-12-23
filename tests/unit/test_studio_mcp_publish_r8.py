@@ -10,7 +10,7 @@ publish. With ``STUDIO_MCP_PUBLISH_ORGS`` off, an agent gets 404 and a person
 publishes as before.
 
 **S2 (task 6506).** An overwrite makes one revision. The app keeps its id, its
-logo and its logic files, and a revert brings the old draft back. A member who
+logo, its graphics and its logic files, and a revert brings the old draft back. A member who
 sees the app and does not own it reads the owner, and no other member does.
 """
 from __future__ import annotations
@@ -223,6 +223,9 @@ def test_r8_the_flag_gates_an_agent_and_never_a_person(world, monkeypatch) -> No
 # STU-MCP S2: the overwrite, and the refusal that names the owner
 
 LOGO = "a" * 12
+#: ART-1. The graphics map of the stored draft, and one of another app.
+GRAPHICS = {"hero": {"stamp": "c" * 64, "kind": "icon"}}
+OTHER_GRAPHICS = {"flag": {"stamp": "d" * 64, "kind": "icon"}}
 
 
 async def _replace(user: Any, pid: str, base: str, files: dict[str, Any], **more: Any) -> Any:
@@ -236,14 +239,15 @@ async def _check(user: Any, pid: str, files: dict[str, Any]) -> Any:
 
 
 def _other_app(name: str = "Other app") -> dict[str, str]:
-    """The folder of another app: its own id, its own logo, and a screen."""
+    """The folder of another app: its own id, its own logo, its own graphics, and a screen."""
     return {"app.json": json.dumps({"id": "other-app", "name": name, "purpose": "Another app.",
-                                    "studio": 1, "logo": "b" * 12}),
+                                    "studio": 1, "logo": "b" * 12,
+                                    "assets": OTHER_GRAPHICS}),
             "pages/New.tsx": SCREEN}
 
 
 def _seed(w: Any, pid: str) -> None:
-    """A stored module and a stored logo stamp, as their own routes leave them."""
+    """A stored module, logo stamp and graphics map, as their own routes leave them."""
     with w.p.admin_engine.begin() as c:
         row = c.execute(text("SELECT draft_files FROM apps WHERE id = CAST(:p AS uuid)"),
                         {"p": pid}).scalar()
@@ -253,10 +257,11 @@ def _seed(w: Any, pid: str) -> None:
         c.execute(text("UPDATE apps SET draft_files = CAST(:f AS jsonb), draft_files_sha256 = :s, "
                        "manifest = CAST(manifest AS jsonb) || CAST(:l AS jsonb) "
                        "WHERE id = CAST(:p AS uuid)"),
-                  {"f": encoded, "s": sha, "l": json.dumps({"logo": LOGO}), "p": pid})
+                  {"f": encoded, "s": sha, "l": json.dumps({"logo": LOGO, "assets": GRAPHICS}),
+                   "p": pid})
 
 
-def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(
+def test_r8_an_overwrite_keeps_the_id_the_logo_the_graphics_and_the_logic(
         world, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setattr(get_settings(), "studio_revisions_orgs", "*")
     ana = _agent("ana", world.a)
@@ -291,6 +296,7 @@ def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(
     assert json.loads(folder["app.json"])["id"] == was["id"] != "other-app"
     assert json.loads(folder["app.json"])["name"] == "Other app"
     assert json.loads(folder["app.json"])["logo"] == LOGO
+    assert json.loads(folder["app.json"])["assets"] == GRAPHICS
     assert _is_http(stale, 409) and stale.detail["code"] == "draft_changed"
     assert _is_http(changed, 409) and changed.detail["code"] == "module_read_only"
     # Undo in Studio brings the old draft back.
