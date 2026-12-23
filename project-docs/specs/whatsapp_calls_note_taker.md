@@ -491,7 +491,7 @@ Env (all seeded by the deploy):
 
 | Variable | Purpose |
 |---|---|
-| `WHATSAPP_BRIDGE_SECRET` | Bridge auth **and** the audio-token signing key. |
+| `WHATSAPP_BRIDGE_SECRET` | Bridge auth **and** the audio-token signing key. With no value, the gateway refuses both (task 4119). |
 | `GATEWAY_PUBLIC_URL` | Origin the browser opens the audio socket against — Next cannot proxy a WS upgrade, so audio goes straight to the gateway. |
 | `WHATSAPP_BRIDGE_CALL_RECORD_DIR` | WAV output; blank disables recording. |
 | `WHATSAPP_BRIDGE_CALL_RETENTION_DAYS` | Sweep age (default 7). Recording runs **~115 MB per call-hour**. |

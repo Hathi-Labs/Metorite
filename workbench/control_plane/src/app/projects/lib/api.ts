@@ -2209,7 +2209,9 @@ export interface StatusSetPreview {
 export interface StatusSetResult {
   project_id: string;
   owns: boolean;
-  owner_id: string;
+  /** `null` when the new owner is a space that the member cannot see (task 6484). */
+  owner_id: string | null;
+  owner_hidden?: boolean;
   moved: number;
   completed: number;
   reopened: number;
