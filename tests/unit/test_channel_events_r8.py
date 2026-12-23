@@ -72,6 +72,7 @@ from tests.unit.test_wa_handover_r8 import (  # noqa: F401
     _all,
     _assert_non_priv,
     _chat_row,
+    _comments,
     _env,
     _exec,
     _ledger,
@@ -502,8 +503,7 @@ def test_a_thread_that_a_person_ended_in_the_window_gets_a_late_comment(
     after = _chat_row(p, chat)
     assert (after.conversation_state, after.task) == (state, task)
     assert meta["payloads"] == []
-    assert _one(p, "SELECT count(*) AS n FROM pm_task_comments "
-                "WHERE task_id = CAST(:t AS uuid)", t=task).n == 1
+    assert len(_comments(p, task)) == 1
 
 
 def test_a_lost_thread_opens_a_new_task_in_the_fallback(world, flows, meta):  # noqa: F811
