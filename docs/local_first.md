@@ -259,6 +259,33 @@ with `KEY`, `SECRET` or `TOKEN`. So a profile cannot open an outbound path and
 cannot hold a secret. To add a profile for your feature, copy `studio.env`.
 `test_each_studio_profile_name_is_a_real_switch` shows how to fence a new one.
 
+### 4.4 `--files`: a local object store
+
+`--files` starts a MinIO container for your stack, on port 6500 + the slot of
+the stack. It makes the bucket `metorite-dev-files`, and the gateway reaches
+it with a key pair. The password comes from the random token of the stack.
+`--files` also turns on the Studio file upload (`STUDIO_FILE_UPLOAD_ORGS`).
+The upload also needs code-first Studio, so use it with `--profile studio`:
+
+```bash
+bash scripts/dev_up.sh --profile studio --files
+```
+
+`--files` stays with the stack until `--no-files`. `--no-files` stops the
+container, and the files stay in it. `--down` removes the container and its
+files.
+
+The browser test of the whole upload path runs against this stack. It makes a
+Studio app, picks a PNG and a PDF, approves the card and reads both back:
+
+```bash
+cd workbench/control_plane
+E2E_APP_URL=http://localhost:<web port> npx playwright test -c playwright.devup.config.ts
+```
+
+`bash scripts/dev_up.sh --env` prints the web port. Use `localhost`, not
+`127.0.0.1`.
+
 ---
 
 ## 5. When something fails

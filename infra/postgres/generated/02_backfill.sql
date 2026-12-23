@@ -270,6 +270,9 @@ UPDATE email_senders SET organization_id = (SELECT id FROM organization WHERE sl
 UPDATE email_sync_log SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE email_thread_counterparts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE email_thread_status SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 

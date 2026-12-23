@@ -357,6 +357,9 @@ _READERS = {
     "EMAIL_SEARCH_MEANING_ORGS": (
         "acb_common.email_search_meaning_flag", "email_search_meaning_on",
     ),
+    "EMAIL_THREAD_COUNTERPARTS_ORGS": (
+        "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
@@ -366,6 +369,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
+    "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -426,6 +430,7 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
@@ -465,6 +470,20 @@ def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) 
     env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
     assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
     assert sandbox_door_api_on()
+
+
+def test_team_chats_off_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """TC-L8. This list closes, so it is not in the table above."""
+    from gateway.team_channels.flags import team_chats_allowed
+
+    monkeypatch.setenv("TEAM_CHATS_ORGS", "*")
+    monkeypatch.setenv("TEAM_CHATS_OFF_ORGS", "")
+    get_settings.cache_clear()
+    assert team_chats_allowed("acme")
+    env(**{**_START, "TEAM_CHATS_ORGS": "*", "TEAM_CHATS_OFF_ORGS": "acme"})
+    assert "TEAM_CHATS_OFF_ORGS" in fr.reload_flags().applied
+    assert not team_chats_allowed("acme")
+    assert team_chats_allowed("globex")
 
 
 def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:

@@ -1939,7 +1939,32 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "a pack only where tool packs are on, and this one only for a company on the "
             "maps switch."
         ),
-        "tools": ("show_map", "map_route"),
+        "tools": ("show_map", "map_route", "map_place"),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # TC-WA-3b (team_chats.md §7.12.7, task 6231): the groups of the connected WhatsApp
+    # number, for an admin. One read, and two writes that each show one card. The owner is
+    # org-admin, which never runs as an agent. It is hidden for an org off
+    # TEAM_CHATS_CONNECT_ORGS (tool_packs.hidden_packs), and it is NOT in FOLLOWS, so only the
+    # pack list of the owner turns it on. Fence: test_whatsapp_group_tools.py.
+    "whatsapp-groups": {
+        "label": "WhatsApp groups",
+        "summary": (
+            "For an admin: list the groups of the connected WhatsApp number, and link or "
+            "unlink one."
+        ),
+        "description": (
+            "A tool pack: the groups of the company's connected WhatsApp number, for the main "
+            "assistant to load when an admin asks to link or unlink a group. A link names the "
+            "people who read the group. Each change shows one card first, and the route "
+            "checks the admin right. It never connects a number and never shows a QR code. A "
+            "run loads a pack only where tool packs are on, and this one only for a company "
+            "on the Connect WhatsApp switch."
+        ),
+        "tools": ("whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,

@@ -210,7 +210,9 @@ PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
 #: asked holds the mark of such a read, so no child gets one
 #: (:func:`child_may_hold`). The tools refuse such a call too.
 TEAM_CHAT_READS = frozenset({
-    "list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day"})
+    "list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
+    # TC-WA-3b (task 6231): the titles of the groups are for an admin only.
+    "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"})
 
 #: The source that a child item gets when its own source is not one that the
 #: parser can check (§6.4). The kind is ``inferred`` too. A page can tell a
