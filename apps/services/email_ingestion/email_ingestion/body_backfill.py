@@ -148,6 +148,14 @@ class FetchedBody:
 #: for them no more, so they hold no place in the batch of the other messages.
 _REFUSED: dict[str, set[str]] = {}
 
+#: The provider ids that the provider does not know any more, by mailbox (task
+#: 6692). The same rule for Gmail and Outlook, which answer 404 or 410. Else 25
+#: deleted mails at the top of the list stop the whole fill. ⚠️ It holds the
+#: PROVIDER id: a mail that moved in Outlook gets a new one at the next sync,
+#: and the fill then asks for it again.
+_GONE: dict[str, set[str]] = {}
+_GONE_STATUS = frozenset({404, 410})
+
 _STILL_THE_MAIL_SQL = (
     "SELECT internet_message_id AS own_id FROM email_messages"
     " WHERE id = CAST(:id AS uuid) FOR NO KEY UPDATE")
@@ -179,10 +187,12 @@ async def select_missing_bodies(
               AND (body_text IS NULL OR body_text = '')
               AND LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft')
               AND NOT (id = ANY(CAST(:refused AS uuid[])))
+              AND NOT (provider_message_id = ANY(CAST(:gone AS text[])))
             ORDER BY received_at DESC NULLS LAST
             LIMIT :lim"""),
         {"aid": account_id, "lim": batch,
-         "refused": sorted(_REFUSED.get(account_id, ()))},
+         "refused": sorted(_REFUSED.get(account_id, ())),
+         "gone": sorted(_GONE.get(account_id, ()))},
     )).fetchall()
     return [BodyCandidate(id=str(r.id), provider_message_id=r.provider_message_id,
                           stored=StoredMail.of(r))
@@ -211,6 +221,12 @@ async def fetch_bodies(
                            account_id, r.id, exc.code)
             continue
         except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in _GONE_STATUS:
+                _GONE.setdefault(account_id, set()).add(r.provider_message_id)
+                logger.warning("body_backfill.gone account=%s msg=%s status=%s",
+                               account_id, r.id, status)
+                continue
             logger.debug("body_backfill.fetch_failed account=%s msg=%s err=%s",
                          account_id, r.provider_message_id, str(exc)[:120])
             continue

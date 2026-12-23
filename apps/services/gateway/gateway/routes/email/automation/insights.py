@@ -58,9 +58,10 @@ due date or the time of the import. Both days count.
   the same fragment as the facts. A count of any other mailbox is a leak.
 * ``waiting`` is the mail that the job has not finished and that can hold a
   fact (``insights_job.count_unread``). ``more`` is true above 1,000.
-  ``gave_up`` is the mail that failed for good, also when it is in the trash or
-  from a newsletter now. ``off`` is the number of the mailboxes with Insights
-  off, and their mail is in no other number.
+  It holds the mail that waits for its text (MIQ-9h). ``gave_up`` is the mail
+  that failed for good, also when it is in the trash or from a newsletter now.
+  ``off`` is the number of the mailboxes with Insights off, and their mail is
+  in no other number.
 * No filter of the request changes the numbers. A mail that nobody read has no
   type, no amount and no customer yet.
 * ⚠️ The count runs BEFORE the totals, so a mail that the job finishes between
@@ -333,7 +334,11 @@ def _undated_sql(folded: str) -> str:
 async def _unread(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any] | None:
     """:func:`_count_boxes` in a savepoint, inside :data:`UNREAD_BUDGET_MS`.
     None when the time ran out. The time limit of the session comes back, so
-    the reads of the facts keep their own."""
+    the reads of the facts keep their own.
+
+    ⚠️ It comes back INSIDE the savepoint. That statement runs in the time
+    that the count left, so it can time out too. Then the savepoint rolls
+    back, and Postgres puts the old limit back by itself."""
     from gateway.retrieval.names import _cancelled
 
     # The cost that the planner gives the skip filter starts JIT where it is on.
@@ -345,12 +350,12 @@ async def _unread(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any]
     try:
         async with db.begin_nested():
             unread = await _count_boxes(db, boxes, params)
+            await db.execute(text(_LIMIT_SQL), {"ms": saved})
     except Exception as exc:
         if not (isinstance(exc, _OutOfTime) or _cancelled(exc)):
             raise
         _log.warning("email.insights.unread_timeout", budget_ms=UNREAD_BUDGET_MS)
         unread = None
-    await db.execute(text(_LIMIT_SQL), {"ms": saved})
     return unread
 
 

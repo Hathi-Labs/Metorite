@@ -25,7 +25,13 @@ while the screen is off.
    history or a mailbox with Auto-run off. Mail of the last
    :data:`RECENT_HOURS` hours goes first, newest first. The backlog follows,
    OLDEST first (§13.9.2 item 6, key squatting).
-2. The free filters of §13.5 item 3 mark a message read with no model call.
+   ⚠️ **Two kinds of mail stay out of the batch, and unmarked** (WS-MIQ
+   MIQ-9h, task 6692). A mail whose text is not fetched waits for it, at most
+   :data:`TEXT_WAIT_DAYS` days (:data:`_TEXT_DONE`). A mail that a free filter
+   of §13.5 item 3 skips makes no model call and gets no mark. So when it
+   leaves Junk, or loses its label, a later batch reads it.
+2. A mail with no words and no file is marked read with no model call. A mail
+   whose text never came, with no file, counts as failed for good.
 3. For each other message: fetch and parse up to
    ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
    parse with no session), then the screen (stage 1), then one extraction
@@ -56,6 +62,7 @@ Fence: ``tests/unit/test_email_insights_job.py`` (R8).
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -63,6 +70,7 @@ from typing import Any, NamedTuple
 
 from acb_common import get_settings
 from acb_common.email_attachment_text_flag import email_attachment_text_on
+from email_ingestion.body_backfill import _html_to_text
 from gateway import decide_features
 from gateway.db import current_tenant
 from gateway.routes.email.automation import insights_screen
@@ -89,6 +97,7 @@ __all__ = [
     "BUSY_LIMIT_HOURS",
     "DOMAINS",
     "MAX_TRIES",
+    "TEXT_WAIT_DAYS",
     "UNREAD_CAP",
     "BatchStats",
     "Pending",
@@ -108,6 +117,10 @@ MAX_TRIES = 3
 RECENT_HOURS = 24
 #: A message with no rules stamp waits this long for the rules (D-EM-76).
 RULES_GRACE_MINUTES = 60
+#: A mail with no text yet waits this long for it, from the day it was stored
+#: (MIQ-9h). The text fill reads 25 mails each 5 minutes, so 56,000 mails take
+#: about 8 days. An engineering default (``mail_intelligence.md`` §5.1a).
+TEXT_WAIT_DAYS = 14
 #: The share of the daily calls under which the job reads the backlog.
 BACKLOG_SHARE = 0.5
 #: Finance first (D-EM-37).
@@ -372,19 +385,22 @@ _KEEPS_THE_READ = (
     f"OR ({_READ_FILE}))")
 
 # The free filters run in SQL, so a skip costs no model call (§13.5 item 3).
-# The order of the CASE gives one reason for each skip. The batch read and the
-# estimate of the backfill script use this ONE text.
+# The order of the CASE gives one reason for each skip. The batch, the estimate
+# of the backfill script and the count of a period use this ONE text.
+# ⚠️ The two sender lists are read ONE time for a statement, because they name
+# ``:aid`` and not ``em.account_id``. As an EXISTS for each mail, a batch on
+# 56,000 mails took 12 s right after an import, before Postgres had statistics.
 _SKIP_CASE = (
     "CASE "
     " WHEN LOWER(COALESCE(em.folder, '')) NOT IN ('inbox', 'archive') THEN 'folder' "
     f" WHEN LOWER(em.from_address->>'email') IN ({SELF_ADDRESSES_SQL}) THEN 'self' "
     " WHEN em.categories && CAST(:skip_labels AS text[]) THEN 'label' "
-    " WHEN EXISTS (SELECT 1 FROM email_cold_senders c "
-    "   WHERE c.account_id = em.account_id AND c.status = 'AI_LABELED_COLD' "
-    "   AND LOWER(c.from_email) = LOWER(em.from_address->>'email')) THEN 'cold' "
-    " WHEN EXISTS (SELECT 1 FROM email_newsletters n "
-    "   WHERE n.account_id = em.account_id "
-    "   AND LOWER(n.email) = LOWER(em.from_address->>'email')) THEN 'newsletter' "
+    " WHEN LOWER(em.from_address->>'email') IN ("
+    "   SELECT LOWER(c.from_email) FROM email_cold_senders c "
+    "   WHERE c.account_id = CAST(:aid AS uuid) AND c.status = 'AI_LABELED_COLD') THEN 'cold' "
+    " WHEN LOWER(em.from_address->>'email') IN ("
+    "   SELECT LOWER(n.email) FROM email_newsletters n "
+    "   WHERE n.account_id = CAST(:aid AS uuid)) THEN 'newsletter' "
     " WHEN em.unsubscribe_link IS NOT NULL AND NOT EXISTS ("
     f"   SELECT 1 FROM email_attachments ea WHERE ea.message_id = em.id AND {_KEEPS_THE_READ}) "
     "   THEN 'unsubscribe' "
@@ -396,18 +412,31 @@ _NOT_READ = (
     "em.account_id = CAST(:aid AS uuid) "
     "AND em.insights_at IS NULL AND em.insights_tries < :max_tries ")
 
-# The rows that a batch may read now: also past the grace time of the rules
-# (D-EM-76).
-_PENDING = (
-    f"{_NOT_READ}"
+# Past the grace time of the rules (D-EM-76).
+_PAST_GRACE = (
     "AND (em.rules_processed_at IS NOT NULL "
     "     OR em.received_at < now() - make_interval(mins => :grace)) ")
+
+# The text of the mail is fetched, or its wait is over (MIQ-9h). '' and NULL
+# say "not fetched". The text fill stores one space for a mail that is really
+# empty, for each provider (``body_backfill.fetch_bodies``). ``synced_at`` is
+# written on INSERT only, so a re-sync never starts the wait again.
+# ⚠️ Keep it out of _NOT_READ. Else the mail that waits leaves the count of a
+# period, and a total is too low with no word.
+_TEXT_DONE = (
+    "(em.body_text <> '' OR COALESCE(em.synced_at, '-infinity') "
+    f"< now() - interval '{TEXT_WAIT_DAYS} days')")
+
+# The rows that a batch may read now, before the free filters.
+_PENDING = f"{_NOT_READ}{_PAST_GRACE}AND {_TEXT_DONE} "
 
 _BATCH_SQL = text(
     "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
     "em.received_at, em.body_text, em.insights_tries, "
-    f"{_RECENT} AS recent, {_SKIP_CASE} AS skip "
+    f"{_RECENT} AS recent "
     f"FROM email_messages em WHERE {_PENDING}"
+    # A skipped mail gets no mark, so it must never take a place in the batch.
+    f"AND ({_SKIP_CASE}) IS NULL "
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
     "AND NOT (em.id = ANY(CAST(:skip_ids AS uuid[]))) "
     f"ORDER BY {_RECENT} DESC, "
@@ -418,13 +447,24 @@ _BATCH_SQL = text(
     "em.received_at ASC NULLS LAST, em.id "
     "LIMIT :limit")
 
+# JIT makes a batch read of 60 ms take 570 ms (56,000 mails), because the cost
+# of the skip filter starts it. LOCAL, so it ends with the transaction.
+_NO_JIT_SQL = text("SET LOCAL jit = off")
+
+# The HTML of the mails with a blank text (:func:`_words_of`).
+_HTML_SQL = text(
+    "SELECT id, body_html FROM email_messages "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND body_html <> ''")
+
 # The estimate of the backfill script: counts only, never a value of a row.
 _COUNT_SQL = text(
-    f"SELECT {_SKIP_CASE} AS skip, "
-    "COALESCE(NULLIF(btrim(em.body_text), ''), NULL) IS NOT NULL AS has_body, "
+    f"SELECT {_SKIP_CASE} AS skip, ({_TEXT_DONE}) IS NOT TRUE AS no_text, "
+    "(COALESCE(btrim(em.body_text), '') <> '' OR COALESCE(em.body_html, '') <> '') "
+    "AS has_body, "
     f"(SELECT count(*) FROM email_attachments ea WHERE ea.message_id = em.id AND {_READ_FILE}"
     ") AS files "
-    f"FROM email_messages em WHERE {_PENDING}")
+    f"FROM email_messages em WHERE {_NOT_READ}{_PAST_GRACE}")
 
 _FILES_SQL = text(
     "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
@@ -432,12 +472,20 @@ _FILES_SQL = text(
     f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
     "ORDER BY ea.message_id, ea.created_at, ea.id")
 
-# A mark with no facts: a free filter, a screen with no domain, or the last
+# A mark with no facts: an empty mail, a screen with no domain, or the last
 # failed try. Only the job's own progress columns (D-EM-42).
 _MARK_READ_SQL = text(
     "UPDATE email_messages SET insights_at = now(), insights_busy_since = NULL "
     "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
     "AND insights_at IS NULL")
+
+# The text never came, and no file stands in for it. All its tries are used, so
+# ``gave_up`` counts it (MIQ-9h). A text that came since the read keeps the mail.
+_NO_TEXT_SQL = text(
+    "UPDATE email_messages SET insights_at = now(), insights_busy_since = NULL, "
+    "insights_tries = GREATEST(insights_tries, :max_tries) "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND insights_at IS NULL AND COALESCE(body_text, '') = ''")
 
 _ADD_TRY_SQL = text(
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
@@ -495,6 +543,14 @@ async def _mark_read(account_id: str, ids: list[str]) -> None:
         return
     async with _tenant_session() as db:
         await db.execute(_MARK_READ_SQL, {"aid": account_id, "ids": ids})
+
+
+async def _give_up_no_text(account_id: str, ids: list[str]) -> None:
+    if not ids:
+        return
+    async with _tenant_session() as db:
+        await db.execute(_NO_TEXT_SQL, {
+            "aid": account_id, "ids": ids, "max_tries": MAX_TRIES})
 
 
 async def _note_busy(account_id: str, message_id: str) -> bool:
@@ -674,7 +730,28 @@ async def _write_scans(account_id: str, message_id: str,
         raise failed
 
 
-async def _one_message(account_id: str, row: Any, files: list[Any],
+class _Mail(NamedTuple):
+    """One mail of the batch, with the words that the job reads."""
+
+    id: Any
+    subject: Any
+    sender: Any
+    received_at: Any
+    body_text: str
+
+
+async def _words_of(row: Any, html: str | None) -> str:
+    """The words of the body. A blank text gives the words of the stored HTML.
+
+    The text fill never takes a mail whose text part is only line breaks,
+    because its text is not empty (MIQ-9h). The same goes for a mail of a full
+    mailbox: its HTML is stored, and no fill runs."""
+    if html and not (row.body_text or "").strip():
+        return await asyncio.to_thread(_html_to_text, html)
+    return row.body_text or ""
+
+
+async def _one_message(account_id: str, row: _Mail, files: list[Any],
                        owner: str | None, stats: BatchStats) -> None:
     """Stage 1 and stage 2 of one message. Raises on a failure."""
     mid = str(row.id)
@@ -729,7 +806,7 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
             file_source(f.name, f.text, truncated=f.cut or f.ocr), domains, stats)
         (scans if f.ocr else found).append((f.id, facts))
     body_facts: list[Any] = []
-    if (row.body_text or "").strip():
+    if row.body_text.strip():
         body_facts = await _extract(
             body_source(row.subject, row.sender, row.received_at, row.body_text),
             domains, stats)
@@ -747,18 +824,22 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
 
 @dataclass
 class Pending:
-    """The counts of the backlog of one mailbox, for ``--estimate``."""
+    """The counts of the backlog of one mailbox, for ``--estimate``.
+    ``rows`` is ``skipped`` plus ``waiting_text`` plus ``candidates``."""
 
     rows: int = 0
+    #: The mail that no filter skips and whose text is not there yet (MIQ-9h).
+    waiting_text: int = 0
     skipped: int = 0
     candidates: int = 0
     files: int = 0
 
 
 async def count_pending(db: Any, account_id: str) -> Pending:
-    """Count the rows that the job would read in ``account_id``, the rows
-    that a free filter would skip, the candidates for the screen, and their
-    readable files (at most ``FILE_LIMIT`` each). Counts only."""
+    """Count the rows that the job has not read in ``account_id``, the rows
+    that a free filter skips, the rows that wait for their text, the
+    candidates for the screen, and their readable files (at most
+    ``FILE_LIMIT`` each). Counts only."""
     rows = (await db.execute(_COUNT_SQL, {
         "aid": account_id, "max_tries": MAX_TRIES, "grace": RULES_GRACE_MINUTES,
         "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES),
@@ -766,7 +847,9 @@ async def count_pending(db: Any, account_id: str) -> Pending:
     out = Pending(rows=len(rows))
     for r in rows:
         files = min(int(r.files or 0), insights_screen.FILE_LIMIT)
-        if r.skip is not None or (not r.has_body and not files):
+        if r.skip is None and r.no_text:
+            out.waiting_text += 1
+        elif r.skip is not None or (not r.has_body and not files):
             out.skipped += 1
         else:
             out.candidates += 1
@@ -794,8 +877,9 @@ async def count_unread(
     only when both ends are open.
 
     ``waiting``: the job has not finished it, and no free filter skips it. It
-    holds the mail in the grace time of the rules, because that mail can hold
-    a fact too. ``gave_up``: the job stopped after :data:`MAX_TRIES` tries. No
+    holds the mail in the grace time of the rules and the mail that waits for
+    its text, because that mail can hold a fact too. ``gave_up``: the job
+    stopped after :data:`MAX_TRIES` tries, or the text never came. No
     skip filter runs there, so it holds failed mail that is in the trash now.
 
     ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
@@ -823,11 +907,11 @@ async def count_unread(
 async def _plan(
     account_id: str, *, limit: int, backlog: bool, stats: BatchStats,
     skip_ids: frozenset[str] = frozenset(),
-) -> tuple[str | None, list[tuple[Any, list[Any]]]] | None:
-    """The read session of a batch, then the marks of the free filters.
+) -> tuple[str | None, list[tuple[_Mail, list[Any]]]] | None:
+    """The read session of a batch, then the marks of the mail with no words.
 
     Returns None when the member chose OFF. Else the owner for the screen,
-    and each message that passed the free filters with its files."""
+    and each message that has words or a file, with its files."""
     from gateway.routes.email.automation.engine import _decide_member
 
     async with _tenant_session() as db:
@@ -835,35 +919,42 @@ async def _plan(
         if opted is None or not opted.on_:
             return None
         owner = await _decide_member(db, account_id, insights_screen.FEATURE)
+        await db.execute(_NO_JIT_SQL)
         rows = (await db.execute(_BATCH_SQL, {
             "aid": account_id, "max_tries": MAX_TRIES,
             "grace": RULES_GRACE_MINUTES, "backlog": backlog,
             "skip_labels": list(SKIP_LABELS), "limit": limit,
             "skip_ids": sorted(skip_ids), "suffixes": sorted(FILE_SUFFIXES),
         })).fetchall()
-        ids = [str(r.id) for r in rows if r.skip is None]
+        ids = [str(r.id) for r in rows]
         file_rows = (await db.execute(_FILES_SQL, {
             "ids": ids, "suffixes": sorted(FILE_SUFFIXES)})).fetchall() if ids else []
+        blank = [str(r.id) for r in rows if not (r.body_text or "").strip()]
+        html = {str(h.id): h.body_html for h in (await db.execute(_HTML_SQL, {
+            "aid": account_id, "ids": blank})).fetchall()} if blank else {}
 
     files: dict[str, list[Any]] = {}
     for f in file_rows:
         if _suffix(f.filename) in FILE_SUFFIXES:
             files.setdefault(str(f.message_id), []).append(f)
 
-    filtered: list[str] = []
-    todo: list[tuple[Any, list[Any]]] = []
+    empty: list[str] = []
+    no_text: list[str] = []
+    todo: list[tuple[_Mail, list[Any]]] = []
     for r in rows:
         stats.read += 1
         mine = files.get(str(r.id), [])[: insights_screen.FILE_LIMIT]
-        reason = r.skip
-        if reason is None and not (r.body_text or "").strip() and not mine:
-            reason = "empty"
-        if reason is not None:
-            stats.skipped[reason] += 1
-            filtered.append(str(r.id))
+        words = await _words_of(r, html.get(str(r.id)))
+        if words.strip() or mine:
+            todo.append((_Mail(r.id, r.subject, r.sender, r.received_at, words), mine))
+        elif r.body_text:
+            stats.skipped["empty"] += 1
+            empty.append(str(r.id))
         else:
-            todo.append((r, mine))
-    await _mark_read(account_id, filtered)
+            stats.skipped["no_text"] += 1
+            no_text.append(str(r.id))
+    await _mark_read(account_id, empty)
+    await _give_up_no_text(account_id, no_text)
     return owner, todo
 
 

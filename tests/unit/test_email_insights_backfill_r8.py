@@ -12,6 +12,8 @@ R7 fences named here:
   run, across mailboxes and batches.
 * ``email-insights-backfill-gate``: a run with the flag off refuses with
   exit 2 and calls nothing. A run with no ``--max-calls`` refuses too.
+* ``email-insights-backfill-text-wait`` (R8, WS-MIQ MIQ-9h): the mail with no
+  text yet is reported, the script ends, and its last line says to run again.
 * ``email-insights-backfill-history`` (R8): the run reads history mail that
   the throttle of the hook leaves out.
 
@@ -46,6 +48,7 @@ from tests.unit.test_email_insights_job import (  # noqa: F401
     Model,
     _as_app,
     _box,
+    _choose,
     _facts,
     _message,
     _purge,
@@ -67,6 +70,13 @@ def _load():
 
 
 bf = _load()
+
+
+def _only(*aids: str):
+    """The mailboxes of the test, and none of another test."""
+    async def _ids(_org: str) -> list[str]:
+        return list(aids)
+    return _ids
 
 
 class TestTheGate:
@@ -116,6 +126,54 @@ class TestTheEstimate:
             assert "billing@acme.test" not in out
         finally:
             _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheMailWithNoText:
+    """``email-insights-backfill-text-wait`` (WS-MIQ MIQ-9h, task 6692)."""
+
+    async def test_it_is_reported_and_the_script_ends(
+        self, promoted, app_engine, ready, monkeypatch, capsys,  # noqa: F811
+    ):
+        import asyncio
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+        box, off = _box(p, p.org_b, tag), _box(p, p.org_b, tag)
+        _choose(p.admin_engine, org=p.org_b, aid=off.aid, on=False)
+        for aid in (box.aid, off.aid):
+            _message(p.admin_engine, org=p.org_b, aid=aid, body="", age=timedelta(days=9))
+        # A skipped mail with no text never gets a read, so it does not wait.
+        _message(p.admin_engine, org=p.org_b, aid=box.aid, body="", folder="sent")
+        ready_mail = _message(p.admin_engine, org=p.org_b, aid=box.aid, age=timedelta(days=9))
+        monkeypatch.setattr(bf, "_account_ids", _only(box.aid, off.aid))
+        monkeypatch.setattr(bf, "_ready", lambda _org: True)
+        again = ("mail(s) wait for their text, and nothing read them. "
+                 "Run this script again when the sync has fetched the text.")
+
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+                assert (got["rows"], got["waiting_text"], got["candidates"], got["skipped"]) == (
+                    4, 2, 1, 1)
+                assert model.screens == []
+                capsys.readouterr()
+                async with asyncio.timeout(60):
+                    total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=50)
+            assert total["waiting_text"] == 1 and total["read"] == 1 and total["facts"] == 1
+            assert [str(f["message_id"]) for f in _facts(p.admin_engine, box.aid)] == [ready_mail]
+        finally:
+            _purge(p.admin_engine, tag)
+        for args in (["--estimate"], ["--max-calls", "5"]):
+            for waiting in (0, 3):
+                async def _total(*_a, n=waiting):
+                    return {"rows": 9, "waiting_text": n}
+                monkeypatch.setattr(bf, "_estimate", _total)
+                monkeypatch.setattr(bf, "_run", _total)
+                capsys.readouterr()
+                assert await asyncio.to_thread(bf.main, ["--org", p.org_b, *args]) == 0
+                last = capsys.readouterr().out.splitlines()[-1]
+                assert last == (f"3 {again}" if waiting else "total: rows=9 waiting_text=0")
 
 
 @_DB_GATE

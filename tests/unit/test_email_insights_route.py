@@ -462,9 +462,10 @@ class TestTheTool:
         clean = await says(none)
         assert clean == [
             "No imported inbox or archive mail of this period waits for Insights. A total can "
-            "still miss facts, for example of mail that it skips, of mail whose text or files "
-            "were not loaded when it ran, or of mail that it read only in part. Some files, "
-            "such as a scan or a spreadsheet, give no facts."]
+            "still miss facts, for example of mail that it skips, of mail whose files were not "
+            "loaded when it ran, of older mail that it closed before the text was loaded, or "
+            "of mail that it read only in part. Some files, such as a scan or a spreadsheet, "
+            "give no facts."]
         assert "has read" not in clean[0]
         empty = {"rows": [], "totals": [], "total_count": 0}
         assert await says(none, **empty) == clean
@@ -1369,26 +1370,37 @@ class TestTheMailThatWaits:
         async with _as_member(u.p, u.org):
             await job.extract_insights(_aid(u.box))
 
-    async def test_a_mail_whose_text_came_late_is_no_complete_read(self, u, monkeypatch):
-        """An Outlook mail comes with no text. The job marks it for good, and
-        then its text comes with an order. No mail waits, and the total lacks
-        it. So the answer must not say that Insights read each mail."""
+    async def test_a_mail_with_no_text_yet_waits(self, u, monkeypatch):
+        """MIQ-9h: an Outlook mail comes with no text. It stays in the number
+        until its text comes and the job reads it. A mail whose text never came
+        is one that Insights could not read."""
         from tests.unit.test_email_insights_job import _INVOICE
 
         mid = u.mail(body_text="")
+        lost = u.mail(body_text="", synced_at=datetime.now(UTC) - timedelta(days=15))
         await self._run_job(u, monkeypatch)
+        assert (await u.read())["unread"] == {**NONE, "waiting": 1, "gave_up": 1}
         with u.admin.begin() as c:
             c.execute(text("UPDATE email_messages SET body_text = :b WHERE id = "
-                           "CAST(:m AS uuid) AND insights_at IS NOT NULL"),
-                      {"b": _INVOICE, "m": mid})
-            assert c.execute(text("SELECT body_text FROM email_messages WHERE id = "
-                                  "CAST(:m AS uuid)"), {"m": mid}).scalar() == _INVOICE
+                           "CAST(:m AS uuid)"), {"b": _INVOICE, "m": mid})
+            c.execute(text("DELETE FROM email_messages WHERE id = CAST(:m AS uuid)"),
+                      {"m": lost})
+        await self._run_job(u, monkeypatch)
+        assert (await u.read())["unread"] == NONE
+        assert "• INR payable: 5000.00 (1 facts)" in await u.tool(monkeypatch)
+
+    async def test_a_mail_whose_file_came_late_is_no_complete_read(self, u, monkeypatch):
+        """The job reads the text alone, and then the row of the file comes. No
+        mail waits, and the total lacks the file. So the answer must not say
+        that Insights read each mail."""
+        u.mail(body_text="Please see attached.")
         await self._run_job(u, monkeypatch)
         body = await u.read()
         assert body["unread"] == NONE and body["totals"] == []
         out = "\n".join(await u.tool(monkeypatch))
         assert "waits for Insights. A total can still miss facts, for example" in out
-        assert "whose text or files were not loaded when it ran" in out
+        assert "whose files were not loaded when it ran" in out
+        assert "older mail that it closed before the text was loaded" in out
         assert "has read" not in out
 
     async def test_a_read_mail_ends_the_warning(self, u, monkeypatch):
@@ -1607,6 +1619,28 @@ class TestTheMailThatWaits:
         out = await u.tool(monkeypatch)
         assert out[2] == agents._INSIGHT_COVER[0] and "• INR payable: 7.00 (1 facts)" in out
 
+    async def test_the_last_statement_of_the_count_can_time_out(self, u, monkeypatch, limits):
+        """The old limit comes back in the time that the count left. When that
+        statement times out, the facts still come and the old limit is back."""
+        mid = u.mail()
+        _fact(u.admin, f"{_aid(u.box)}|{mid}", org=u.org, key="k", amount="7.00")
+        real = route.count_unread
+
+        async def _little_time_left(db: Any, *args: Any) -> Any:
+            got = await real(db, *args)
+            await db.execute(text("SELECT set_config('statement_timeout', '50ms', true)"))
+            return got
+        monkeypatch.setattr(route, "count_unread", _little_time_left)
+        assert (await u.read())["unread"] == {**NONE, "waiting": 1}
+        assert limits[-2] == "17s"
+        monkeypatch.setattr(
+            route, "_LIMIT_SQL",
+            "SELECT CASE WHEN CAST(:ms AS text) = '17s' THEN CAST(pg_sleep(1) AS text) END, "
+            "set_config('statement_timeout', CAST(:ms AS text), true)")
+        body = await u.read()
+        assert body["unread"] is None and _inr(body) == "7.00"
+        assert limits[-2] == "17s" and limits[-1] != "17s"
+
     async def test_the_time_is_for_all_the_mailboxes_together(self, u, monkeypatch):
         second = _mailbox(u.admin, org=u.org, owner=u.owner, label="two")
         u.mail()
@@ -1642,10 +1676,13 @@ class TestTheMailThatWaits:
 
 
 def test_one_rule_says_which_mail_the_job_has_not_read():
-    """The batch adds the grace time to it. The count of a period does not."""
-    grace = job._PENDING.removeprefix(job._NOT_READ)
-    assert grace.startswith("AND (em.rules_processed_at IS NOT NULL ") and grace.count("AND") == 1
+    """The batch adds the grace time and the wait for the text to it. The count
+    of a period adds none, so that mail stays in its number (MIQ-9h)."""
+    assert f"{job._NOT_READ}{job._PAST_GRACE}AND {job._TEXT_DONE} " == job._PENDING
+    assert job._NOT_READ == (
+        "em.account_id = CAST(:aid AS uuid) "
+        "AND em.insights_at IS NULL AND em.insights_tries < :max_tries ")
     src = Path(job.__file__).read_text(encoding="utf-8")
     assert src.count("em.insights_at IS NULL") == 1
-    for sql in (job._BATCH_SQL, job._COUNT_SQL):
-        assert job._PENDING in str(sql)
+    assert job._PENDING in str(job._BATCH_SQL)
+    assert f"{job._NOT_READ}{job._PAST_GRACE}" in str(job._COUNT_SQL)

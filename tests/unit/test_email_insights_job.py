@@ -13,8 +13,8 @@ R7 fences named here:
   member chose OFF (a stamped false) gets none and makes no model call.
 * ``email-insights-job-one-writer`` (R8): the job writes facts through
   ``write_facts`` only. Its source holds no SQL that writes ``email_insights``.
-* ``email-insights-job-filters`` (R8): each free filter marks its message read
-  and makes no model call.
+* ``email-insights-job-filters`` (R8): each free filter makes no model call and
+  leaves its message with no mark (MIQ-9h). An empty mail gets its mark.
 * ``email-insights-job-screen`` (R8): an undecided screen leaves
   ``insights_at`` NULL and adds a try. A screen with no domain marks the
   message read with no extraction call. The screen names the proven owner.
@@ -33,6 +33,10 @@ R7 fences named here:
   ``email_attachment_texts`` answers with no fetch. With the flag off, no SQL
   names that table.
 
+* ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
+  waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
+  the real fill of the sync.
+
 **R8.** The real SQL against the phase-4-promoted two-org catalog of
 ``test_h3_rls_promotion_rehearsal``, as the role ``acb_app_h3rls``
 (NOSUPERUSER, NOBYPASSRLS). The model, the screen and the provider are fakes.
@@ -44,6 +48,7 @@ Run (real Postgres)::
 """
 from __future__ import annotations
 
+import base64
 import inspect
 import json
 import re
@@ -54,6 +59,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -61,7 +67,8 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills.untrusted import has_marker_shape
-from email_ingestion import llm_cap
+from email_ingestion import body_backfill, llm_cap, scheduler
+from email_ingestion.persist import upsert_message
 from gateway import decide_features
 from gateway.routes.email import core as email_core
 from gateway.routes.email import scheduler_hooks
@@ -430,7 +437,7 @@ class TestTheOverdueAnswer:
 class TestTheFreeFilters:
     """``email-insights-job-filters``."""
 
-    async def test_each_filter_marks_read_with_no_call(
+    async def test_each_filter_makes_no_call_and_leaves_no_mark(
         self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
     ):
         p, tag = promoted, uuid.uuid4().hex[:8]
@@ -453,15 +460,15 @@ class TestTheFreeFilters:
             "cold": _message(a, org=p.org_a, aid=box.aid, sender="cold@x.test"),
             "newsletter": _message(a, org=p.org_a, aid=box.aid, sender="news@x.test"),
             "unsubscribe": _message(a, org=p.org_a, aid=box.aid, unsubscribe="https://u"),
-            "empty": _message(a, org=p.org_a, aid=box.aid, body=""),
+            "empty": _message(a, org=p.org_a, aid=box.aid, body=" "),
         }
         try:
             async with _as_app(p, p.org_a):
                 stats = await job.extract_insights(box.aid)
-            assert dict(stats.skipped) == dict.fromkeys(mids, 1)
+            assert dict(stats.skipped) == {"empty": 1} and stats.read == 1
             assert model.screens == [] and model.calls == []
-            for mid in mids.values():
-                assert _row(a, mid).insights_at is not None
+            for reason, mid in mids.items():
+                assert (_row(a, mid).insights_at is not None) == (reason == "empty"), reason
         finally:
             _purge(a, tag)
 
@@ -502,7 +509,7 @@ class TestTheFreeFilters:
                     pending = await job.count_pending(db, box.aid)
                 stats = await job.extract_insights(box.aid)
             assert (pending.skipped, pending.candidates, pending.files) == (4, 6, 1)
-            assert stats.skipped["unsubscribe"] == 4
+            assert stats.read == 6 and not stats.skipped
             assert {s["message_id"] for s in model.screens} == {mids[f] for f in read}
         finally:
             _purge(a, tag)
@@ -1668,3 +1675,319 @@ class TestTheStoredText:
             assert tried == [None, one] and refs == {"INV-204"}
             assert (stats.failed, row.insights_tries, stats.stopped) == (0, 0, "opted_out")
         assert row.insights_at is not None
+
+
+#: One HTML mail of an invoice, with a text part or with none.
+_HTML = f"<html><body><p>Hello</p><p>{_INVOICE}</p></body></html>"
+
+
+@_DB_GATE
+class TestTheMailWaitsForItsText:
+    """``email-insights-job-text-wait`` (WS-MIQ MIQ-9h, task 6692)."""
+
+    @pytest.fixture
+    def w(self, promoted, app_engine, ready, monkeypatch):  # noqa: F811
+        """One mailbox, the model as a fake, and a provider with one file text."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        w = SimpleNamespace(p=p, a=p.admin_engine, org=p.org_a, box=_box(p, p.org_a, tag),
+                            model=Model(monkeypatch), file=_INVOICE)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=w.file.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        yield w
+        _purge(p.admin_engine, tag)
+
+    @staticmethod
+    def _mail(w, **kw: Any) -> str:
+        return _message(w.a, org=w.org, aid=w.box.aid, **{"body": "", **kw})
+
+    @staticmethod
+    def _set(w, mid: str, **cols: Any) -> None:
+        with w.a.begin() as c:
+            for name, value in cols.items():
+                c.execute(text(f"UPDATE email_messages SET {name} = :v "
+                               "WHERE id = CAST(:m AS uuid)"), {"v": value, "m": mid})
+
+    @staticmethod
+    async def _run(w) -> Any:
+        async with _as_app(w.p, w.org):
+            return await job.extract_insights(w.box.aid)
+
+    @staticmethod
+    async def _fill(w, provider: Any = None, **full: Any) -> int:
+        """The real text fill of one sync cycle. The provider gives *full*."""
+        async def _get(_pmid):
+            return SimpleNamespace(**{"body_text": "", "body_html": None, "snippet": "",
+                                      "has_attachments": None, "attachments": [], **full})
+        async with _as_app(w.p, w.org):
+            return await scheduler._backfill_bodies(
+                w.org, w.box.aid, provider or SimpleNamespace(get_message=_get))
+
+    @staticmethod
+    def _state(w, mid: str) -> tuple[bool, int]:
+        row = _row(w.a, mid)
+        return row.insights_at is not None, row.insights_tries
+
+    def _files_of(self, w) -> list[str | None]:
+        return [str(f["attachment_id"]) if f["attachment_id"] else None
+                for f in _facts(w.a, w.box.aid)]
+
+    @pytest.mark.parametrize("body", ["", None], ids=["empty", "null"])
+    async def test_a_mail_waits_for_its_text(self, w, body):
+        mid = self._mail(w)
+        self._set(w, mid, body_text=body)
+        for _ in range(job.MAX_TRIES + 1):
+            stats = await self._run(w)
+            assert (stats.read, stats.calls, dict(stats.skipped)) == (0, 0, {})
+        assert w.model.screens == [] and self._state(w, mid) == (False, 0)
+        assert _busy_since(w.a, mid) is None
+        # The count of a period still holds it (MIQ-9d).
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            assert await job.count_unread(db, w.box.aid, None, None) == (1, 0)
+            pending = await job.count_pending(db, w.box.aid)
+        assert (pending.rows, pending.waiting_text, pending.candidates) == (1, 1, 0)
+        assert await self._fill(w, body_html=_HTML) == 1
+        await self._run(w)
+        [fact] = _facts(w.a, w.box.aid)
+        assert (str(fact["message_id"]), fact["ref"]) == (mid, "INV-204")
+        assert self._state(w, mid) == (True, 0)
+
+    async def test_a_file_does_not_end_the_wait(self, w, monkeypatch):
+        mid = self._mail(w)
+        fid = TestTheFiles()._file(w.a, org=w.org, mid=mid)
+        w.file = _INVOICE.replace("INV-204", "INV-9").replace("5,000", "900")
+        TestTheStoredText._reads_each_line(monkeypatch, w.model)
+        assert (await self._run(w)).read == 0
+        assert w.model.calls == [] and self._state(w, mid) == (False, 0)
+        await self._fill(w, body_text=_INVOICE)
+        await self._run(w)
+        assert self._files_of(w) == [fid, None]
+        assert {f["ref"] for f in _facts(w.a, w.box.aid)} == {"INV-204", "INV-9"}
+
+    async def test_one_space_is_empty(self, w):
+        """The real fill stores one space for a mail with no words."""
+        mid = self._mail(w)
+        await self._fill(w)
+        with w.a.connect() as c:
+            assert c.execute(text("SELECT body_text FROM email_messages WHERE id = "
+                                  "CAST(:m AS uuid)"), {"m": mid}).scalar() == " "
+        stats = await self._run(w)
+        assert dict(stats.skipped) == {"empty": 1} and stats.calls == 0
+        assert self._state(w, mid) == (True, 0)
+
+    async def test_the_wait_has_a_limit(self, w):
+        """Past the limit, a mail with a file gives the facts of the file. A
+        mail with no file counts as failed. A mail of a full mailbox keeps its
+        HTML, so its words are there."""
+        old = datetime.now(UTC) - timedelta(days=job.TEXT_WAIT_DAYS, hours=1)
+        near = datetime.now(UTC) - timedelta(days=job.TEXT_WAIT_DAYS, hours=-1)
+        lost, filed, stored, young, undated = (self._mail(w) for _ in range(5))
+        fid = TestTheFiles()._file(w.a, org=w.org, mid=filed)
+        w.file = _INVOICE
+        for mid in (lost, filed, stored):
+            self._set(w, mid, synced_at=old)
+        self._set(w, stored, body_html=_HTML.replace("INV-204", "INV-7"))
+        self._set(w, young, synced_at=near)
+        self._set(w, undated, synced_at=None)
+        stats = await self._run(w)
+        assert dict(stats.skipped) == {"no_text": 2}
+        assert self._files_of(w) == [fid]
+        states = {m: self._state(w, m) for m in (lost, filed, stored, young, undated)}
+        assert states == {lost: (True, job.MAX_TRIES), filed: (True, 0), stored: (True, 0),
+                          young: (False, 0), undated: (True, job.MAX_TRIES)}
+        assert any("INV-7" in str(s["state"]) for s in w.model.screens)
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            assert await job.count_unread(db, w.box.aid, None, None) == (1, 2)
+
+    async def test_a_text_that_comes_during_the_read_is_not_lost(self, w):
+        """The mark of a mail with no text looks at the text again."""
+        mid = self._mail(w, body=_INVOICE)
+        async with _as_app(w.p, w.org):
+            await job._give_up_no_text(w.box.aid, [mid])
+        assert self._state(w, mid) == (False, 0)
+
+    async def test_waiting_mail_blocks_nothing(self, w):
+        for _ in range(job.BATCH):
+            self._mail(w, age=timedelta(hours=2))
+        mid = self._mail(w, body=_INVOICE, age=timedelta(days=3))
+        stats = await self._run(w)
+        assert stats.read == 1 and self._state(w, mid) == (True, 0)
+
+    @pytest.mark.parametrize("blank", ["\r\n\r\n", " \n", "\u00a0\n"])
+    async def test_a_blank_text_gives_the_words_of_its_html(self, w, blank):
+        """A text part of line breaks only. The fill never takes that mail."""
+        mid = self._mail(w, body=blank)
+        self._set(w, mid, body_html=_HTML)
+        assert await self._fill(w, body_text="never") == 0
+        await self._run(w)
+        assert [f["ref"] for f in _facts(w.a, w.box.aid)] == ["INV-204"]
+        prompt = w.model.calls[0][-1]["content"]
+        assert _INVOICE in prompt and "<p>" not in prompt
+
+    @pytest.mark.parametrize("html", ["", "<img src='x'>"])
+    async def test_a_blank_text_with_no_words_in_its_html_is_empty(self, w, html):
+        mid = self._mail(w, body="\r\n")
+        self._set(w, mid, body_html=html)
+        assert dict((await self._run(w)).skipped) == {"empty": 1}
+        assert self._state(w, mid) == (True, 0)
+
+    # ── a skip leaves no mark ────────────────────────────────────────────────
+
+    async def test_a_mail_out_of_junk_is_read(self, w):
+        mid = self._mail(w, body=_INVOICE, folder="junk")
+        stats = await self._run(w)
+        assert (stats.read, stats.calls, self._state(w, mid)) == (0, 0, (False, 0))
+        self._set(w, mid, folder="inbox")
+        await self._run(w)
+        assert [str(f["message_id"]) for f in _facts(w.a, w.box.aid)] == [mid]
+
+    @pytest.mark.parametrize(("label", "sender_row"), [
+        ("Cold Email", False), ("Newsletter", False), ("Newsletter", True)])
+    async def test_a_mail_that_loses_its_label_is_read(self, w, label, sender_row):
+        """The sender row of a newsletter keeps the skip without the label."""
+        mid = self._mail(w, body=_INVOICE, categories=(label,))
+        if sender_row:
+            with w.a.begin() as c:
+                c.execute(text(
+                    "INSERT INTO email_newsletters (account_id, email, organization_id) VALUES "
+                    "(CAST(:a AS uuid), 'billing@acme.test', CAST(:o AS uuid))"),
+                    {"a": w.box.aid, "o": w.org})
+        await self._run(w)
+        assert self._state(w, mid) == (False, 0)
+        self._set(w, mid, categories=[])
+        await self._run(w)
+        assert self._state(w, mid) == (not sender_row, 0)
+        assert len(_facts(w.a, w.box.aid)) == (0 if sender_row else 1)
+
+    async def test_skipped_mail_takes_no_place_in_a_batch(self, w):
+        for _ in range(job.BATCH + 1):
+            self._mail(w, body=_INVOICE, folder="junk", age=timedelta(days=9))
+        mid = self._mail(w, body=_INVOICE, age=timedelta(days=3))
+        stats = await self._run(w)
+        assert stats.read == 1 and self._state(w, mid) == (True, 0)
+
+    async def test_the_batch_read_runs_with_no_jit(self, w, monkeypatch):
+        """The setting is LOCAL. The driver can leave JIT off on its connection
+        after that, because it saves and restores ``jit`` when it reads types."""
+        assert str(job._NO_JIT_SQL) == "SET LOCAL jit = off"
+        seen: list[str] = []
+        real = job._tenant_session
+
+        @asynccontextmanager
+        async def _spy():
+            async with real() as db:
+                await db.execute(text("SET LOCAL jit = on"))
+                yield db
+                seen.append((await db.execute(text("SHOW jit"))).scalar())
+        monkeypatch.setattr(job, "_tenant_session", _spy)
+        await self._run(w)
+        assert seen == ["off"]
+
+    # ── each provider and each writer ────────────────────────────────────────
+
+    @staticmethod
+    def _parsed(kind: str, html: str, *, listed: bool) -> Any:
+        """One mail through the real parser. *listed*: as the sync gets it."""
+        at = datetime.now(UTC) - timedelta(hours=2)
+        if kind == "outlook":
+            from email_ingestion.providers.outlook import OutlookProvider
+
+            raw = {"id": "m1", "subject": "Your invoice", "conversationId": "c",
+                   "internetMessageId": "<m1@acme.test>",
+                   "from": {"emailAddress": {"address": "billing@acme.test"}},
+                   "receivedDateTime": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                   "bodyPreview": "Hello"}
+            if not listed:
+                raw["body"] = {"contentType": "html", "content": html}
+            return OutlookProvider({"access_token": "x", "refresh_token": "y"}
+                                   )._parse_graph_message(raw)
+        if kind == "gmail":
+            from email_ingestion.providers.gmail import GmailProvider
+
+            data = base64.urlsafe_b64encode(html.encode()).decode()
+            return GmailProvider({"access_token": "x", "refresh_token": "y"}
+                                 )._parse_gmail_message({
+                "id": "m1", "threadId": "c", "labelIds": ["INBOX"], "snippet": "Hello",
+                "internalDate": str(int(at.timestamp() * 1000)),
+                "payload": {"mimeType": "text/html", "body": {"data": data}, "headers": [
+                    {"name": "From", "value": "billing@acme.test"},
+                    {"name": "Message-ID", "value": "<m1@acme.test>"}]}})
+        from email_ingestion.providers.imap import _parse_imap_raw_message
+
+        return _parse_imap_raw_message(
+            "From: billing@acme.test\r\nSubject: Your invoice\r\nMessage-ID: <m1@acme.test>"
+            f"\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n", "m1", [], "")
+
+    @pytest.mark.parametrize("html", [_HTML, "<img src='x'>", ""], ids=["words", "image", "none"])
+    @pytest.mark.parametrize("kind", ["outlook", "gmail", "imap"])
+    async def test_each_provider_stores_no_text_as_empty_and_then_one_space(self, w, kind, html):
+        """The meaning of the two values, from the parser to the job. The sync
+        writes '' for an HTML mail, and the fill writes the text or one space."""
+        msg = self._parsed(kind, html, listed=True)
+        msg.folder, msg.received_at = "inbox", datetime.now(UTC) - timedelta(hours=2)
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            await upsert_message(db, w.box.aid, msg)
+        with w.a.connect() as c:
+            row = c.execute(text(
+                "SELECT id, body_text FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
+                {"a": w.box.aid}).one()
+        assert not row.body_text and (await self._run(w)).read == 0
+
+        async def _get(*_a, **_k):
+            return self._parsed(kind, html, listed=False)
+        provider = SimpleNamespace(get_message=_get, get_checked_message=_get,
+                                   READS_CHECK_STORED_MAIL=kind == "imap")
+        assert await self._fill(w, provider) == 1
+        with w.a.connect() as c:
+            words = c.execute(text("SELECT body_text FROM email_messages WHERE id = :m"),
+                              {"m": row.id}).scalar()
+        assert (_INVOICE in words) if html == _HTML else words == " "
+        stats = await self._run(w)
+        assert len(_facts(w.a, w.box.aid)) == (1 if html == _HTML else 0)
+        assert self._state(w, str(row.id)) == (True, 0)
+        assert dict(stats.skipped) == ({} if html == _HTML else {"empty": 1})
+
+    @pytest.mark.parametrize("status", [404, 410])
+    async def test_deleted_mail_does_not_stop_the_fill(self, w, status):
+        """25 mails that the provider lost, all newer than a good one."""
+        gone = [self._mail(w, age=timedelta(hours=1)) for _ in range(body_backfill.DEFAULT_BATCH)]
+        good = self._mail(w, age=timedelta(hours=5))
+        with w.a.connect() as c:
+            pmid = c.execute(text("SELECT provider_message_id FROM email_messages WHERE id = "
+                                  "CAST(:m AS uuid)"), {"m": good}).scalar()
+        asked: list[str] = []
+        known = {pmid}
+
+        async def _get(p):
+            asked.append(p)
+            if p not in known:
+                raise httpx.HTTPStatusError(
+                    "gone", request=httpx.Request("GET", "https://x.test"),
+                    response=httpx.Response(status))
+            return SimpleNamespace(body_text=_INVOICE, body_html=None, snippet="",
+                                   has_attachments=None, attachments=[])
+        provider = SimpleNamespace(get_message=_get)
+        assert await self._fill(w, provider) == 0
+        assert await self._fill(w, provider) == 1
+        assert len(asked) == len(set(asked)) == len(gone) + 1
+        await self._run(w)
+        assert [str(f["message_id"]) for f in _facts(w.a, w.box.aid)] == [good]
+        # A mail that only moved gets a new id at the next sync of Outlook.
+        self._set(w, gone[0], provider_message_id="moved")
+        known.add("moved")
+        assert await self._fill(w, provider) == 1
+
+    async def test_another_error_asks_again(self, w):
+        """A 500 passes with time, so the fill asks for that mail again."""
+        self._mail(w)
+        asked: list[str] = []
+
+        async def _get(p):
+            asked.append(p)
+            raise httpx.HTTPStatusError(
+                "down", request=httpx.Request("GET", "https://x.test"),
+                response=httpx.Response(500))
+        for _ in range(2):
+            await self._fill(w, SimpleNamespace(get_message=_get))
+        assert len(asked) == 2
