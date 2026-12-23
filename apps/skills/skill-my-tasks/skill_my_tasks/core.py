@@ -1770,7 +1770,7 @@ async def my_tasks_organize(
                             "email": assignee_email or None}
     # `personal._is_delegated`: each of these kinds hands the task over when it
     # names an assignee, so each can add a person.
-    if body.get("assignee") and kind in ("delegate", "next", "project", "calendar"):
+    if body.get("assignee") and kind in ("delegate", "next", "calendar"):
         who = (assignee_email or assignee_name).strip()
         if stop := await _join_gate(project_id, item_id, who):
             return stop
