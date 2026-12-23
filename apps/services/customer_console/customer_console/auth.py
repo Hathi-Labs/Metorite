@@ -84,7 +84,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request
 
@@ -753,8 +753,9 @@ def organization_from_key_or_deployment(
     * **403** — the member resolves to NO organization on this deployment.
       Same body as an unknown member on purpose: telling those two apart is an
       existence oracle over the membership of every tenant on the box.
-    * **409** — the member belongs to MORE THAN ONE organization here. The
-      same answer ``/registry/seats/overview`` gives, for the same reason: the
+    * **409** — the member belongs to MORE THAN ONE organization here. A
+      ``deleted`` one does not count (:func:`_drop_closed_orgs`). The same
+      answer ``/registry/seats/overview`` gives, for the same reason: the
       Console will not pick one, because picking would bill the wrong tenant.
 
     **An APP box (CP-APP, Aroh).** When the key's deployment names an app
@@ -859,6 +860,21 @@ def _proven_member(
     return member
 
 
+def _drop_closed_orgs(visible: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*visible* without each organization that nobody can sign in to (task 6641).
+
+    A ``deleted`` organization keeps its membership rows. It is not a second
+    choice for the member, so it must not make :func:`_caller_for_member`
+    answer 409. The test is ``can_sign_in``, as in resolve and the admin doors.
+    So a ``suspended`` or ``cancelled`` organization still counts.
+
+    When every organization is closed, one closed row stays. The lifecycle
+    gate of the caller then answers 403 with the state, and never serves it.
+    """
+    open_orgs = [o for o in visible if capabilities_of(str(o["status"])).can_sign_in]
+    return open_orgs or visible[:1]
+
+
 def _caller_for_member(
     *,
     deployment_id: str,
@@ -891,13 +907,17 @@ def _caller_for_member(
         # key belongs to, never by a header.
         app = store.deployment_app(conn, deployment_id=deployment_id)
         if app is None:
-            visible = store.deployment_visible_orgs(
-                conn, deployment_id=deployment_id, email=member
+            visible = _drop_closed_orgs(
+                store.deployment_visible_orgs(
+                    conn, deployment_id=deployment_id, email=member
+                )
             )
             seated = True
         else:
-            visible = store.app_visible_orgs(
-                conn, deployment_id=deployment_id, app=app, email=member
+            visible = _drop_closed_orgs(
+                store.app_visible_orgs(
+                    conn, deployment_id=deployment_id, app=app, email=member
+                )
             )
             # 🔴 An app member spends only while they hold the app's seat.
             # Without this the one key of the app box would serve every

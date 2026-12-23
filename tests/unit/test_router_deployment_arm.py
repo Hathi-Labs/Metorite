@@ -297,6 +297,100 @@ class TestWhatItRefuses:
                 )
 
 
+class TestADeletedOrgIsNotASecondChoice:
+    """🔴 Task 6641. A deleted organization keeps its membership rows. A member
+    with one deleted and one live organization got 409 on each chat."""
+
+    @pytest.fixture
+    def two_orgs(self, client, db):
+        """One person who owns two organizations on this box.
+
+        The teardown restores the status, because the database is shared.
+        """
+        # The deleted one gets the first slug, so "take row 0" fails the test.
+        ids = sorted(
+            (_provision(client, owner=f"o-{uuid.uuid4().hex[:8]}@example.com")
+             for _ in range(2)),
+        )
+        shared = f"two-{uuid.uuid4().hex[:8]}@example.com"
+        first, second = (_org_id(db, s) for s in ids)
+        with db.begin() as conn:
+            ident = conn.execute(
+                text("INSERT INTO user_identity (email) VALUES (:e) RETURNING id"),
+                {"e": shared},
+            ).scalar_one()
+            for org in (first, second):
+                conn.execute(
+                    text(
+                        "INSERT INTO org_membership "
+                        "  (organization_id, user_identity_id, role, status, joined_at) "
+                        "VALUES (:o, :i, 'owner', 'active', now())"
+                    ),
+                    {"o": org, "i": ident},
+                )
+        yield shared, first, second
+        for org in (first, second):
+            self._status(db, org, "active")
+
+    @staticmethod
+    def _status(db, org_id: str, status: str) -> None:
+        with db.begin() as conn:
+            conn.execute(
+                text("UPDATE organization SET status = :s WHERE id = :o"),
+                {"s": status, "o": org_id},
+            )
+
+    @staticmethod
+    def _caller(token: str, member: str):
+        from customer_console import auth
+
+        return auth.organization_from_key_or_deployment(
+            request=None,  # type: ignore[arg-type]
+            authorization=f"Bearer {token}",
+            x_cc_member=member,
+            x_cc_member_proven="1",
+        )
+
+    def test_deleted_plus_live_is_the_live_one(self, client, db, two_orgs):
+        member, first, second = two_orgs
+        token = _mint_deployment_key(db, capabilities=["serve"])
+        for dead, live in ((first, second), (second, first)):
+            self._status(db, dead, "deleted")
+            self._status(db, live, "trial")
+            assert self._caller(token, member).organization_id == live
+            r = _chat(client, token, member=member)
+            assert r.status_code not in (400, 401, 403, 409), r.text
+
+    @pytest.mark.parametrize("other", ["active", "suspended", "cancelled"])
+    def test_any_other_state_still_counts_and_is_409(
+        self, client, db, two_orgs, other
+    ):
+        member, first, _second = two_orgs
+        self._status(db, first, other)
+        token = _mint_deployment_key(db, capabilities=["serve"])
+        r = _chat(client, token, member=member)
+        assert r.status_code == 409, r.text
+        assert "more than one organization" in r.json()["detail"]
+
+    def test_deleted_only_is_403(self, client, db, two_orgs):
+        member, first, second = two_orgs
+        for org in (first, second):
+            self._status(db, org, "deleted")
+        token = _mint_deployment_key(db, capabilities=["serve"])
+        r = _chat(client, token, member=member)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "organization is deleted"
+
+    def test_deleted_plus_suspended_is_the_suspended_403(self, client, db, two_orgs):
+        member, first, second = two_orgs
+        self._status(db, first, "deleted")
+        self._status(db, second, "suspended")
+        token = _mint_deployment_key(db, capabilities=["serve"])
+        r = _chat(client, token, member=member)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "organization is suspended"
+
+
 class TestOnlyAPROVENMemberChoosesTheOrganization:
     """🔴 2026-09-28. On the deployment arm the member IS the tenant decision,
     and any holder of the gateway's LLM key can send `X-CC-Member`. An
