@@ -1840,7 +1840,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
+  not ok. A create gives the new record in res.data.record, so its id is
+  res.data.record.id. After a write, read the lists again. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
   shows a page, and a More button when the page is full. A total or a count
   covers every row, never one page: read pages of 100 with offset until a page
   is short or the offset passes 10000, then filter and add up.
@@ -1881,7 +1882,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   FilterBar({search, onSearchChange, filters:[{id,label,active}], onFilterToggle, actions}).
   const {toast} = useToast(); toast({title, description, variant: "destructive"}).
   Timeline({items:[{id, who?, what, when, detail?, icon?, tone?}]}).
-  RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}).
+  RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}). The
+  actions of a record (approve, reject, pay) sit in its footer, never on a tab.
   CalendarMonth({events:[{id, title, date, end?, tone?}], date?, onEventClick, onDayClick}).
   BarChartCard({title, data, xKey, series:[{key, label}], stacked?}). OverflowTip({children}).
   StudioBlockState({loading, error, onRetry, noun}) around a view draws a skeleton,
@@ -1925,7 +1927,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   check fails on a repeated heading and on two search boxes. Each view has one
   primary action, placed in the AppShell actions.
 - FIGURES. A computed figure agrees with the data: the on-time rate, totals and
-  counts. Show money with formatMoney and numbers with formatNumber from
+  counts. A total leaves out rejected and cancelled records unless its label
+  names them. Show money with formatMoney and numbers with formatNumber from
   @cc/ui/blocks, never by hand. Wrap text that may be cut in OverflowTip.
 - The last message to the member shows no id such as purchase_request. Say the
   plural label, such as Purchase requests.

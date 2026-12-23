@@ -511,7 +511,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1500, "the rules keep to 1500 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1560, "the rules keep to 1560 words (1320 before the round 5 rules of tasks 6607 and 6658: list pages, forms, who may act, StudioBlockState and Badge, the write answer, totals and record actions; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2125,5 +2125,12 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     # KIT SIGNATURES: the two parts that round 5 found with no signature.
     assert "StudioBlockState({loading, error, onRetry, noun})" in rules
     assert "Badge({variant})" in rules and "destructive" in rules
+    # Task 6658 (round 5 rebuild): a create answers {ok, data: {record}}, so a screen that read res.record.id
+    # failed after the save (support-desk P1). A total tile added a rejected claim, and the record actions sat
+    # on a second panel tab (expense-claims P2).
+    assert "A create gives the new record in res.data.record" in rules and "res.data.record.id" in rules
+    assert "After a write, read the lists again" in rules
+    assert "A total leaves out rejected and cancelled records unless its label names them" in rules
+    assert "sit in its footer, never on a tab" in rules
     # CHECK: no promise that ok means data showed.
     assert "drew with data" not in rules and 'no "undefined" or "NaN"' in rules
