@@ -117,6 +117,7 @@ from typing import Any
 # parked decision is re-read in `_tenant_session(org)` before the write.
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
 from acb_common.db import TenantUnbound, bind_tenant, release_tenant
+from gateway.routes.workflows import conversation as convo
 from gateway.routes.workflows import human_step, park, stop_flag, unattended
 from gateway.routes.workflows.core import (
     _get_db,
@@ -791,6 +792,7 @@ def build_node_services(
     parked: ParkedApproval | None = None,
     test_run: bool = False,
     levels: dict[str, Any] | None = None,
+    conversation: bool = False,
 ) -> NodeServices:
     """The node seams of one run, bound to the run's organization.
 
@@ -833,6 +835,7 @@ def build_node_services(
             serialized=serialized, parked=parked, test_run=test_run, levels=levels,
         ),
         organization_id=organization_id,
+        conversation=conversation,
         is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
     )
 
@@ -1019,6 +1022,10 @@ def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | N
     return out[0], out[1]
 
 
+_LIVE_KEY_SQL = """SELECT id FROM workflow_runs WHERE conversation_key = :ck
+   AND status IN ('queued', 'running', 'paused')"""
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -1035,6 +1042,7 @@ async def start_run(
     package_id: str | None = None,
     record_id: str | None = None,
     change_id: int | None = None,
+    conversation: convo.Conversation | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -1072,6 +1080,11 @@ async def start_run(
     *change_id* is the history row of the write that caused the run (fix
     round 3), from the same two callers: the door's write, or the last row
     that the timer scan read. It needs the record link.
+
+    *conversation* is the key and the idle time of a WhatsApp conversation
+    (WB-46b-1). Only ``triggers.dispatch_event`` passes it, for the source
+    ``whatsapp``. A second start with a live key writes no row and raises
+    :class:`ConversationBusy`.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
@@ -1096,11 +1109,11 @@ async def start_run(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
                     trigger_payload, status, started_by, delivery_key,
-                    package_id, record_id, change_id)
+                    package_id, record_id, change_id, conversation_key)
                    VALUES (:id, :wid, :name, :v, :tk,
                            :tp ::jsonb, 'running', :by, :dk,
                            CAST(:pkg AS uuid), CAST(:rec AS uuid),
-                           CAST(:chg AS bigint))
+                           CAST(:chg AS bigint), :ck)
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -1116,12 +1129,14 @@ async def start_run(
                 "pkg": link_package,
                 "rec": link_record,
                 "chg": link_change,
+                "ck": conversation.key if conversation else None,
             },
         )
-        # Only a set key can conflict: the partial unique index of migration
-        # 420 skips NULL, and the id is a new UUID. So a run with no key
-        # never reads the result.
-        if delivery_key is not None and result.fetchone() is None:
+        # Only a set key can conflict: the partial unique indexes of the
+        # migrations 420 and 816 skip NULL, and the id is a new UUID. So a run
+        # with no key never reads the result.
+        keyed = delivery_key is not None or conversation is not None
+        if keyed and result.fetchone() is None:
             # The index refused the row, so this is a replayed delivery.
             first = (
                 await db.execute(
@@ -1132,9 +1147,13 @@ async def start_run(
                     {"wid": workflow_id, "dk": delivery_key},
                 )
             ).fetchone()
-            if first is None:  # pragma: no cover - the conflict names a row
-                raise RunRejected("the run row was not written — retry shortly")
-            raise DuplicateDelivery(str(first.id))
+            if first is not None:
+                raise DuplicateDelivery(str(first.id))
+            if conversation is not None:
+                live = (await db.execute(text(_LIVE_KEY_SQL), {"ck": conversation.key})).fetchone()
+                raise ConversationBusy("" if live is None else str(live.id))
+            # pragma: no cover - the conflict names a row
+            raise RunRejected("the run row was not written — retry shortly")
 
     _HUBS[run_id] = RunHub()
     _ACTIVE_TOTAL += 1
@@ -1151,6 +1170,7 @@ async def start_run(
             trigger_kind=trigger_kind,
             organization_id=organization_id,
             test_run=test_run,
+            conversation=conversation,
         ),
         name=f"workflow-run:{run_id}",
     )
@@ -1165,6 +1185,15 @@ class ChannelPostRefused(RunRejected):
     """A run with a channel post that its org may not run (CH-TEAM-2b
     decision 7). A door that catches :class:`RunRejected` refuses it too. The
     message is the plain words of ``channel_post.refusal_words``."""
+
+
+class ConversationBusy(RunRejected):
+    """A run of this conversation key is live (WB-46b-1). No row was written.
+    ``run_id`` is that run, or "" when it ended in the meantime."""
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__("a run of this conversation is live")
+        self.run_id = run_id
 
 
 class DuplicateDelivery(Exception):
@@ -1276,6 +1305,8 @@ async def _execute_run(
     parked: ParkedApproval | None = None,
     done_human_steps: dict[str, str] | None = None,
     test_run: bool = False,
+    conversation: convo.Conversation | None = None,
+    received_messages: dict[str, dict[str, str]] | None = None,
 ) -> None:
     global _ACTIVE_TOTAL
     actor = f"workflow:{workflow_name or workflow_id}"
@@ -1314,8 +1345,12 @@ async def _execute_run(
     # An elapsed wait has no person present either, whatever the kind: the wait
     # scan resumes it, and nobody decides anything (H-328 part (b)). The wait
     # comes from the `reason` of the stored pause row (`resume_run`).
-    # A done human step is the same: the task scan resumes it (STU-E4).
-    if trigger_kind in UNATTENDED_TRIGGERS or elapsed_waits or done_human_steps:
+    # A done human step is the same: the task scan resumes it (STU-E4). So is
+    # a message: a contact outside the org sends it (WB-46b-1).
+    if (
+        trigger_kind in UNATTENDED_TRIGGERS
+        or elapsed_waits or done_human_steps or received_messages
+    ):
         member_scope.enter_context(no_person_scope())
     billing_member = await _workflow_billing_member(workflow_id)
     if billing_member:
@@ -1342,7 +1377,7 @@ async def _execute_run(
             build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
-                test_run=test_run, levels=levels,
+                test_run=test_run, levels=levels, conversation=conversation is not None,
             ),
             variables=variables,
             emit=emit,
@@ -1350,8 +1385,24 @@ async def _execute_run(
             resolved_approvals=approvals,
             elapsed_waits=elapsed_waits,
             done_human_steps=done_human_steps,
+            received_messages=received_messages,
         )
         status, error = outcome.status, outcome.error
+        first = outcome.paused_nodes[0] if status == "paused" and outcome.paused_nodes else ""
+        if conversation and organization_id and convo.is_message_node(serialized, first):
+            # WB-46b-1: one transaction writes the pause and the status. No
+            # proposal and no decision: the next message resumes the run.
+            status, error = await convo.hold(
+                organization_id=organization_id, run_id=run_id, node_id=first,
+                conversation=conversation, outcome=outcome,
+                snapshot=_pause_snapshot(
+                    serialized=serialized, trigger_payload=trigger_payload,
+                    variables=variables, workflow_id=workflow_id,
+                    workflow_name=workflow_name, started_by=started_by,
+                    action_id=None, resume_at=None,
+                ),
+            )
+            return
         await _finish_run(
             run_id,
             status=status,
@@ -1360,6 +1411,7 @@ async def _execute_run(
             node_results=outcome.node_results,
             outputs=outcome.outputs,
             organization_id=organization_id,
+            only_running=conversation is not None,
         )
         if status == "paused" and outcome.paused_nodes:
             node_id = outcome.paused_nodes[0]
@@ -1375,6 +1427,7 @@ async def _execute_run(
                 resume_at=outcome.wait_until.get(node_id),
                 organization_id=organization_id,
                 test_run=test_run,
+                conversation=conversation,
             )
             if held is not None:
                 # A refused hold ended the run `failed` in the row. The hub, the
@@ -1391,6 +1444,7 @@ async def _execute_run(
             node_results={},
             outputs=[],
             organization_id=organization_id,
+            only_running=conversation is not None,
         )
     finally:
         _ACTIVE_TOTAL = max(0, _ACTIVE_TOTAL - 1)
@@ -1454,7 +1508,12 @@ async def _finish_run(
     node_results: dict[str, Any],
     outputs: list[Any],
     organization_id: str | None = None,
+    only_running: bool = False,
 ) -> None:
+    """Write the end, or the pause, of a run. *only_running* (a conversation,
+    WB-46b-1) writes nothing when the scan already ended the run, so a late
+    write never takes its key again."""
+    guard = " AND status = 'running'" if only_running else ""
     try:
         async with _run_session(organization_id) as db:
             # A paused run has not finished — finished_at stays NULL until
@@ -1468,7 +1527,7 @@ async def _finish_run(
                          node_results = :node_results ::jsonb,
                          output = :output ::jsonb,
                          finished_at = {finished}
-                       WHERE id = :id"""
+                       WHERE id = :id{guard}"""
                 ),
                 {
                     "id": run_id,
@@ -1671,6 +1730,7 @@ async def _hold_at_gate(
     resume_at: float | None = None,
     organization_id: str | None = None,
     test_run: bool = False,
+    conversation: convo.Conversation | None = None,
 ) -> tuple[str, str | None] | None:
     """Persist the pause; for an APPROVAL gate, also file the inbox proposal.
 
@@ -1697,16 +1757,23 @@ async def _hold_at_gate(
     """
     from gateway.routes.workflows import channel_post
 
+    def snapshot_with(action_id: str | None = None) -> dict[str, Any]:
+        stored = _pause_snapshot(
+            serialized=serialized, trigger_payload=trigger_payload,
+            variables=variables, workflow_id=workflow_id,
+            workflow_name=workflow_name, started_by=started_by,
+            action_id=action_id, resume_at=resume_at,
+        )
+        if conversation is not None:
+            # WB-46b-1: a later wait for a message keeps the idle time.
+            stored[convo.IDLE_FIELD] = conversation.idle_minutes
+        return stored
+
     if resume_at is None and channel_post.post_below(serialized, node_id) is not None:
         return await _park_channel_post(
             run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
             node_id=node_id, serialized=serialized,
-            snapshot=_pause_snapshot(
-                serialized=serialized, trigger_payload=trigger_payload,
-                variables=variables, workflow_id=workflow_id,
-                workflow_name=workflow_name, started_by=started_by,
-                action_id=None, resume_at=None,
-            ),
+            snapshot=snapshot_with(),
             organization_id=organization_id, test_run=test_run,
         )
     node_label = next(
@@ -1723,12 +1790,7 @@ async def _hold_at_gate(
         return await _hold_at_human_step(
             run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
             node_id=node_id,
-            snapshot=_pause_snapshot(
-                serialized=serialized, trigger_payload=trigger_payload,
-                variables=variables, workflow_id=workflow_id,
-                workflow_name=workflow_name, started_by=started_by,
-                action_id=None, resume_at=None,
-            ),
+            snapshot=snapshot_with(),
             organization_id=organization_id,
         )
     is_wait = resume_at is not None
@@ -1738,16 +1800,7 @@ async def _hold_at_gate(
         workflow_name=workflow_name,
         node_id=node_id,
         node_label=node_label,
-        snapshot=_pause_snapshot(
-            serialized=serialized,
-            trigger_payload=trigger_payload,
-            variables=variables,
-            workflow_id=workflow_id,
-            workflow_name=workflow_name,
-            started_by=started_by,
-            action_id=None,
-            resume_at=None,
-        ),
+        snapshot=snapshot_with(),
         organization_id=organization_id,
     ):
         return
@@ -1789,16 +1842,7 @@ async def _hold_at_gate(
                     "node_id": node_id,
                     "reason": "wait" if is_wait else "approval",
                     "snapshot": json.dumps(
-                        _pause_snapshot(
-                            serialized=serialized,
-                            trigger_payload=trigger_payload,
-                            variables=variables,
-                            workflow_id=workflow_id,
-                            workflow_name=workflow_name,
-                            started_by=started_by,
-                            action_id=action_id,
-                            resume_at=resume_at,
-                        ),
+                        snapshot_with(action_id),
                         default=str,
                     ),
                 },
@@ -2139,6 +2183,7 @@ async def resume_run(
     pause_id: str | None = None,
     decided: bool = False,
     task_done: bool = False,
+    message: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Resume a paused run: replay completed nodes from stored outputs and
     let the gate node through.
@@ -2199,6 +2244,11 @@ async def resume_run(
     pause as ``rejected``. No executor starts. The rejected pause is settled,
     so no scan tries it again. A disable that lands after the claim is caught
     by the engine check at the first node that is not replayed.
+
+    ⚠️ **Only a message resumes a ``message`` pause** (WB-46b-1). *message*
+    holds the four ids of the message, and it needs *pause_id*. A pause of any
+    other reason refuses *message*. The ids become the output of the node and
+    the variable ``channel_message``.
     """
     global _ACTIVE_TOTAL
     from acb_common.no_person import no_person_present, no_person_refusal
@@ -2235,9 +2285,10 @@ async def resume_run(
                     text(
                         "SELECT * FROM workflow_run_pauses "
                         "WHERE run_id = :id AND status = 'pending' "
-                        # A human step pause (STU-E4) is never the "newest
-                        # pending pause" of an approval card.
-                        "AND reason <> 'task' "
+                        # A human step pause (STU-E4) and a wait for a message
+                        # (WB-46b-1) are never the "newest pending pause" of
+                        # an approval card.
+                        "AND reason NOT IN ('task', 'message') "
                         "ORDER BY created_at DESC LIMIT 1"
                     ),
                     {"id": run_id},
@@ -2250,6 +2301,11 @@ async def resume_run(
         task_id = human_step.task_id_of(snapshot) if is_task else None
         if is_task != task_done or (is_task and task_id is None):
             # Only the task scan resumes a human step, and it resumes nothing else.
+            return {"ok": False, "error": f"run {run_id} has no pending pause"}
+        is_message = str(getattr(pause, "reason", "") or "") == convo.REASON
+        ids = convo.message_ids(message)
+        if is_message != (message is not None) or (is_message and (ids is None or not pause_id)):
+            # Only the next message resumes a conversation, and it resumes nothing else.
             return {"ok": False, "error": f"run {run_id} has no pending pause"}
         serialized = snapshot.get("serialized") or {}
         node_results = parse_jsonb(run.node_results, {}) or {}
@@ -2345,18 +2401,23 @@ async def resume_run(
             workflow_name=workflow_name,
             serialized=serialized,
             trigger_payload=snapshot.get("trigger_payload") or {},
-            variables=snapshot.get("variables") or {},
+            variables={
+                **(snapshot.get("variables") or {}),
+                **({convo.VARIABLE: ids} if is_message else {}),
+            },
             started_by=resumed_by,
             # The gate was crossed, but the run still belongs to whatever
             # triggered it — a scheduled run that fails after its approval
             # counts toward the health streak like any other.
             trigger_kind=str(getattr(run, "trigger_kind", "manual") or "manual"),
             precomputed=precomputed,
-            resolved_approvals=set() if (is_wait or is_task) else {gate_node},
+            resolved_approvals=set() if (is_wait or is_task or is_message) else {gate_node},
             elapsed_waits={gate_node} if is_wait else set(),
             organization_id=str(run_org) if run_org else None,
             parked=parked,
             done_human_steps={gate_node: task_id} if is_task and task_id else None,
+            conversation=convo.of_resume(run, snapshot),
+            received_messages={gate_node: ids} if is_message and ids else None,
         ),
         name=f"workflow-resume:{run_id}",
     )
