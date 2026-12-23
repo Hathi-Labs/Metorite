@@ -6,6 +6,9 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * Task 6593. The footer of the New Message window names the sending mailbox
  * beside the buttons. That text could not shrink, so at 390 px a long address
  * pushed Send out of the window, and the window does not scroll sideways.
+ *
+ * Task 6602. The From row of a member with two mailboxes had the same fault:
+ * the dropdown of the sending mailbox ended outside the window.
  */
 
 const ACCOUNT = {
@@ -19,13 +22,20 @@ const ACCOUNT = {
   initial_sync_done: true,
 };
 
-async function installMocks(page: Page) {
+const SECOND = {
+  ...ACCOUNT,
+  id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+  email_address: "asha.raghunathan.support@contoso.example.com",
+  label: "asha.raghunathan.support@contoso.example.com",
+};
+
+async function installMocks(page: Page, accounts: unknown[] = [ACCOUNT]) {
   const json = (route: Route, body: unknown) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
   await page.route("**/api/health", (r) => json(r, { gateway: "up" }));
-  await page.route("**/api/email/accounts", (r) => json(r, [ACCOUNT]));
+  await page.route("**/api/email/accounts", (r) => json(r, accounts));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/folders.*/, (r) =>
     json(r, [{ provider_folder_id: "inbox", name: "Inbox", type: "system", message_count: 0, unread_count: 0 }]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/labels.*/, (r) => json(r, []));
@@ -59,6 +69,30 @@ test.describe("The footer of the New Message window", () => {
       }
       // The window clips its overflow, so a footer that is wider hides a button.
       expect(await footer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test(`the dropdown of the sending mailbox is in the window at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await installMocks(page, [ACCOUNT, SECOND]);
+      await page.goto("/email");
+      await page.getByRole("button", { name: "Write" }).last().click({ timeout: 60_000 });
+      const dropdown = page.getByRole("button", { name: /^Send from/ });
+      await expect(dropdown).toBeVisible();
+      const box = await dropdown.evaluate((el) => {
+        // The window is the nearest box that clips.
+        let win = el.parentElement as HTMLElement;
+        while (getComputedStyle(win).overflowX === "visible") win = win.parentElement as HTMLElement;
+        const own = el.getBoundingClientRect();
+        const outer = win.getBoundingClientRect();
+        return { left: own.left - outer.left, right: outer.right - own.right, width: own.width };
+      });
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeGreaterThanOrEqual(0);
+      // It still shows a readable part of the label, not only its arrow.
+      expect(box.width).toBeGreaterThan(150);
+
+      await dropdown.click();
+      await expect(page.getByRole("option").filter({ hasText: SECOND.label })).toBeVisible();
     });
   }
 });
