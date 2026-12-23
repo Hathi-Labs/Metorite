@@ -393,6 +393,7 @@ _READERS = {
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FIELD_SENSITIVITY_ORGS": ("acb_common.studio_flags", "field_sensitivity_on"),
     "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),

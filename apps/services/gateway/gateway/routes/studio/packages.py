@@ -951,6 +951,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "access_set": list(result.access_set),
         # OPM-1a: the objects whose options (append_only, writer) changed.
         "options_set": list(result.options_set),
+        # SHARE-2a: the levels that changed. With none, the answer of before.
+        **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
     }
 
 
@@ -988,6 +990,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         "access": list(result.access_set)[:MAX_AUDIT_NAMES],
         # OPM-1a: a change of who writes what, and of append_only, too.
         "options": list(result.options_set)[:MAX_AUDIT_NAMES],
+        # SHARE-2a: a level that changed, as the object, the field and the level.
+        **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
+           if result.levels_set else {}),
     }
 
 
