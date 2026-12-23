@@ -337,8 +337,9 @@ class TestTheHiddenArchiveRoot:
     def test_the_chat_says_the_words_of_the_route(self):
         from gateway.routes.projects.tree import HIDDEN_ARCHIVE_ROOT_REFUSED
 
-        assert G.HIDDEN_ARCHIVE_REFUSAL == HIDDEN_ARCHIVE_ROOT_REFUSED.replace(
+        said = HIDDEN_ARCHIVE_ROOT_REFUSED.replace(
             "that you cannot open", "that is not visible to you")
+        assert said == G.HIDDEN_ARCHIVE_REFUSAL
 
     async def test_unarchive_refuses_before_the_card_and_posts_nothing(self, monkeypatch):
         asked = approve(monkeypatch)
