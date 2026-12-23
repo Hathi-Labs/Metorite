@@ -2040,6 +2040,43 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
 
 
+async def sensitive_keys_of_copy(db: Any, package_id: str, shape: Sequence[Any]
+                                 ) -> dict[str, list[str]]:
+    """The sensitive fields of a copy of the package (STU-MCP S3a, SHARE-2): the
+    keys whose level is not ``normal``, by object id. *shape* holds the object and
+    the field rows of the copy, each ``(kind, object id, row as JSON)``.
+
+    The level of a field starts as the higher one of the copy and of the app of
+    now, so a level that rises after the copy binds too. Then the rules of the
+    COPY raise each target, because the app may have dropped a formula whose
+    values the copy still holds. An unknown level is ``restricted``."""
+    live: dict[str, dict[str, str]] = {}
+    for o in await list_objects(db, package_id):
+        for f in o.fields:
+            if f.level != NORMAL:
+                # By id, and by name for a table that was made again.
+                live.setdefault(o.id, {})[f.key] = f.level
+                live.setdefault(o.name, {})[f.key] = f.level
+    names: dict[str, str] = {}
+    rules: dict[str, Sequence[Rule]] = {}
+    fields: dict[str, list[FieldSpec]] = {}
+    for kind, oid, raw in shape:
+        body = _json(raw)
+        if kind == "object":
+            names[oid], rules[oid] = str(body["name"]), stored_rules(body["constraints"])
+        else:
+            fields.setdefault(oid, []).append(stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])))
+    levels = package_levels([
+        LevelObject(name, [replace(f, sensitivity=max(
+            f.level, live.get(oid, {}).get(f.key, NORMAL), live.get(name, {}).get(f.key, NORMAL),
+            key=rank)) for f in fields.get(oid, [])], rules[oid], ())
+        for oid, name in names.items()])
+    found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
+             for oid, name in names.items()}
+    return {oid: keys for oid, keys in found.items() if keys}
+
+
 def _rules_json(rules: Sequence[Rule]) -> str:
     """The rules as the store keeps them, in one stable text, for a compare."""
     return json.dumps([r.stored() for r in rules], sort_keys=True, ensure_ascii=False)

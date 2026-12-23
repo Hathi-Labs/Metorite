@@ -339,7 +339,7 @@ def test_r8_a_formula_that_the_app_dropped_still_binds_its_old_values(world) -> 
 
 
 def test_a_system_package_declares_no_sensitive_field() -> None:
-    """A PDF may print the title of a record of a system package. ``withheld_keys``
+    """A PDF may print the title of a record of a system package. ``sensitive_keys``
     reads the levels of the app alone, so a level there needs a new rule first."""
     for manifest in packages_store.SYSTEM_MANIFESTS.values():
         assert "sensitivity" not in json.dumps(manifest, default=str)

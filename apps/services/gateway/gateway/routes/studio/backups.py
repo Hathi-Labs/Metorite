@@ -184,7 +184,7 @@ async def list_backup_records(
     async with _tenant_session() as db:
         backup = await _ready(db, user, pid, bid)
         oid = _object_id(backup, object)
-        withheld = (await data_backups.withheld_keys(db, backup)).get(oid, [])
+        withheld = (await data_backups.sensitive_keys(db, backup)).get(oid, [])
         records, after = await data_backups.list_records(
             db, backup, oid, withheld=withheld, after=cursor or "", limit=limit)
         await _audit(db, user, backup)
@@ -208,7 +208,7 @@ async def list_backup_files(
         backup = await _ready(db, user, pid, bid)
         files, after = await data_backups.list_files(
             db, backup, _object_id(backup, object),
-            renders=not await data_backups.withheld_keys(db, backup),
+            renders=not await data_backups.sensitive_keys(db, backup),
             after=str(cursor) if cursor is not None else None, limit=limit)
         await _audit(db, user, backup)
     return {"backup_id": backup.id, "object": object, "files": files, "next_cursor": after}
@@ -226,7 +226,7 @@ async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
         if found is None:
             raise HTTPException(status_code=404, detail={"code": "no_file", "message": NO_FILE})
         # A link from before the level still names the PDF, so ask again here.
-        if found.object_key is None and await data_backups.withheld_keys(db, backup):
+        if found.object_key is None and await data_backups.sensitive_keys(db, backup):
             raise HTTPException(status_code=422, detail={
                 "code": "file_withheld", "message": FILE_WITHHELD})
         await _audit(db, user, backup)

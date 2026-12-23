@@ -37,14 +37,11 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Collection
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import mark_background, release_background
-from acb_common.studio_fields import NORMAL, FieldSpec, stored_field
-from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels, rank
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -317,39 +314,12 @@ async def read(db: Any, package_id: str, backup_id: str) -> Backup | None:
     return _backup(row) if row is not None else None
 
 
-async def withheld_keys(db: Any, backup: Backup) -> dict[str, list[str]]:
-    """The fields that no export gives, by object id: each one whose level is
-    not ``normal`` (SHARE-2). An object with no such field is not in it.
-
-    The level of a field starts as the higher one of the backup and of the app
-    of now, so a level that rises after the copy binds too. Then the rules of
-    the BACKUP raise each target, because the app may have dropped a formula
-    whose values the backup still holds. An unknown level is ``restricted``.
+async def sensitive_keys(db: Any, backup: Backup) -> dict[str, list[str]]:
+    """The fields that no export gives, by object id: each one whose level is not
+    ``normal`` (SHARE-2). ``objects_store.sensitive_keys_of_copy`` holds the rule.
     The backup itself keeps each value, because a restore needs it."""
-    live: dict[str, dict[str, str]] = {}
-    for o in await objects_store.list_objects(db, backup.package_id):
-        for f in o.fields:
-            if f.level != NORMAL:
-                # By id, and by name for a table that was made again.
-                live.setdefault(o.id, {})[f.key] = f.level
-                live.setdefault(o.name, {})[f.key] = f.level
-    names: dict[str, str] = {}
-    rules: dict[str, Any] = {}
-    fields: dict[str, list[FieldSpec]] = {}
-    for kind, oid, body in (await db.execute(text(_SHAPE_SQL), {"bid": backup.id})).all():
-        if kind == "object":
-            names[oid], rules[oid] = str(body["name"]), stored_rules(body["constraints"])
-        else:
-            fields.setdefault(oid, []).append(stored_field(
-                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])))
-    levels = package_levels([
-        LevelObject(name, [replace(f, sensitivity=max(
-            f.level, live.get(oid, {}).get(f.key, NORMAL), live.get(name, {}).get(f.key, NORMAL),
-            key=rank)) for f in fields.get(oid, [])], rules[oid])
-        for oid, name in names.items()])
-    found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
-             for oid, name in names.items()}
-    return {oid: keys for oid, keys in found.items() if keys}
+    shape = (await db.execute(text(_SHAPE_SQL), {"bid": backup.id})).all()
+    return await objects_store.sensitive_keys_of_copy(db, backup.package_id, shape)
 
 
 async def list_records(db: Any, backup: Backup, object_id: str, *,
@@ -357,7 +327,7 @@ async def list_records(db: Any, backup: Backup, object_id: str, *,
                        limit: int = PAGE_RECORDS) -> tuple[list[dict[str, Any]], str | None]:
     """One page of the records of one object of *backup*, in id order, and the
     cursor of the next page. A page holds at least one record. No record holds a
-    key of *withheld* (:func:`withheld_keys`)."""
+    key of *withheld* (:func:`sensitive_keys`)."""
     rows = (await db.execute(text(_RECORDS_SQL), {
         "bid": backup.id, "oid": object_id, "after": after, "n": limit,
         "bytes": PAGE_BYTES})).all()
