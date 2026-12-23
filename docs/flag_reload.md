@@ -3017,6 +3017,10 @@ parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
 brings back the old flags, because it does no render.
 
+`BC_CONNECTOR_ORGS` has its own key too, `aroh-bc-connector-orgs` (task 6632).
+`AROH_BC_CONNECTOR_ORGS` in `gcp.prod.conf` holds the list of tenant org ids, and
+it refuses `*`. Add an org only after a named yes for that org.
+
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.
 For a flag in `EDGE_FLAGS`, it also writes `apps/services/agent_edge/.env`,
