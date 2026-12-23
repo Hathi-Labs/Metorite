@@ -664,6 +664,8 @@ def word_spans(raw: str) -> list[tuple[int, int]]:
     letter. It cuts the Hindi word for "work" into two single letters. Here a
     mark after a letter stays in the word. ``lexical_words`` keeps ``_WORD``,
     so ``find_similar_tasks`` gives the answers of before."""
+    if raw.isascii():
+        return [found.span() for found in _WORD.finditer(raw)]  # no mark is ASCII
     spans: list[tuple[int, int]] = []
     start: int | None = None
     for i, ch in enumerate(raw):

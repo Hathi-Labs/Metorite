@@ -14,6 +14,8 @@ go red. Put ``_WORD.findall`` back in ``similar.telling_words`` or in
 # ruff: noqa: RUF001 - the texts in other scripts are on purpose
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +34,12 @@ def _homes(*names: str) -> list[SimpleNamespace]:
 def _rank(text: str, homes: list, tasks: tuple = ()) -> dict:
     return guess.answer_of(guess.standings(
         homes, guess.name_scores(text, homes), guess.like_scores(telling_words(text), tasks)))
+
+
+def _ms(act: Callable[[], object]) -> float:
+    started = time.perf_counter()
+    act()
+    return (time.perf_counter() - started) * 1000
 
 
 def test_a_whole_name_in_the_text_is_strong_and_says_why() -> None:
@@ -175,6 +183,17 @@ def test_scattered_short_words_are_never_strong(name: str, text: str) -> None:
 ])
 def test_a_whole_name_as_a_phrase_stays_strong(name: str, text: str) -> None:
     assert _rank(text, _homes(name, "Plant upkeep"))["strength"] == "strong"
+
+
+def test_the_name_signal_is_fast_for_a_long_text_and_many_projects() -> None:
+    """The names are read in the event loop, so a slow match stops each other
+    request. The first version compared each place of the text with each name,
+    and it took 200 ms here. The limit is wide, for a busy machine."""
+    homes = _homes(*(f"C D {i} पानी टंकी मरम्मत" for i in range(200)))
+    text = ("C D C website पानी 5 " * 40)[:guess.TEXT_CHARS]
+    guess.name_scores(text, homes)
+    best = min(_ms(lambda: guess.name_scores(text, homes)) for _ in range(5))
+    assert best < 100, f"{best:.0f} ms"
 
 
 # ── The flag ─────────────────────────────────────────────────────────────────

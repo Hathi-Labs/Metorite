@@ -111,16 +111,18 @@ def _tokens(raw: str) -> list[tuple[str, str]]:
     return out
 
 
-def _says_name(name: list[tuple[str, str]], text: list[tuple[str, str]]) -> bool:
-    """True when *text* holds the whole of *name* as one phrase. A short word
-    must stand as the name spells it."""
-    def same(a: str, b: str) -> bool:
-        return a.lower() == b.lower() if len(a) >= MIN_WORD else a == b
+def _folded(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """*tokens* for a comparison: a long word in lower case, and a word shorter
+    than ``MIN_WORD`` as it is spelled."""
+    return [(gap, word if len(word) < MIN_WORD else word.lower()) for gap, word in tokens]
 
-    return bool(name) and any(
-        all(same(want, got) and (i == 0 or gap == found)
-            for i, ((gap, want), (found, got)) in enumerate(zip(name, text[at:], strict=False)))
-        for at in range(len(text) - len(name) + 1))
+
+def _says_name(name: list[tuple[str, str]], text: list[tuple[str, str]],
+               places: dict[str, list[int]]) -> bool:
+    """True when *text* holds the whole of *name* as one phrase. Both are
+    :func:`_folded`. *places* gives the places of each word of the text, so
+    the cost does not grow with the text for each project."""
+    return any(text[at + 1:at + len(name)] == name[1:] for at in places.get(name[0][1], ()))
 
 
 def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
@@ -139,6 +141,10 @@ def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
     typed: dict[str, str] = {}
     for _, word in said:
         typed.setdefault(word.lower(), word)
+    folded = _folded(said)
+    places: dict[str, list[int]] = {}
+    for at, (_, word) in enumerate(folded):
+        places.setdefault(word, []).append(at)
     # `telling_words` drops the filler words and each short word. A short word
     # of the name comes back here, so "Phase 2" is not all of "Phase 3".
     names: dict[str, tuple[list[tuple[str, str]], list[str]]] = {}
@@ -154,7 +160,7 @@ def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
     out: dict[str, Score] = {}
     for project_id, (tokens, words) in names.items():
         short = any(len(w) < MIN_WORD for w in words)
-        whole = short and _says_name(tokens, said)
+        whole = short and _says_name(_folded(tokens), folded, places)
         held = [w for w in words if (w.lower() in typed if len(w) >= MIN_WORD else whole)]
         if not held:
             continue
