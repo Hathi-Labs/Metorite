@@ -1900,6 +1900,17 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **It fails closed.** A viewer with no email sees no candidate on Mine, and the app writes nothing in that name.
 - **The limits.** The store does not enforce the reason, the offer or the seats, so another app or the API can write past them. Each member who opens the app can read each note, because no role hides one. The chat instruction names the rule for the notes, and no code of the chat enforces it. The kit gives no list of members, so the owner box takes the email of another member as typed text. The offer amount is for a year, in rupees only. The board and the list show the first 50 candidates of a stage. One read takes at most 2,000 records. When the store holds more, each list and each record page says so. The seats count only the candidates of that read. Two members who hire at once can go over the seats. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it.
 
+**STU-CF-EX-7 (task 6499).** 🔨 **BUILT** (2026-12-23, branch `stu-lost-answer`, cut from `stu-ref-hiring`), dark behind `STUDIO_CODE_FIRST_ORGS`. One save makes one record, also when its answer is lost.
+
+- **The fault.** A write that lost its answer looked like a refusal. The app said "is not saved", and a second save could store the record twice.
+- **The result.** `ActionResult` has the field `unsure`. It is true when nobody knows if the write ran, and `ok` is then false. A refusal never has it. L1c and L1e in `ai_studio_rows/L1.md` hold the rules of the card and of the click write.
+- **The apps.** Each reference app sends each write through `sendOnce` of its own `lost.ts`. After a lost create, the page looks for the new record by its identity fields and opens it. When it finds none, it says "may not be saved" and keeps the typed text. The next save looks again before it sends. When it cannot look, it sends nothing.
+- **An update.** The app reads the record again and compares it. When the record changed, the page shows it as it is stored now.
+- **A failed read after a good save.** The editor closes and the page says that the record is saved, because a second save would store it twice.
+- **The index.** The first identity field of each object is `hot`, so the look also works above 5,000 records. An app that a member installed earlier keeps its cold field. There the look fails above 5,000 records, and the page then sends nothing (task 6448).
+- **The limit.** The look needs the list to hold the record. A create that lands after the second look can still make a second record.
+- **Fence.** `referenceApps.test.ts` compares the copies of `lost.ts`, refuses a direct `door.run` in an app, and proves the one record. `screenAskModel.test.ts` holds the card and the click write.
+
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
 | Id | Status | Tier | Gate | Row |

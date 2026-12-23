@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
@@ -6,6 +6,7 @@ import {
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
+import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
 import {
   approvePlan, changedSince, createdId, firstChoice, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf,
   requestRowOf, rowOf, savePlan, type Plan, type RequestForm, type RequestRow,
@@ -85,10 +86,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
-  };
+  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
+  const lost = useRef<Lost | null>(null);
+  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "title"], (records ?? []).map((r) => String(r.id)),
+    () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
@@ -173,6 +174,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   const startNew = () => {
+    lost.current = null;
     setTried(null);
     setNotice(null);
     setOpen({ mode: "edit", form: newRequest(real.map((r) => r.number), today, me) });
@@ -215,6 +217,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (changedSince(open.before, now)) {
       setOpen(now ? { mode: "view", form: now, before: now } : null);
       if (now) setChoice(firstChoice(now, today));
+      if (lost.current) {
+        lost.current = null;
+        setNotice({ tone: "error", title: `Check request ${open.form.number}`, text: "The connection dropped during your last change. This is the request as it is stored now." });
+        return null;
+      }
       setNotice({ tone: "error", title: "This request changed. Check it, then try again.",
         text: open.mode === "edit"
           ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Edit it again if it still needs your change."
@@ -241,21 +248,32 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const plan = savePlan(form, send, today, sample ? undefined : open.before);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!sample && !(await checkFresh())) return;
       // One write: the request, its items and its quotes. On the live app it is one approval.
       const res = await run(plan);
+      if (res.unsure) {
+        if (sample || (await checkFresh())) setNotice({ tone: "error", title: `Request ${form.number} may not be saved`, text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, `Request ${form.number}`));
         return;
       }
+      stored = true;
       await reopen(form.id ?? createdId(res.data), "view");
       setTried(null);
-      setNotice(send
+      setNotice(res.edited ? { tone: "error", title: `Check request ${form.number}`, text: FIRST_SAVE_TEXT } : send
         ? { tone: "success", title: `Request ${form.number} is sent for approval`, text: "It waits on the Approvals page." }
         : { tone: "success", title: `Request ${form.number} is saved` });
     } catch {
-      setNotice({ tone: "error", title: `Request ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would file it twice.
+        setOpen(null);
+        setNotice({ tone: "success", title: `Request ${form.number} is saved`, text: "The page could not read it again. Open it from the list to check it." });
+      } else setNotice({ tone: "error", title: `Request ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -283,6 +301,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return;
       }
       const res = await run(plan);
+      if (res.unsure) {
+        if (await checkFresh()) setNotice({ tone: "error", title: "The decision may not be saved", text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;

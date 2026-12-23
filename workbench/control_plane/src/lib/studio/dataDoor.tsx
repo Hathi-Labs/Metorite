@@ -135,6 +135,11 @@ export interface ActionResult {
   ok: boolean;
   message?: string;
   data?: unknown;
+  /**
+   * Task 6499. True when the answer was lost, so the change may be stored. `ok` is false. Read the record again
+   * before a second try: a second create can store the record twice.
+   */
+  unsure?: boolean;
 }
 
 /**

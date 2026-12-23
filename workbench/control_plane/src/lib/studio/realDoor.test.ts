@@ -457,7 +457,11 @@ describe("a click write (STU-L1e)", () => {
     expect((await capped.run("object:visit.create", {}, { click: KEY })).ok).toBe(false);
     const off = createRealDoor({ packageId: PKG, actions: ACTIONS,
       fetchImpl: fakeFetch(403, { detail: { code: "approval_required" } }).impl });
-    expect(await off.run("object:visit.create", {}, { click: KEY })).toEqual({ ok: false, message: APPROVAL_SENTENCE });
+    expect(await off.run("object:visit.create", {}, { click: KEY }))
+      .toEqual({ ok: false, message: APPROVAL_SENTENCE, status: 403, code: "approval_required" });
+    // Task 6499: a lost answer has the status 0, so the card model asks again with the same key.
+    const dead = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: async () => { throw new TypeError("offline"); } });
+    expect(await dead.run("object:visit.create", {}, { click: KEY })).toMatchObject({ ok: false, status: 0 });
   });
 });
 

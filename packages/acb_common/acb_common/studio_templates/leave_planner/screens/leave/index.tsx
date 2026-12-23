@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader,
@@ -9,6 +9,7 @@ import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave, type LeaveRow, type PersonRow,
 } from "./data";
+import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
 import { PersonForm, RequestForm, type PersonDraft, type RequestDraft } from "./forms";
 import {
   addDays, balanceOf, clashes as findClashes, clashesWith, dayText, daysText, isActive, kindOf, monthDays, monthTitle, rangeText,
@@ -67,9 +68,20 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
+  const lost = useRef<Lost | null>(null);
   const run = (action: string, args: Record<string, unknown>) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(action, args);
+    const request = action.startsWith("object:leave.");
+    return sendOnce(door, lost, { action, args }, request ? ["starts_on", "ends_on", "kind", "teammate"] : ["name", "email"],
+      (request ? leaves : people ?? []).map((r) => r.id), () => { if (!door.sample) setChanges((n) => n + 1); });
+  };
+  // A form that opens is a new record, so it does not look for an earlier one.
+  const openRequest = () => { lost.current = null; setRequesting(true); };
+  const startPerson = () => { lost.current = null; setEditing("new"); };
+  /** Say that a change may not be stored, and show the lists as they are now. */
+  const unsure = async (what: string, text = UNSURE_TEXT) => {
+    await load();
+    setNotice({ tone: "error", title: `${what} may not be saved`, text });
   };
 
   // A success notice closes after 6 s. An error stays until the next action.
@@ -131,6 +143,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.update", { id: leave.id, data: { status, decided_by: decidedBy || null } });
+      if (res.unsure) return await unsure("The decision", "The connection dropped. The list shows what is stored now. Decide again if it still waits.");
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -155,12 +168,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:leave.create", { data: requestData(draft) });
+      if (res.unsure) return await unsure("The request");
       if (!res.ok) {
         setNotice(notSaved(res.message, "The request"));
         return;
       }
       setRequesting(false);
-      setNotice({ tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
+      setNotice(res.edited ? { tone: "error", title: `Check the request of ${name(draft.person)}`, text: FIRST_SAVE_TEXT } : { tone: "success", title: `The request of ${name(draft.person)} is sent`, text: `${rangeText(draft.startsOn, draft.endsOn)}. It waits on the Requests page.` });
       await load();
     } finally {
       setBusy(false);
@@ -176,12 +190,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const res = person
         ? await run("object:teammate.update", { id: person.id, data: personData(draft, true) })
         : await run("object:teammate.create", { data: personData(draft, false) });
+      if (res.unsure) return await unsure(draft.name.trim() || "The person");
       if (!res.ok) {
         setNotice(notSaved(res.message, draft.name.trim() || "The person"));
         return;
       }
       setEditing(null);
-      setNotice({ tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
+      setNotice(res.edited ? { tone: "error", title: `Check ${draft.name.trim()}`, text: FIRST_SAVE_TEXT } : { tone: "success", title: person ? `${draft.name.trim()} is saved` : `${draft.name.trim()} is added` });
       await load();
     } finally {
       setBusy(false);
@@ -198,7 +213,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(true)}>Hide the sample</Button>
-          <Button variant="secondary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+          <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
         </div>
       </div>
     </Alert>
@@ -222,7 +237,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       action={
         <div className="flex flex-wrap justify-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the sample team</Button>
-          <Button variant="primary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+          <Button variant="primary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
         </div>
       } />
   ) : null;
@@ -358,7 +373,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           ) : (
             <EmptyState icon="CalendarCheck" title={`Nobody is away in ${monthTitle(month.year, month.month)}`}
               description="Leave that is approved, or that waits for a decision, shows here."
-              action={<Button variant="secondary" size="sm" icon="Plus" onClick={() => setRequesting(true)}>Request leave</Button>} />
+              action={<Button variant="secondary" size="sm" icon="Plus" onClick={openRequest}>Request leave</Button>} />
           )}
 
           {monthClashes.length ? (
@@ -575,9 +590,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         actions={
           <>
             {page === "balances" && allPeople.length ? (
-              <Button variant="secondary" size="sm" icon="UserPlus" onClick={() => setEditing("new")}>Add a person</Button>
+              <Button variant="secondary" size="sm" icon="UserPlus" onClick={startPerson}>Add a person</Button>
             ) : null}
-            <Button variant="primary" size="sm" icon="Plus" disabled={!allPeople.length} onClick={() => setRequesting(true)}>Request leave</Button>
+            <Button variant="primary" size="sm" icon="Plus" disabled={!allPeople.length} onClick={openRequest}>Request leave</Button>
           </>
         }
       >

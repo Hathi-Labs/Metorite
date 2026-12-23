@@ -10,6 +10,7 @@ import {
   savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
+import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
 import { TicketEditor, plural } from "./editor";
 import {
   PRIORITIES, STATUSES, channelLabel, dueText, isOpenWork, isOverdue, isoTime, priorityOf, queueOrder, statusOf, summaryOf, timeOf,
@@ -110,10 +111,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [changes, setChanges] = useState(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
-  };
+  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
+  const lost = useRef<Lost | null>(null);
+  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "customer", "subject"], (records ?? []).map((r) => String(r.id)),
+    () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
   const [priority, setPriority] = useState(ANY);
@@ -197,6 +198,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const openTicket = async (row: TicketRow) => {
     openRun.current += 1;
+    lost.current = null;
     const run = openRun.current;
     setTried(false);
     setNotice(null);
@@ -219,6 +221,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const startNew = () => {
     openRun.current += 1;
+    lost.current = null;
     setTried(false);
     // A ticket names the member who opened it. With no email, the screen writes nothing.
     if (!myEmail) {
@@ -241,6 +244,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     setTried(false);
     setNotice(null);
+    lost.current = null;
     const copy = copyOfSample(form, real.map((r) => r.number), Date.now(), me);
     setOpen((o) => ({ mode: "edit", form: copy, before: copy, v: (o?.v ?? 0) + 1, r: o?.r ?? 0, copied: true }));
   };
@@ -303,6 +307,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
+      if (lost.current) {
+        lost.current = null;
+        setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: "The connection dropped during your last change. This is the ticket as it is stored now." });
+        return false;
+      }
       setNotice({ tone: "error", title: ["Ticket", open.form.number, "changed. Check it, then try again."].join(" "),
         text: ["Another member changed it after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
       return false;
@@ -328,20 +337,32 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setLeaving(null);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change.", at))) return;
       // One write: the ticket. On the live app it is one approval.
       const res = await run(plan);
+      if (res.unsure) {
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, ["Ticket", form.number].join(" ")));
         return;
       }
+      stored = true;
       await reopen(form.id ?? createdId(res.data), true, at);
       setTried(false);
-      setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
+      setNotice(res.edited ? { tone: "error", title: ["Check ticket", form.number].join(" "), text: FIRST_SAVE_TEXT }
+        : { tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would log it twice.
+        setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" "), text: "The page could not read it again. Open it from the queue to check it." });
+      } else setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -368,6 +389,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       if (!(await checkFresh(TYPED_LOST, at))) return;
       const res = await run(plan);
+      if (res.unsure) {
+        if (await checkFresh("", at)) setNotice({ tone: "error", title: "The change may not be saved", text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The change"));
         return;
@@ -464,7 +490,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>Only the first 2,000 tickets show</AlertTitle>
-        <AlertDescription>The app holds more tickets than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
+        <AlertDescription>The app holds more tickets than one page reads. The counts, the tiles and the search cover these 2,000 only. A new ticket can be outside them, so it can be missing from the queue.</AlertDescription>
       </div>
     </Alert>
   ) : null;

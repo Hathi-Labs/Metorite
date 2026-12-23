@@ -41,7 +41,7 @@ import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/stud
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
-import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
+import { CHANGE_REFUSED_WORDS, UNSURE_SENTENCE, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
 import { useMe } from "@/lib/studio/screenMe";
 import type { MapLane } from "@/lib/studio/kit/maps";
@@ -255,7 +255,9 @@ export function frameDoor(): StudioDataDoor {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
         if (on) logUnknownAction(err);
-        return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
+        const message = on ? refusedWords(err) : mainRefusedWords(err);
+        // Task 6499: a lost answer is its own result, not a refusal.
+        return on && (err as { reason?: unknown } | null)?.reason === UNSURE_SENTENCE ? { ok: false, unsure: true, message } : { ok: false, message };
       }
     },
     ...files,

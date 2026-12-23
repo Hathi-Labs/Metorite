@@ -12,6 +12,7 @@ import {
   type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
   type Plan,
 } from "./data";
+import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
 import { CandidateEditor, OpeningEditor, plural } from "./editor";
 import {
   OPENING_STATUSES, STAGES, dayText, daysInStage, daysText, isActive, isDay, isStuck, isoDay, longestFirst, moveKind, openingStatusOf,
@@ -146,11 +147,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
+  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
+  const lostSave = useRef<Lost | null>(null);
   const run = async (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
+    const candidate = plan.action.startsWith("object:candidate.");
     setWaiting(true);
     try {
-      return await door.run(plan.action, plan.args);
+      return await sendOnce(door, lostSave, plan, candidate ? ["name", "email", "opening"] : ["title", "team"],
+        ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)), () => { if (!door.sample) setChanges((n) => n + 1); });
     } finally {
       setWaiting(false);
     }
@@ -256,6 +260,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   /** Start on another record or page. Each load and each pick of before is out of date now. */
   const turn = () => {
     openRun.current += 1;
+    lostSave.current = null;
     dropPick();
     setTried(false);
     setPanel(null);
@@ -403,6 +408,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const lost = !own ? "" : edited || notKept(partsOf(drafts).filter((p) => p !== "owner" || !current));
       if (own) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
+      if (lostSave.current) {
+        lostSave.current = null;
+        setNotice({ tone: "error", title: ["Check", nameOf(before)].join(" "), text: ["The connection dropped during your last change. This is the", what, "as it is stored now."].join(" ") });
+        void load();
+        return false;
+      }
       // The member can have another record open by now, so the title names this one.
       setNotice({ tone: "error", title: [nameOf(before), current ? "changed. Check it, then try again." : "is not in the app any more"].join(" "),
         text: [current ? ["Another member changed this", what, "after you opened it."].join(" ") : ["The store does not hold this", what, "now."].join(" "),
@@ -426,6 +437,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       if (!(await checkFresh(w.before, w.edited ?? "", at, w.opened))) return;
       const res = await run(w.plan);
+      if (res.unsure) {
+        if (await checkFresh(w.before, "", at, w.opened)) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, w.what));
         return;
@@ -438,7 +454,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (w.part === "note" && own) setBoxVersion((n) => n + 1);
       showAfter(next, w.kind, id, at, w.opened, w.part === "note");
       setTried(false);
-      setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
+      setNotice(res.edited ? { tone: "error", title: ["Check", w.what].join(" "), text: FIRST_SAVE_TEXT } : next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
         own ? notKept(partsOf(drafts).filter((p) => p !== w.part)) : ""].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
@@ -629,7 +645,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert key={what} icon="Info">
       <div className="min-w-0">
         <AlertTitle>{["Only the first 2,000", what, "show"].join(" ")}</AlertTitle>
-        <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only."].join(" ")}</AlertDescription>
+        <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only. A new record can be outside them, so it can be missing from the lists."].join(" ")}</AlertDescription>
       </div>
     </Alert>
   ));

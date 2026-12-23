@@ -11,6 +11,7 @@ import {
   NO_VIEWER_EDIT, paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
+import { FIRST_SAVE_TEXT, UNSURE_TEXT, sendOnce, type Lost } from "./lost";
 import { MAX_RECEIPTS, RECEIPT_TYPES, STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
@@ -93,10 +94,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
-  };
+  // The last write whose answer was lost. The next save looks for it before it sends anything (`lost.ts`).
+  const lost = useRef<Lost | null>(null);
+  const run = (plan: Plan) => sendOnce(door, lost, plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)),
+    () => { if (!door.sample) setChanges((n) => n + 1); });
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [sort, setSort] = useState("newest");
@@ -165,6 +166,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // ── open, save, decide and leave ───────────────────────────────────────────
   const openClaim = async (row: ClaimRow) => {
     openRun.current += 1;
+    lost.current = null;
     const run = openRun.current;
     setTried(null);
     setNotice(null);
@@ -187,6 +189,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const startNew = () => {
     openRun.current += 1;
+    lost.current = null;
     setTried(null);
     // A claim takes the email of the session. With none, the claim would name nobody, so the screen files none.
     if (!myEmail) {
@@ -287,6 +290,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (changedSince(open.before, now)) {
       if (openRun.current === at) setLeaving(null);
       setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
+      if (lost.current) {
+        lost.current = null;
+        setNotice({ tone: "error", title: `Check claim ${open.form.number}`, text: "The connection dropped during your last change. This is the claim as it is stored now." });
+        return null;
+      }
       setNotice({ tone: "error", title: `Claim ${open.form.number} changed. Check it, then try again.`,
         text: open.mode === "edit"
           ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Receipts that you added are not kept either. Edit it again if it still needs your change."
@@ -316,22 +324,33 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setLeaving(null);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!sample && !(await checkFresh(at))) return;
       // One write: the claim, its expenses and its receipts. On the live app it is one approval.
       const res = await run(plan);
+      if (res.unsure) {
+        if (sample || (await checkFresh(at))) setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, `Claim ${form.number}`));
         return;
       }
+      stored = true;
       await reopen(form.id ?? createdId(res.data), at);
       setTried(null);
-      setNotice(send
+      setNotice(res.edited ? { tone: "error", title: `Check claim ${form.number}`, text: FIRST_SAVE_TEXT } : send
         ? { tone: "success", title: `Claim ${form.number} is sent for approval`, text: "Another person approves it on the Approvals page." }
         : { tone: "success", title: `Claim ${form.number} is saved` });
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would file it twice.
+        setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ tone: "success", title: `Claim ${form.number} is saved`, text: "The page could not read it again. Open it from the list to check it." });
+      } else setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -354,6 +373,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       if (!(await checkFresh(at))) return;
       const res = await run(plan);
+      if (res.unsure) {
+        if (await checkFresh(at)) setNotice({ tone: "error", title: "The decision may not be saved", text: UNSURE_TEXT });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -446,7 +470,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>Only the first 2,000 claims show</AlertTitle>
-        <AlertDescription>The app holds more claims than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
+        <AlertDescription>The app holds more claims than one page reads. The counts, the tiles and the search cover these 2,000 only. A new claim can be outside them, so it can be missing from the lists.</AlertDescription>
       </div>
     </Alert>
   ) : null;
