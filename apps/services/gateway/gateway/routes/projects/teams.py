@@ -23,6 +23,7 @@ order of the slugs, and a team with no space is a row too. A row has
   A top whose parent the caller cannot read has ``parent_project_id`` null,
   so the hidden space is not named by its id either. Such a top also has
   ``parent_hidden`` true (task 3852), so a client does not read it as a root.
+  ``archived_root_hidden`` says the same of its archive root (task 6484).
 * ``tasks`` counts what ``GET /projects/tasks?team=<slug>`` lists. The count
   comes from ``tasks._task_scope``, the one scope that the list and
   ``/projects/tasks/stats`` read, so the three agree by construction.
@@ -159,6 +160,11 @@ async def _team_row(
             parent = space.get("parent_project_id")
             space["parent_hidden"] = bool(parent) and (
                 parent not in by_id and parent not in readable
+            )
+            # Task 6484 — `archived_root_hidden`, for the same reason.
+            filed_by = space.get("archived_root_id")
+            space["archived_root_hidden"] = bool(filed_by) and (
+                filed_by not in by_id and filed_by not in readable
             )
             for key in ("parent_project_id", "archived_root_id"):
                 value = space.get(key)

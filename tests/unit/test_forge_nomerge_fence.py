@@ -45,6 +45,7 @@ FORGE_FILES: tuple[str, ...] = (
 FORGE_IMPORTERS: tuple[str, ...] = (
     "apps/services/gateway/gateway/routes/agent_access.py",
     "apps/services/gateway/gateway/routes/agent_cloud_places.py",
+    "apps/services/gateway/gateway/routes/box_health.py",
     "apps/services/gateway/gateway/routes/projects/__init__.py",
     "apps/services/gateway/gateway/routes/projects/agent_runs.py",
     "apps/services/gateway/gateway/routes/projects/tasks.py",

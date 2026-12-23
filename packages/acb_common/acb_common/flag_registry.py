@@ -1939,9 +1939,8 @@ class FlagRegistry(BaseSettings):
     # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
     # with no restart. A value on a box is an `enforcement-flip`, and it
-    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). It also waits for
-    # task 6595 (a wrong total from a scan) and for task 6500 (a body with no
-    # number and a scan with a number count twice). Fence:
+    # waits for Q-MIQ-1, the MIQ-1 gain (R-MIQ-1), task 6595 (a wrong total
+    # from a scan) and the RELEASE of task 6500. Fence:
     # tests/unit/test_email_attachment_texts_r8.py.
     email_attachment_text_orgs: str = ""
 
@@ -2165,6 +2164,18 @@ class FlagRegistry(BaseSettings):
     # reads task titles (a widening of Q18), so the flip is owner-only
     # (`enforcement-flip`). Fence: tests/unit/test_foreman_map_door.py.
     foreman_map_orgs: str = ""
+
+    # ── Metorite Forge: the CLI versions on the machine row (CLI-3a, task
+    #    6676, metorite_forge.md §20.5) ──────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `GET /agent-machines` and `list_agent_machines` answer as before. On,
+    # each row also has `clis`: each CLI that the Foreman of the machine
+    # reported, with its version. It adds no reader of a row. The one reader
+    # is `gateway.routes.projects.forge_checks.forge_cli_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_forge_cli_versions.py.
+    forge_cli_orgs: str = ""
 
     # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
     #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
@@ -3989,6 +4000,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs
+    forge_cli_orgs
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
