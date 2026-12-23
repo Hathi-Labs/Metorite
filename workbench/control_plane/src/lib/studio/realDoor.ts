@@ -872,6 +872,8 @@ export interface ObjectRow {
     conversions?: Array<{ from: string; to: string; factor: string }> | null;
     /** C13. A lines relation names the field of its line object that points back. */
     lines?: string | null;
+    /** SHARE-2b. The stored level of a sensitive field. A normal field has none. */
+    sensitivity?: string | null;
   }>;
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
