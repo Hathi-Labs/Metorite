@@ -25503,7 +25503,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - **Known limit, as on main.** A change of From swaps one match. A text that holds the form two
   times keeps the other one, as in an earlier mail with no `>` marks.
 - **Known limit, as on main.** With one form, a From change also swaps a form in the quote. A name
-  inside a sentence stays when a word follows it (task 6608 below).
+  inside a sentence stays when a small letter follows it (task 6608 below).
 - **Known limit.** With a layout, a name inside a sentence stays, and so does a form in a `>` quote.
   A form beside other words under a pasted mail stays too. The save then adds the signature of the
   new mailbox, and the window does not show it.
@@ -25524,7 +25524,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 The text "Ravi Kumar will call you at five." then held the signature, so the mail went out with
 none, and the HTML had the signature block inside the sentence.
 
-- **The rule.** A match of a form of ONE line does not count when white space and then a letter
+- **The rule.** A match of a form of ONE line does not count when white space and then a small letter
   follow it on the same line. Each other match counts as before. A form of two or more lines counts
   everywhere. The text is signed when any match counts, and the HTML swap takes the first one.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
@@ -25542,9 +25542,13 @@ none, and the HTML had the signature block inside the sentence.
   removes the first name after the card keeps the digest.
 - **Known limit, as on main.** "Please ask Ravi Kumar.", "Ravi Kumar's team will call" and a
   sentence that goes on after a line end still count as signed. Such a mail has no signature.
-- **Known limit, new.** A contact line that starts with the form and goes on with a word, such as
-  "Ravi Kumar Acme Ltd", counts as unsigned when the form is only the name. The mail then gets a
-  second signature. An edited signature gives such a draft (SG-3d).
+- **Known limit, as on main.** A sentence whose next word starts with a capital ("Ravi Kumar Singh
+  will call") still counts as signed. So does one that goes on in a script with no case. The rule
+  takes only a small letter (Unicode `Ll`), because "Ravi Kumar Acme Ltd" is a contact line. A
+  second signature is worse than a missing one.
+- **Known limit, the one new cost.** A contact line that goes on with a small letter gets a second
+  signature when the form is only the name. Examples are "Ravi Kumar from Contoso" and
+  "Ravi Kumar ravi@example.com" on one line.
 - Fences: section 12 of `test_email_signature_resolver.py`, and
   `test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence` in `test_email_draft_kind_r8.py`
   (R8).

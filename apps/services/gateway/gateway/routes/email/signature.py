@@ -25,6 +25,7 @@ from __future__ import annotations
 import html as _html
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -103,10 +104,13 @@ _NEXT_ON_LINE = re.compile(f"[{_LINE_SPACE}]++([^{_LINE_SPACE}])")
 
 
 def _goes_on(text_: str, end: int) -> bool:
-    """True when white space and then a letter follow place *end* on its line,
-    so the words before *end* are part of a sentence."""
+    """True when white space and then a SMALL letter (Unicode ``Ll``) follow
+    place *end* on its line, so the words before *end* are part of a sentence.
+    "Ravi Kumar Acme Ltd" can be a contact line, so a capital does not count,
+    and no letter of a script with no case. A second signature is worse than
+    a missing one."""
     after = _NEXT_ON_LINE.match(text_, end)
-    return bool(after) and after.group(1).isalpha()
+    return bool(after) and unicodedata.category(after.group(1)) == "Ll"
 
 
 def _first_held(sig_text: str, body: str, *, in_sentence: bool = False) -> int:
@@ -116,8 +120,8 @@ def _first_held(sig_text: str, body: str, *, in_sentence: bool = False) -> int:
     A signature can be only a name, so "Ravi Kumar will call you" holds its
     text and is not signed. A match of a form of ONE line does not count when
     the sentence goes on after it (:func:`_goes_on`). Each other match counts,
-    with a line end, punctuation, a digit or a bracket after it, or words
-    before it. "Thanks, Ravi Kumar" and "Ravi Kumar (mobile)" are signed. A
+    with a line end, punctuation, a digit, a bracket or a capital after it, or
+    words before it. "Thanks, Ravi Kumar" and "Ravi Kumar (mobile)" are signed. A
     form of two or more lines counts everywhere.
 
     ``in_sentence`` True counts each match. Only the seals pass it: a digest

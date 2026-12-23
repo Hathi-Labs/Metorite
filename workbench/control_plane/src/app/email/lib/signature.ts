@@ -92,9 +92,11 @@ export async function getSignatureText(
 // Both read a match by `firstHeld`, the copy of `_first_held` in
 // `signature.py`. `signatureCases.json` runs the two (task 6608).
 
-/** White space and then a letter, on one line. The list of the white space is
- *  the one of the server, because `\s` differs between the two languages. */
-const GOES_ON = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+\p{L}/uy;
+/** White space and then a small letter, on one line. A capital can start the
+ *  next part of a contact line ("Ravi Kumar Acme Ltd"), so it does not count.
+ *  The list of the white space is the one of the server, because `\s` differs
+ *  between the two languages. */
+const GOES_ON = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+\p{Ll}/uy;
 
 /** The index of the first match of `sig` that counts, or -1. A signature can
  *  be only a name. A form of one line does not count when the sentence goes on

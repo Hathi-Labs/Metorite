@@ -1863,9 +1863,11 @@ def test_6608_a_sentence_goes_out_unchanged_with_one_signature(
 
 @pytest.mark.parametrize("line", [
     f"Thanks, {_NAME}", f"Cheers {_NAME}", f"-- {_NAME}", f"{_NAME} (mobile)", f"{_NAME}.",
-    f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
+    f"{_NAME} Acme Ltd +91 98450 12345", f"{_NAME} \u0915\u0932", f"{_NAME} \u7530\u4e2d",
+    f"{_NAME} \u01c5", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
     f"Please ask {_NAME}.",  # a named limit, as on main
     f"{_NAME}'s team will call.",  # a named limit, as on main
+    f"{_NAME} Singh will call.",  # a named limit, as on main
 ])
 def test_6608_a_signed_line_stays_signed(line: str) -> None:
     """Two signatures are worse than none, so each other match counts, also
@@ -1879,7 +1881,7 @@ def test_6608_a_signed_line_stays_signed(line: str) -> None:
 
 
 def test_6608_a_form_of_two_lines_counts_before_a_word() -> None:
-    body = "Hi.\n\nRavi Kumar\nAcme India"
+    body = "Hi.\n\nRavi Kumar\nAcme in Pune"
     forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
     assert drafting._signed_draft(forms, body, "new") == body
 
@@ -1933,13 +1935,13 @@ def test_6608_a_strip_leaves_the_sentence_and_takes_the_signature() -> None:
         assert drafting._fold_own(forms, signed) == drafting._fold_own(forms, _CALL)
 
 
-def test_6608_only_a_word_after_the_name_differs_from_main() -> None:
+def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
     """A random compare of the pasted form with the frozen code of main."""
     import random
     import re
 
     rnd = random.Random(6608)
-    parts = [_NAME, _NAME, "will", "Acme", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
+    parts = [_NAME, _NAME, "will", "will", "\u00e9vite", "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
              "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
     forms, differ = _NAME_BOXES["pasted"], 0
     for _ in range(6000):
@@ -1950,9 +1952,9 @@ def test_6608_only_a_word_after_the_name_differs_from_main() -> None:
         if now == main:
             continue
         differ += 1
-        assert re.search(rf"{_NAME}[ \u00a0]+[A-Za-z]", body), body
+        assert re.search(rf"{_NAME}[ \u00a0]+[a-z\u00e9]", body), body
         if now[0] != body:  # signed now: no match of the form counted
-            assert not re.search(rf"{_NAME}(?![ \u00a0]+[A-Za-z])", body), body
+            assert not re.search(rf"{_NAME}(?![ \u00a0]+[a-z\u00e9])", body), body
     assert differ > 100
 
 
