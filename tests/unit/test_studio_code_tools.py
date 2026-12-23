@@ -511,7 +511,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1320, "the rules keep to 1320 words (1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1440, "the rules keep to 1440 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2101,3 +2101,23 @@ def test_the_place_rule_needs_the_three_flags_and_not_the_routes(card_mode: None
         assert rules(ORG, ORG, ORG) == with_map
     finally:
         release_tenant(token)
+
+
+def test_the_code_first_rules_carry_the_round_5_findings() -> None:
+    """Task 6607 (round 5 of the Studio build eval, task 6522). Both pilot apps summed one page of a list (25 rows),
+    let anyone approve or pay, wrapped views in StudioBlockState with no signature, and wrote forms that the
+    frame needs a typed submit button for (task 6604). The rules said "ok means the screen drew with data", which
+    the check cannot promise. Mutation: drop a line below -> red."""
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
+    # DATA: the page of a list, and where a total comes from.
+    assert "A list gives 25 rows, and 100 at most" in rules and "{limit: 100, offset}" in rules
+    assert "object:<o>.aggregate" in rules
+    # FORMS: the frame sends a submit only for an explicit submit button (task 6604).
+    assert '<Button type="submit">' in rules and 'type="button"' in rules
+    # WHO MAY ACT: the viewer is checked, and nobody approves their own record.
+    assert "useMe().email" in rules and "Nobody approves or pays their own record" in rules
+    # KIT SIGNATURES: the two parts that round 5 found with no signature.
+    assert "StudioBlockState({loading, error, onRetry, noun})" in rules
+    assert "Badge({variant})" in rules and "destructive" in rules
+    # CHECK: no promise that ok means data showed.
+    assert "drew with data" not in rules and 'no "undefined" or "NaN"' in rules

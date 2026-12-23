@@ -1828,8 +1828,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   "screen", gap}. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
   only when the answer is ok. Never say built, live or published before ok:
-  ok means the screen drew with data and threw no error. 6 Publish last, once all
-  the edits are done.
+  ok means each view drew with no error and no "undefined" or "NaN". 6 Publish
+  last, once all the edits are done.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1840,7 +1840,14 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok.
+  not ok. A list gives 25 rows, and 100 at most: pass args {limit: 100, offset}
+  and read the next page until one is short. A total or a count covers every
+  page, or comes from object:<o>.aggregate with {measures: [{op: "count"}]}.
+- FORMS. The save button of a form is <Button type="submit">, and onSubmit calls
+  e.preventDefault() first. Every other button in a form is type="button".
+- WHO MAY ACT. Approve, reject, pay and close compare useMe().email with the
+  field that names who may act. Nobody approves or pays their own record. Else
+  hide the button or say why.
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
@@ -1874,6 +1881,9 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   RecordPanel({open, onClose, title, subtitle, fields?, activity?, footer}).
   CalendarMonth({events:[{id, title, date, end?, tone?}], date?, onEventClick, onDayClick}).
   BarChartCard({title, data, xKey, series:[{key, label}], stacked?}). OverflowTip({children}).
+  StudioBlockState({loading, error, onRetry, noun}) around a view draws a skeleton,
+  the error with Retry, or the view. Badge({variant}): default, secondary, outline,
+  destructive, success or warning.
   An unknown item key in a list prop also fails the check.
 - FIELD VALUES. A link is {id}: compare with sameLink(a, b), linkId(v) or linkIds(v),
   never link === text. Money is {minor, currency}: moneyValue(v) gives rupees,
