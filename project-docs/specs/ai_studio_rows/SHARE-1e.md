@@ -12,15 +12,22 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **Where.** `routes/workflows/triggers.py::dispatch_event` makes the cut for each match, before `start_run`, through one helper. `_record_payload` builds one payload for all listeners, so it cannot make the cut. The rule covers the record events and the form events (`_emit_form_event`). The link from a run to its record stays, because it uses its own columns.
 
-**The run read.** `GET /workflows/runs/{id}` gives `trigger_payload` to each holder of `feature:workflows`. It makes the same cut for a reader who does not own the app.
+**The readers that take the cut.** Each reader gets the short payload when the member does not own the app. `runs._cut_for` asks the owner question, and `_RunCut` makes the cut.
+- `GET /workflows/runs/{id}` cuts `trigger_payload`, `node_results` and `output`.
+- `GET /workflows/runs/{id}/stream` cuts the stored replay, the past events and the live events.
+- The chat tool `get_workflow_run` cuts the output, through `service.run_summary`. The member is the verified member of the run. A run with no member, or a chat that another person can read, gets the short output.
 
-**The trigger step.** Its output is a copy of the payload, so it takes the same cut in `node_results`, in the run `output` and in `GET /workflows/runs/{id}/stream`. The graph that the run pinned names the trigger step. When that graph cannot be read, the output of each step takes the cut. The stream reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
+**What the cut covers.** The output of the trigger step is a copy of the payload. The graph that the run pinned names that step. When that graph cannot be read, the output of each step takes the cut. A later step can hold a whole copy too, because an output step can answer `{{trigger}}`. Each whole copy takes the cut, at any depth. A live event over 8000 characters shows no preview.
+
+**The stream.** It reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
 
 There is no flag, on purpose. The slice only takes data away.
 
-**Not here:** the outputs and the errors of the steps after the trigger stay a gap of row C8d. An outside effect: a `{{trigger.record_id}}` that a non-owner typed no longer resolves. No template of Studio uses one.
+**An old workflow of a member who does not own the app can fail with no error.** `resolve_value` keeps an unknown reference as literal text. So a step sends the text `{{trigger.record_id}}` in place of the id, and the run can still read as succeeded. A condition on `{{trigger.actor}}` compares that text, so its result can change. No template of Studio uses these references. SHARE-1f corrects the help text of the editor.
 
-Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py` and `runs.py`.
+**Not here, a gap of row C8d:** a piece of the payload in a later step. One example is a text with `{{trigger.record_id}}` in it. Another is the error of a step. Each reader still sees them on a run of the owner.
+
+Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py`, `runs.py` and `workflow_tools.py`.
 
 ## Done when
 

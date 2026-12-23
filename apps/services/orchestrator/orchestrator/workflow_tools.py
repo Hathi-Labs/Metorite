@@ -71,6 +71,22 @@ def _run_org() -> str | None:
     return str(org).strip() if org else None
 
 
+def _run_reader() -> str:
+    """The member who reads a run in this chat (SHARE-1e), or ``""``.
+
+    The verified member of the run binding, never a tool argument. The answer
+    goes into the chat, so a chat that another person can read names nobody
+    (``executor.run_is_solo``). With no member, a run that a Studio event
+    started gives its short output.
+    """
+    try:
+        from orchestrator.executor import _verified_run_member, run_is_solo
+
+        return str(_verified_run_member() or "") if run_is_solo() else ""
+    except Exception:
+        return ""
+
+
 async def list_workflows(offset: int = 0) -> str:
     """List the published workflows you can trigger, with descriptions.
 
@@ -133,21 +149,22 @@ async def get_workflow_run(run_id: str) -> str:
     org = _run_org()
     if not org:
         return NO_ORG
-    return _describe(await run_summary(run_id, organization_id=org))
+    return _describe(await run_summary(run_id, organization_id=org, reader=_run_reader()))
 
 
 async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
     from gateway.routes.workflows.service import run_summary
 
     deadline = asyncio.get_running_loop().time() + wait_seconds
-    summary = await run_summary(run_id, organization_id=org)
+    reader = _run_reader()
+    summary = await run_summary(run_id, organization_id=org, reader=reader)
     while (
         summary.get("status") not in _TERMINAL
         and not summary.get("error")
         and asyncio.get_running_loop().time() < deadline
     ):
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-        summary = await run_summary(run_id, organization_id=org)
+        summary = await run_summary(run_id, organization_id=org, reader=reader)
     return _describe(summary)
 
 

@@ -151,6 +151,16 @@ def _trivial() -> dict:
     return compile_graph({"nodes": nodes, "edges": edges})
 
 
+def _echo() -> dict:
+    """A trigger and two output steps. ``copy`` answers the whole payload, and
+    ``done`` holds a copy deep in its value, beside a text."""
+    nodes = [_node("start", "trigger", {"kind": "manual"}),
+             _node("copy", "output", {"value": "{{trigger}}"}),
+             _node("done", "output", {"value": {"text": "end", "deep": ["{{trigger}}"]}})]
+    edges = [{"id": f"start->{n}", "source": "start", "target": n} for n in ("copy", "done")]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
 def _manifest() -> dict[str, Any]:
     return {
         "studio": 1, "id": f"recrun-{uuid.uuid4().hex[:6]}", "name": "Visits",
@@ -197,7 +207,7 @@ def _seed_member(conn, org: str, email: str) -> None:
         "'seed', CAST(:o AS uuid))"), {"u": uid, "o": org})
 
 
-def _seed_workflow(conn, org: str, owner: str, name: str) -> str:
+def _seed_workflow(conn, org: str, owner: str, name: str, graph: dict | None = None) -> str:
     wid = str(uuid.uuid4())
     conn.execute(text(
         "INSERT INTO workflows (id, name, description, owner_email, status, "
@@ -206,7 +216,7 @@ def _seed_workflow(conn, org: str, owner: str, name: str) -> str:
     conn.execute(text(
         "INSERT INTO workflow_versions (workflow_id, version, serialized, published_by, "
         "organization_id) VALUES (:w, 1, CAST(:s AS jsonb), 'seed', CAST(:org AS uuid))"),
-        {"w": wid, "s": json.dumps(_trivial()), "org": org})
+        {"w": wid, "s": json.dumps(graph or _trivial()), "org": org})
     return wid
 
 
@@ -286,6 +296,7 @@ def world():
     with eng.begin() as conn:
         ns.wf["On update"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On update")
         ns.wf["On breach"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On breach")
+        ns.wf["Echo"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "Echo", _echo())
         ns.wf["In B"] = _seed_workflow(conn, ns.org["B"], OWNER_B, "In B")
     yield ns
     eng.dispose()
@@ -882,28 +893,32 @@ _FULL = {"source": "studio", "event_type": "studio.record.updated", "object": "v
 
 
 def _steps(payload: dict[str, Any]) -> dict[str, Any]:
-    return {"start": {"status": "ok", "output": payload},
-            "done": {"status": "ok", "output": {"value": "end"}}}
+    """The output of each step of :func:`_echo`."""
+    return {"start": payload, "copy": {"value": payload},
+            "done": {"value": {"text": "end", "deep": [payload]}}}
+
+
+#: The hub events of each stored run, as the real engine sent them.
+_HUB_EVENTS: dict[str, list[dict[str, Any]]] = {}
 
 
 def _stored_run(w: Any, payload: dict[str, Any], *, by: str, kind: str = "event",
                 link: str | None = None, version: int = 1) -> str:
-    """One run row of org A, as an older release left it: the trigger step and
-    the first value of the output hold a copy of the payload."""
-    rid = str(uuid.uuid4())
-    with w.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO workflow_runs (id, workflow_id, workflow_name, version, "
-            "trigger_kind, trigger_payload, status, started_by, organization_id, "
-            "package_id, record_id, node_results, output) VALUES (CAST(:id AS uuid), "
-            "CAST(:wf AS uuid), 'Old', :v, "
-            ":k, CAST(:tp AS jsonb), 'succeeded', :by, CAST(:org AS uuid), "
-            "CAST(:pkg AS uuid), CAST(:rec AS uuid), CAST(:nr AS jsonb), CAST(:out AS jsonb))"),
-            {"id": rid, "wf": w.wf["On update"], "k": kind, "v": version,
-             "nr": json.dumps(_steps(payload)), "out": json.dumps([payload, "end"]), "tp": json.dumps(payload),
-             "by": by, "org": w.org["A"], "pkg": link,
-             "rec": None if link is None else payload["record_id"]})
-    return rid
+    """One run of org A that the real engine ran with the full *payload*, as
+    the owner's run and as each run of before the rule. It is over, so its hub
+    is gone, and :data:`_HUB_EVENTS` keeps the events."""
+    from gateway.routes.workflows import service
+
+    async def body() -> str:
+        return await service.start_run(
+            workflow_id=w.wf["Echo"], workflow_name="Echo", version=version,
+            serialized=_echo(), trigger_kind=kind, trigger_payload=payload, started_by=by,
+            organization_id=w.org["A"], package_id=link,
+            record_id=None if link is None else payload["record_id"])
+
+    run_id: str = _on_app_role(w, body, ambient=w.org["A"])
+    _HUB_EVENTS[run_id] = service._HUBS.pop(run_id).events
+    return run_id
 
 
 def _read_run(w: Any, run_id: str, email: str, tag: str = "A") -> Any:
@@ -973,11 +988,15 @@ def test_r8_a_run_that_is_no_studio_event_keeps_its_payload(w, kind, by) -> None
 
 
 def _read_all(w: Any, run_id: str, email: str, tag: str = "A",
-              live: dict[str, Any] | None = None) -> tuple[Any, list[dict[str, Any]]]:
+              live: bool = False) -> tuple[Any, list[dict[str, Any]]]:
     """The answer of both routes: the run, and each event of the stream. With
-    *live*, the run has a hub. The trigger step is a past event of it, and also
-    a live one, which comes after the reader took the first event."""
+    *live*, the run has a hub with the events of the engine. The end of the
+    trigger step and all before it are past. The rest come live."""
     from gateway.routes.workflows import runs, service
+
+    events = _HUB_EVENTS[run_id]
+    before = json.dumps(events)
+    cut = 1 + next(i for i, e in enumerate(events) if e.get("output") is not None)
 
     async def body() -> Any:
         user = _user(w.org[tag], email)
@@ -985,47 +1004,90 @@ def _read_all(w: Any, run_id: str, email: str, tag: str = "A",
             got: Any = await runs.get_run(run_id, user=user)
         except HTTPException as exc:
             got = exc.status_code
-        step = {"event": "node", "node_id": "start", "status": "ok", "output": live}
-        if live is not None:
-            service._HUBS[run_id] = service.RunHub(events=[step])
+        hub = service.RunHub(events=events[:cut])
+        if live:
+            service._HUBS[run_id] = hub
         try:
             seen: list[dict[str, Any]] = []
             async for part in (await runs.stream_run(run_id, user=user)).body_iterator:
                 seen.append(json.loads(str(part).removeprefix("data: ")))
-                if live is not None and len(seen) == 1:
+                if live and len(seen) == 1:
                     # Later, when the stream waits on its queue.
-                    loop = asyncio.get_running_loop()
-                    loop.call_later(0.05, service._hub_emit, run_id, step)
-                    loop.call_later(0.1, service._hub_close, run_id)
-            assert step["output"] is live  # each reader of the hub shares the event
+                    for event in events[cut:]:
+                        asyncio.get_running_loop().call_later(
+                            0.05, service._hub_emit, run_id, event)
+                    asyncio.get_running_loop().call_later(0.1, service._hub_close, run_id)
             return got, seen
         finally:
             service._HUBS.pop(run_id, None)
 
-    return _on_app_role(w, body, ambient=w.org[tag])
+    found = _on_app_role(w, body, ambient=w.org[tag])
+    assert json.dumps(events) == before  # each reader of the hub shares the events
+    return found
 
 
-def _outputs(events: list[dict[str, Any]], node: str) -> list[Any]:
-    return [e["output"] for e in events if e.get("node_id") == node]
+def _outputs(found: tuple[Any, list[dict[str, Any]]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The output of each step: from the run, and from the stream."""
+    got, events = found
+    return ({k: v["output"] for k, v in got["node_results"].items()},
+            {e["node_id"]: e["output"] for e in events if e.get("output") is not None})
+
+
+def _by_chat(w: Any, run_id: str, email: str | None, *, solo: bool = True,
+             tag: str = "A") -> str:
+    """The answer of the chat tool, in a chat of the verified member *email*."""
+    from acb_common import bind_run_context, run_context_scope
+    from orchestrator import executor, workflow_tools
+
+    async def body() -> str:
+        token = executor._RUN_SOLO_ROOM.set(solo)
+        try:
+            with run_context_scope():
+                if email is not None:
+                    bind_run_context(user=email, member_verified=True)
+                return await workflow_tools.get_workflow_run(run_id)
+        finally:
+            executor._RUN_SOLO_ROOM.reset(token)
+
+    out: str = _on_app_role(w, body, ambient=w.org[tag])
+    return out
+
+
+def _is_short(payload: dict[str, Any], shown: Any) -> bool:
+    text_of = json.dumps(shown)
+    return not any(x in text_of for x in (payload["record_id"], LEAD, "changed"))
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_r8_the_trigger_step_of_a_studio_run_is_short_on_both_routes(w, live) -> None:
+def test_r8_a_studio_run_of_the_owner_is_short_for_another_member(w, live) -> None:
     payload = {**_FULL, "package_id": w.pkg.id}
     short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
     run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
-    hub = payload if live else None
-    got, events = _read_all(w, run_id, E1, live=hub)
-    assert got["node_results"] == _steps(short) and got["output"] == [short, "end"]
-    assert _outputs(events, "start") == [short] * (2 if live else 1)
-    shown = json.dumps([got, events])
-    assert not [x for x in (payload["record_id"], LEAD, "changed") if x in shown]
-    got, events = _read_all(w, run_id, OWNER_A, live=hub)
-    assert got["node_results"] == _steps(payload) and got["output"] == [payload, "end"]
-    assert _outputs(events, "start") == [payload] * (2 if live else 1)
+    found = _read_all(w, run_id, E1, live=live)
+    assert _outputs(found) == (_steps(short), _steps(short))
+    assert short in found[0]["output"] and len(found[0]["output"]) == 2
+    assert _is_short(payload, found)
+    found = _read_all(w, run_id, OWNER_A, live=live)
+    assert _outputs(found) == (_steps(payload), _steps(payload))
+    assert payload in found[0]["output"]
     # Org B reads neither, also while the run is live.
-    assert _read_all(w, run_id, OWNER_B, "B", live=hub) == (
+    assert _read_all(w, run_id, OWNER_B, "B", live=live) == (
         404, [{"event": "error", "error": "run not found"}])
+
+
+def test_r8_the_chat_tool_gives_the_full_output_to_the_owner_only(w) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
+    assert not _is_short(payload, _by_chat(w, run_id, OWNER_A))
+    # Another member, a run with no member, and a chat that others can read.
+    for email, solo in ((E1, True), (None, True), (OWNER_A, False)):
+        out = _by_chat(w, run_id, email, solo=solo)
+        assert _is_short(payload, out), (email, solo)
+        assert "succeeded" in out and '"object": "visit"' in out and '"text": "end"' in out
+    assert "lookup failed" in _by_chat(w, run_id, OWNER_B, tag="B")
+    # A run of another source answers each reader as before.
+    other = _stored_run(w, payload, by="event:crm")
+    assert not _is_short(payload, _by_chat(w, other, None))
 
 
 def test_r8_an_unknown_graph_or_a_fault_cuts_each_step(w, monkeypatch) -> None:
@@ -1033,16 +1095,24 @@ def test_r8_an_unknown_graph_or_a_fault_cuts_each_step(w, monkeypatch) -> None:
 
     payload = {**_FULL, "package_id": w.pkg.id}
     lost = _stored_run(w, payload, by="event:studio", version=99)
-    got, events = _read_all(w, lost, E1)
-    assert got["node_results"]["done"]["output"] == {} == _outputs(events, "done")[0]
-    assert payload["record_id"] not in json.dumps([got, events])
+    found = _read_all(w, lost, E1)
+    assert [o["done"] for o in _outputs(found)] == [{}, {}] and _is_short(payload, found)
 
     async def dies(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("no database")
 
     monkeypatch.setattr(access, "members_holding_studio", dies)
-    for hub in (None, payload):
-        assert payload["record_id"] not in json.dumps(_read_all(w, lost, OWNER_A, live=hub))
+    for live in (False, True):
+        assert _is_short(payload, _read_all(w, lost, OWNER_A, live=live))
+    assert _is_short(payload, _by_chat(w, lost, OWNER_A))
+
+
+def test_r8_a_clamped_live_output_shows_no_preview_to_another_member(w) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id, "changed": [f"key_{i}" for i in range(1500)]}
+    run_id = _stored_run(w, payload, by="event:studio")
+    found = _read_all(w, run_id, E1, live=True)
+    assert _outputs(found)[1]["copy"] == {"_truncated": True} and _is_short(payload, found)
+    assert "preview" in _outputs(_read_all(w, run_id, OWNER_A, live=True))[1]["copy"]
 
 
 def test_r8_a_run_of_another_source_asks_no_owner_and_keeps_each_step(w, monkeypatch) -> None:
@@ -1052,8 +1122,6 @@ def test_r8_a_run_of_another_source_asks_no_owner_and_keeps_each_step(w, monkeyp
     monkeypatch.setattr(access, "members_holding_studio", lambda *a: asked.append(a))
     payload = {**_FULL, "package_id": w.pkg.id}
     run_id = _stored_run(w, payload, by="event:crm")
-    for hub in (None, payload):
-        got, events = _read_all(w, run_id, E1, live=hub)
-        assert got["node_results"] == _steps(payload) and got["output"] == [payload, "end"]
-        assert _outputs(events, "start") == [payload] * (1 if hub is None else 2)
+    for live in (False, True):
+        assert _outputs(_read_all(w, run_id, E1, live=live)) == (_steps(payload), _steps(payload))
     assert asked == []

@@ -240,29 +240,49 @@ def _short(value: Any) -> dict[str, Any]:
 class _RunCut:
     """The cut of a Studio event run for a reader who does not own the app
     (SHARE-1e). *steps* holds the ids of the trigger steps, whose output is a
-    copy of the payload. ``None`` means that the graph is unknown, and then the
-    output of EACH step takes the cut. The later steps stay a gap of C8d."""
+    copy of *payload*, the stored one. ``None`` means that the graph is unknown,
+    and then the output of EACH step takes the cut. A piece of the payload in a
+    later step, such as one id in a text, stays a gap of C8d."""
 
     steps: frozenset[str] | None
+    payload: dict[str, Any]
+
+    def copies(self, value: Any) -> Any:
+        """*value* with each whole copy of the payload cut, at any depth. An
+        output step can answer ``{{trigger}}``. It changes nothing in place."""
+        if isinstance(value, dict):
+            if value == self.payload:
+                return _short(value)
+            return {k: self.copies(v) for k, v in value.items()}
+        return [self.copies(v) for v in value] if isinstance(value, list) else value
 
     def result(self, node_id: str, result: Any) -> Any:
-        """A node result, or a node event, with its output cut. It returns a
-        copy, because each reader of a live run shares the events of the hub."""
-        if self.steps is not None and node_id not in self.steps:
-            return result
+        """A node result with its output cut. It returns a copy."""
         if not isinstance(result, dict) or result.get("output") is None:
             return result
-        return {**result, "output": _short(result["output"])}
+        trigger = self.steps is None or node_id in self.steps
+        return {**result, "output": (_short if trigger else self.copies)(result["output"])}
 
     def event(self, event: dict[str, Any]) -> dict[str, Any]:
-        cut: dict[str, Any] = self.result(str(event.get("node_id") or ""), event)
+        """An event of the hub, which holds the raw output of the engine. So the
+        output takes the JSON form of the stored payload first. A clamped output
+        (``service._safe_detail``) is text that can hold a copy, so its preview
+        goes. The readers of a run share the event, and it does not change."""
+        if event.get("output") is None:
+            return event
+        output = json.loads(json.dumps(event["output"], default=str))
+        if isinstance(output, dict) and output.get("_truncated"):
+            output = {"_truncated": True}
+        cut: dict[str, Any] = self.result(
+            str(event.get("node_id") or ""), {**event, "output": output})
         return cut
 
 
 async def _cut_for(row: Any, reader: str) -> _RunCut | None:
     """The cut of *row* for the member *reader*, or None for the full run. The
-    ONE owner question of :func:`get_run` and :func:`stream_run`, asked once
-    for each request.
+    ONE owner question of :func:`get_run`, :func:`stream_run` and
+    ``service.run_summary`` (the chat tool), asked once for each read. An empty
+    *reader* owns nothing.
 
     A run of another source gets None with no read. A Studio event names a
     record and its writer, so only the owner of the app reads it in full, by
@@ -279,7 +299,7 @@ async def _cut_for(row: Any, reader: str) -> _RunCut | None:
         org = str(row.organization_id)
         # Before the session: the resolver opens a session of its own.
         held = await access.members_holding_studio([reader], org)
-        async with _tenant_session() as db:
+        async with _tenant_session(org) as db:
             found = await access.member_package(
                 db, member=reader, package_id=row.package_id or stored.get("package_id"),
                 organization_id=org, studio_held=held.get(reader, False))
@@ -291,7 +311,7 @@ async def _cut_for(row: Any, reader: str) -> _RunCut | None:
     except Exception as exc:  # fail closed
         _log.warning("workflows.run_payload_check_failed", run_id=str(row.id),
                      error=type(exc).__name__)
-    return _RunCut(steps or None)
+    return _RunCut(steps or None, stored)
 
 
 def _reader(user: UserContext) -> str:
@@ -299,14 +319,10 @@ def _reader(user: UserContext) -> str:
 
 
 def _cut_run(cut: _RunCut, payload: Any, results: Any, output: Any) -> tuple[Any, Any, Any]:
-    """The payload, the node results and the output of a run, with *cut*. The
-    run output is a list of values. A value that IS the payload takes the cut:
-    an output step can answer ``{{trigger}}``."""
+    """The payload, the node results and the output of a run, with *cut*."""
     if isinstance(results, dict):
         results = {nid: cut.result(str(nid), res) for nid, res in results.items()}
-    if isinstance(output, list):
-        output = [_short(v) if v == payload else v for v in output]
-    return _short(payload), results, output
+    return _short(payload), results, cut.copies(output)
 
 
 @router.get("/runs/{run_id}")

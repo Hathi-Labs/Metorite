@@ -16,6 +16,8 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 **The renderer.** `can` replaces `ctx.owner` for create, update and delete. Render and logic stay for the owner. The files are `realDoor.ts`, `packagePreview.ts`, `viewBlocks.ts`, `rowAction.ts`, `bulkAction.ts`, `recordPageModel.ts` and `railModel.ts` in `src/lib/studio/`. The others are `StudioRecord.tsx`, and `AppFrame.tsx` and `page.tsx` of `app/studio/package-preview/`.
 
+**The help text.** `TriggerPanel.tsx` says that the record arrives as `{{trigger.*}}`. It must also say what a member who does not own the app gets: no record id, no writer and no changed keys (SHARE-1e).
+
 **The upload.** `routes/studio/files.py` refuses each viewer today. It opens for a member with the write role. It checks the installed field, the write grant and the hidden keys. A member can open a file that they attached.
 
 **Not here:** the dialog (SHARE-1g) and the chat (SHARE-1c). A generated screen gets no new right, because the door decides.

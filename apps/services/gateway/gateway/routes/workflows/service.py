@@ -2488,18 +2488,25 @@ async def run_published_workflow(
     }
 
 
-async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
+async def run_summary(
+    run_id: str, *, organization_id: str, reader: str = "",
+) -> dict[str, Any]:
     """Status + outputs for one run of *organization_id* (the polling half).
 
     A run of another org reads as ``no run``: RLS hides the row.
+
+    SHARE-1e: *reader* is the member that the caller verified, never input. The
+    output of a Studio event run takes the cut of ``runs._cut_for`` when that
+    member does not own the app, and when there is no member.
     """
     org = _require_org(organization_id)
     async with _tenant_session(org) as db:
         row = (
             await db.execute(
                 text(
-                    "SELECT status, error, output, workflow_name "
-                    "FROM workflow_runs WHERE id = :id"
+                    "SELECT id, workflow_id, version, status, error, output, "
+                    "workflow_name, started_by, trigger_payload, organization_id, "
+                    "package_id FROM workflow_runs WHERE id = :id"
                 ),
                 {"id": run_id},
             )
@@ -2509,10 +2516,14 @@ async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
     status = row.status
     if status == "running" and hub_for(run_id) is None:
         status = "failed"
+    from gateway.routes.workflows.runs import _cut_for  # late: runs imports service
+
+    output = parse_jsonb(row.output, None)
+    cut = await _cut_for(row, reader.strip().lower())
     return {
         "run_id": run_id,
         "workflow_name": row.workflow_name,
         "status": status,
         "error": row.error,
-        "output": parse_jsonb(row.output, None),
+        "output": output if cut is None else cut.copies(output),
     }

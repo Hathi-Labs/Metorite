@@ -162,7 +162,7 @@ def _patch_service(monkeypatch, **overrides) -> dict:
         ],
     )
 
-    async def run_summary(run_id, *, organization_id):
+    async def run_summary(run_id, *, organization_id, reader):
         calls["orgs"].append(organization_id)
         calls["summary"].append(run_id)
         return summaries[min(len(calls["summary"]) - 1, len(summaries) - 1)]
