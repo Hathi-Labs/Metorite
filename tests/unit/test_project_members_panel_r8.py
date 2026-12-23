@@ -1,0 +1,128 @@
+"""WS-64 PJM-2: the one read of the Members dialog (D-OP-18 rule 7).
+
+Spec: ``project-docs/specs/one_projects_app.md`` §9f.3. The world is the one of
+``test_project_members_r8.py``: the real gateway app, a role that does not
+bypass RLS, and a space ``top`` with a project ``sub`` below it.
+
+Run it as that file says.
+
+**The mutations (R7).** ``P`` is ``routes/projects/members.py``.
+
+* P1. ``P`` ``source``: always the name. ``test_a_hidden_space_is_never_named``.
+* P2. ``P`` ``merge_members``: the nearest row only.
+  ``test_an_admin_of_the_space_reads_as_an_admin``.
+* P3. ``P`` ``list_members``: no ``in_personal_tree`` test.
+  ``test_a_personal_project_lists_nobody``.
+* P4. ``P`` ``list_members``: no ``members_on`` test. ``test_flag_off_says_only_that``.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from tests.unit import test_project_members_r8 as m
+
+world = m.world
+redis_fake = m.redis_fake
+live_app = m.live_app
+on = m.on
+off = m.off
+
+
+def test_a_subject_shows_once_and_an_admin_above_still_shows() -> None:
+    from gateway.routes.projects.members import merge_members
+
+    def g(subject: str, role: str | None, depth: int) -> SimpleNamespace:
+        return SimpleNamespace(subject=subject, role=role, depth=depth)
+
+    rows = [g("a@x.io", "admin", 0), g("b@x.io", None, 0), g("org", None, 0),
+            g("a@x.io", "admin", 1), g("B@x.io", "admin", 1), g("c@x.io", None, 1),
+            g("c@x.io", None, 2)]
+    assert [(r.subject, r.depth) for r in merge_members(rows)] == [
+        ("a@x.io", 0), ("b@x.io", 0), ("B@x.io", 1), ("c@x.io", 1)]
+
+
+@m._DB_GATE
+class TestTheRead:
+    async def _read(self, world, who: str, project: str) -> dict:
+        r = await m._as(world, who, "GET", f"/nodes/{project}/members")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    async def test_the_members_of_a_space(self, on):
+        t = m._tree(on)
+        read = await self._read(on, m.PADMIN, t.top)
+        rows = {r["subject"]: r for r in read["rows"]}
+        # `Seeder.project` gives its own member a grant on each project.
+        assert set(rows) == {m.PADMIN, m.MEMBER, "group:crew", m.LEAD, m.w.MEMBER}
+        assert rows[m.PADMIN]["role"] == "admin" and rows[m.PADMIN]["you"] is True
+        assert rows[m.PADMIN]["grant_id"] == t.grants[m.PADMIN]
+        assert rows[m.MEMBER]["role"] == "member" and rows[m.MEMBER]["source"] is None
+        crew = rows["group:crew"]
+        assert (crew["kind"], crew["name"], crew["people"]) == ("group", "Crew", 1)
+        lead = rows[m.LEAD]
+        assert lead["lead"] and lead["role"] == "admin" and lead["grant_id"] is None
+        assert read["open_here"] == t.grants["org"] and read["open_above"] is None
+        assert read["may_write"] is True and read["refusal"] == ""
+        assert read["company"] == "pjm1" and read["personal"] is False
+
+    async def test_a_member_reads_the_names_to_ask(self, on):
+        t = m._tree(on)
+        for who in (m.VIEWER, m.MEMBER):
+            read = await self._read(on, who, t.top)
+            assert read["may_write"] is False
+            assert read["refusal"] == m._a().GRANT_WRITE_REFUSED_MEMBERS
+            assert [a["address"] for a in read["admins"]] == sorted([m.LEAD, m.PADMIN])
+
+    async def test_an_access_from_above_names_its_project(self, on):
+        t = m._tree(on)
+        read = await self._read(on, m.PADMIN, t.sub)
+        rows = {r["subject"]: r for r in read["rows"]}
+        assert rows[m.SUBBER]["source"] is None and rows[m.SUBBER]["grant_id"]
+        above = rows[m.MEMBER]
+        assert above["grant_id"] is None, "a row above does not change here"
+        assert above["source"]["id"] == t.top and above["source"]["name"].startswith("Top ")
+        assert read["open_here"] is None and read["open_above"]["id"] == t.top
+
+    async def test_a_hidden_space_is_never_named(self, on):
+        t = m._tree(on)
+        on.seeder.one("DELETE FROM pm_project_grants WHERE id = CAST(:g AS uuid)"
+                      " RETURNING id", g=t.grants["org"])
+        r = await m._as(on, m.SUBBER, "GET", f"/nodes/{t.sub}/members")
+        read = r.json()
+        rows = {x["subject"]: x for x in read["rows"]}
+        assert rows[m.PADMIN]["source"] == {"id": None, "name": None, "hidden": True}
+        assert t.top not in r.text and "Top " not in r.text
+        r = await m._as(on, m.SUBBER, "GET", f"/nodes/{t.top}/members")
+        assert r.status_code == 404, r.text
+
+    async def test_an_admin_of_the_space_reads_as_an_admin(self, on):
+        t = m._tree(on)
+        m._grant(on, t.sub, m.PADMIN, "member")
+        read = await self._read(on, m.PADMIN, t.sub)
+        got = [(r["role"], r["source"] is None) for r in read["rows"]
+               if r["subject"] == m.PADMIN]
+        assert got == [("member", True), ("admin", False)]
+
+    async def test_a_personal_project_lists_nobody(self, on):
+        root = on.seeder.project("Mine")
+        on.seeder.one("UPDATE pm_projects SET personal_owner = :o, created_by = :o"
+                      " WHERE id = CAST(:p AS uuid) RETURNING id", o=m.OWNER_P, p=root)
+        m._grant(on, root, m.OWNER_P)
+        read = await self._read(on, m.OWNER_P, root)
+        assert read["personal"] is True and read["rows"] == [] and not read["may_write"]
+
+    async def test_the_tree_says_that_members_are_on(self, on):
+        assert (await m._as(on, m.MEMBER, "GET", "/tree")).json()["members_on"] is True
+
+
+@m._DB_GATE
+async def test_flag_off_says_only_that(off):
+    t = m._tree(off)
+    r = await m._as(off, m.MEMBER, "GET", f"/nodes/{t.top}/members")
+    assert r.json() == {"members_on": False}
+    assert "members_on" not in (await m._as(off, m.MEMBER, "GET", "/tree")).json()

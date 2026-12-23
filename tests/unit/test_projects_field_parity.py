@@ -714,6 +714,11 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
         "view_id": tw.VIEW_ID,
         "filters": '{"overdue": true}',
     },
+    # WS-64 PJM-2: a role needs an organization with project members, and
+    # `_responder` gives that answer for the project OTHER.
+    ("POST", "/projects/nodes/{project_id}/grants", "role"): {
+        "project_id": OTHER, "subject": "priya@x.io", "role": "admin",
+    },
     # WS-46 P7 (G16): the overlay goes on its own, with no status.
     ("POST", "/projects/tasks/bulk", "personal"): {
         "task_ids": f"{UUID},{OTHER}",
@@ -773,6 +778,8 @@ def _responder(call: dict) -> Any:
         }
     if call["path"] == "/projects/reports/preview":
         return {"name": "Team pulse", "sections": {}}
+    if call["path"] == f"/projects/nodes/{OTHER}/grants" and call["method"] == "GET":
+        return {"rows": [], "admins": []}
     return tw.responder(call)
 
 

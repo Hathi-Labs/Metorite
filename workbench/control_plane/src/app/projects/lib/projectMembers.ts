@@ -1,0 +1,164 @@
+/**
+ * Projects · the members of a project (WS-64 PJM-2, D-OP-18).
+ *
+ * Spec: `project-docs/specs/one_projects_app.md` §9f.3 rules 6 and 7.
+ *
+ * The words and the rules of the Share button and the Members dialog. Pure, so
+ * a test reads each sentence. The server decides who is a member and who may
+ * change it (`GET /nodes/{id}/members`). This file computes no right.
+ *
+ * Fence: `projectMembers.test.ts`.
+ */
+
+export type MemberRole = "member" | "admin";
+
+/** The project above that gives an access. Hidden: the reader cannot see it. */
+export interface MemberSource {
+  id: string | null;
+  name: string | null;
+  hidden: boolean;
+}
+
+export interface ProjectMember {
+  /** Null when this row does not change here: a project above, or a lead. */
+  grant_id: string | null;
+  subject: string;
+  kind: "person" | "group";
+  name: string | null;
+  role: MemberRole;
+  lead: boolean;
+  you: boolean;
+  active: boolean;
+  /** The active people of a group. */
+  people: number | null;
+  source: MemberSource | null;
+}
+
+/** `GET /nodes/{id}/members`. With members off, `members_on` is the only key. */
+export interface MembersRead {
+  members_on: boolean;
+  personal?: boolean;
+  company?: string;
+  rows?: ProjectMember[];
+  open_here?: string | null;
+  open_above?: MemberSource | null;
+  may_write?: boolean;
+  refusal?: string;
+  admins?: { address: string; name: string | null }[];
+}
+
+export const ROLE_OPTIONS: { value: MemberRole; label: string; hint: string }[] = [
+  { value: "member", label: "Member", hint: "Works on every task" },
+  { value: "admin", label: "Project admin", hint: "Also adds people" },
+];
+
+export const roleLabel = (role: MemberRole): string =>
+  role === "admin" ? "Project admin" : "Member";
+
+/** Is the Share button drawn? Never on a personal project (D-OP-2). */
+export const canShare = (read: MembersRead | null): boolean =>
+  Boolean(read?.members_on) && !read?.personal;
+
+export const memberName = (m: Pick<ProjectMember, "name" | "subject">): string =>
+  m.name?.trim() || m.subject.replace(/^group:/, "");
+
+/** The muted line under a name: the address, or the size of a group. */
+export function memberHint(m: ProjectMember): string {
+  if (m.kind === "group") return m.people === 1 ? "1 person" : `${m.people ?? 0} people`;
+  return m.active ? m.subject : `${m.subject} · cannot sign in`;
+}
+
+/**
+ * Can this row change here? The lead is an admin by the lead, so a new role or
+ * a Remove changes nothing for them. Another lead is chosen in the project.
+ */
+export const canChange = (read: MembersRead, m: ProjectMember): boolean =>
+  Boolean(read.may_write) && m.grant_id !== null && !m.lead;
+
+export interface MemberSection {
+  key: string;
+  /** Null for the members of the project itself. */
+  title: string | null;
+  rows: ProjectMember[];
+}
+
+/** The members of this project first, then one section for each project above. */
+export function memberSections(rows: readonly ProjectMember[]): MemberSection[] {
+  const out: MemberSection[] = [];
+  for (const row of rows) {
+    const key = row.source === null ? "here" : row.source.id ?? "hidden";
+    let section = out.find((s) => s.key === key);
+    if (!section) {
+      section = {
+        key,
+        title:
+          row.source === null
+            ? null
+            : row.source.hidden
+              ? "From a space you cannot see"
+              : `From ${row.source.name}`,
+        rows: [],
+      };
+      out.push(section);
+    }
+    section.rows.push(row);
+  }
+  return out.sort((a, b) => Number(b.key === "here") - Number(a.key === "here"));
+}
+
+/** The faces of the Share button: the people, the admins first. */
+export function shareFaces(rows: readonly ProjectMember[], max = 3): ProjectMember[] {
+  return rows
+    .filter((r) => r.kind === "person" && r.active)
+    .sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin"))
+    .slice(0, max);
+}
+
+/** The name of the Share button for a screen reader and a tooltip. */
+export function shareLabel(read: MembersRead): string {
+  const rows = read.rows ?? [];
+  const people = rows.filter((r) => r.kind === "person").length;
+  const groups = rows.length - people;
+  const said = [
+    people ? `${people} ${people === 1 ? "person" : "people"}` : "",
+    groups ? `${groups} ${groups === 1 ? "group" : "groups"}` : "",
+  ].filter(Boolean);
+  return said.length ? `Share: ${said.join(" and ")}` : "Share: no members yet";
+}
+
+/** Who can see the project: the two choices of the dialog. */
+export const audienceOf = (read: MembersRead): "members" | "company" =>
+  read.open_here || read.open_above ? "company" : "members";
+
+export const everyoneLabel = (read: MembersRead): string =>
+  `Everyone at ${read.company ?? "your company"}`;
+
+/** Why "Only members" is not a choice here, or null. */
+export function openAboveNote(read: MembersRead): string | null {
+  const above = read.open_above;
+  if (!above) return null;
+  return above.hidden
+    ? "A space you cannot see is open to everyone, so this project is too."
+    : `${above.name} is open to everyone, so this project is too. Change it there.`;
+}
+
+/** "Ask Asha Rao or Ravi Kumar." Three names at most, never a permission. */
+export function askLine(read: MembersRead): string {
+  const names = (read.admins ?? []).map((a) => a.name?.trim() || a.address);
+  if (names.length === 0) return "Ask an organization admin.";
+  const shown = names.slice(0, 3);
+  const last = shown.pop() as string;
+  return shown.length ? `Ask ${shown.join(", ")} or ${last}.` : `Ask ${last}.`;
+}
+
+/** The line of a reader who cannot change the members. */
+export const readOnlyNote = (read: MembersRead): string =>
+  `${read.refusal || "Only a project admin can add or remove people."} ${askLine(read)}`;
+
+/** The confirm of a removal. Only the removal of your own access asks. */
+export function leaveCopy(projectName: string): { title: string; body: string } {
+  return {
+    title: `Remove yourself from ${projectName}?`,
+    body: "You may lose sight of this project. A project admin can add you again.",
+  };
+}

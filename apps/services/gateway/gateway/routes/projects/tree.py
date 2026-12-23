@@ -32,6 +32,8 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
+    assert_admin_remains,
+    assert_may_archive_project,
     assert_may_change_lead,
     assert_may_convert_node,
     assert_may_delete_project,
@@ -42,6 +44,11 @@ from gateway.routes.projects.authority import (
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
+    grant_lead,
+    grant_role,
+    lock_grants,
+    members_on,
+    project_admins,
 )
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -544,6 +551,9 @@ class MoveProject(BaseModel):
 
 class GrantIn(BaseModel):
     subject: str
+    #: WS-64 PJM-1 (D-OP-18). ``member`` or ``admin``. Read only while
+    #: ``PROJECT_MEMBERS_ORGS`` holds the org. Absent keeps the stored role.
+    role: str | None = None
 
 
 class ConvertNode(BaseModel):
@@ -728,7 +738,11 @@ async def get_tree(
     _attach_progress(roots, counts)
     personal_roots = _nest(personal)
     _attach_progress(personal_roots, counts)
-    return {"rows": roots, "total": len(nodes), "personal": personal_roots}
+    answer = {"rows": roots, "total": len(nodes), "personal": personal_roots}
+    if members_on(user):
+        # WS-64 PJM-2. The clients offer Share only where projects have members.
+        answer["members_on"] = True
+    return answer
 
 
 #: The categories that close a task WITHOUT delivering it.
@@ -1702,6 +1716,8 @@ async def create_node_in(
             "project_id": project_id, "subject": "org",
             "created_by": actor(user),
         })
+    # PJM-1 (D-OP-18 rule 3). A lead named at the create can open it.
+    await grant_lead(db, user, row)
 
     await record_activity(
         db, activity_type="system", created_by=actor(user),
@@ -1790,6 +1806,8 @@ async def patch_node(
             await attach_parent_hidden(db, vis, [unchanged])
             return unchanged
         after = await update_row(db, "pm_projects", project_id, values)
+        if "lead" in values and after.lead != before.lead:
+            await grant_lead(db, user, after)
         changes = diff_changes(before, after, _TRACKED_PROJECT_FIELDS)
         if changes:
             # The ONE field_change door (WS-27w) — none of the tracked project
@@ -2313,6 +2331,8 @@ async def archive_node(
             raise HTTPException(
                 status_code=422, detail="Your own task root cannot be archived.",
             )
+        # PJM-1 (D-OP-18). With members on, a view is not enough.
+        await assert_may_archive_project(db, user, row)
 
         # Counted BEFORE the write, for `delete_node`'s reason: afterwards the
         # honest number is unobtainable and a destructive-ish route ends up
@@ -2397,6 +2417,7 @@ async def unarchive_node(
         # 404 and never learns from a 412 that it exists (R5). Task 3885: the
         # 412 body names no hidden parent.
         await require_node_precondition(db, vis, row, if_match)
+        await assert_may_archive_project(db, user, row)
 
         if getattr(row, "archived_at", None) is None:
             return ArchiveResponse(
@@ -2478,14 +2499,22 @@ async def list_grants(
         mine = {"org", (vis.email or "").lower(), *(g.lower() for g in vis.groups)}
         out = []
         for r in rows:
-            item = row_to_dict(r, GrantModel)
+            item = _grant_echo(user, r)
             item["yours"] = str(item.get("subject") or "").lower() in mine
             out.append(item)
-        return {
+        answer = {
             "rows": out, "total": len(rows),
             "you_see_all": bool(vis.unrestricted),
             "groups": await org_groups(db, getattr(node, "organization_id", None)),
         }
+        if members_on(user):
+            # PJM-1 (D-OP-18 rule 6). Who to ask, by name.
+            from gateway.routes.people.core import names_of
+
+            admins = await project_admins(db, vis.organization_id, project_id)
+            names = await names_of(db, admins)
+            answer["admins"] = [{"address": a, "name": names.get(a)} for a in admins]
+        return answer
 
 
 @router.get("/nodes/{project_id}/audience")
@@ -2515,6 +2544,43 @@ async def read_project_audience(
         )
 
 
+def _grant_echo(user: UserContext, row: Any) -> dict:
+    """One grant for an answer. The role shows only while it has an effect."""
+    item = row_to_dict(row, GrantModel)
+    if not members_on(user):
+        item.pop("role", None)
+    return item
+
+
+async def _grant_with_role(
+    db: Any, user: UserContext, project_id: str, subject: str, role: str,
+) -> Any:
+    """Write one grant with its role, and keep one project admin (rule 8).
+
+    The caller holds :func:`authority.lock_grants`, so the role that this reads
+    is the committed one.
+    """
+    held = (await db.execute(
+        text(
+            "SELECT role FROM pm_project_grants "
+            "WHERE project_id = CAST(:pid AS uuid) AND subject = :subject"
+        ),
+        {"pid": project_id, "subject": subject},
+    )).fetchone()
+    row = (await db.execute(
+        text(
+            "INSERT INTO pm_project_grants (project_id, subject, created_by, role) "
+            "VALUES (CAST(:pid AS uuid), :subject, :who, :role) "
+            "ON CONFLICT (project_id, subject) DO UPDATE SET role = "
+            "EXCLUDED.role RETURNING *"
+        ),
+        {"pid": project_id, "subject": subject, "who": actor(user), "role": role},
+    )).fetchone()
+    if held is not None and role != "admin":
+        await assert_admin_remains(db, user, project_id, held.role)
+    return row
+
+
 @router.post("/nodes/{project_id}/grants", status_code=201)
 async def create_grant(
     project_id: str, payload: GrantIn,
@@ -2531,6 +2597,9 @@ async def create_grant(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
+        # PJM-1. The lock comes before the right is read. A person whose role a
+        # second writer takes away at this moment must not write it back.
+        await lock_grants(db, user, project_id)
         # WS-64 OP-8 (D-OP-11). A lead or a Projects admin, nobody else.
         # OP-6b fix round 1: never on a personal tree, for anyone.
         await assert_may_write_grant(db, user, node)
@@ -2538,20 +2607,29 @@ async def create_grant(
         await assert_grant_group_exists(
             db, getattr(node, "organization_id", None), subject,
         )
-        row = (await db.execute(
-            text(
-                "INSERT INTO pm_project_grants (project_id, subject, created_by) "
-                "VALUES (CAST(:pid AS uuid), :subject, :who) "
-                "ON CONFLICT (project_id, subject) DO UPDATE SET subject = "
-                "EXCLUDED.subject RETURNING *"
-            ),
-            {"pid": project_id, "subject": subject, "who": actor(user)},
-        )).fetchone()
+        # PJM-1 (D-OP-18). No role keeps the stored one, and None is always
+        # the answer with the flag off.
+        role = grant_role(user, subject, payload.role)
+        if role is None:
+            row = (await db.execute(
+                text(
+                    "INSERT INTO pm_project_grants (project_id, subject, created_by) "
+                    "VALUES (CAST(:pid AS uuid), :subject, :who) "
+                    "ON CONFLICT (project_id, subject) DO UPDATE SET subject = "
+                    "EXCLUDED.subject RETURNING *"
+                ),
+                {"pid": project_id, "subject": subject, "who": actor(user)},
+            )).fetchone()
+        else:
+            row = await _grant_with_role(db, user, project_id, subject, role)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
-            project_id=project_id, body=f"Granted to {subject}",
+            project_id=project_id,
+            body=f"Granted to {subject}" + (
+                " as a project admin" if role == "admin" else ""
+            ),
         )
-        return row_to_dict(row, GrantModel)
+        return _grant_echo(user, row)
 
 
 @router.delete("/nodes/{project_id}/grants/{grant_id}")
@@ -2565,9 +2643,10 @@ async def delete_grant(
         # WS-64 OP-8 (D-OP-11) and OP-6b. The owner's own grant on a
         # personal tree never goes; a stray grant there may be removed,
         # because a revoke only makes the tree more private.
+        await lock_grants(db, user, project_id)
         found = (await db.execute(
             text(
-                "SELECT subject FROM pm_project_grants "
+                "SELECT subject, role FROM pm_project_grants "
                 "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
             ),
             {"gid": grant_id, "pid": project_id},
@@ -2585,6 +2664,7 @@ async def delete_grant(
         )).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Grant not found")
+        await assert_admin_remains(db, user, project_id, getattr(found, "role", None))
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             project_id=project_id, body=f"Revoked {row.subject}",
