@@ -242,7 +242,7 @@ def installed(rows: list[resolve.InstallRow], app_id: str) -> InstalledApp | Non
     return None
 
 
-def row_viewer(member: str, app: Any, org: str | None) -> Viewer:
+def row_viewer(member: str, app: Any, org: str | None, *, surface: str | None = None) -> Viewer:
     """The viewer of *member* on *app*, for the row rules of the store (C8a).
     SHARE-1a: the one helper that builds a viewer with roles.
 
@@ -252,11 +252,14 @@ def row_viewer(member: str, app: Any, org: str | None) -> Viewer:
     keeps only the roles that the installed version declares, and
     ``+editor``. So a map that is older than the version gives no unknown role.
     Each other call gives the member with no role and no installed access: the
-    owner of a package, a package of the product, and an org off the flag."""
+    owner of a package, a package of the product, and an org off the flag.
+
+    SHARE-2c: *surface* says where the answer goes (``studio_access.SURFACES``).
+    Without one, no sensitive value leaves the store."""
     if not isinstance(app, InstalledApp) or not app_roles_on(org):
-        return Viewer(member)
+        return Viewer(member, surface=surface)
     roles = app.roles & (app.declared_roles | {EDITOR})
-    return Viewer(member, roles, installed=app.access_of())
+    return Viewer(member, roles, installed=app.access_of(), surface=surface)
 
 
 def may_write(viewer: Viewer, object_name: str) -> bool:
@@ -319,9 +322,10 @@ def can_do(app: InstalledApp, viewer: Viewer,
     * ``closed``: the installed keys that no write of the member sets
       (``Scope.closed_keys``). Empty with no write verb.
 
-    A changed access gives an entry with no verb, as no role does. ⚠️ A key that
-    only the surface withholds (``withheld_keys``) is not in ``closed``, because
-    the store takes a write of it.
+    A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
+    holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
+    only the surface withholds (``withheld_keys``) is not in ``closed``, because the
+    store takes a write of it. A screen reads it too, on the surface ``app``.
 
     ⚠️ The answer does not tell these refusals of the door:
 

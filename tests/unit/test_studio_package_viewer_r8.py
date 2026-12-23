@@ -82,7 +82,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import MARK, Viewer
 from fastapi import HTTPException, Response
 from gateway.package_host import resolve, store
 from gateway.package_host import store as host_store
@@ -1375,8 +1375,9 @@ def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> N
 
 
 def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> None:
-    """The literal answer, for the renderer. ``phone`` of the open ``note`` is hidden
-    from the read, and the door takes a write of it. So it is not closed."""
+    """The literal answer, for the renderer. ``phone`` of the open ``note`` is
+    sensitive, and the door takes a write of it. So it is not closed. The call has the
+    proof of the app, so its answer shows the value (SHARE-2c)."""
     w = cworld
 
     async def go() -> tuple[Any, ...]:
@@ -1390,10 +1391,53 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
                            "closed": ["card", "salary"]}
     assert ben["slip"]["closed"] == ["boss", "card"]
     assert can["note"]["closed"] == [] and made[0] == 200
-    assert "phone" not in made[1]["record"]["data"]
+    assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
     assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
     assert can["part"]["verbs"] == ["list", "create"]
     assert can["ledger"] == {"verbs": ["list", "get"], "closed": []}
+
+
+def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
+        cworld, monkeypatch) -> None:
+    """SHARE-1f with SHARE-2c. A carder reads `card` in the app, and the form sends the
+    whole record back. The door takes it, and the value stays. A chat of the same
+    member reads the mark, and each write of it is ``read_only``, with the mark or with
+    a new value. So no card opens (SHARE-1c)."""
+    w = cworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def holds(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "_holds_studio", holds)
+
+    async def go() -> dict[str, Any]:
+        pid = await w.new_app()
+        await _map(w, pid, {"carder": [ANA], "+editor": [ANA]})
+        out: dict[str, Any] = {"can": await _can(w, pid)}
+        for name, key, value in (("slip", "card", "4111"), ("note", "phone", "123")):
+            rid = await _own(w, pid, name, {"text": "a", key: value})
+
+            async def call(verb: str, body: Any, at: str = name, **kw: Any) -> tuple[int, Any]:
+                return await _write_door(w.a, ANA, pid, f"{at}_{verb}", body, **kw)
+
+            seen = (await call("get", {"id": rid}))[1]["record"]["data"]
+            back = await call("update", {"id": rid, "data": {**seen, "text": "b"}})
+            chat = (await call("get", {"id": rid}, direct=False))[1]["record"]["data"]
+            asked = [await call("update", {"id": rid, "data": {key: v}}, query=q, direct=False)
+                     for v in (MARK, "9") for q in (None, {"ask": "1"})]
+            out[name] = (seen[key], back[0], back[1]["record"]["data"][key], chat.get(key),
+                         _codes(asked), _record_data(w, rid))
+        return out
+
+    count = "SELECT count(*) FROM pm_agent_run_activities"
+    cards = _admin(w, count)
+    got = _run(w, go)
+    assert got["can"]["slip"]["closed"] == [] == got["can"]["note"]["closed"]
+    no = [(403, "read_only")] * 4
+    assert got["slip"] == ("4111", 200, "4111", MARK, no, {"text": "b", "card": "4111"})
+    assert got["note"] == ("123", 200, "123", None, no, {"text": "b", "phone": "123"})
+    assert _admin(w, count) == cards, "a card opened"
 
 
 def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld) -> None:

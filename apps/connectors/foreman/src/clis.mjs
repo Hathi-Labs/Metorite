@@ -84,3 +84,6 @@ export function cliFacts(id, program, o = {}) {
   const live = install === 'native' ? liveVersions(s) : null;
   return live ? { install, date, live } : { install, date };
 }
+
+/** The live counts in one line. @param {Record<string,number>} live */
+export const liveText = (live) => Object.entries(live).map(([v, n]) => `${v} x${n}`).join(', ') || 'none';
