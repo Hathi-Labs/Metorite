@@ -362,18 +362,8 @@ export function BulkUnsubscribeView({
 
   // Keep moves no mail, so it says what the decision means in THE toast. The
   // line at the top is easy to miss from a row far down the list (task 28).
-  const sayDone = (done: SenderStat[], status: NewsletterStatus) => {
-    const names = done.map((s) => s.name || s.email);
-    if (status === "APPROVED") {
-      toast.show({ key: "email-cleaner-keep", title: keptSendersTitle(names) });
-    } else {
-      setNotice(
-        names.length === 1
-          ? `Auto-archiving future mail from ${names[0]}.`
-          : `Auto-archiving ${names.length} senders.`
-      );
-    }
-  };
+  const sayKept = (kept: SenderStat[]) =>
+    toast.show({ key: "email-cleaner-keep", title: keptSendersTitle(kept) });
 
   // Approve / auto-archive — a plain disposition set (the backend also creates a
   // provider auto-archive filter for AUTO_ARCHIVED).
@@ -381,7 +371,8 @@ export function BulkUnsubscribeView({
     setBusy(s.email);
     try {
       await persist(s, status);
-      sayDone([s], status);
+      if (status === "APPROVED") sayKept([s]);
+      else setNotice(`Auto-archiving future mail from ${s.name || s.email}.`);
     } catch (e) {
       setError((e as Error).message || "Action failed");
     } finally {
@@ -472,7 +463,8 @@ export function BulkUnsubscribeView({
     try {
       for (const s of targets) await persist(s, status);
       clearSelection();
-      sayDone(targets, status);
+      if (status === "APPROVED") sayKept(targets);
+      else setNotice(`Auto-archiving ${targets.length} sender${targets.length > 1 ? "s" : ""}.`);
     } catch (e) {
       setError((e as Error).message || "Bulk action failed");
     } finally {

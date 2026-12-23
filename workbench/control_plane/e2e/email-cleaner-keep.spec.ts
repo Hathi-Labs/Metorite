@@ -10,6 +10,8 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *      counts them.
  *   2. Keep on one row names the sender.
  *   3. A Keep that fails shows the error, and no toast says "Kept".
+ *   4. Auto-archive keeps its own words, and "Resubscribe" after it never says
+ *      that the mail stays in the Inbox: the old mail is in Archive.
  *
  * With `E2E_KEEP_SHOTS` set to a folder, the spec saves captures there: light
  * and dark, at 1440 and at 390 px.
@@ -93,6 +95,18 @@ test.describe("Keep in the Email Cleaner", () => {
     await page.getByTitle("Keep — approve this sender").first().click();
     await expect(page.locator(".text-destructive.bg-destructive\\/10")).toBeVisible();
     await expect(page.getByText(/^Kept /)).toHaveCount(0);
+  });
+
+  test("Auto-archive keeps its words, and Resubscribe speaks of new mail only", async ({ page }) => {
+    await openCleaner(page);
+    await page.getByRole("checkbox").nth(1).click();
+    await page.getByTitle("Auto-archive future mail (provider filter)").click();
+    await expect(page.getByText("Auto-archiving 1 sender.")).toBeVisible();
+    await page.getByTitle("Auto-archive future mail from this sender").first().click();
+    await expect(page.getByText(/^Auto-archiving future mail from .+\.$/)).toBeVisible();
+    await page.getByRole("button", { name: "Resubscribe" }).first().click();
+    await expect(page.getByText(/^Kept .+: their new mail is no longer archived$/)).toBeVisible();
+    await expect(page.getByText(/stays in your Inbox$/)).toHaveCount(0);
   });
 
   test("captures", async ({ page }) => {
