@@ -28,6 +28,8 @@ R7 fences named here, one for each done-when of WB-46a:
   With no setting it ends ``ignored``, ``no_setting``.
 * ``wb46-taken``: a person takes the thread while the door runs, and no run
   starts. The message becomes a comment on that task, and no second task opens.
+  A person who resolves it in that time gets a late comment. A lost thread
+  still opens a new task. A deadlock gets one second try.
 * ``wb46-lock``: the fallback locks the chat row before the ledger row.
 * ``wb46-cap``: the 201st start of one number in 24 hours goes to rule 6.
 * ``wb46-stale``: a row that stays ``running`` with ``flow_due`` for 10
@@ -471,6 +473,85 @@ def test_a_thread_that_a_person_took_gets_no_second_task(
                     "AND type = 'comment'", t=task)
     assert len(comments) == (0 if capped else 1)
     assert meta["payloads"] == []
+
+
+@pytest.mark.parametrize("state", ["resolved", None])
+def test_a_thread_that_a_person_ended_in_the_window_gets_a_late_comment(
+    world, flows, meta, monkeypatch, state,  # noqa: F811
+):
+    from datetime import UTC, datetime, timedelta
+
+    from gateway.routes.workflows import triggers
+
+    p = world.p
+    _only(p, flows, "Flow 1 in A")
+    chat, _ = world.chat()
+    task = world.task()
+    row, _ = world.message(chat)
+
+    async def _door(*_a, **_kw):
+        _set_thread(p, chat, state=state, task=task,
+                    at=datetime.now(UTC) + timedelta(minutes=1))
+        return []
+
+    monkeypatch.setattr(triggers, "dispatch_event", _door)
+    _run(p, world.org)
+
+    assert _ledger(p, row) == ("done", "late")
+    assert _tasks(p, chat) == [], "a second task opened"
+    after = _chat_row(p, chat)
+    assert (after.conversation_state, after.task) == (state, task)
+    assert meta["payloads"] == []
+
+
+def test_a_lost_thread_opens_a_new_task_in_the_fallback(world, flows, meta):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    p = world.p
+    _only(p, flows, "Agent flow in A")
+    chat, _ = world.chat()
+    gone = world.task(archived=True)
+    _set_thread(p, chat, state="pending", task=gone,
+                at=datetime.now(UTC) - timedelta(hours=1))
+    row, _ = world.message(chat)
+
+    _run(p, world.org)
+
+    assert _ledger(p, row) == ("done", "flow_fallback")
+    [task] = _tasks(p, chat)
+    assert task.id != gone and _chat_row(p, chat).task == task.id
+
+
+@pytest.mark.parametrize("faults,state", [(1, ("done", "flow_fallback")),
+                                          (2, ("running", "flow_due"))])
+def test_a_deadlock_of_the_fallback_gets_one_second_try(
+    world, flows, meta, monkeypatch, faults, state,  # noqa: F811
+):
+    from gateway.routes.whatsapp import org_events, org_handover
+
+    class _Deadlock(Exception):
+        sqlstate = "40P01"
+
+    p = world.p
+    _only(p, flows, "Agent flow in A")
+    chat, _ = world.chat()
+    row, _ = world.message(chat)
+    left = [faults]
+    real = org_handover._open_handover
+
+    async def _open(*a, **kw):
+        out = await real(*a, **kw)
+        if left[0]:
+            left[0] -= 1
+            raise _Deadlock
+        return out
+
+    monkeypatch.setattr(org_handover, "_open_handover", _open)
+    _run(p, world.org)
+
+    assert left == [0] and _ledger(p, row) == state
+    assert len(_tasks(p, chat)) == (1 if state[0] == "done" else 0)
+    assert org_events.FLOW_DUE == "flow_due"
 
 
 def test_the_fallback_locks_the_chat_before_the_ledger_row(

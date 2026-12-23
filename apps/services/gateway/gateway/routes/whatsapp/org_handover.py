@@ -669,26 +669,27 @@ async def _locate(db: Any, org: str, row: Any) -> tuple[Any, Any] | None:
 
 
 async def _on_a_known_thread(
-    db: Any, org: str, row: Any, msg: Any, chat: Any, meta_time: Any,
+    db: Any, msg: Any, chat: Any, meta_time: Any, end: Any,
 ) -> bool:
-    """Rules 3, 4 and 5. True when one of them took the row.
+    """Rules 3, 4 and 5. True when one of them took the row, through
+    ``await end(state, code, **ids)``. The fallback of rule 5a runs them
+    again: the thread can change after the claim.
 
     The ledger UPDATE is the first write. No match: another sweep took the
     row, and nothing more is written (§14.3, rules 3 and 4 under a race)."""
-    chat_id = str(chat.id)
     view = await task_view(db, chat.handover_task_id)
     if chat.conversation_state in HELD_STATES and view.live:
         code: str | None = None  # rules 3 and 4, at any Meta time
     elif is_late(chat.conversation_state_at, meta_time):
         code = "late"  # rule 5: a thread that no person holds
         if not view.loads:
-            await _end(db, org, row, "ignored", "late", chat_id=chat_id)
+            await end("ignored", "late")
             return True
     else:
         return False
     if await _comments(db, view.task_id) >= COMMENT_CAP:
-        await _end(db, org, row, "ignored", "comment_cap", chat_id=chat_id)
-    elif await _end(db, org, row, "done", code, chat_id=chat_id, task_id=view.task_id):
+        await end("ignored", "comment_cap")
+    elif await end("done", code, task_id=view.task_id):
         await _comment(db, chat, view, msg)
     return True
 
@@ -802,15 +803,16 @@ async def _apply_rules(db: Any, org: str, row: Any) -> Reply | FlowStart | None:
         await _end(db, org, row, "ignored", "not_dm", chat_id=chat_id)
         return None
     meta_time = msg.sent_at or row.received_at
-    if await _on_a_known_thread(db, org, row, msg, chat, meta_time):
+
+    async def end(state: str, code: str | None, **more: Any) -> bool:
+        return await _end(db, org, row, state, code, chat_id=chat_id, **more)
+
+    if await _on_a_known_thread(db, msg, chat, meta_time, end):
         return None
     # Rule 5a (WB-46a). Off, it reads nothing and the table goes on.
     took, flow = await _rule_5a_claim(db, org, row, msg, chat)
     if took:
         return flow
-
-    async def end(state: str, code: str) -> None:
-        await _end(db, org, row, state, code, chat_id=chat_id)
 
     # Rules 6, 7 and 8.
     target = await _capture_target(db, row.account_id, end)
@@ -912,9 +914,9 @@ async def _apply_fallback(db: Any, flow: FlowStart) -> str | None:
 
     The order: the chat row ``FOR UPDATE``, the conditional UPDATE from
     ``running`` with ``flow_due``, the capture lock and the project ``FOR
-    SHARE`` (the lock order of rule 10). A person can take the thread after
-    the claim of rule 5a. Then the message goes on that live task, as in
-    rules 3 and 4, and no second task opens. Else rules 6 to 9 apply again.
+    SHARE`` (the lock order of rule 10). A person can act on the thread
+    after the claim of rule 5a, so rules 3, 4 and 5 apply again, and no
+    second task opens. Then rules 6 to 9 apply again.
     Else the row ends ``done`` with ``flow_fallback``, and the task of rule
     10 opens with no reply. The chat then holds ``pending``."""
     chat = (await db.execute(text(_CHAT_LOCK_SQL), {"chat": flow.chat_id})).fetchone()
@@ -924,20 +926,17 @@ async def _apply_fallback(db: Any, flow: FlowStart) -> str | None:
     if chat is None or msg is None:
         await _end_flow(db, flow, "ignored", "no_message_ref")
         return "no_message_ref"
-    view = await task_view(db, chat.handover_task_id)
-    if held_state(chat.conversation_state, view.live) in HELD_STATES:
-        if await _comments(db, view.task_id) >= COMMENT_CAP:
-            await _end_flow(db, flow, "ignored", "comment_cap")
-            return "comment_cap"
-        if await _end_flow(db, flow, "done", None, task_id=view.task_id):
-            await _comment(db, chat, view, msg)
-        return None
-    ended: list[str] = []
+    meta_time = msg.sent_at or flow.received_at
+    ended: list[str | None] = []
 
-    async def end(state: str, code: str) -> None:
-        if await _end_flow(db, flow, state, code):
+    async def end(state: str, code: str | None, **more: Any) -> bool:
+        moved = await _end_flow(db, flow, state, code, **more)
+        if moved:
             ended.append(code)
+        return moved
 
+    if await _on_a_known_thread(db, msg, chat, meta_time, end):
+        return ended[0] if ended else None
     target = await _capture_target(db, flow.account_id, end)
     if target is None:
         return ended[0] if ended else None
@@ -949,22 +948,36 @@ async def _apply_fallback(db: Any, flow: FlowStart) -> str | None:
     if not await org_events.end_flow(db, flow.event_pk, "done", code):
         return None
     task_id = await _open_handover(db, flow.organization_id, project, flow.chat_id, msg,
-                                   msg.sent_at or flow.received_at)
+                                   meta_time)
     _log_c.info("whatsapp.handover.claimed", state="done", code=code,
                 **_flow_ids(flow, task_id=task_id))
     return code
 
 
 async def _fallback(flow: FlowStart) -> str | None:
-    """The fallback of rule 5a in ONE new short transaction of the org."""
-    from gateway.routes.projects.core import ACTOR_VIA
+    """The fallback of rule 5a in ONE new short transaction of the org.
 
-    async with tenant_session(flow.organization_id) as db:
-        token = ACTOR_VIA.set(VIA)
-        try:
-            return await _apply_fallback(db, flow)
-        finally:
-            ACTOR_VIA.reset(token)
+    A delete of the hand-over task can deadlock with it. Postgres then rolled
+    the transaction back, so one second try repeats no write. The poison-row
+    rule does not cover this row, because it is ``running``."""
+    from gateway.routes.projects.core import ACTOR_VIA, is_transient
+
+    async def once() -> str | None:
+        async with tenant_session(flow.organization_id) as db:
+            token = ACTOR_VIA.set(VIA)
+            try:
+                return await _apply_fallback(db, flow)
+            finally:
+                ACTOR_VIA.reset(token)
+
+    try:
+        return await once()
+    except Exception as exc:
+        if not is_transient(exc):
+            raise
+        _log_c.warning("whatsapp.handover.flow_retry", error_class=type(exc).__name__,
+                       **_flow_ids(flow))
+    return await once()
 
 
 async def _rule_5a_start(flow: FlowStart) -> str | None:
