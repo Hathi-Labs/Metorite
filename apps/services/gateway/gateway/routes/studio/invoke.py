@@ -3933,6 +3933,8 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
             "code": APP_UNAVAILABLE, "message": APP_DOWN}, headers=headers))
     else:
         out.door_result = {"result": answer.result, "truncated": answer.truncated}
+        if answer.page_size_fits is not None:
+            out.door_result["page_size_fits"] = answer.page_size_fits
 
 
 #: I11a. The codes of a live read that failed, with their status and one

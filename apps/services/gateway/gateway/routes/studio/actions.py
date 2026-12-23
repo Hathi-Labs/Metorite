@@ -89,7 +89,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
-from acb_common.app_manifests import STUDIO_APPS, door_ops, every_app
+from acb_common.app_manifests import STUDIO_APPS, door_ops, every_app, studio_read_op
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
@@ -163,6 +163,12 @@ def _manifest_rows(org: str | None = None) -> list[dict[str, Any]]:
                 "tool": action_tool(action_id),
             })
     return rows
+
+
+def is_core_read(action_id: str) -> bool:
+    """True when *action_id* is a core read of a Studio app (BRAIN-8a)."""
+    app_id, _, op = action_id.partition(".")
+    return studio_read_op(app_id, op) is not None
 
 
 def _integration_rows() -> list[dict[str, Any]]:

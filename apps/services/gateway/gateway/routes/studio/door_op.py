@@ -128,11 +128,26 @@ class Answer:
     #: The JSON of a 2xx, cut by AD-12.
     result: Any = None
     truncated: bool = False
+    #: BRAIN-8a. A page by number that lost rows to :data:`MAX_ANSWER_BYTES`:
+    #: the ``page_size`` that fits. The next page starts after the whole page,
+    #: so the caller asks again from page 1 with this size, and loses no row.
+    page_size_fits: int | None = None
     #: A 4xx of the app, unchanged.
     reply: Response | None = None
     #: A 5xx, an answer that is not JSON, or no answer in time.
     unavailable: bool = False
     retry_after: str | None = None
+
+
+def _page_size(value: Any) -> int:
+    """The number of *value*, the size of a page (BRAIN-8a). Any spelling but a
+    whole number or its digits is :class:`BadArgs`. The app reads ``" 100"``
+    and ``100.0`` as 100, so such a value would pass the cap."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and _LIMIT_TEXT.fullmatch(value):
+        return int(value)
+    raise BadArgs(PAGE_SIZE_ARG)
 
 
 def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -149,7 +164,9 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         if page is not None:
             out[key] = MAX_ROWS
         return out, False
-    if isinstance(value, int) and not isinstance(value, bool):
+    if key == PAGE_SIZE_ARG:
+        wanted = _page_size(value)
+    elif isinstance(value, int) and not isinstance(value, bool):
         wanted = value
     elif isinstance(value, str) and _LIMIT_TEXT.fullmatch(value):
         wanted = int(value)
@@ -275,6 +292,17 @@ def cut(result: Any) -> tuple[Any, bool]:
     return fitted, by_rows or by_size
 
 
+def _fits(body: Any, result: Any) -> int | None:
+    """The ``page_size`` that fits, when *result* lost rows of the page *body*
+    to the byte cap. None for an answer that is no page by number."""
+    if not isinstance(body, dict) or not isinstance(result, dict) \
+            or not isinstance(body.get(PAGE_SIZE_ARG), int):
+        return None
+    kept = [len(result[k]) for k, v in body.items()
+            if isinstance(v, list) and len(result[k]) < min(len(v), MAX_ROWS)]
+    return max(1, min(kept)) if kept else None
+
+
 def _full(result: Any) -> bool:
     """True when *result* is a list of :data:`MAX_ROWS` rows or more, or holds
     one at its top level. After the door lowered the limit, a full list means
@@ -296,7 +324,8 @@ def _answer_of(reply: httpx.Response, lowered: bool = False) -> Answer:
             _log.warning("studio.door_op.not_json", status=status)
             return Answer(status, unavailable=True)
         result, truncated = cut(body)
-        return Answer(status, result=result, truncated=truncated or (lowered and _full(result)))
+        return Answer(status, result=result, truncated=truncated or (lowered and _full(result)),
+                      page_size_fits=_fits(body, result))
     if 400 <= status < 500:
         headers = {"Retry-After": retry} if retry is not None else None
         return Answer(status, reply=Response(

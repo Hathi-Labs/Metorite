@@ -2421,6 +2421,15 @@ Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
+(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
+and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
+lists every org, and the default is empty. Empty means the catalog lists none,
+and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
+change. The owner approves the flip.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -2437,15 +2446,6 @@ org, and the default is empty. Its one reader is
 `gateway.routes.studio.flags.door_ops_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
-
-`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
-(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
-and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
-lists every org, and the default is empty. Empty means the catalog lists none,
-and the door answers as before. Its one reader is
-`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
-door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
-change. The owner approves the flip.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who

@@ -329,9 +329,9 @@ def parse_uses(uses: object) -> UsesRef | None:
 
 def reads_core(manifest: object) -> bool:
     """True when an action of *manifest* reads a CRM record or a project task
-    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves nothing for a
-    member who is not its owner (owner answer of 2026-12-23, task 6541). Each
-    route that saves for a viewer asks this first."""
+    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves no record for
+    a member who is not its owner (owner answer of 2026-12-23, task 6541). Each
+    route that saves a record for a viewer asks this first."""
     from acb_common.app_manifests import studio_read_op
 
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None

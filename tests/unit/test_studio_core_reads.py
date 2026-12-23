@@ -11,14 +11,16 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from acb_common import app_manifests as m
 from acb_common import get_settings
 from acb_common.app_manifests import base
+from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.studio_manifest import parse_uses, reads_core
 from acb_skills import studio_tools as st
 from gateway.routes.agent_apps import args_schema
-from gateway.routes.studio import actions, door_op, invoke
+from gateway.routes.studio import actions, door_op, invoke, skills
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG = "00000000-0000-4000-8000-00000000008a"
@@ -145,7 +147,7 @@ def test_the_install_card_says_what_the_app_reads():
     case = json.loads((ROOT / "tests/fixtures/install_words_cases.json")
                       .read_text(encoding="utf-8"))["core_reads"]
     rows = {k: lines for k, _label, lines in st._plain_rows(case["consent"])}
-    assert rows["sends"] == case["sends"]
+    assert (rows["reads"], rows["sends"]) == (case["reads"], case["sends"])
 
 
 def test_no_org_opens_nothing():
@@ -203,3 +205,61 @@ async def test_a_viewer_never_saves_in_an_app_that_reads_the_core(
     out = invoke._Outcome("a0")
     await invoke._check(None, "ana@x.test", "p", "a0", out, True, False, org=ORG)
     assert (out.viewer, out.refusal) == (viewer, refusal)
+
+
+# ── A page by number, the skill catalog, the chat tool and the env guard ────
+
+
+@pytest.mark.parametrize("value", [100.0, "100.0", " 100", "+100", "1_00", True, [100]])
+def test_an_odd_spelling_of_the_page_size_is_refused(value):
+    door = m.studio_read_op("projects", "list_tasks")
+    with pytest.raises(door_op.BadArgs) as bad:
+        door_op.call_of(door, json.dumps({"page_size": value}).encode())
+    assert bad.value.field == "page_size"
+
+
+def _reply(rows: int, size: int, **more):
+    return httpx.Response(200, json={
+        "rows": [{"id": n, "text": "x" * size} for n in range(rows)], **more})
+
+
+def test_a_page_that_the_byte_cap_cuts_names_the_size_that_fits():
+    cut = door_op._answer_of(_reply(50, 9000, page=1, page_size=50))
+    assert cut.truncated and cut.page_size_fits == len(cut.result["rows"]) < 50
+    again = door_op._answer_of(_reply(cut.page_size_fits, 9000, page=1, page_size=25))
+    assert not again.truncated and again.page_size_fits is None
+    assert door_op._answer_of(_reply(50, 9000)).page_size_fits is None  # no page by number
+
+
+async def test_a_skill_cannot_name_a_core_read(on, monkeypatch):
+    async def _rows(**_k):
+        return [*actions._manifest_rows(ORG)]
+
+    monkeypatch.setattr(actions, "catalog_rows", _rows)
+    monkeypatch.setattr(actions, "member_check", lambda _u: None)
+    found = set(await skills._catalog_ids(_user()))
+    assert "knowledge.get_page" in found and not found & set(EXPECTED)
+
+
+async def test_mira_runs_a_core_read_through_the_door(monkeypatch):
+    sent = []
+
+    async def _get(_path):
+        return SimpleNamespace(ok=True)
+
+    async def _send(method, path, body, **_k):
+        sent.append((method, path.rsplit("/", 1)[-1], body))
+        return SimpleNamespace(ok=True, status=200, data={
+            "result": {"rows": [{"name": "Oven"}]}, "truncated": True, "page_size_fits": 25})
+
+    monkeypatch.setattr(st, "_get", _get)
+    monkeypatch.setattr(st, "_send", _send)
+    monkeypatch.setattr(st, "_declared_actions", lambda _p: [{"id": "deals", "uses": "crm.list_deals"}])
+    out = await st.studio_app_read(ORG, "deals", {"page": 1})
+    assert sent == [("POST", "deals", {"page": 1})]
+    assert out["ok"] is True and out["page_size_fits"] == 25
+    assert out["result"]["rows"][0]["name"] == {"untrusted_text": "Oven"}
+
+
+def test_only_the_operator_writes_the_flag():
+    assert "STUDIO_CORE_READS_ORGS" in PLATFORM_ENV_NAMES
