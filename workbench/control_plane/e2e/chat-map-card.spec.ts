@@ -386,3 +386,16 @@ test("the space that the chat keeps while the card loads is the height of a card
   expect(Math.abs(card.height - slot), `card ${card.height} px, slot ${slot} px`).toBeLessThanOrEqual(8);
   onlyOurHost(served);
 });
+
+for (const [kind, islands] of [["lakshadweep", true], ["kerala", false]] as const) {
+  test(`only an island district draws the halo (${kind}, task 6494)`, async ({ page }) => {
+    // The layer filter reads the district key. A filter that MapLibre rejects draws nothing.
+    const served = await open(page, `kind=${kind}`);
+    await ready(page);
+    const count = (id: string) => withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["${id}"] }).filter((f) => f.state.v > 0).length`);
+    await expect.poll(() => count("cc-districts-fill"), { timeout: 10_000 }).toBeGreaterThan(0);
+    if (islands) await expect.poll(() => count("cc-districts-halo"), { timeout: 10_000 }).toBeGreaterThan(0);
+    else expect(await count("cc-districts-halo")).toBe(0);
+    onlyOurHost(served);
+  });
+}

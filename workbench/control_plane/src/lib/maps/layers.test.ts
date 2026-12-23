@@ -40,6 +40,9 @@ import {
   markerSource,
   regionFill,
   regionLayers,
+  TINY_LAND_HALO,
+  ISLAND_DISTRICTS,
+  districtLayers,
   regionLegend,
   regionStops,
   ringData,
@@ -299,6 +302,18 @@ describe("item 5: regions by feature state", () => {
 describe("the districts of India (MAPS-1b-ii)", () => {
   const compose = (over: Record<string, unknown> = {}) =>
     composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, ...over });
+
+  it("each district gets the light edge, and only an island district gets the halo (task 6494)", () => {
+    const layers = districtLayers(palette(), 50);
+    const halo = layers.find((l) => l.id === LAYERS.districtsHalo)!;
+    expect(halo.paint).toMatchObject({ "line-width": TINY_LAND_HALO });
+    expect("filter" in halo && halo.filter).toEqual(ISLAND_DISTRICTS);
+    const edge = layers.find((l) => l.id === LAYERS.districtsEdge)!;
+    expect("filter" in edge).toBe(false);
+    const dark = districtLayers({ ...palette(), regionEdge: null }, 50).map((l) => l.id);
+    expect(dark).toContain(LAYERS.districtsHalo);
+    expect(dark).not.toContain(LAYERS.districtsEdge);
+  });
 
   it("the file and its layers are in the style only when a value is of a district", () => {
     expect(hasDistricts({ "IN-KL-595": 1 })).toBe(true);
