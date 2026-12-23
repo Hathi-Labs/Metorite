@@ -37,6 +37,15 @@ went red. Commit first, and restore with ``git checkout``.
   ``test_the_card_limit_is_under_the_provider_budget``.
 * K, fix round 2. ``usage._intl``: cut ``Decimal(x)`` to 2 places half-even.
   ``test_the_numbers_read_as_the_billing_page_writes_them``.
+
+Task 6482, each run on 2026-12-23:
+
+* N1. ``usage``: remove the finite guard, in ``_intl`` and in
+  ``_row_credits``. ``test_a_value_that_is_not_finite_never_raises`` and
+  ``test_a_console_value_that_is_not_finite_gives_no_credit_total``.
+* N2. ``usage._intl``: ``cut < 0`` for ``cut.is_signed()``, or
+  ``usage_rupees_text`` puts the sign after the rupee sign.
+  ``test_a_negative_number_reads_as_intl_writes_it``.
 """
 
 from __future__ import annotations
@@ -405,6 +414,83 @@ def test_the_numbers_read_as_the_billing_page_writes_them(credits, shown, rupees
     assert usage.usage_credits_text(value) == shown
     assert usage.usage_rupees_text(value) == rupees
     assert usage.usage_credits_text(credits) == shown  # the 4-place text of the report
+
+
+#: Task 6482. Negative totals, from ``formatCredits`` and ``formatRupees`` of
+#: ``billing.ts`` in node 20.20.2:
+#: node -e 'const r=a=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",
+#:   maximumFractionDigits:2}).format(a);const c=x=>new Intl.NumberFormat("en-IN",
+#:   {maximumFractionDigits:Math.abs(x)<100&&!Number.isInteger(x)?1:0}).format(x);
+#:   for(const s of ["-1.5","-0.04","-0.0000","-12345.678","-0.9685","-1234567.5"])
+#:   console.log(JSON.stringify([s,c(Number(s)),r(Number(s)*10)]))'
+NEGATIVE_TS = [
+    ("-1.5", "-1.5", "-\u20b915.00"),
+    ("-0.04", "-0", "-\u20b90.40"),
+    ("-0.0000", "-0", "-\u20b90.00"),
+    ("-12345.678", "-12,346", "-\u20b91,23,456.78"),
+    ("-0.9685", "-1", "-\u20b99.69"),
+    ("-1234567.5", "-12,34,568", "-\u20b91,23,45,675.00"),
+]
+
+
+@pytest.mark.parametrize("credits,shown,rupees", NEGATIVE_TS)
+def test_a_negative_number_reads_as_intl_writes_it(credits, shown, rupees) -> None:
+    assert usage.usage_credits_text(Decimal(credits)) == shown
+    assert usage.usage_rupees_text(Decimal(credits)) == rupees
+
+
+#: The same node command, for NaN and the two infinities. ``sNaN`` is no
+#: JavaScript value, and it reads as NaN.
+NOT_FINITE = [
+    ("NaN", "NaN", "\u20b9NaN"),
+    ("sNaN", "NaN", "\u20b9NaN"),
+    ("Infinity", "\u221e", "\u20b9\u221e"),
+    ("-Infinity", "-\u221e", "-\u20b9\u221e"),
+]
+
+
+@pytest.mark.parametrize("credits,shown,rupees", NOT_FINITE)
+def test_a_value_that_is_not_finite_never_raises(credits, shown, rupees) -> None:
+    assert usage.usage_credits_text(Decimal(credits)) == shown
+    assert usage.usage_rupees_text(Decimal(credits)) == rupees
+    facts = {"start": "2026-12-14", "end": "2026-12-20", "questions": 12,
+             "credits": credits}
+    assert feed._usage_week_line(facts) == (
+        "12 questions \u00b7 14 to 20 Dec. No credit total from billing.")
+
+
+@pytest.mark.parametrize("credits", ["NaN", "sNaN", "Infinity", "-Infinity",
+                                     float("nan"), float("inf")])
+def test_a_console_value_that_is_not_finite_gives_no_credit_total(
+        world, monkeypatch, credits) -> None:
+    """The real ``_console_credits`` runs on a faked door. One bad row makes
+    the whole answer no answer, so the card has no total and the source is ok."""
+    async def door(door, *, actor_email, scope=None, window=None):
+        return 200, {"windowDays": 7, "rows": [
+            {"member": "asha.rao@usage.test", "credits": "2.5"},
+            {"member": "bala.k@usage.test", "credits": credits}]}
+
+    monkeypatch.setattr(usage, "_console_credits", _REAL_CONSOLE_CREDITS)
+    monkeypatch.setattr(usage, "billing_read_on_console", door)
+    monkeypatch.setattr(usage, "is_wired", lambda: True)
+    answer = run_feed(_user(*ADMIN))
+    assert answer["sources"]["org_usage"] == "ok"
+    [card] = _cards(answer)
+    assert card["facts"]["credits"] is None and card["facts"]["rupees"] is None
+    assert card["why"] == "12 questions \u00b7 14 to 20 Dec. No credit total from billing."
+
+
+@pytest.mark.parametrize("credits", ["NaN", "Infinity", "-Infinity"])
+def test_the_own_read_takes_no_value_that_is_not_finite(monkeypatch, credits) -> None:
+    """The member's own page reads the same Console value (``_own_credits``)."""
+    import asyncio
+
+    async def door(door, *, actor_email, scope=None, window=None):
+        return 200, {"windowDays": 7, "member": ME, "rows": [{"credits": credits}]}
+
+    monkeypatch.setattr(usage, "billing_read_on_console", door)
+    monkeypatch.setattr(usage, "is_wired", lambda: True)
+    assert asyncio.run(usage._own_credits(ME, START, END)) is None
 
 
 def test_the_brief_never_takes_the_card() -> None:

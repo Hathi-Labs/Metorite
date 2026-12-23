@@ -620,6 +620,9 @@ class TestTheCsv:
       cases of ``test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them``.
     * Task 6474: ``_name_key`` loses the Ð and ð entries and the U+00B7 drop:
       red the last four cases of the same test.
+    * Task 6482, run on 2026-12-23: the rupee value of ``report_csv_rows``
+      goes back to a half-even ``quantize`` of the exact Decimal: red the
+      0.9685 and 1.4255 cases of ``test_the_csv_rupees_round_as_the_tab_rounds``.
     """
 
     @pytest.fixture(autouse=True)
@@ -680,6 +683,22 @@ class TestTheCsv:
         lines = _parse(report_csv(_report([_row("b@x.test", "Bala", credits="2.5000")])))
         assert "₹" in lines[-1][0]
         assert not any("₹" in cell for line in lines[:-1] for cell in line)
+
+    @pytest.mark.parametrize("credits,rupees", [
+        # Task 6482. Half-even on the exact Decimal gave 9.68 and 14.26.
+        ("0.9685", "9.69"),
+        ("1.4255", "14.25"),
+        # An ordinary value, with no grouping comma.
+        ("12345.6780", "123456.78"),
+    ])
+    def test_the_csv_rupees_round_as_the_tab_rounds(self, credits, rupees) -> None:
+        from gateway.routes.admin.usage import report_csv, usage_rupees_text
+
+        report = _report([])
+        report["company"]["credits"] = credits
+        words = _parse(report_csv(report))[-1][0]
+        assert words.endswith(f"{credits} credits for the whole company (₹{rupees})")
+        assert usage_rupees_text(credits).replace(",", "") == f"₹{rupees}"
 
     def test_accented_names_sort_as_the_tab_sorts_them(self) -> None:
         """Fix round 1. The tab sorts by ``localeCompare`` with ``sensitivity:
