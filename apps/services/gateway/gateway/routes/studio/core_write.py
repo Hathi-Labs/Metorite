@@ -32,6 +32,9 @@ The answer of a done write is the id and ``updated_at`` only. A PATCH of a deal
 answers the whole deal, and an app with no declared read would get it. A refusal
 gives the status and the sentence of the app, and never its body: the 412 of
 ``projects.core.require_precondition`` holds the whole record in ``current``.
+
+⚠️ Import ``gateway.routes.crm`` only inside a function. The CRM package reaches
+``admin.me``, which imports this package, so an import at the top is a cycle.
 """
 
 from __future__ import annotations
@@ -59,8 +62,6 @@ from acb_common.app_manifests import (
 )
 from fastapi import HTTPException, Request
 from gateway import app_requests
-from gateway.routes.crm.core import CLOSING_TYPES
-from gateway.routes.crm.currency import normalise_currency
 from gateway.routes.projects.core import assert_holds_tasks, assert_project_open_for_writes
 from gateway.routes.studio import door_op
 from pydantic import BaseModel, ValidationError
@@ -124,6 +125,8 @@ _YEARS = range(1900, 3000)
 #: sentence of ours. The sentence of Projects names the project.
 PROJECT_ARCHIVED = "project_archived"
 PROJECT_HOLDS_NO_TASKS = "project_holds_no_tasks"
+#: The code of the CRM for a stage that the pipeline of the deal does not list.
+STAGE_NOT_IN_PIPELINE = "stage_not_in_pipeline"
 
 #: The words of what a stage move does by itself (``crm.pipeline``).
 CLOSES_LINE = "This closes the deal and can start automations."
@@ -351,6 +354,8 @@ def _side_effects(args: Mapping[str, Any], deal: Mapping[str, Any],
     """What ``crm.pipeline.apply_status_transition`` does by itself on a move to
     *stage*: the line under the title, and the notes. A move to the stage that
     the deal has does nothing."""
+    from gateway.routes.crm.core import CLOSING_TYPES
+
     if args["status_id"] == str(deal.get("status_id") or ""):
         return "", []
     closes = stage["type"] in CLOSING_TYPES
@@ -360,7 +365,26 @@ def _side_effects(args: Mapping[str, Any], deal: Mapping[str, Any],
     return CLOSES_LINE if closes else "", notes
 
 
+async def _in_pipeline(request: Request, deal: Mapping[str, Any], stage_id: str) -> None:
+    """Refuse a stage that the pipeline of the deal does not list, as
+    ``crm.records._check_stage_in_pipeline`` does after Approve. A pipeline with
+    no listed stage takes any. For a deal with no pipeline the CRM decides at
+    the write, because its rule there follows a flag that this read cannot see."""
+    if not deal.get("pipeline_id") or stage_id == str(deal.get("status_id") or ""):
+        return
+    rows = await _read(request, _get("/crm/pipelines"))
+    for row in rows if isinstance(rows, list) else ():
+        if str(row.get("id")) == str(deal["pipeline_id"]):
+            listed = {str(s.get("id")) for s in row.get("stages") or ()}
+            if listed and stage_id not in listed:
+                raise HTTPException(status_code=422, detail={
+                    "code": STAGE_NOT_IN_PIPELINE,
+                    "message": "This stage is not in the pipeline of the deal."})
+
+
 async def _deal_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
+    from gateway.routes.crm.currency import normalise_currency
+
     read = studio_read_op("crm", "get_deal")
     if read is None:  # the manifest fence holds it
         raise Unavailable
@@ -371,6 +395,7 @@ async def _deal_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Ca
     line, notes = "", []
     if "status_id" in args:
         stage = names["status_id"][args["status_id"]]
+        await _in_pipeline(request, deal, args["status_id"])
         line, notes = _side_effects(args, deal, stage)
         if stage["type"] == "lost" and args["status_id"] != str(deal.get("status_id") or "") \
                 and not (args.get("lost_reason_id") or deal.get("lost_reason_id")):

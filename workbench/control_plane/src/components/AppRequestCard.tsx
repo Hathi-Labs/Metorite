@@ -52,6 +52,7 @@ import {
   REQUEST_HINT,
   REQUEST_TITLE,
   askLine,
+  askingAppRow,
   askerMark,
   canDecide,
   cardChange,
@@ -162,11 +163,13 @@ export function AppRequestCardView({
   // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
   // BRAIN-8c: a change of a CRM deal or a new task shows by name, with the old values, in place of the raw call.
   const change = cardChange(request);
-  const rows = change ? changeRows(change, zone)
+  const rows = change ? [...askingAppRow(request), ...changeRows(change, zone)]
     : payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
   const hard = request.class === "C";
+  // BRAIN-8c: only a screen of an app asks for a core write, so its values are text of the app in each host.
+  const writer: RequestAsker = change ? "app" : asker;
   const decide = (decision: AppRequestDecision) => {
     if (armed && !busy) onDecide(decision);
   };
@@ -197,8 +200,8 @@ export function AppRequestCardView({
 
           <div data-app-request-payload="">
             <p className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Icon name={ASKER_ICON[asker] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
-              {askerMark(asker)}
+              <Icon name={ASKER_ICON[writer] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
+              {askerMark(writer)}
             </p>
             <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
               {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}

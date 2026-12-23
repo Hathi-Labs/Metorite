@@ -571,6 +571,7 @@ export const CORE_REFUSED_SENTENCE = "This change was refused, so nothing was sa
 export const CORE_NO_ACCESS_SENTENCE = "You cannot change this record. You do not have access to it, or it is gone.";
 export const CORE_REFUSED_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
   record_changed: "This record changed after the card was made, so ask for the change again.",
+  stage_not_in_pipeline: "This stage is not in the pipeline of the deal, so choose another stage.",
   project_archived: "This project is archived, so it takes no new task.",
   project_holds_no_tasks: "A space or a folder holds no tasks. Choose a project in it.",
   payload_too_large: "This change is too large for the card to show. Make it smaller.",

@@ -430,10 +430,20 @@ export function askerText(request: Pick<AppRequest, "card" | "client_via">): str
   return host && host !== label.toLowerCase() ? `${label} · ${host}` : label;
 }
 
+/** BRAIN-8c. The line under the title of a core write. */
+export const CORE_ASK_LINE = "An app asks for this change.";
+
+/** BRAIN-8c. The name of the app that asks for a core write, as a value under the mark. */
+export function askingAppRow(request: Pick<AppRequest, "card">): PayloadRow[] {
+  const name = request.card.app_name;
+  return typeof name === "string" && name ? [{ key: "app", label: "App", value: withoutBidi(name) }] : [];
+}
+
 /** The line under the title: who asks to change which app. A screen reads "This app asks to change …" (STU-L1d D3). */
 export function askLine(request: Pick<AppRequest, "card" | "client_via" | "app">, asker: RequestAsker = "agent"): string {
-  // BRAIN-8c: a core write changes the CRM or Projects, and `app_name` is the app that asks.
-  if (request.card.change) return `${request.card.app_name ? `The app ${request.card.app_name}` : "An app"} asks for this change.`;
+  // BRAIN-8c: a core write changes the CRM or Projects, and `app_name` is the app that asks. The owner of the app
+  // writes that name, so it never stands in this line of the server. It is a row under the mark (`askingAppRow`).
+  if (request.card.change) return CORE_ASK_LINE;
   const who = asker === "app" ? "This app" : askerText(request);
   return `${who} asks to change ${request.card.app_name || request.app}.`;
 }

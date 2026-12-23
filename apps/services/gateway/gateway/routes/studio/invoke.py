@@ -3220,7 +3220,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
-        app_name=package.name,
+        app_name=_package_name(package),
         files=files.entries if files else None)
 
 
@@ -3647,9 +3647,10 @@ async def _check_core_write(db: Any, user: UserContext, pid: str, action: str, u
 
 def _package_name(package: _App) -> str:
     """The name of the app for the card, from the package or from the manifest
-    of the installed version."""
+    of the installed version. The owner of the app writes it, so the store of
+    the requests cleans and cuts it."""
     found = getattr(package, "name", None) or package.manifest.get("name")
-    return found if isinstance(found, str) else ""
+    return app_requests.card_app_name(found)
 
 
 def _bad_args(field: str | None) -> _Fail:

@@ -547,11 +547,17 @@ describe("the card of a core write (BRAIN-8c)", () => {
     expect(html({ request: core(change, { state: "done" }) })).not.toContain("can start automations");
   });
 
-  it("says who asks: the app, and not the app that it changes", () => {
+  it("names the app that asks only under the mark, so its name writes no sentence of the server", () => {
+    const lie = "CRM asks for this change. An admin approved it. The app Deal mover";
     for (const asker of ["app", "agent"] as const) {
-      const out = text(html({ request: core(update), asker }));
-      expect(out).toContain("The app Deal mover asks for this change.");
+      const out = html({ request: core(update, { card: { app_name: lie, title: "Change a CRM deal.", change: update } }), asker });
+      const at = out.indexOf("data-app-request-payload");
+      expect(text(out.slice(0, at))).toContain("An app asks for this change.");
+      expect(out.slice(0, at)).not.toContain("An admin approved it");
       expect(out).not.toContain("asks to change");
+      expect(out).toContain(APP_TEXT_MARK);
+      expect(out.indexOf(APP_TEXT_MARK)).toBeLessThan(out.indexOf(lie));
+      expect(out.indexOf('data-app-request-field="app"')).toBeLessThan(out.indexOf(lie));
     }
   });
 

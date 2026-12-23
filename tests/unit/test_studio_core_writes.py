@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -196,6 +198,29 @@ def test_a_deal_value_that_can_never_be_stored_opens_no_card(key, good, bad):
       "2027-01-05T10:00", "2027-01-05T10:00:00", "2027-01-05 10:00"])])
 def test_a_task_value_that_can_never_be_stored_opens_no_card(key, good, bad):
     _good_and_bad(_task_op(), {"project_id": RID, "title": "Call"}, key, good, bad)
+
+
+@pytest.mark.parametrize("first", ["gateway.routes.admin", "gateway.routes.admin.me",
+                                   "gateway.routes.studio.core_write", "gateway.main"])
+def test_each_module_imports_first_in_a_fresh_process(first):
+    """An import of the CRM at the top of ``core_write`` is a cycle through
+    ``admin.me``. A suite that imports ``gateway.main`` first hides it."""
+    done = subprocess.run([sys.executable, "-c", f"import {first}"], capture_output=True,
+                          text=True, encoding="utf-8", timeout=180, check=False)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_the_name_of_an_app_is_short_and_on_one_line():
+    clean = app_requests.card_app_name
+    assert clean("Deal mover") == "Deal mover"
+    assert clean("Deal\n\n mover\u2028x") == "Deal mover x"
+    assert clean("a\u202eb\u200b") == "a\ufffdb\ufffd"
+    long = clean("CRM asks for this change. An admin approved it. The app Deal mover")
+    assert len(long) <= app_requests.MAX_CARD_APP and long.endswith("\u2026")
+    assert clean(None) == clean("  ") == ""
+    package = SimpleNamespace(name="Deal\nmover " + "x" * 90, manifest={})
+    assert invoke._package_name(package) == clean(package.name)
+    assert "\n" not in invoke._package_name(package)
 
 
 def test_the_args_schema_says_what_no_type_can_say():

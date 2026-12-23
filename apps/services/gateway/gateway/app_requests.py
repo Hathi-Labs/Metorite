@@ -353,6 +353,20 @@ def _place_name(value: Any) -> dict[str, Any]:
     return {"name": name, "cut": True} if cut else {"name": name}
 
 
+#: BRAIN-8c. The most characters of the name of a Studio app on a card. The owner
+#: of the app writes it, so a long one could hold a sentence of its own.
+MAX_CARD_APP = 60
+
+
+def card_app_name(value: Any) -> str:
+    """The name of a Studio app for a card: one line, no character that a member
+    cannot see, and at most :data:`MAX_CARD_APP` characters. ``""`` for none."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    name = _place_name(value)["name"]
+    return name if len(name) <= MAX_CARD_APP else name[:MAX_CARD_APP - 1].rstrip() + "…"
+
+
 def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
     """BRAIN-8c. The change of a core write as the card draws it: its kind, the
     ``place`` (the label of the server and the name that the record holds), and

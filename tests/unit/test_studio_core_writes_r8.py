@@ -422,6 +422,28 @@ async def test_a_lost_stage_with_no_reason_opens_no_card(live, deal):
     assert (r.status_code, r.json()["detail"]["field"]) == (422, "lost_reason_id")
 
 
+async def test_a_stage_of_another_pipeline_opens_no_card(live, deal):
+    s = live.s
+    line = str(s.one("INSERT INTO crm_pipelines (organization_id, name, position) VALUES"
+                     " (CAST(:o AS uuid), 'Ovens only', 50) RETURNING id", o=s.org))
+    with live.admin.begin() as c:
+        c.execute(text("UPDATE crm_deals SET pipeline_id = CAST(:p AS uuid)"
+                       " WHERE id = CAST(:d AS uuid)"), {"p": line, "d": deal})
+    args = {"record_id": deal, "status_id": live.won}
+    # A pipeline that lists no stage takes any of them.
+    assert (await _ask(live, OWNER, "refresh", args)).status_code == 202
+    for stage in (live.new, live.signed):
+        s.one("INSERT INTO crm_pipeline_stages (organization_id, pipeline_id, status_id, position)"
+              " VALUES (CAST(:o AS uuid), CAST(:p AS uuid), CAST(:s AS uuid), 1)"
+              " RETURNING pipeline_id", o=s.org, p=line, s=stage)
+    before = _open(live)
+    r = await _ask(live, OWNER, "refresh", {**args, "amount": 1})
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "stage_not_in_pipeline"), r.text
+    assert _open(live) == before
+    r = await _ask(live, OWNER, "refresh", {**args, "status_id": live.signed})
+    assert r.status_code == 202, r.text
+
+
 async def test_the_card_shows_both_currencies_when_the_currency_changes(live, deal):
     card = await _card(live, OWNER, "refresh",
                        {"record_id": deal, "amount": 100, "currency": "USD"})
