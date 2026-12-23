@@ -59,6 +59,18 @@ from tests.unit.test_admin_groups import (  # noqa: F401 - `db` is a fixture
     db,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_run_as_consent(monkeypatch):
+    """SHARE-4: the fake database here holds no package install. The end of a
+    run-as consent has its own suite (``test_studio_run_as_access_r8.py``)."""
+    from gateway.routes.admin import _run_as
+
+    async def none(_db, *, member, actor_email):
+        return 0
+
+    monkeypatch.setattr(_run_as, "end_lost_run_as", none)
+
 REPO = Path(__file__).resolve().parents[2]
 ORG = "00000000-0000-0000-0000-00000000000a"
 MEMBER = build_access(["integrations:use:*", "feature:chat"], roles=["member"])

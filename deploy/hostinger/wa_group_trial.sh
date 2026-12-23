@@ -19,7 +19,7 @@
 #
 # No command prints a secret, a key, a message, a name or a phone.
 #
-# Five settings, for a host that is not the Hostinger box. Each default
+# Six settings, for a host that is not the Hostinger box. Each default
 # gives the Hostinger behaviour:
 #   APP_DIR          the checkout that holds the service and the unit file.
 #                    Give a clone that root owns, where one exists.
@@ -32,12 +32,14 @@
 #   WA_BUILD         `always` (the default) builds at each install.
 #                    `if-changed` builds only when the git tree of the service
 #                    differs from the stamp of the binary (source.tree).
+#   WA_GO_IMAGE      the Go image of the build. The default is the tag below.
+#                    A host can give the same version with its digest.
 #   WA_ROOT          a prefix for each absolute path that the script writes.
 #                    Empty (the default) on a box. A test sets a temp folder.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/acb/app}"
-go_image="golang:1.26.12"
+go_image="${WA_GO_IMAGE:-golang:1.26.12}"
 unit="acb-wa-group-trial"
 user_name="acb-wa-trial"
 root="${WA_ROOT:-}"
@@ -239,5 +241,5 @@ case "${1:-}" in
     sleep 3
     systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
     echo "    $unit is active with the binary of this commit" ;;
-  *) sed -n '2,36p' "$0"; exit 2 ;;
+  *) sed -n '2,38p' "$0"; exit 2 ;;
 esac

@@ -1036,6 +1036,12 @@ class _FakeDB:
             self.run_as_reads.append((s, str(p.get("member") or "")))
             return _Rows([])
 
+        # SHARE-4: a writer of access reads the installs that hold a consent.
+        # The fake holds none, so no consent ends. `test_studio_run_as_access_r8.py`
+        # proves the end on a real Postgres (R8).
+        if "FROM package_install" in s and "run_as_consented_at IS NOT NULL" in s:
+            return _Rows([])
+
         raise AssertionError(f"unhandled SQL in fake: {s}")
 
 

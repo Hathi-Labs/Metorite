@@ -19,7 +19,7 @@ and :func:`resume_install`. :func:`set_version` (PKG-8a) holds the UPDATE of
 promotion of §6.2 (PKG-11a) holds the UPDATE of the scope:
 :func:`promote_to_group`. :func:`set_run_as` (WS-STU B6a) holds the UPDATE of the three ``run_as``
 columns, and :func:`set_run_as_consent` (B6c-2) the UPDATE of the consent
-alone. The hermetic suite scans ``apps/`` and
+alone. :func:`set_role_map` (SHARE-1a) holds the UPDATE of ``role_map``. The hermetic suite scans ``apps/`` and
 ``packages/`` for a write outside this module. The member purge deletes rows,
 and that stays legal.
 
@@ -75,6 +75,21 @@ column, for the named member, under the org lock. ``read_run_as`` answers
 it, and the run fails closed with no consent. :func:`runs_named`
 (STU-B6c-3b) lists the active installs that name one member, with the
 setter and the consent, for the consent screen and the Studio needs row.
+
+**The roles of an install (WS-STU SHARE-1a, task 6550).** :func:`set_role_map`
+writes ``role_map`` of one install under the org lock, and answers the counts
+of the old map. :func:`read_role_map` reads it with no lock. NULL gives no
+role. A key is a role that the INSTALLED version declares, or the reserved
+role ``+editor``. A subject passes ``normalize_grant_subject`` (D12), and a
+group must exist in the bound org (``org_groups``, the group list of the grant
+routes). The store does not check that an address is a member: a role gives
+nothing to a person who does not see the install.
+
+**The consent ends with the access (WS-STU SHARE-4).** A member who loses the
+access and comes back must consent again. :func:`consented_runs` lists the
+installs with a consent, and :func:`end_run_as_consents` clears the stamp. The
+name in ``run_as`` stays. ``routes/admin/_run_as.end_lost_run_as`` decides who
+lost the access, and each admin writer of access calls it in its transaction.
 
 **The disposal.** Each of the three takes the org lock of :func:`install`
 and its two guards, and finds the install in the bound org only. An id of
@@ -219,6 +234,7 @@ from typing import Any
 from acb_auth.permissions import normalize_grant_subject
 from acb_common.app_manifests.shell_manifest import SystemContribution, load_contributes
 from acb_common.db import TenantUnbound
+from acb_common.studio_access import EDITOR
 from acb_common.studio_manifest import CONTRIBUTION_POINTS
 from sqlalchemy import text
 
@@ -1599,6 +1615,51 @@ async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RunAsCle
     return cleared
 
 
+#: WS-STU SHARE-4. The installs of the bound org that hold a consent, for one
+#: member or for each member. An install in any state counts, because a paused
+#: install can start again.
+_CONSENTED_RUNS_SQL = (
+    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version, run_as "
+    f"FROM package_install WHERE organization_id = {_BOUND_ORG} AND run_as IS NOT NULL "
+    "AND run_as_consented_at IS NOT NULL "
+    "AND (CAST(:member AS text) IS NULL OR run_as = CAST(:member AS text)) ORDER BY id"
+)
+
+#: WS-STU SHARE-4. The end of a consent. It writes no refusal, so the needs row
+#: asks the member again when they come back.
+_END_CONSENTS_SQL = (
+    "UPDATE package_install SET run_as_consented_at = NULL "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND run_as_consented_at IS NOT NULL"
+)
+
+
+async def consented_runs(db: Any, *, member: str | None = None) -> list[RunAsCleared]:
+    """The installs of the bound org that hold a consent (WS-STU SHARE-4), of
+    *member*, or of each member when *member* is None. ``was`` is the member.
+
+    The function takes the org lock BEFORE its read. So a consent that holds
+    the lock commits first, and this read sees it. A *member* that is not an
+    address gives [] and takes no lock."""
+    who = None if member is None else member.strip().lower()
+    if who is not None and "@" not in who:
+        return []
+    await _lock_org(db, "a run_as consent end")
+    rows = (await db.execute(text(_CONSENTED_RUNS_SQL), {"member": who})).all()
+    return [RunAsCleared(
+        install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]), scope_subject=str(r[3]),
+        version=None if r[4] is None else int(r[4]), was=str(r[5])) for r in rows]
+
+
+async def end_run_as_consents(db: Any, install_ids: Sequence[str]) -> None:
+    """Clear the consent of each install of *install_ids* in the bound org
+    (WS-STU SHARE-4). The caller holds the org lock from
+    :func:`consented_runs`, in the same transaction. No id runs no statement."""
+    ids = [_install_id(i) for i in install_ids]
+    if ids:
+        await db.execute(text(_END_CONSENTS_SQL), {"ids": ids})
+
+
 async def read_run_as(db: Any, *, install_id: str) -> RunAs | None:
     """The member of a run with no viewer of the install *install_id* of the
     bound org, or None when the bound org has no install with this id (B6a).
@@ -1800,3 +1861,168 @@ async def set_version(
     return Install(
         id=install_id, app_id=app, version=ver, scope_kind=kind, scope_subject=subject,
         installed_by=str(row[1]), ends_at=row[2], contributions=tuple(wanted))
+
+
+# ── The roles of an install (WS-STU SHARE-1a) ───────────────────────────────
+
+#: The most roles and the most subjects, over all roles, of one role map.
+MAX_MAP_ROLES = 20
+MAX_MAP_SUBJECTS = 200
+
+#: The map of one install of the bound org and the roles of its installed
+#: version. ``ORDER BY`` is not needed: the id is the primary key.
+_ROLE_MAP_SQL = (
+    "SELECT package_install.role_map, package_install.version, v.manifest->'roles' "
+    "FROM package_install LEFT JOIN app_versions AS v "
+    "ON v.organization_id = package_install.organization_id "
+    "AND v.app_id = package_install.app_id AND v.version = package_install.version "
+    f"WHERE package_install.organization_id = {_BOUND_ORG} "
+    "AND package_install.id = CAST(:install AS uuid)"
+)
+_ROLE_MAP_LOCK_SQL = _ROLE_MAP_SQL + " FOR UPDATE OF package_install"
+
+#: The new map of one install of the bound org. NULL clears it.
+_SET_ROLE_MAP_SQL = (
+    "UPDATE package_install SET role_map = CAST(:map AS jsonb), updated_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid)"
+)
+
+
+class RoleMapRefused(InstallError):
+    """A role map that the store does not take (422). The codes: ``bad_role_map``,
+    ``unknown_role``, ``unknown_group`` and ``no_version``. No message names an
+    address."""
+
+
+@dataclass(frozen=True)
+class RoleMap:
+    """The roles of one install (SHARE-1a). ``roles`` are the names that a map
+    of the installed version may hold, ``+editor`` last. ``role_map`` is the
+    stored map, and ``{}`` when the install gives no role."""
+
+    install_id: str
+    version: int | None
+    roles: tuple[str, ...]
+    role_map: dict[str, tuple[str, ...]]
+
+
+def _stored_map(raw: Any) -> dict[str, tuple[str, ...]]:
+    """The stored map, sorted. A value of another shape gives no entry."""
+    if isinstance(raw, str | bytes):
+        raw = json.loads(raw)
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(role): tuple(str(s) for s in raw[role]) for role in sorted(raw)
+            if isinstance(raw[role], list)}
+
+
+def _map_roles(raw: Any) -> tuple[str, ...]:
+    """The roles that an install of these declared roles gives, ``+editor`` last."""
+    if isinstance(raw, str | bytes):
+        raw = json.loads(raw)
+    declared = [r for r in raw if isinstance(r, str)] if isinstance(raw, list) else []
+    return (*(r for r in declared if r != EDITOR), EDITOR)
+
+
+def clean_role_map(raw: Any) -> dict[str, tuple[str, ...]]:
+    """The role map *raw* of a request in its stored form, or
+    :class:`RoleMapRefused`. Pure.
+
+    *raw* is ``{role: [subject, ...]}``, and None or ``{}`` for no map. Each
+    subject passes the one grammar (D12) and is stored folded, once for each
+    role, in order. A role with no subject leaves the map. The caps count what
+    the caller sent, before the fold."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise RoleMapRefused("bad_role_map", "A role map is an object of roles and lists.")
+    if len(raw) > MAX_MAP_ROLES:
+        raise RoleMapRefused("bad_role_map", f"A role map holds at most {MAX_MAP_ROLES} roles.")
+    out: dict[str, tuple[str, ...]] = {}
+    total = 0
+    for i, (role, subjects) in enumerate(sorted(raw.items(), key=lambda kv: str(kv[0])), start=1):
+        if not isinstance(role, str) or not isinstance(subjects, list | tuple):
+            raise RoleMapRefused("bad_role_map", f"Role {i} of the map takes a list of subjects.")
+        total += len(subjects)
+        if total > MAX_MAP_SUBJECTS:
+            raise RoleMapRefused(
+                "bad_role_map", f"A role map holds at most {MAX_MAP_SUBJECTS} subjects.")
+        clean: set[str] = set()
+        for place, subject in enumerate(subjects, start=1):
+            try:
+                if not _plain(subject, limit=MAX_SUBJECT_BYTES):
+                    raise ValueError
+                clean.add(normalize_grant_subject(str(subject)))
+            except ValueError:
+                raise RoleMapRefused(
+                    "bad_role_map", f"Subject {place} of role {i} is not org, group:<slug> "
+                    "or an address.") from None
+        if clean:
+            out[role] = tuple(sorted(clean))
+    return out
+
+
+async def _check_map_groups(db: Any, role_map: Mapping[str, tuple[str, ...]]) -> None:
+    """Refuse a group that the bound org does not have, through the one group
+    list (:func:`group_exists` reads the same list). A group of another org is
+    unknown too. A map with no group reads nothing."""
+    named = {s for subjects in role_map.values() for s in subjects if _kind_of(s) == "group"}
+    if not named:
+        return
+    bound = (await db.execute(text(_ORG_SQL))).first()
+    org = bound[0] if bound is not None else None
+    if not org:
+        raise TenantUnbound("a group read needs a session bound to a tenant")
+    known = {f"group:{str(g['slug']).lower()}" for g in await org_groups(db, org)}
+    missing = sorted(named - known)
+    if missing:
+        raise RoleMapRefused(
+            "unknown_group", f"Your organization has no group {missing[0]!r}.")
+
+
+async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[RoleMap, dict[str, int]]:
+    """Set the role map of the install *install_id*, and answer the new map and
+    the count of the subjects of each old role (SHARE-1a).
+
+    *db* is a session that the caller opened with ``tenant_session(org)``.
+    None or ``{}`` clears the map. The function checks the shape before the
+    first statement. Then it takes the org lock and the row lock, and checks
+    each role against the version that the install runs. A draft install has no
+    version, so it takes no map. An id that no install of the bound org has
+    raises :class:`InstallNotFound`. Each refusal writes nothing.
+
+    The store does not check who calls. The route owns that check."""
+    install = _install_id(install_id)
+    clean = clean_role_map(role_map)
+    await _lock_org(db, "a role map change")
+    row = (await db.execute(text(_ROLE_MAP_LOCK_SQL), {"install": install})).first()
+    if row is None:
+        raise InstallNotFound("install_not_found", "No install has this id.")
+    roles = _map_roles(row[2])
+    if clean and row[1] is None:
+        raise RoleMapRefused("no_version", "This install runs no published version, so it "
+                             "takes no roles.")
+    for place, role in enumerate(sorted(clean), start=1):
+        if role not in roles:
+            raise RoleMapRefused(
+                "unknown_role", f"Role {place} of the map is no role of the installed version. "
+                f"Use one of: {', '.join(roles)}.")
+    await _check_map_groups(db, clean)
+    await db.execute(text(_SET_ROLE_MAP_SQL), {
+        "install": install,
+        "map": json.dumps({r: list(s) for r, s in clean.items()}) if clean else None})
+    was = {role: len(subjects) for role, subjects in _stored_map(row[0]).items()}
+    return RoleMap(install, None if row[1] is None else int(row[1]), roles, clean), was
+
+
+async def read_role_map(db: Any, *, install_id: str) -> RoleMap | None:
+    """The role map of the install *install_id* of the bound org, or None when
+    the bound org has no install with this id. A plain read: no write. The map
+    holds addresses, so only the owner of the package may read it. The route
+    owns that check."""
+    install = _install_id(install_id)
+    row = (await db.execute(text(_ROLE_MAP_SQL), {"install": install})).first()
+    if row is None:
+        return None
+    return RoleMap(install, None if row[1] is None else int(row[1]), _map_roles(row[2]),
+                   _stored_map(row[0]))

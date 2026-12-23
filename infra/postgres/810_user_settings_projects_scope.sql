@@ -1,5 +1,5 @@
 -- ============================================================================
--- 806_user_settings_projects_scope.sql - which projects the sidebar of a
+-- 810_user_settings_projects_scope.sql - which projects the sidebar of a
 -- person draws (WS-64 PJM-3, task 6513)
 -- ============================================================================
 -- Spec: project-docs/specs/one_projects_app.md §9g.3 rule 9 (D-OP-18)

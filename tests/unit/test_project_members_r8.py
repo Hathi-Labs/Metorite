@@ -140,6 +140,14 @@ def test_each_grant_write_locks_before_it_reads_the_right() -> None:
         assert 0 < src.index("await lock_grants(") < src.index("await " + right), fn.__name__
 
 
+def test_the_flip_is_the_owners() -> None:
+    """§9g.5: the flip is OWNER-GATE, so ``scripts/flag_flip.sh`` asks for the
+    owner's answer. Mutation: leave the flag out of ``OWNER_ONLY_FLAGS`` -> red."""
+    from acb_common.flag_registry import OWNER_ONLY_FLAGS
+
+    assert "project_members_orgs" in OWNER_ONLY_FLAGS
+
+
 def test_the_migration_is_an_expand() -> None:
     found = [p for p in (_ROOT / "infra/postgres").glob("*.sql")
              if "pm_project_grants_role_check" in p.read_text(encoding="utf-8")
