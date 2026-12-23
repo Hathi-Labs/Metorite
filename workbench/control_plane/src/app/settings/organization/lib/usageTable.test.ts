@@ -372,25 +372,14 @@ describe("the range of the tab (ORG-USAGE-2d)", () => {
     expect(indiaToday(new Date("2026-12-22T10:00:00Z"))).toBe("2026-12-22");
   });
 
-  // Fix round 1: today of the range is the later of the clock and the report.
-  it("today of the range follows the clock past midnight, and never falls behind the report", () => {
-    const shown = report({ window: { start: "2026-12-16", end: "2026-12-22", days: 7, tz: "Asia/Kolkata" } });
+  // Fix round 1: today of the range is the later of the clock and the server.
+  it("today of the range follows the clock past midnight, and never falls behind the server", () => {
     // 18:31 UTC on 22 Dec is 00:01 on 23 Dec in India.
-    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), shown, false)).toBe("2026-12-23");
-    // A clock that runs behind the server takes the end day of the report.
-    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), shown, false)).toBe("2026-12-22");
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), null, false)).toBe("2026-12-22");
-    const bad = report({ window: { start: "x", end: "not a day", days: 7, tz: "Asia/Kolkata" } });
-    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), bad, false)).toBe("2026-12-22");
-  });
-
-  // Task 6574: a link can name a range that ends after today.
-  it("a chosen range that ends after today does not move today", () => {
-    const linked = report({ window: { start: "2026-12-21", end: "2026-12-27", days: 7, tz: "Asia/Kolkata" } });
-    const now = new Date("2026-12-22T10:00:00Z");
-    expect(rangeToday(now, linked, true)).toBe("2026-12-22");
-    // So the check refuses a day after today that the admin picks.
-    expect(checkUsageRange("2026-12-21", "2026-12-23", rangeToday(now, linked, true)).range).toBeNull();
+    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), "2026-12-22")).toBe("2026-12-23");
+    // A clock that runs behind the server takes the server's today.
+    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), "2026-12-22")).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), "")).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), "not a day")).toBe("2026-12-22");
   });
 
   it("a 422 shows the server's reason", () => {

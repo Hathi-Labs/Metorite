@@ -1391,6 +1391,9 @@ opens the Usage tab on that week.
 - A linked range can end after today. The date inputs still take no day after
   today in India (task 6574).
 - A query that drops its range keeps the sort and the filter (task 6574).
+- Each read of a link drops the typed dates, also of the same link (task 6574).
+- A clock behind the server takes the end day of the last default report as
+  today (task 6574).
 - Fence: `lib/usageRangeFromSearch.test.ts`.
 
 **Done when:**

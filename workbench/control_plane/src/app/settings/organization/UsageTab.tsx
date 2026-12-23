@@ -91,6 +91,8 @@ interface UsageTabProps {
   rangeError: string;
   /** Read a chosen range, or the default 7 days for null. */
   onRange: (range: UsageRange | null) => void;
+  /** The end day of the last default report, or "" (`rangeToday`). */
+  serverToday?: string;
   /** The clock. A test injects one. Each use reads it again (fix round 1). */
   now?: () => Date;
   /** The timer of the quiet time. A test injects one (fix round 2). */
@@ -111,6 +113,7 @@ export default function UsageTab({
   range,
   rangeError,
   onRange,
+  serverToday = "",
   now = clockNow,
   schedule = timerSchedule,
 }: UsageTabProps) {
@@ -169,12 +172,12 @@ export default function UsageTab({
 
   // The inputs show the draft, else the days of the report on screen. Today
   // is read at each use, so a tab open past midnight takes the new day.
-  const today = rangeToday(now(), report, chosen);
+  const today = rangeToday(now(), serverToday);
   const inputs = draft ?? { start: report.window.start, end: report.window.end };
   const checked = draft ? checkDraft(draft.start, draft.end, today) : null;
   const current = checked ? checked.range : inputs;
   const onEdit = (field: "start" | "end", value: string) => {
-    const at = rangeToday(now(), report, chosen);
+    const at = rangeToday(now(), serverToday);
     const edit = editRange(inputs, field, value, at);
     setDraft(edit.draft);
     setDownload(NO_DOWNLOAD_FAULT);

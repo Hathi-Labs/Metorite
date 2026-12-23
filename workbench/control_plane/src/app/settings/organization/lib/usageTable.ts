@@ -313,15 +313,14 @@ export function indiaToday(now: Date = new Date()): string {
  * Today for the range check and the inputs' max (ORG-USAGE-2d fix round 1).
  * The tab reads it at each use, never once at mount, so a tab open past
  * midnight in India takes the new day. It is the later of the clock's day and
- * the end day of the default report, so a clock that runs behind the server
- * does not refuse the day that the server calls today. The end day of a chosen
- * range is not the server's today: a link can name a later day. So a chosen
- * range gives the clock's day.
+ * `serverToday`, so a clock that runs behind the server does not refuse the
+ * day that the server calls today. `serverToday` is the end day of the last
+ * DEFAULT report, or "". The end day of a chosen range never goes in it,
+ * because a link can name a later day.
  */
-export function rangeToday(now: Date, report: UsageReport | null, chosen: boolean): string {
+export function rangeToday(now: Date, serverToday: string): string {
   const today = indiaToday(now);
-  const end = chosen ? "" : (report?.window.end ?? "");
-  return /^\d{4}-\d{2}-\d{2}$/.test(end) && end > today ? end : today;
+  return /^\d{4}-\d{2}-\d{2}$/.test(serverToday) && serverToday > today ? serverToday : today;
 }
 
 /** The day number of an ISO day, or null for text that is not a real day. */
@@ -351,16 +350,6 @@ export function usageRangeFromSearch(search: string): UsageRange | null {
   const a = dayNumber(start);
   const b = dayNumber(end);
   return a === null || b === null || b < a ? null : { start, end };
-}
-
-/**
- * The `key` of the tab: the last good range that a link named, or `last` when
- * the query names none. So only a new range in a link remounts the tab, and
- * the sort and the filter stay when the query drops its range.
- */
-export function usageTabKey(search: string, last: string): string {
-  const linked = usageRangeFromSearch(search);
-  return linked ? `${linked.start}/${linked.end}` : last;
 }
 
 /**
