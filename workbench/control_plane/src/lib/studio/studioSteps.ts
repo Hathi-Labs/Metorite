@@ -519,6 +519,11 @@ function describeOne(
     case "studio_record_update":
       // BRAIN-3: a resend that made a PDF. Each other call keeps "Updated a record".
       return !running && renderedResult(result) ? { kind: "edit", label: "Made a PDF" } : null;
+    case "studio_image":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {
