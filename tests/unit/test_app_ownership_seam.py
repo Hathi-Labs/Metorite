@@ -62,6 +62,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     (AUTHORITY, "CLEAR_LEAD_SQL"): "WS-64 PJM-6 (D-OP-18 rule 13), in the seam: it takes a removed person off each project that they lead.",
     (AUTHORITY, "SWITCH_PEOPLE_SQL"): "WS-64 PJM-5 (one_projects_app.md §9g.4), in the seam: the lead of each project becomes its project admin at the switch-over.",
     (AUTHORITY, "STALE_LEADS_SQL"): "WS-64 PJM-5 (D-OP-18 rule 13), in the seam: the leads that name a removed person, for the switch-over.",
+    (AUTHORITY, "CLEAR_STALE_LEAD_SQL"): "WS-64 PJM-5 (one_projects_app.md §9g.4), in the seam: it ends one lead that the list of the switch-over names.",
     (PERSONAL, "led_projects_for"): (
         "WS-39 S6e `/projects/my/led`, older than SW-45. It lists the projects that the member leads"
         " directly, with no walk, for My Tasks. It decides no authority and no app ownership."),

@@ -2095,14 +2095,14 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
    - a warning when the project would have no project admin
    - each person who holds an open task there and may not sign in now, such as an invited person. The run does not add them
    - each team channel whose group stops reading a project. An org admin then gives the group the project in Share
-   - each open project under a personal project. The run leaves it open, because with no grant it would read as personal
+   - each open project under a personal or a sealed project. The run leaves it open, because with no grant it would read as personal
 2. `--apply` refuses while the flag does not hold the company. It does the work in one transaction:
    - It adds the active people of the company who worked in the tree of the project in the last 90 days. That means they created a task, were assigned one, or commented.
    - It adds each person who holds an open task there, at any age.
    - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
    - It never lowers a role that exists. It never touches a personal project or a sealed one.
    - It removes the `org` grant.
-   - It ends the old roles that rule 13 did not reach: a lead or a grant of a removed person, and a grant of a group that is gone. The dry run lists them. An undo does not put them back.
+   - It ends the old roles that rule 13 did not reach: a lead or a grant of a removed person, and a grant of a group that is gone. The dry run lists them, and only listed rows go. A personal and a sealed tree keep theirs. An undo does not put them back.
    - It keeps a grant to an address with no account, because an admin may name a person before the invitation. The dry run lists those.
    - It writes an undo record before it commits.
 3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open. After an undo, the company can run it again.

@@ -794,13 +794,30 @@ JOIN app_user au ON lower(au.email) = who.email
 WHERE au.status = 'active' AND au.organization_id = CAST(:org AS uuid)
 """
 
+#: Each project of a personal or a sealed tree, down to the last level. The
+#: switch-over reads none of them and writes none of them.
+CLOSED_TREES_SQL = """
+WITH RECURSIVE shut AS (
+    SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+      AND (personal_owner IS NOT NULL OR sealed_at IS NOT NULL)
+    UNION
+    SELECT c.id FROM pm_projects c JOIN shut s ON c.parent_project_id = s.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+) SELECT id FROM shut
+"""
+
 #: The company projects whose lead is a removed person. (Rule 13, old rows.)
-STALE_LEADS_SQL = """
+STALE_LEADS_SQL = f"""
 SELECT p.id, p.name, lower(btrim(p.lead)) AS email
 FROM pm_projects p JOIN app_user au ON lower(au.email) = lower(btrim(p.lead))
-WHERE p.organization_id = CAST(:org AS uuid) AND p.personal_owner IS NULL
-  AND p.sealed_at IS NULL AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
+WHERE p.organization_id = CAST(:org AS uuid) AND p.id NOT IN ({CLOSED_TREES_SQL})
+  AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
 ORDER BY p.name, p.id
+"""
+
+CLEAR_STALE_LEAD_SQL = """
+UPDATE pm_projects SET lead = NULL, updated_at = now()
+WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
 """
 
 #: Every company project, in the lock order of :data:`LOCK_PERSON_PROJECTS_SQL`.
@@ -808,6 +825,34 @@ LOCK_SWITCH_PROJECTS_SQL = """
 SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
   AND personal_owner IS NULL ORDER BY id FOR NO KEY UPDATE
 """
+
+
+
+async def end_stale_role(
+    db: Any, organization_id: Any, project_id: str, subject: str, *,
+    lead: bool, actor_email: str,
+) -> None:
+    """End one old role that the switch-over listed, and no other one. (§9g.4.)
+
+    :func:`end_person_roles` ends the roles of one person in each project, also
+    in a sealed one. The switch-over must write only what its list says, so it
+    names the project here. The caller holds the project row.
+    """
+    bind = {"org": str(organization_id), "pid": project_id}
+    if lead:
+        await db.execute(text(CLEAR_STALE_LEAD_SQL), bind)
+        await record_field_change(
+            db, created_by=_who(actor_email), project_id=project_id,
+            changes=[{"field": "lead", "old": subject, "new": None}],
+        )
+        return
+    rows = (await db.execute(
+        text("DELETE FROM pm_project_grants WHERE project_id = CAST(:pid AS uuid)"
+             " AND subject = :subject AND organization_id = CAST(:org AS uuid)"
+             " RETURNING project_id, subject"), {**bind, "subject": subject},
+    )).fetchall()
+    await _record_revokes(db, rows, actor_email)
+
 
 LOCK_PROJECTS_SQL = """
 SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)

@@ -19,11 +19,11 @@ apply writes.
   the role ``admin``. The statement is ``authority.SWITCH_PEOPLE_SQL``.
 * A role never goes down. A row that exists stays, or goes from member to admin.
 * A stale row goes too: a lead or a grant of a removed person, and a grant of a
-  group that is gone. It goes through the doors of PJM-6. An undo does not put
-  a stale row back.
+  group that is gone. Only the rows that the list names go, so a personal and a
+  sealed tree keep theirs. An undo does not put a stale row back.
 * The list names what a run cannot repair: a person with open work who may not
   sign in now, a team channel whose group loses a project, and an open project
-  under a personal one, which stays open.
+  under a personal or a sealed one, which stays open.
 * The undo record commits with the work, or neither does.
 """
 from __future__ import annotations
@@ -31,21 +31,16 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from gateway.routes.projects.authority import CLOSED_TREES_SQL
 from sqlalchemy import text
 
 #: How far back a change in a project counts as work there. (§9g.4.)
 WINDOW_DAYS = 90
 
 #: The nodes that an ``org`` grant opens by itself.
-_OPEN_NODES_SQL = text("""
-SELECT p.id, p.name, p.archived_at IS NOT NULL AS archived, EXISTS (
-    WITH RECURSIVE up AS (
-        SELECT p.parent_project_id AS next, false AS personal
-        UNION
-        SELECT q.parent_project_id, q.personal_owner IS NOT NULL
-        FROM pm_projects q JOIN up ON q.id = up.next
-        WHERE q.organization_id = CAST(:org AS uuid)
-    ) SELECT 1 FROM up WHERE personal) AS under_personal
+_OPEN_NODES_SQL = text(f"""
+SELECT p.id, p.name, p.archived_at IS NOT NULL AS archived,
+       p.id IN ({CLOSED_TREES_SQL}) AS in_closed_tree
 FROM pm_project_grants g JOIN pm_projects p ON p.id = g.project_id
 WHERE g.organization_id = CAST(:org AS uuid) AND g.subject = 'org'
   AND p.organization_id = CAST(:org AS uuid)
@@ -121,13 +116,12 @@ WHERE project_id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
 #: Grants that name nobody now. ``gone`` is a removed person, ``group`` is a group
 #: that does not exist, and ``unknown`` is an address with no account. An
 #: ``unknown`` one stays: an admin may name a person before the invitation.
-_STALE_GRANTS_SQL = text("""
+_STALE_GRANTS_SQL = text(f"""
 SELECT g.project_id, p.name, g.subject, g.role,
        CASE WHEN g.subject LIKE 'group:%' THEN 'group'
             WHEN au.id IS NULL THEN 'unknown' ELSE 'gone' END AS why
 FROM pm_project_grants g
-JOIN pm_projects p ON p.id = g.project_id AND p.personal_owner IS NULL
-     AND p.sealed_at IS NULL
+JOIN pm_projects p ON p.id = g.project_id AND p.id NOT IN ({CLOSED_TREES_SQL})
 LEFT JOIN app_user au ON lower(au.email) = lower(g.subject)
      AND au.organization_id = CAST(:org AS uuid)
 WHERE g.organization_id = CAST(:org AS uuid) AND g.subject <> 'org'
@@ -191,11 +185,10 @@ async def _end_old_roles(db: Any, org: str, ran_by: str, out: dict[str, Any]) ->
         })
     out["stale"] += [{"project_id": str(r.id), "project": r.name, "subject": r.email,
                       "role": "lead", "why": "gone"} for r in leads]
-    for slug in sorted({r.subject.split(":", 1)[1] for r in stale if r.why == "group"}):
-        await authority.drop_group_grants(db, org, slug, actor_email=ran_by)
-    gone = {r.subject.lower() for r in stale if r.why == "gone"} | {r.email for r in leads}
-    for who in sorted(gone):
-        await authority.end_person_roles(db, org, who, actor_email=ran_by)
+    for row in out["stale"]:
+        await authority.end_stale_role(
+            db, org, row["project_id"], row["subject"],
+            lead=row["role"] == "lead", actor_email=ran_by)
 
 
 async def _add_people(
@@ -264,10 +257,12 @@ async def _channel_reads(db: Any, org: str) -> set[tuple[str, str, str]]:
     and that its group reads now. The read is the one of the channel policy."""
     from gateway.team_channels.group_read import bound_group_read
     from gateway.team_channels.policy import group_projects
+    from gateway.team_channels.store import _channel_uuid
 
     named: dict[tuple[str, str], list[str]] = {}
     for r in (await db.execute(_CHANNELS_SQL, {"org": org})).fetchall():
-        named.setdefault((r.title, r.group_subject), []).append(str(r.project_id))
+        if pid := _channel_uuid(r.project_id):  # A bad id stops no run.
+            named.setdefault((r.title, r.group_subject), []).append(pid)
     seen: set[tuple[str, str, str]] = set()
     for (title, group), ids in named.items():
         read = await bound_group_read(db, group)
@@ -298,7 +293,9 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
     changes: list[dict[str, Any]] = []
     async with tenant_session(org) as db:
         # The locks come before the check, so a second run waits and then refuses.
-        await db.execute(_LOCK_PEOPLE_SQL, bind)
+        # A dry run leaves no grant, so it does not make a sign-in wait.
+        if apply:
+            await db.execute(_LOCK_PEOPLE_SQL, bind)
         await db.execute(text(authority.LOCK_SWITCH_PROJECTS_SQL), bind)
         live = (await db.execute(_LIVE_RUN_SQL, bind)).fetchone()
         if live is not None and apply:
@@ -312,7 +309,7 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
         await _end_old_roles(db, org, ran_by, out)
         for node in nodes:
             pid = str(node.id)
-            if node.under_personal:
+            if node.in_closed_tree:
                 # With no `org` grant, it would read as a part of the personal tree.
                 out["left_open"].append({"project_id": pid, "project": node.name})
                 continue

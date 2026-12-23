@@ -51,7 +51,7 @@ def _print_switch(got: dict[str, Any], *, apply: bool) -> None:
         for r in got["channels"]:
             print(f"  {r['channel']}: {r['group']} on {r['project_id']}")
     if got["left_open"]:
-        print("\nOpen projects under a personal project. The run leaves them open:")
+        print("\nOpen projects under a personal or a sealed project. The run leaves them open:")
         for r in got["left_open"]:
             print(f"  {r['project']} ({r['project_id']})")
     adds = sum(len(p["adds"]) for p in got["projects"])

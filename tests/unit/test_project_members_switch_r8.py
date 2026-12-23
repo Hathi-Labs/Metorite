@@ -20,8 +20,17 @@ works on the whole organization, so ``clean`` drops each grant and run first.
   ``test_old_roles_go_and_an_unknown_address_stays``.
 * W9. ``T`` ``create_node_in``: the ``org`` grant stays, or no ``grant_creator``.
   ``test_a_new_space_starts_members_only``.
-* W10. ``C`` ``run_scope``: no flag arm. ``test_an_agent_reads_the_projects_of_its_member``.
-* W11. The table: no FORCE RLS. ``test_another_company_sees_no_run``.
+* W10. ``C`` ``run_scope``: no flag arm.
+  ``test_with_members_on_a_grant_to_the_assigner_counts`` of the reach file.
+* W11. The table: no FORCE RLS in the file. ``test_the_migration_is_tenant_scoped``.
+* W12. ``A`` ``end_stale_role``: no project in the DELETE, or ``CLOSED_TREES_SQL``
+  with no walk. ``test_old_roles_go_and_an_unknown_address_stays``.
+* W13. ``S``: no list of the closed trees, the channels or the waiting people, or
+  no filter of a bad id. ``test_the_list_names_what_the_run_cannot_repair``.
+* W14. ``S`` ``switch_org``: no lock of the people. ``test_the_run_waits_for_a_removal``.
+* W15. ``S`` ``undo_switch``: no check of the way in, or it opens a sealed project.
+  ``test_an_undo_keeps_the_only_way_in``, ``test_an_undo_opens_no_sealed_project``.
+* W16. ``S`` ``_CHANGED_SQL``: no window. ``test_the_apply_adds_each_class_of_person``.
 """
 
 from __future__ import annotations
@@ -189,6 +198,11 @@ class TestTheSwitch:
         _assign(clean, old, m.VIEWER, 100)
         _acts(clean, old, m.VIEWER, "comment", 100)
         _acts(clean, old, m.VIEWER, "field_change", 5)
+        # A deleted comment is no work, and an old change gets no mark.
+        _acts(clean, old, m.VIEWER, "comment", 5)
+        _run(clean, "UPDATE pm_activities SET deleted_at = now() WHERE type = 'comment'"
+                    " AND created_by = :w AND task_id = CAST(:t AS uuid)", w=m.VIEWER, t=old)
+        _acts(clean, old, m.LEAD, "field_change", 100)
         # A person who left, and a stranger, get nothing.
         _aged(clean, t, t.top, maker="stranger@pjm5.test", days=1)
 
@@ -294,7 +308,13 @@ class TestTheSwitch:
                 m._grant(clean, t.sub, who, "admin")
             _run(clean, "UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid)",
                  l=gone, p=t.sub)
-            # A sealed project keeps its roles, so the list does not name them.
+            # A sealed and a personal tree keep their roles, and the list does
+            # not name them.
+            mine = _open(clean)
+            _run(clean, "UPDATE pm_projects SET personal_owner = :w WHERE id = CAST(:p AS uuid)",
+                 w=f"solo-{uuid.uuid4().hex[:6]}@pjm5.test", p=mine.top)
+            m._grant(clean, mine.sub, gone, "admin")
+            m._grant(clean, mine.sub, "group:no-such-team", "admin")
             shut = _open(clean)
             m._grant(clean, shut.sub, gone, "admin")
             _run(clean, "UPDATE pm_projects SET lead = :l, sealed_at = now()"
@@ -302,12 +322,16 @@ class TestTheSwitch:
             got = await _switch(clean)
             assert {(r["subject"], r["role"]) for r in got["stale"]} == {
                 (gone, "admin"), (gone, "lead"), ("group:no-such-team", "admin")}
-            assert shut.sub not in {r["project_id"] for r in got["stale"]}
+            assert {r["project_id"] for r in got["stale"]} == {t.sub}
             assert [r["subject"] for r in got["unknown"]] == [later]
             run = (await _switch(clean, apply=True))["run_id"]
             assert m._rows(clean, t.sub) == {later: "admin"}
             [p] = _run(clean, "SELECT lead FROM pm_projects WHERE id = CAST(:p AS uuid)", p=t.sub)
             assert p.lead is None
+            assert m._rows(clean, shut.sub) == {gone: "admin"}
+            assert m._rows(clean, mine.sub) == {gone: "admin", "group:no-such-team": "admin"}
+            [p] = _run(clean, "SELECT lead FROM pm_projects WHERE id = CAST(:p AS uuid)", p=shut.sub)
+            assert p.lead == gone
             # An undo opens the project. It gives nobody an old role back.
             await _undo(clean, run)
             assert m._rows(clean, t.sub) == {later: "admin"}
@@ -334,7 +358,7 @@ class TestTheSwitch:
         _run(clean, "INSERT INTO team_channel_policies"
                     " (organization_id, channel_id, group_subject, scope, updated_by) VALUES"
                     " (CAST(:o AS uuid), CAST(:c AS uuid), :g, jsonb_build_object('projects',"
-                    "  jsonb_build_array(CAST(:p AS text), CAST(:q AS text))), 'x@pjm5.test')",
+                    "  jsonb_build_array(CAST(:p AS text), CAST(:q AS text), 'bad-id')), 'x@pjm5.test')",
              o=clean.org, c=ch.id, g=f"group:{slug}", p=t.sub, q=mine.sub)
         try:
             got = await _switch(clean, apply=True)
@@ -349,6 +373,13 @@ class TestTheSwitch:
             _run(clean, "DELETE FROM team_channels WHERE id = CAST(:c AS uuid)", c=ch.id)
             _run(clean, "DELETE FROM org_group WHERE slug = :s", s=slug)
             _run(clean, "DELETE FROM app_user WHERE email = :e", e=invited)
+
+    async def test_an_undo_opens_no_sealed_project(self, on, clean):
+        t = _open(clean, maker=m.PADMIN)
+        run = (await _switch(clean, apply=True))["run_id"]
+        _run(clean, "UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:p AS uuid)", p=t.top)
+        got = await _undo(clean, run)
+        assert got["opened"] == [] and "org" not in m._rows(clean, t.top)
 
     async def test_an_undo_keeps_the_only_way_in(self, on, clean):
         """The project of a lead moved into a members-only space after the run."""
