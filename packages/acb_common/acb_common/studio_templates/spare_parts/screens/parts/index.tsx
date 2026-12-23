@@ -536,7 +536,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             : "Somebody else changed this part after you opened it. Nothing is saved.");
     setNotice({
       tone: "error",
-      title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ") : ["Part", number, "changed. Check it, then try again."].join(" "),
+      title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
+        // "Try again" would ask for a second use of a change that is stored.
+        : ends.mine.length ? ["Check part", number].join(" ") : ["Part", number, "changed. Check it, then try again."].join(" "),
       text: [why, stock, kept, open && w.draft && !ends.mine.length ? LOOKS_FIRST : ""].filter(Boolean).join(" "),
     });
     return false;
