@@ -396,6 +396,7 @@ _READERS = {
     "STUDIO_LOGO_ORGS": ("gateway.routes.studio.flags", "logo_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_RECORD_SUMS_ORGS": ("acb_common.studio_flags", "record_sums_on"),
     "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SCREEN_CLICK_WRITES_ORGS": ("gateway.routes.studio.flags", "screen_click_writes_allowed"),

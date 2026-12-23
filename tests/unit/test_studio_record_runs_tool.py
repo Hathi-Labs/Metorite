@@ -135,7 +135,7 @@ async def test_the_body_holds_after_only_past_the_first_page(gw) -> None:
 
 def test_history_of_wins_when_both_are_sent() -> None:
     """One call reads one stream. ``history_of`` is the older mode, so the tool tests it first."""
-    src = inspect.getsource(st.studio_record_list)
+    src = inspect.getsource(st._record_mode)
     assert src.index("return await _record_history(") < src.index("return await _record_runs(")
 
 
