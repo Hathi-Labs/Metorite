@@ -2178,7 +2178,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
                                                   expected_hash=expected,
                                                   files_expected_hash=files_expected,
-                                                  studio_held=held, via=_agent_via(user))
+                                                  via=_agent_via(user),
+                                                  studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
