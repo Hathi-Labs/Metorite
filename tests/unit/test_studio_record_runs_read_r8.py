@@ -151,6 +151,16 @@ def _trivial() -> dict:
     return compile_graph({"nodes": nodes, "edges": edges})
 
 
+def _echo() -> dict:
+    """A trigger and two output steps. ``copy`` answers the whole payload, and
+    ``done`` holds a copy deep in its value, beside a text."""
+    nodes = [_node("start", "trigger", {"kind": "manual"}),
+             _node("copy", "output", {"value": "{{trigger}}"}),
+             _node("done", "output", {"value": {"text": "end", "deep": ["{{trigger}}"]}})]
+    edges = [{"id": f"start->{n}", "source": "start", "target": n} for n in ("copy", "done")]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
 def _manifest() -> dict[str, Any]:
     return {
         "studio": 1, "id": f"recrun-{uuid.uuid4().hex[:6]}", "name": "Visits",
@@ -197,7 +207,7 @@ def _seed_member(conn, org: str, email: str) -> None:
         "'seed', CAST(:o AS uuid))"), {"u": uid, "o": org})
 
 
-def _seed_workflow(conn, org: str, owner: str, name: str) -> str:
+def _seed_workflow(conn, org: str, owner: str, name: str, graph: dict | None = None) -> str:
     wid = str(uuid.uuid4())
     conn.execute(text(
         "INSERT INTO workflows (id, name, description, owner_email, status, "
@@ -206,7 +216,7 @@ def _seed_workflow(conn, org: str, owner: str, name: str) -> str:
     conn.execute(text(
         "INSERT INTO workflow_versions (workflow_id, version, serialized, published_by, "
         "organization_id) VALUES (:w, 1, CAST(:s AS jsonb), 'seed', CAST(:org AS uuid))"),
-        {"w": wid, "s": json.dumps(_trivial()), "org": org})
+        {"w": wid, "s": json.dumps(graph or _trivial()), "org": org})
     return wid
 
 
@@ -286,6 +296,7 @@ def world():
     with eng.begin() as conn:
         ns.wf["On update"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On update")
         ns.wf["On breach"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On breach")
+        ns.wf["Echo"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "Echo", _echo())
         ns.wf["In B"] = _seed_workflow(conn, ns.org["B"], OWNER_B, "In B")
     yield ns
     eng.dispose()
@@ -872,3 +883,259 @@ def test_r8_a_real_breach_names_the_last_change_of_the_record(w) -> None:
             "SELECT change_id FROM workflow_runs WHERE record_id = CAST(:r AS uuid)"),
             {"r": rid}).scalars().all() == [last]
     assert [r.trigger for r in _as_viewer(w, AS_E1, rid).runs.runs] == ["breach"]
+
+
+# ── SHARE-1e. The run read of the Workflows app ──────────────────────────────
+
+_FULL = {"source": "studio", "event_type": "studio.record.updated", "object": "visit",
+         "object_id": "obj-1", "op": "update", "actor": LEAD, "changed": ["cost"],
+         "record_id": "11111111-0000-4000-8000-000000000001", "organization_id": "org-a"}
+
+
+def _steps(payload: dict[str, Any]) -> dict[str, Any]:
+    """The output of each step of :func:`_echo`."""
+    return {"start": payload, "copy": {"value": payload},
+            "done": {"value": {"text": "end", "deep": [payload]}}}
+
+
+#: The hub events of each stored run, as the real engine sent them.
+_HUB_EVENTS: dict[str, list[dict[str, Any]]] = {}
+
+
+def _stored_run(w: Any, payload: dict[str, Any], *, by: str, kind: str = "event",
+                link: str | None = None, version: int = 1) -> str:
+    """One run of org A that the real engine ran with the full *payload*, as
+    the owner's run and as each run of before the rule. It is over, so its hub
+    is gone, and :data:`_HUB_EVENTS` keeps the events."""
+    from gateway.routes.workflows import service
+
+    async def body() -> str:
+        return await service.start_run(
+            workflow_id=w.wf["Echo"], workflow_name="Echo", version=version,
+            serialized=_echo(), trigger_kind=kind, trigger_payload=payload, started_by=by,
+            organization_id=w.org["A"], package_id=link,
+            record_id=None if link is None else payload["record_id"])
+
+    run_id: str = _on_app_role(w, body, ambient=w.org["A"])
+    _HUB_EVENTS[run_id] = service._HUBS.pop(run_id).events
+    return run_id
+
+
+def _read_run(w: Any, run_id: str, email: str, tag: str = "A") -> Any:
+    from gateway.routes.workflows import runs
+
+    async def body() -> Any:
+        try:
+            got = await runs.get_run(run_id, user=_user(w.org[tag], email))
+        except HTTPException as exc:
+            return exc.status_code
+        assert not {"package_id", "record_id", "change_id", "delivery_key"} & set(got)
+        return got["trigger_payload"]
+
+    return _on_app_role(w, body, ambient=w.org[tag])
+
+
+@pytest.mark.parametrize(("by", "linked"), [
+    ("event:studio", False), ("event:studio", True), ("event:studio.form", False),
+    ("scheduler:timer", False), ("an old writer", True),
+])
+def test_r8_only_the_owner_reads_the_full_payload_of_a_stored_run(w, by, linked) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id, "rule": "secret", "view": "v", "action": "save"}
+    run_id = _stored_run(w, payload, by=by, link=w.pkg.id if linked else None)
+    assert _read_run(w, run_id, OWNER_A) == payload
+    assert _read_run(w, run_id, E1) == {
+        k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed", "rule")}
+    assert _read_run(w, run_id, OWNER_B, "B") == 404
+
+
+def test_r8_the_link_decides_the_app_and_not_the_payload(w) -> None:
+    """The owner of the app in the payload is not the owner of the linked app."""
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg_b.id)
+    assert "record_id" not in _read_run(w, run_id, OWNER_A)
+
+
+@pytest.mark.parametrize("package_id", [
+    None, "not-a-uuid", "6f0b2d3a-0000-4000-8000-0000000000ff"])
+def test_r8_a_run_of_a_deleted_app_shows_the_short_payload_to_everyone(w, package_id) -> None:
+    run_id = _stored_run(w, {**_FULL, "package_id": package_id}, by="event:studio")
+    got = _read_run(w, run_id, OWNER_A)
+    assert got["object"] == "visit"
+    assert not {"record_id", "actor", "changed"} & set(got)
+
+
+def test_r8_a_fault_of_the_owner_check_shows_the_short_payload(w, monkeypatch) -> None:
+    from gateway.studio import access, packages_store
+
+    run_id = _stored_run(w, {**_FULL, "package_id": w.pkg.id}, by="event:studio")
+
+    async def dies(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("no database")
+
+    for owner, name in ((packages_store, "get_package"), (access, "members_holding_studio")):
+        with monkeypatch.context() as m:
+            m.setattr(owner, name, dies)
+            assert "record_id" not in _read_run(w, run_id, OWNER_A), name
+
+
+@pytest.mark.parametrize(("kind", "by"), [
+    ("manual", OWNER_A), ("webhook", "webhook"), ("event", "event:crm"),
+])
+def test_r8_a_run_that_is_no_studio_event_keeps_its_payload(w, kind, by) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by=by, kind=kind)
+    assert _read_run(w, run_id, E1) == payload
+
+
+def _read_all(w: Any, run_id: str, email: str, tag: str = "A",
+              live: bool = False) -> tuple[Any, list[dict[str, Any]]]:
+    """The answer of both routes: the run, and each event of the stream. With
+    *live*, the run has a hub with the events of the engine. The end of the
+    trigger step and all before it are past. The rest come live."""
+    from gateway.routes.workflows import runs, service
+
+    events = _HUB_EVENTS[run_id]
+    before = json.dumps(events)
+    cut = 1 + next(i for i, e in enumerate(events) if e.get("output") is not None)
+
+    async def body() -> Any:
+        user = _user(w.org[tag], email)
+        try:
+            got: Any = await runs.get_run(run_id, user=user)
+        except HTTPException as exc:
+            got = exc.status_code
+        hub = service.RunHub(events=events[:cut])
+        if live:
+            service._HUBS[run_id] = hub
+        try:
+            seen: list[dict[str, Any]] = []
+            async for part in (await runs.stream_run(run_id, user=user)).body_iterator:
+                seen.append(json.loads(str(part).removeprefix("data: ")))
+                if live and len(seen) == 1:
+                    # Later, when the stream waits on its queue.
+                    for event in events[cut:]:
+                        asyncio.get_running_loop().call_later(
+                            0.05, service._hub_emit, run_id, event)
+                    asyncio.get_running_loop().call_later(0.1, service._hub_close, run_id)
+            return got, seen
+        finally:
+            service._HUBS.pop(run_id, None)
+
+    found = _on_app_role(w, body, ambient=w.org[tag])
+    assert json.dumps(events) == before  # each reader of the hub shares the events
+    return found
+
+
+def _outputs(found: tuple[Any, list[dict[str, Any]]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The output of each step: from the run, and from the stream."""
+    got, events = found
+    return ({k: v["output"] for k, v in got["node_results"].items()},
+            {e["node_id"]: e["output"] for e in events if e.get("output") is not None})
+
+
+def _by_chat(w: Any, run_id: str, email: str | None, *, solo: bool = True,
+             tag: str = "A") -> str:
+    """The answer of the chat tool, in a chat of the verified member *email*."""
+    from acb_common import bind_run_context, run_context_scope
+    from orchestrator import executor, workflow_tools
+
+    async def body() -> str:
+        token = executor._RUN_SOLO_ROOM.set(solo)
+        try:
+            with run_context_scope():
+                if email is not None:
+                    bind_run_context(user=email, member_verified=True)
+                return await workflow_tools.get_workflow_run(run_id)
+        finally:
+            executor._RUN_SOLO_ROOM.reset(token)
+
+    out: str = _on_app_role(w, body, ambient=w.org[tag])
+    return out
+
+
+def _is_short(payload: dict[str, Any], shown: Any) -> bool:
+    text_of = json.dumps(shown)
+    return not any(x in text_of for x in (payload["record_id"], LEAD, "changed"))
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_r8_a_studio_run_of_the_owner_is_short_for_another_member(w, live) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id}
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
+    found = _read_all(w, run_id, E1, live=live)
+    assert _outputs(found) == (_steps(short), _steps(short))
+    assert short in found[0]["output"] and len(found[0]["output"]) == 2
+    assert _is_short(payload, found)
+    found = _read_all(w, run_id, OWNER_A, live=live)
+    assert _outputs(found) == (_steps(payload), _steps(payload))
+    assert payload in found[0]["output"]
+    # Org B reads neither, also while the run is live.
+    assert _read_all(w, run_id, OWNER_B, "B", live=live) == (
+        404, [{"event": "error", "error": "run not found"}])
+
+
+def test_r8_the_chat_tool_gives_the_full_output_to_the_owner_only(w) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
+    from orchestrator.workflow_tools import HIDDEN_NOTE
+
+    mine = _by_chat(w, run_id, OWNER_A)
+    assert not _is_short(payload, mine) and HIDDEN_NOTE not in mine
+    # Another member, a run with no member, and a chat that others can read.
+    for email, solo in ((E1, True), (None, True), (OWNER_A, False)):
+        out = _by_chat(w, run_id, email, solo=solo)
+        assert _is_short(payload, out), (email, solo)
+        assert "succeeded" in out and '"object": "visit"' in out and '"text": "end"' in out
+        assert out.endswith(HIDDEN_NOTE)
+    assert "lookup failed" in _by_chat(w, run_id, OWNER_B, tag="B")
+    # A run of another source answers each reader as before.
+    other = _stored_run(w, payload, by="event:crm")
+    out = _by_chat(w, other, None)
+    assert not _is_short(payload, out) and HIDDEN_NOTE not in out
+    # A payload that is short already: the cut runs and hides nothing.
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    plain = _by_chat(w, _stored_run(w, short, by="event:studio"), E1)
+    assert "succeeded" in plain and HIDDEN_NOTE not in plain
+
+
+def test_r8_an_unknown_graph_or_a_fault_cuts_each_step(w, monkeypatch) -> None:
+    from gateway.studio import access
+
+    payload = {**_FULL, "package_id": w.pkg.id}
+    lost = _stored_run(w, payload, by="event:studio", version=99)
+    found = _read_all(w, lost, E1)
+    assert [o["done"] for o in _outputs(found)] == [{}, {}] and _is_short(payload, found)
+
+    async def dies(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(access, "members_holding_studio", dies)
+    for live in (False, True):
+        assert _is_short(payload, _read_all(w, lost, OWNER_A, live=live))
+    assert _is_short(payload, _by_chat(w, lost, OWNER_A))
+
+
+def test_r8_a_clamped_live_output_shows_no_preview_to_another_member(w) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id, "changed": [f"key_{i}" for i in range(1500)]}
+    run_id = _stored_run(w, payload, by="event:studio")
+    found = _read_all(w, run_id, E1, live=True)
+    assert _outputs(found)[1]["copy"] == {"_truncated": True} and _is_short(payload, found)
+    assert "preview" in _outputs(_read_all(w, run_id, OWNER_A, live=True))[1]["copy"]
+    # A payload that is short already hides nothing, so its preview stays.
+    short = {"object": "visit", "view": "v" * 9000, "package_id": w.pkg.id}
+    run_id = _stored_run(w, short, by="event:studio.form")
+    streamed = _outputs(_read_all(w, run_id, E1, live=True))[1]
+    assert "preview" in streamed["copy"] and "preview" in streamed["start"]
+
+
+def test_r8_a_run_of_another_source_asks_no_owner_and_keeps_each_step(w, monkeypatch) -> None:
+    from gateway.studio import access
+
+    asked: list[Any] = []
+    monkeypatch.setattr(access, "members_holding_studio", lambda *a: asked.append(a))
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by="event:crm")
+    for live in (False, True):
+        assert _outputs(_read_all(w, run_id, E1, live=live)) == (_steps(payload), _steps(payload))
+    assert asked == []

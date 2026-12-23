@@ -155,7 +155,8 @@ def door(monkeypatch):
     async def held(members, org):
         return {"owner@a.test": True}
 
-    async def may_hear(*_a: Any, **_k: Any) -> bool:
+    async def may_hear(*a: Any, **_k: Any) -> bool:
+        a[-1].add("owner@a.test")  # the author owns the app (SHARE-1e)
         return True
 
     async def version(*_a: Any, **_k: Any) -> dict[str, Any]:
@@ -340,3 +341,50 @@ def test_only_the_door_and_the_logic_step_collect_change_ids() -> None:
     for path in _sources():
         text = path.read_text(encoding="utf-8")
         assert 'get("change_id")' not in text and '["change_id"]' not in text, path
+
+
+# ── SHARE-1e: the payload of a member who does not own the app ───────────────
+
+
+def test_a_filter_matches_only_on_keys_that_each_author_sees() -> None:
+    """The match reads the full payload. A filter key outside the allow-list
+    would tell the author that a hidden value matched. ``timer`` is no leak:
+    a trigger that names it never matches a write."""
+    keys = {*triggers.RECORD_FILTER_KEYS, *triggers.FORM_FILTER_KEYS} - {"timer"}
+    assert keys <= set(triggers.SHARED_EVENT_KEYS)
+    assert not triggers.event_trigger_matches(
+        {"source": "studio", "filter": {"timer": "sla"}}, "studio",
+        "studio.record.updated", {"timer": "sla"})
+
+
+def test_a_hidden_key_in_a_stored_filter_never_matches() -> None:
+    payload = {"package_id": PKG, "record_id": REC, "actor": "x@a.test"}
+    for source in preview.STUDIO_EVENT_SOURCES:
+        for key in ("record_id", "actor"):
+            assert not triggers.event_trigger_matches(
+                {"source": source, "filter": {key: payload[key]}}, source, "", payload)
+
+
+def test_an_author_who_was_not_checked_gets_the_short_payload(door, monkeypatch) -> None:
+    """A check that lets the workflow start and names no owner."""
+    async def hears(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(triggers, "_author_may_hear", hears)
+    asyncio.run(triggers.dispatch_event(
+        "studio", "studio.record.created",
+        {"package_id": PKG, "record_id": REC, "op": "create", "new_key": 1}))
+    assert door.starts[0]["trigger_payload"] == {
+        "source": "studio", "event_type": "studio.record.created",
+        "package_id": PKG, "op": "create"}
+    assert triggers.shared_payload(["record_id"]) == {}
+
+
+def test_the_trigger_step_is_cut_by_its_id_and_not_only_as_an_equal_copy() -> None:
+    """An output of the trigger step that differs from the stored payload."""
+    from gateway.routes.workflows.runs import _RunCut
+
+    cut = _RunCut(frozenset({"start"}), {"object": "visit", "record_id": REC})
+    drift = {"output": {"object": "visit", "record_id": REC, "actor": "x@a.test", "n": 1}}
+    assert cut.result("start", drift) == {"output": {"object": "visit"}}
+    assert cut.result("later", drift) == drift  # the gap of C8d

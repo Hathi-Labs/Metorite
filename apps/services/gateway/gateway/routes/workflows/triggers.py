@@ -78,6 +78,43 @@ BREACH_EVENT_TYPE = "studio.record.breached"
 TIMER_ARM_KEY = "timer_arm"
 
 
+#: SHARE-1e. The keys of a Studio event that a member who does not own the app
+#: may see. Such a member may not read the record, so the record id, the writer,
+#: the changed keys and the rule of a timer stay out. Each key that a filter can
+#: match on (:data:`RECORD_FILTER_KEYS`, :data:`FORM_FILTER_KEYS`) is here,
+#: except ``timer``, which never matches a write. So a match of the full payload
+#: tells the author nothing more.
+SHARED_EVENT_KEYS = (
+    "package_id", "object", "object_id", "op", "organization_id", "view", "action",
+)
+
+
+def shared_payload(payload: Any) -> dict[str, Any]:
+    """The part of a Studio event payload for a member who does not own the app
+    (SHARE-1e). An allow-list, so a new key is cut until it is named here. The
+    one cut of the event door and of ``runs.get_run``. Pure."""
+    if not isinstance(payload, dict):
+        return {}
+    return {k: payload[k] for k in SHARED_EVENT_KEYS if k in payload}
+
+
+def _author(row: Any) -> str:
+    return str(row.owner_email or "").strip().lower()
+
+
+def _payload_for(
+    row: Any, source: str, payload: dict[str, Any], owners: set[str],
+) -> dict[str, Any]:
+    """The payload that the workflow of *row* gets (SHARE-1e). The author of a
+    Studio event gets the full payload only when :func:`_author_may_hear` put
+    the address in *owners*. Each other source is unchanged. Pure."""
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
+
+    if source not in STUDIO_EVENT_SOURCES or _author(row) in owners:
+        return payload
+    return shared_payload(payload)
+
+
 def is_breach_trigger(config: dict[str, Any]) -> bool:
     """True for the config of a timer trigger (STU-E9a): its filter names the op
     ``breach`` or a ``timer``. Pure."""
@@ -130,7 +167,7 @@ def event_trigger_matches(
 
 async def _author_may_hear(
     db: Any, row: Any, source: str, payload: dict[str, Any], org: str,
-    studio_held: dict[str, bool],
+    studio_held: dict[str, bool], owners: set[str],
 ) -> bool:
     """True when the event may start the workflow of *row* (STU-E3 fix).
 
@@ -146,17 +183,25 @@ async def _author_may_hear(
     closed: no package id, an unknown package or a read error is a refusal. The
     log line names the workflow and holds no payload content. Other sources
     are unchanged.
+
+    SHARE-1e: the same read says whether the author OWNS the package. Then the
+    address goes into *owners*, and only such an author gets the full payload
+    (:func:`_payload_for`). The author of an install is not added.
     """
-    from gateway.studio.access import member_reads_package
+    from gateway.studio import packages_store
+    from gateway.studio.access import member_package
     from gateway.studio.preview import STUDIO_EVENT_SOURCES
 
     if source not in STUDIO_EVENT_SOURCES:
         return True
-    who = str(row.owner_email or "").strip().lower()
-    if await member_reads_package(
+    who = _author(row)
+    found = await member_package(
         db, member=who, package_id=payload.get("package_id"),
         organization_id=org, studio_held=bool(studio_held.get(who, False)),
-    ):
+    )
+    if isinstance(found, packages_store.Package):
+        owners.add(who)
+    if found is not None:
         return True
     _log.warning("workflows.event_run_refused_package_access", workflow_id=str(row.workflow_id))
     return False
@@ -421,6 +466,7 @@ async def dispatch_event(
         # The access of each DISTINCT author, asked once and outside any
         # session: the resolver opens a session of its own.
         studio_held: dict[str, bool] = {}
+        owners: set[str] = set()
         if source in STUDIO_EVENT_SOURCES and candidates:
             studio_held = await members_holding_studio(
                 (r.owner_email for r in candidates), org
@@ -428,7 +474,8 @@ async def dispatch_event(
         if candidates:
             async with _tenant_session(org) as db:
                 for row in candidates:
-                    if not await _author_may_hear(db, row, source, payload, org, studio_held):
+                    if not await _author_may_hear(db, row, source, payload, org, studio_held,
+                                                  owners):
                         continue
                     match = await _event_match(db, row, org, source)
                     if match is not None:
@@ -451,7 +498,7 @@ async def dispatch_event(
                     trigger_payload={
                         "source": source,
                         "event_type": event_type,
-                        **payload,
+                        **_payload_for(row, source, payload, owners),
                     },
                     variables=parse_jsonb(row.variables, {}),
                     started_by=f"event:{source}",
