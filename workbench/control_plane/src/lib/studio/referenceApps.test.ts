@@ -77,7 +77,7 @@ const APPS = apps();
 
 describe("the reference apps (task 5554)", () => {
   it("finds the reference apps and a test file in each", () => {
-    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting"]));
+    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting", "spare_parts"]));
     for (const app of APPS) {
       expect(Object.keys(app.files).some((p) => /^screens\/[^/]+\/tests\/[^/]+\.test\.ts$/.test(p)), app.name).toBe(true);
     }
@@ -240,7 +240,7 @@ describe("one save makes one record (task 6499)", () => {
     const w = world({ drop: [1], rows: [{ id: "b", ...CLAIM, claimant_email: "b@example.com" }] as unknown as Row[] });
     const mine = create({ ...CLAIM, claimant_email: "a@example.com" });
     expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [])).unsure).toBe(true);
-    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"]]) {
+    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"], ["spare_parts", "added_by_email"]]) {
       const files = APPS.find((a) => a.name === app)!.files;
       const send = Object.entries(files).find(([p]) => /\/index\.tsx$/.test(p))![1].split("sendOnce(door,")[1].slice(0, 400);
       expect(send, app).toContain(`"${author}"`);
