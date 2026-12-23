@@ -154,7 +154,7 @@ function KitPageHeader(raw: PageHeaderProps): ReactElement {
   // STU-KIT-ONE: the one page heading of the app, with the marks that the author check reads. It wraps a long
   // title, because a screen has no other place that shows it whole.
   return (
-    <AppPageHeader marks={{ "data-cc-chrome": "" }} title={<span data-cc-title="">{title}</span>}
+    <AppPageHeader marks={{ "data-cc-chrome": "" }} titleMarks={{ "data-cc-title": "" }} title={title}
       subtitle={description} actions={actions} className={className} wrapTitle />
   );
 }

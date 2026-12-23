@@ -54,6 +54,8 @@ export interface PageHeaderProps {
   wrapTitle?: boolean;
   /** Marks on the outer element, for a reader of the page such as the author check of the Studio kit. */
   marks?: Readonly<Record<`data-${string}`, string>>;
+  /** Marks on the heading element itself. A mark on a child of it would count as a second heading. */
+  titleMarks?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export function PageHeader({
@@ -64,6 +66,7 @@ export function PageHeader({
   className = "",
   wrapTitle = false,
   marks,
+  titleMarks,
 }: PageHeaderProps) {
   return (
     <header
@@ -74,7 +77,7 @@ export function PageHeader({
     >
       <div className="min-w-0">
         <div className="flex items-baseline gap-2">
-          <h2 className={`${wrapTitle ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} ${HEADING_TITLE}`}>{title}</h2>
+          <h2 {...titleMarks} className={`${wrapTitle ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} ${HEADING_TITLE}`}>{title}</h2>
           {meta ? (
             <span className="shrink-0 text-xs text-muted-foreground">{meta}</span>
           ) : null}
