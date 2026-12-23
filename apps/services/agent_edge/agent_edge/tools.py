@@ -1482,7 +1482,7 @@ class Tool:
             "description": session_text(image_text(self.description, organization_id) + note + (
                 write_limit_line() if self.method != "GET" else "")),
             "inputSchema": shown_inputs(self.input_schema, images=images),
-            "outputSchema": dict(self.output_schema),
+            "outputSchema": shown_outputs(self.output_schema, organization_id),
             "annotations": {"title": self.title, **self.annotations},
         }
 
@@ -1505,6 +1505,22 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str,
     if isinstance(updates, Mapping) and isinstance(updates.get("items"), Mapping):
         kept["updates"] = {**updates, "items": shown_inputs(updates["items"], images=images)}
     return {**schema, "properties": kept}
+
+
+#: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
+STUDIO_STEP_KEY = "studio_access"
+
+
+def shown_outputs(schema: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
+    """*schema* as ``tools/list`` shows it. For an organization off
+    ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
+    so a dark feature is never named (STU-MCP S0)."""
+    properties = schema.get("properties")
+    if (not isinstance(properties, Mapping) or STUDIO_STEP_KEY not in properties
+            or agent_oauth.studio_folder_allowed(organization_id)):
+        return dict(schema)
+    return {**schema, "properties": {
+        k: v for k, v in properties.items() if k != STUDIO_STEP_KEY}}
 
 
 _UNTRUSTED_SCHEMA: dict[str, Any] = {
@@ -2711,13 +2727,15 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     #: untrusted text. Null for every other credential. Optional, so a client
     #: of the seven keys before it keeps working.
     "connection_name": _UNTRUSTED_OR_NULL,
-    #: STU-MCP S0 (task 6504). The one step that turns the Studio tools on, or
-    #: null (:func:`studio_access`). A fixed sentence of this module.
-    "studio_access": _NULLABLE_STRING,
+    #: STU-MCP S0 (task 6504). The one step that turns the Studio tools on
+    #: (:func:`studio_access`). A fixed sentence of this module. The answer
+    #: holds the key only when a step helps, so a client that cached the older
+    #: schema still reads each other answer.
+    STUDIO_STEP_KEY: {"type": "string"},
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
-#: BOX-ON-2, STU-MCP S0. The keys that a client may not find. Each call still sends them.
-WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name", "studio_access"})
+#: BOX-ON-2, STU-MCP S0. The keys that a client may not find.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name", STUDIO_STEP_KEY})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
@@ -2743,9 +2761,6 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(email, str) or not email:
         raise ToolError(TEXT_BUSY)
     lookup = ctx.caller.lookup
-    # STU-MCP S0. A new sign-in does not help a member who has no Studio app.
-    features = body.get("features")
-    no_studio = isinstance(features, list) and "studio" not in features
     return {
         "email": email,
         "organization_id": lookup.organization_id,
@@ -2755,7 +2770,7 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
         "connection_name": box_connection_name(ctx.caller),
-        "studio_access": None if no_studio else studio_access(ctx.caller),
+        **_studio_step(ctx.caller, body),
     }
 
 
@@ -2784,7 +2799,7 @@ def studio_access(caller: Any) -> str | None:
     * an organization off ``agent_oauth.studio_folder_allowed``, so a dark
       feature is never named;
     * a caller that holds the scope;
-    * the read-only door, which drops the scope of a connection that holds it;
+    * the read-only door, which lists no write tool after any sign-in;
     * a runner token, which works for no app (SW-77a).
 
     The organization and the grant come from the token row, never from the
@@ -2792,13 +2807,27 @@ def studio_access(caller: Any) -> str | None:
     lookup = caller.lookup
     if not agent_oauth.studio_folder_allowed(lookup.organization_id):
         return None
-    # The scopes of the caller, and the grant of the connection row. The read-only
-    # door narrows the first one only. No tool reads the token scope (EA-17c-3).
+    if caller.read_only_door:
+        return None
+    # The scopes of the caller, and the grant of the connection row. No tool
+    # reads the token scope (EA-17c-3).
     held = frozenset(caller.scopes) | frozenset(lookup.scopes)
     if agent_oauth.STUDIO_WRITE in held or agent_oauth.box_scopes_in(held):
         return None
     return (TEXT_STUDIO_STEP_BOX if lookup.credential == agent_oauth.BOX_CREDENTIAL
             else TEXT_STUDIO_STEP)
+
+
+def _studio_step(caller: Any, me: Any) -> dict[str, str]:
+    """:data:`STUDIO_STEP_KEY` with the step of *caller*, or an empty dict when
+    no step helps. *me* is the answer of ``/auth/me``. A new sign-in gives no
+    Studio app to a member who has none, so that member reads no step. The ONE
+    rule of ``whoami`` and ``read_playbook``."""
+    step = studio_access(caller)
+    features = me.get("features") if isinstance(me, dict) else None
+    if step is None or (isinstance(features, list) and "studio" not in features):
+        return {}
+    return {STUDIO_STEP_KEY: step}
 
 
 #: STU-MCP S0. What the description of ``whoami`` says about the field.
@@ -16673,7 +16702,7 @@ _READ_PLAYBOOK_OUTPUT: dict[str, Any] = {
             **_PLAYBOOK_TOPIC_PROPS, "body": _UNTRUSTED_SCHEMA},
             "required": [*_PLAYBOOK_TOPIC_PROPS, "body"], "additionalProperties": False},
         # STU-MCP S0. Only with the topic of the Studio kit, and only with a step.
-        "studio_access": {"type": "string"},
+        STUDIO_STEP_KEY: {"type": "string"},
     },
     "required": ["topics", "topic"],
     "additionalProperties": False,
@@ -16688,7 +16717,8 @@ def _playbook_entry(topic: Any) -> dict[str, Any]:
 async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``read_playbook``: the topics of the playbook, or one topic with its body.
 
-    No gateway request. The text is the playbook of ``acb_playbook``, and it
+    No gateway request, but for the Studio topic of a connection that can read
+    a step (STU-MCP S0): one read of ``/auth/me``. The text is the playbook of ``acb_playbook``, and it
     leaves as untrusted text (§9.4). It is the same for every organization,
     except a topic behind a second flag (``playbook_gate``).
     """
@@ -16704,10 +16734,16 @@ async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                 "kit_version": kit_version(), "kits": kit_versions()}
     for topic in topics:
         if topic.slug == wanted:
-            step = studio_access(ctx.caller) if wanted == STUDIO_APP_TOPIC else None
+            step: dict[str, str] = {}
+            if wanted == STUDIO_APP_TOPIC and studio_access(ctx.caller) is not None:
+                try:
+                    step = _studio_step(ctx.caller, await _get(ctx, ME_ROUTE, TEXT_BUSY))
+                except ToolError:
+                    # The topic is the answer. A busy gateway only drops the step.
+                    step = {}
             return {"topics": [], "topic": {**_playbook_entry(topic),
                                             "body": untrusted(topic.body)},
-                    **({} if step is None else {"studio_access": step})}
+                    **step}
     raise ToolError(TEXT_NO_TOPIC)
 
 

@@ -27,6 +27,8 @@ Mutations (R7). ``T`` is ``agent_edge/tools.py``, ``O`` is
   ``test_branch_zero_refuses_each_studio_pair_without_studio_write``.
 * M6. ``P`` ``check_folder``: call ``join_folder`` itself.
   ``test_the_check_routes_share_the_join_of_put_tree``.
+* M8. ``T`` ``_studio_step``: drop the ``features`` test.
+  ``test_read_playbook_drops_the_step_and_keeps_the_topic``.
 * M7. ``T`` ``studio_access``: drop the flag test, or the scope test.
   ``test_whoami_names_the_step_for_a_connection_without_studio_write``.
 """
@@ -48,7 +50,7 @@ import pytest
 from acb_auth import agent_oauth, agent_tokens
 from acb_common import get_settings, tenant_redis
 from acb_common.tenant_redis import TenantRedis
-from agent_edge import gateway_client, tools
+from agent_edge import bearer, gateway_client, tools
 
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
@@ -189,22 +191,26 @@ async def test_a_connection_without_studio_write_sees_no_studio_tool(edge, monke
 # ── STU-MCP S0 (§6.9, task 6504): the one step that turns the tools on ─────
 
 
+#: The key is absent when no step helps, so an older cached schema still fits.
+ABSENT = "absent"
+
+
 async def _studio_access(token: str) -> Any:
-    return _structured(await _tool("whoami", {}, token))["studio_access"]
+    return _structured(await _tool("whoami", {}, token)).get("studio_access", ABSENT)
 
 
 async def test_whoami_names_the_step_for_a_connection_without_studio_write(edge, monkeypatch):
     """S0. The agent of a connection with no ``studio:write`` reads the one
-    step in ``whoami``. A connection that holds the scope reads null, and an
-    org that ``studio_folder_allowed`` leaves out reads null, so a dark
+    step in ``whoami``. A connection that holds the scope reads no key, and an
+    org that ``studio_folder_allowed`` leaves out reads no key, so a dark
     feature is never named. Mutations: drop the flag test, or the scope
     test, of ``tools.studio_access``."""
     edge.tokens["old"] = w._lookup()
     assert await _studio_access("old") == tools.TEXT_STUDIO_STEP
-    assert await _studio_access(GOOD) is None
+    assert await _studio_access(GOOD) == ABSENT
     for flag in ("studio_folder_orgs", "studio_orgs"):
         monkeypatch.setattr(get_settings(), flag, "")
-        assert await _studio_access("old") is None, flag
+        assert await _studio_access("old") == ABSENT, flag
         monkeypatch.setattr(get_settings(), flag, "*")
 
 
@@ -213,7 +219,7 @@ async def test_whoami_names_no_step_for_a_member_without_the_studio_app(edge):
     edge.tokens["old"] = w._lookup()
     me = {"email": "agent-member@x.test", "features": ["projects"]}
     edge.gateway.answers[("GET", "/auth/me")] = (200, me)
-    assert await _studio_access("old") is None
+    assert await _studio_access("old") == ABSENT
     edge.gateway.answers[("GET", "/auth/me")] = (200, {**me, "features": ["studio"]})
     assert await _studio_access("old") == tools.TEXT_STUDIO_STEP
 
@@ -231,19 +237,36 @@ async def test_read_playbook_names_the_step_on_the_studio_topic_only(edge, monke
         await _tool("read_playbook", {"topic": "start-here"}, "old"))
 
 
+@pytest.mark.parametrize("me", [(200, {"email": "agent-member@x.test", "features": ["projects"]}),
+                                (503, {"detail": "busy"})], ids=["no Studio app", "busy"])
+async def test_read_playbook_drops_the_step_and_keeps_the_topic(edge, monkeypatch, me):
+    """S0. The rule of ``whoami`` holds here too. A member with no Studio app
+    reads no step. A busy gateway drops the step and never the topic."""
+    monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+    edge.tokens["old"] = w._lookup()
+    edge.gateway.answers[("GET", "/auth/me")] = me
+    out = _structured(await _tool("read_playbook", {"topic": "studio-app"}, "old"))
+    assert out["topic"]["body"] and "studio_access" not in out
+
+
 def _caller(scopes: tuple[str, ...], *, held: tuple[str, ...] | None = None,
-            credential: str = "oauth") -> Any:
+            credential: str = "oauth", read_only_door: bool = False) -> Any:
     lookup = w._lookup(scope=" ".join(scopes), scopes=scopes)
     lookup = dataclasses.replace(lookup, credential=credential)
-    return SimpleNamespace(lookup=lookup, scopes=frozenset(held if held is not None else scopes))
+    return SimpleNamespace(lookup=lookup, scopes=frozenset(held if held is not None else scopes),
+                           read_only_door=read_only_door)
 
 
 def test_the_step_fits_the_credential(edge):
-    """S0. The read-only door drops the scope of a connection that holds it, so
-    a new sign-in does not help and no step shows. A box token has no
+    """S0. The read-only door lists no write tool after any sign-in, so no
+    step shows there, with or without the scope on the connection. A box token has no
     consent page, so it reads its own step. A runner token reads none."""
     assert tools.studio_access(_caller(STUDIO_SCOPES, held=("projects:read",))) is None
     read = ("projects:read",)
+    assert tools.studio_access(_caller(read, read_only_door=True)) is None
+    real = bearer.Caller(lookup=w._lookup(), scopes=frozenset(read))
+    assert tools.studio_access(real) == tools.TEXT_STUDIO_STEP
+    assert tools.studio_access(bearer.read_only(real)) is None
     assert tools.studio_access(_caller(read)) == tools.TEXT_STUDIO_STEP
     assert tools.studio_access(_caller(read, credential="box")) == tools.TEXT_STUDIO_STEP_BOX
     assert tools.studio_access(
@@ -265,8 +288,12 @@ def test_the_step_names_the_switch_of_the_consent_page():
 def test_the_note_of_whoami_shows_only_with_the_flag(edge, monkeypatch):
     """S0. The description names Studio only for an org of the folder flag."""
     assert "studio_access" in tools.WHOAMI.describe(w.ORG)["description"]
+    for tool in (tools.WHOAMI, tools.READ_PLAYBOOK):
+        assert "studio_access" in tool.describe(w.ORG)["outputSchema"]["properties"]
     monkeypatch.setattr(get_settings(), "studio_folder_orgs", "")
     assert "studio" not in tools.WHOAMI.describe(w.ORG)["description"].lower()
+    for tool in (tools.WHOAMI, tools.READ_PLAYBOOK):
+        assert "studio" not in json.dumps(tool.describe(w.ORG)["outputSchema"]).lower()
 
 
 def test_the_scope_stands_alone():
