@@ -987,7 +987,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
-- The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
+- The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone. The test is: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
 
 ## 11. What this changed in other specs
 

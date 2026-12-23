@@ -177,3 +177,7 @@ describe("a phone with no worker yet", () => {
     expect(GET().headers.get("location")).toBe("/team-chats");
   });
 });
+
+it("the worker listens to nothing but its share: no push and no notification", () => {
+  expect(Object.keys(worker()).sort()).toEqual(["fetch", "install"]);
+});
