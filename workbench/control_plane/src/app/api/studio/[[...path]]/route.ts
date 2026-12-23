@@ -145,6 +145,20 @@ function isLogoPath(path: string[]): boolean {
   return path.length === 3 && path[0] === "packages" && path[2] === "logo";
 }
 
+/** STU-ART (task 6523). True for `packages/<id>/assets/<name>`: a picture of an app. A PUT takes bytes. */
+function isAssetPath(path: string[]): boolean {
+  return path.length === 4 && path[0] === "packages" && path[2] === "assets";
+}
+
+/** A path whose POST buys a picture, so it gets the long bound and the pending answer. */
+function isPicturePost(path: string[]): boolean {
+  return isLogoPath(path) || isAssetPath(path);
+}
+
+/** The words of a picture that the gateway may still make (STU-ART). */
+const ART_PENDING = "Still making the picture. It shows here when it is ready.";
+const ART_PENDING_CODE = "art_pending";
+
 /** The codes of a fetch that never reached the gateway, so no picture can be on its way. */
 const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -223,9 +237,9 @@ async function forward(
       // ⚠️ The fetch of Node also stops at 300 s with no headers (the undici default). Past that, the
       // catch below answers `logo_pending`, the menu says that the logo is still on its way, and the
       // draft poll shows it. The busy slot of the gateway refuses a second generate meanwhile.
-      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 780_000 : 60_000),
+      signal: AbortSignal.timeout(method === "POST" && isPicturePost(path) ? 780_000 : 60_000),
     };
-    if (method === "PUT" && isLogoPath(path)) {
+    if (method === "PUT" && isPicturePost(path)) {
       // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.
       init.body = await req.arrayBuffer();
       init.headers = { ...(init.headers as Record<string, string>), "Content-Type": "application/octet-stream" };
@@ -278,14 +292,25 @@ async function forward(
       }
       return new NextResponse(res.body, { status: 200, headers });
     }
+    // STU-ART: a graphic is a WebP with no disposition. The gateway's own cache rule passes, because
+    // a name can move to another picture.
+    if (type && /^image\/webp(?:;|$)/i.test(type) && res.ok && isAssetPath(path)) {
+      const headers = new Headers({ "Content-Type": type });
+      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control", "ETag"]) {
+        const value = res.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new NextResponse(res.body, { status: 200, headers });
+    }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });
     const wait = res.headers.get("Retry-After");
     if (wait) answer.headers.set("Retry-After", wait);
     return answer;
   } catch (err) {
-    if (sent && method === "POST" && isLogoPath(path) && logoMayStillRun(err)) {
-      return NextResponse.json({ detail: { code: LOGO_PENDING_CODE, message: LOGO_PENDING } }, { status: 504 });
+    if (sent && method === "POST" && isPicturePost(path) && logoMayStillRun(err)) {
+      const [code, message] = isLogoPath(path) ? [LOGO_PENDING_CODE, LOGO_PENDING] : [ART_PENDING_CODE, ART_PENDING];
+      return NextResponse.json({ detail: { code, message } }, { status: 504 });
     }
     return NextResponse.json({ error: String(err) }, { status: 502 });
   }

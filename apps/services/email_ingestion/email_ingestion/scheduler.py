@@ -1083,7 +1083,12 @@ async def _write_kept(
         # DIG-1: a refused shell wrote no row, so it never feeds the label
         # learner, which would read its empty categories as a change. A mail
         # that the database refused (task 5395) feeds it no more.
+        # Task 6635: a mail whose categories are not authoritative says
+        # nothing about its labels (IMAP, and Gmail with no label list).
+        # ``persist`` keeps the stored labels then, so nobody removed one. A
+        # missing attribute means False, as in ``persist._message_params``.
         if (old_categories is not None and wrote is not _ROW_REFUSED
+                and getattr(msg, "categories_authoritative", False)
                 and refusal_class(msg) is None):
             label_changes.append((msg, old_categories))
     return label_changes, changed

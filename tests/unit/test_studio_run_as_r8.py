@@ -1268,7 +1268,7 @@ def test_r8_t_a_purge_that_clears_nothing_still_takes_the_org_lock(
     assert host_store._LOCK_SQL in sqls, sqls
     lock = sqls.index(host_store._LOCK_SQL)
     assert seen["statements"][lock][1] == {"key": f"package_install:{world.a}"}
-    assert [i for i, s in enumerate(sqls) if s == host_store._RUN_AS_OF_SQL] == [lock + 1]
+    assert [i for i, s in enumerate(sqls) if s == host_store._HOLDS_SUBJECT_SQL] == [lock + 1]
     assert seen["held"] == 1
 
 

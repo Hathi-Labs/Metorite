@@ -2111,7 +2111,8 @@ def _structured(result: dict[str, Any]) -> dict[str, Any]:
 class TestWhoami:
     """D9 for ``whoami``: exactly its eight keys, each from its source (§9.1).
     EA-17a added ``left_out_projects`` (D-EA-12). BOX-ON-2 added
-    ``connection_name``, null for a connection that is not a box."""
+    ``connection_name``, null for a connection that is not a box. STU-MCP S0
+    added ``studio_access``, which shows only when a step helps."""
 
     async def test_whoami_returns_exactly_its_eight_keys(self, armed):
         armed.store.tokens[GOOD] = TokenLookup(
@@ -2122,7 +2123,7 @@ class TestWhoami:
             scopes=("projects:write", "context:read"), pinned_projects=(P_TEAM, P_SALES),
             include_personal=True, left_out_projects=(P_SALES,), client_origin=ORIGIN)
         body = _structured(await _tool("whoami"))
-        assert tuple(body) == tools.WHOAMI_KEYS
+        assert (*body, "studio_access") == tools.WHOAMI_KEYS, "no step for this org"
         assert set(body) == {"email", "organization_id", "scopes", "pinned_projects",
                              "left_out_projects", "include_personal", "server_time",
                              "connection_name"}
@@ -2147,7 +2148,7 @@ class TestWhoami:
         armed.store.tokens[GOOD] = replace(
             _lookup(), credential="box", client_name="  VJ‮  laptop\x1b ")
         body = _structured(await _tool("whoami"))
-        assert tuple(body) == tools.WHOAMI_KEYS
+        assert (*body, "studio_access") == tools.WHOAMI_KEYS, "no step for this org"
         assert body["connection_name"] == {"untrusted_text": "VJ laptop"}
         assert [r.path for r in armed.gateway.requests] == ["/auth/me"]
 
@@ -3322,7 +3323,7 @@ class TestTheFiveToolsOverMcp:
         ("open", (), True), ("pinned", ("team",), True), ("no_personal", (), False)])
     async def test_whoami_returns_the_connection(self, live, name, pins, personal):
         body = (await _tool_result(live, name, "whoami"))["structuredContent"]
-        assert tuple(body) == tools.WHOAMI_KEYS
+        assert (*body, "studio_access") == tools.WHOAMI_KEYS, "no step for this org"
         assert body["email"] == MEMBER
         assert body["organization_id"] == live.org
         assert body["scopes"] == ["projects:read"]

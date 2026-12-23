@@ -4,12 +4,12 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
+import { junkLine, junkWords, rootJunk, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
 import type { WalkDriver, WalkTab } from "./viewWalk";
 
 /** A fake frame: one tablist per group. Opening a tab selects it in its group and may add tabs. */
 function fake(spec: {
-  views: Record<string, { errors?: string[]; blank?: boolean; findings?: string[]; opens?: string[] }>;
+  views: Record<string, { errors?: string[]; blank?: boolean; findings?: string[]; opens?: string[]; junk?: string[] }>;
   groups: string[][];
   tickMs?: number;
 }) {
@@ -47,7 +47,11 @@ function fake(spec: {
       clock += spec.tickMs ?? 100;
     },
     takeErrors: () => pending.splice(0, pending.length),
-    inspect: () => ({ blank: spec.views[current]?.blank === true, findings: spec.views[current]?.findings ?? [] }),
+    inspect: () => ({
+      blank: spec.views[current]?.blank === true,
+      findings: spec.views[current]?.findings ?? [],
+      junk: spec.views[current]?.junk ?? [],
+    }),
     report: (l) => lines.push(l),
   };
   return { driver, lines, opened, now: () => clock };
@@ -123,5 +127,58 @@ describe("the view walk of the end-of-build check (task 5761)", () => {
     expect(walk).toContain("data-cc-view");
     // A nav click only switches the page: the item is wired to setCurrent and nothing else.
     expect(shell).toContain("onSelect={() => setCurrent(n.id)}");
+  });
+});
+
+// Task 6605 (round 5 of the Studio build eval): every view of two Mira apps read "No undefined yet.", and the check
+// passed them. Mutation: drop the junk lines -> these cases go red.
+describe("a view that shows a missing value", () => {
+  it("finds undefined, NaN and [object Object] as whole words, each once", () => {
+    expect(junkWords("No undefined yet. undefined again. Total NaN. [object Object]")).toEqual(["undefined", "NaN", "[object Object]"]);
+    expect(junkWords("Undefined behaviour is not a word here: undefinedness, NaNa")).toEqual([]);
+    expect(junkWords("No claims yet.")).toEqual([]);
+  });
+  it("reads the visible text of the root, and an empty innerText wins over textContent (review of PR 4865)", () => {
+    // Mutation: drop the junk of domDriver.inspect -> tsc fails (junk is required); fall back on "" -> a hidden panel counts.
+    expect(rootJunk({ innerText: "No undefined yet." })).toEqual(["undefined"]);
+    expect(rootJunk({ innerText: "", textContent: "a hidden panel says undefined" })).toEqual([]);
+    expect(rootJunk({ textContent: "no innerText here: NaN" })).toEqual(["NaN"]);
+    expect(rootJunk(null)).toEqual([]);
+  });
+  it("fails the first view, with no tab opened, and names it by its selected tab", async () => {
+    const f = fake({ groups: [["Only"]], views: { Only: { junk: ["undefined"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine(["Only"], "undefined")]);
+  });
+  it("fails a later view, and names it", async () => {
+    const f = fake({ groups: [["Queue", "Board"]], views: { Board: { junk: ["NaN"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine(["Board"], "NaN")]);
+  });
+  it("writes one line for a word, with every view that shows it (mutation: keep the first view only -> a round per view)", async () => {
+    const f = fake({ groups: [["A", "B", "C"]], views: { A: { junk: ["undefined"] }, C: { junk: ["undefined"] } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([junkLine(["A", "C"], "undefined")]);
+  });
+  it("names both causes, a wrong prop or key and the text of a sample row", () => {
+    expect(junkLine(["Queue"], "undefined")).toContain('A view shows "undefined"');
+    expect(junkLine(["Queue"], "undefined")).toContain('View: "Queue".');
+    expect(junkLine(["Queue", "Board"], "NaN")).toContain('Views: "Queue", "Board".');
+    expect(junkLine(["Queue"], "undefined")).toContain("change the sample row");
+  });
+  it("keeps the word and both causes inside the 300 characters that the check keeps (review of PR 4865)", () => {
+    // Mutation: list every view before the causes -> the cut drops "change the sample row".
+    const views = Array.from({ length: 15 }, (_, i) => `My claims / A long tab name number ${i}`);
+    const line = `screens/claims/index.tsx:1:1 runtime error: ${junkLine(views, "undefined")}`;
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line).toContain('"undefined"');
+    expect(line).toContain("change the sample row");
+    expect(line).toContain("and 12 more");
+  });
+  it("still writes the lines when the walk stops at its time cap", async () => {
+    // Mutation: write the junk lines only on the normal end of the loop -> red.
+    const f = fake({ groups: [["A", "B", "C", "D"]], views: { B: { junk: ["NaN"] } }, tickMs: WALK_CAP_MS });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toContain(junkLine(["B"], "NaN"));
   });
 });
