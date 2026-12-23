@@ -64,7 +64,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.number_check import COORDINATE_PAIR as _COORDINATE_PAIR
-from acb_common.studio_map_rules import STUDIO_MAP_RULES
+from acb_common.studio_map_rules import STUDIO_MAP_RULES, STUDIO_PLACE_RULES
 from agent_framework import ContextProvider, FunctionMiddleware, tool
 
 from acb_skills.map_regions import ALIASES as _MAP_ALIASES
@@ -3784,6 +3784,9 @@ def _file_upload_on(org: object) -> bool:
 #: also on ``MAPS_ORGS`` (:func:`pack_rules`). It IS the one text that the outside kit holds, never
 #: a copy. Each other org reads no map word, because its compile refuses the two map imports.
 _STUDIO_MAP_RULES = STUDIO_MAP_RULES
+#: STU-MAPS MAPS-3b (D9, task 6452). The place rule, for an org with the map rule that is also on ``MAPS_PLACE_ORGS``.
+#: Each other org reads no place word, because its frame has no ``cc.maps.place``.
+_STUDIO_PLACE_RULES = STUDIO_PLACE_RULES
 
 
 def maps_pack_on(org: object) -> bool:
@@ -3806,6 +3809,17 @@ def _screen_maps_on(org: object) -> bool:
         return False
 
 
+def _screen_places_on(org: object) -> bool:
+    """True when *org* is on ``MAPS_PLACE_ORGS`` too, by ``acb_common.maps_flag.place_on``, the one
+    reader. :func:`pack_rules` asks it only after :func:`_screen_maps_on`. It fails closed."""
+    try:
+        from acb_common.maps_flag import place_on
+
+        return bool(place_on(str(org or "").strip() or None))
+    except Exception:  # never teach a part that the frame may not have
+        return False
+
+
 #: STU-LAND (task 5554): the rules of a pack for an org on ``STUDIO_CODE_FIRST_ORGS``
 #: (:func:`pack_rules`). Each other org reads :attr:`Pack.rules`, the text of before.
 CODE_FIRST_RULES: dict[str, str] = {
@@ -3820,6 +3834,7 @@ def pack_rules(found: Pack) -> str:
     ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554), and its own rules for
     each other org. The pack ``studio-code`` adds the file rule for an org on
     ``STUDIO_FILE_UPLOAD_ORGS`` and the map rule for an org on ``MAPS_ORGS``.
+    The map rule brings the place rule for an org on ``MAPS_PLACE_ORGS`` (MAPS-3b).
     The org comes from the run binding, never from input (R5)."""
     if found.slug in CODE_FIRST_RULES:
         try:
@@ -3834,6 +3849,8 @@ def pack_rules(found: Pack) -> str:
                 rules = rules.rstrip() + _STUDIO_FILE_RULES
             if found.slug == "studio-code" and _screen_maps_on(org):
                 rules = rules.rstrip() + "\n" + _STUDIO_MAP_RULES
+                if _screen_places_on(org):
+                    rules = rules.rstrip() + "\n" + _STUDIO_PLACE_RULES
             return rules
     return found.rules
 

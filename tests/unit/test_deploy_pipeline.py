@@ -1479,7 +1479,7 @@ _IGNORE_SCRIPT = f"print('--ignore={_BATCH_FILES[0]}')"
 
 def _run_batch_shards(
     tmp_path: Path, shards: list[int], guard_text: str | None = None,
-    r8: str = _R8_SCRIPT, ignore: str = _IGNORE_SCRIPT,
+    r8: str = _R8_SCRIPT, ignore: str = _IGNORE_SCRIPT, pytest_exit: int = 0,
 ) -> list[tuple[int, str, list[str]]]:
     """Run the real step for each shard in a small checkout. A fake `uv` prints
     its arguments. Gives the exit code, those arguments and the picked files."""
@@ -1497,7 +1497,8 @@ def _run_batch_shards(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "uv"
-    fake.write_text('#!/bin/sh\necho "UV $* SEED=$PYTHONHASHSEED LIST=$SHARD_SELECTED_FILES"\n',
+    fake.write_text('#!/bin/sh\necho "UV $* SEED=$PYTHONHASHSEED LIST=$SHARD_SELECTED_FILES"\n'
+                    f"exit {pytest_exit}\n",
                     encoding="utf-8", newline="\n")
     fake.chmod(0o755)
     out = []
@@ -1563,6 +1564,61 @@ def test_a_failed_pick_fails_the_batch_shard(tmp_path: Path, broken: dict[str, s
     """A fallback in ONE shard would mix the two cuts, and tests would be lost."""
     [(code, line, _)] = _run_batch_shards(tmp_path, [2], **broken)
     assert code != 0 and line == ""
+
+
+@needs_bash
+def test_a_red_pytest_run_fails_the_batch_shard(tmp_path: Path) -> None:
+    """A `|| true` after pytest, or `continue-on-error`, ships a red commit."""
+    [(code, line, _)] = _run_batch_shards(tmp_path, [2], pytest_exit=1)
+    assert line and code != 0
+    for name in ("tip", "shard", "aggregate"):
+        assert "continue-on-error" not in _batch_job(name), name
+    assert "continue-on-error" not in _named_step({}, UNIT_RUN)
+
+
+FILE_CHECK = "Each test file ran in one shard"
+
+
+def test_the_aggregate_checks_that_each_test_file_ran() -> None:
+    """CIV-4g. It runs after the shard check, so a red batch stays red, and
+    before the notice that the range step of the next batch trusts."""
+    steps = _batch_job("aggregate")["steps"]
+    names = [s.get("name") for s in steps]
+    assert names.index(R8_COVER) < names.index(FILE_CHECK) < names.index("Name the tested commit")
+    step = steps[names.index(FILE_CHECK)]
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
+
+
+@needs_bash
+@pytest.mark.parametrize(("paths", "knows", "check", "fences", "ran", "code"), [
+    ("tests/unit/", True, 0, 0, True, 0),
+    ("tests/unit/", True, 1, 0, True, 1),
+    ("tests/unit/", True, 0, 1, False, 1),
+    ("tests/unit/", False, 1, 0, False, 0),
+    ("tests/unit/test_a.py", True, 1, 0, False, 0),
+], ids=["complete", "incomplete", "fence-list-fails", "older-commit", "other-paths"])
+def test_the_file_check_step_runs_the_guard(
+    tmp_path: Path, paths: str, knows: bool, check: int, fences: int, ran: bool, code: int,
+) -> None:
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "ci_unit_guard.py").write_text('"batch-complete"' if knows else "", encoding="utf-8")
+    log = tmp_path / "guard.log"
+    shims = (
+        f"python3() {{ echo --ignore=tests/unit/test_f.py; return {fences}; }}\n"
+        'uv() { if [ "$1" = run ]; then printf "%s\\n" "$@" > "$GUARD_LOG"; '
+        f"return {check}; fi; }}\n"
+    )
+    run = _named_step({}, FILE_CHECK)["run"]
+    done = subprocess.run([_BASH, "--noprofile", "--norc", "-e", "-c", shims + run], cwd=tmp_path,
+                          env={**os.environ, "PYTEST_PATHS": paths, "GUARD_LOG": log.as_posix()},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == code, done.stdout + done.stderr
+    assert log.exists() is ran
+    if ran:
+        assert log.read_text(encoding="utf-8").split() == [
+            "run", "python", "scripts/ci_unit_guard.py", "batch-complete", "--junit", "junit",
+            "--ignored=--ignore=tests/unit/test_f.py"]
 
 
 def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:

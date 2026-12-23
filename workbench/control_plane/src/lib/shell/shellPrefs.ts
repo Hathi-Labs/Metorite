@@ -121,6 +121,8 @@ onClear(() => {
   setStudioMaps(false);
   // A new member: the road route of a Studio screen is off until their own read says so (STU-MAPS MAPS-2).
   setStudioMapsRoute(false);
+  // A new member: the place search of a Studio screen is off until their own read says so (STU-MAPS MAPS-3b).
+  setStudioMapsPlace(false);
 });
 
 /** Tests only: start a new page. */
@@ -917,6 +919,50 @@ export function __setStudioMapsRouteForTests(on: boolean): void {
   setStudioMapsRoute(on);
 }
 
+// ── The place search of a Studio screen (STU-MAPS MAPS-3b D1, task 6452) ──
+//
+// `studio_maps_place` is a fact of the server: `MAPS_PLACE_ORGS` (with the tiles on), `MAPS_ORGS` and
+// `STUDIO_CODE_FIRST_ORGS` hold the member's org. It does not need `MAPS_ROUTE_ORGS`. On, the SDK of a screen frame has
+// `cc.maps.place`. Before the read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsPlaceHere = false;
+const studioMapsPlaceListeners = new Set<() => void>();
+
+function setStudioMapsPlace(on: boolean): void {
+  if (studioMapsPlaceHere === on) return;
+  studioMapsPlaceHere = on;
+  studioMapsPlaceListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps_place: true`. A missing field is off. */
+export function studioMapsPlaceOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps_place?: unknown }).studio_maps_place === true;
+}
+
+/** What the last shell read of this page said about the place search of a screen. */
+export function studioMapsPlaceAllowed(): boolean {
+  return studioMapsPlaceHere;
+}
+
+/** Live: whether the frame of a Studio screen may look up a place (STU-MAPS MAPS-3b). */
+export function useStudioMapsPlaceOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsPlaceListeners.add(l);
+      return () => {
+        studioMapsPlaceListeners.delete(l);
+      };
+    },
+    studioMapsPlaceAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the place search of a screen. */
+export function __setStudioMapsPlaceForTests(on: boolean): void {
+  setStudioMapsPlace(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -968,6 +1014,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioScreenClickWrites(false);
     setStudioMaps(false);
     setStudioMapsRoute(false);
+    setStudioMapsPlace(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -980,6 +1027,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioScreenClickWrites(false);
     setStudioMaps(false);
     setStudioMapsRoute(false);
+    setStudioMapsPlace(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -1020,6 +1068,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioMaps(studioMapsOn(body));
   // And whether it may ask for a road route (STU-MAPS MAPS-2).
   setStudioMapsRoute(studioMapsRouteOn(body));
+  // And whether it may look up a place (STU-MAPS MAPS-3b).
+  setStudioMapsPlace(studioMapsPlaceOn(body));
   return layout;
 }
 

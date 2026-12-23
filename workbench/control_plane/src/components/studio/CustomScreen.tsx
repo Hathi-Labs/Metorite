@@ -72,7 +72,7 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
@@ -154,6 +154,11 @@ interface ScreenJob {
    * dispatcher has no route lane. A flip starts a new compile and a new frame.
    */
   mapsRoute: boolean;
+  /**
+   * STU-MAPS MAPS-3b D1 (task 6452). The `studio_maps_place` fact, with `maps` and with no need of `mapsRoute`. Off:
+   * `cc.maps.place` is absent and the dispatcher has no place lane. A flip starts a new compile and a new frame.
+   */
+  mapsPlace: boolean;
   attempt: number;
   /** Task 5761. The author check walks each view of the screen. */
   walk: boolean;
@@ -263,8 +268,10 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const maps = codeFirst && mapsFact;
   const mapsRouteFact = useStudioMapsRouteOn();
   const mapsRoute = maps && mapsRouteFact;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walk: walkViews }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walkViews]);
+  const mapsPlaceFact = useStudioMapsPlaceOn();
+  const mapsPlace = maps && mapsPlaceFact;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -346,7 +353,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       : undefined;
     // STU-MAPS MAPS-1a D4: the map lane and the credit opener, for an org with the `studio_maps` fact only.
     // STU-MAPS MAPS-2 D6: the route lane, with the `studio_maps_route` fact only. The door of the page answers it.
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute });
+    // STU-MAPS MAPS-3b D3: the place lane, with the `studio_maps_place` fact only.
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
     slot.set(d);
     return () => {
       d.dispose();
@@ -482,7 +490,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       // MAPS-1a D3: a screen that imports the map part gets its icons too.
       const mapIcons = job.maps && result.vendors.includes("@cc/ui/maps");
