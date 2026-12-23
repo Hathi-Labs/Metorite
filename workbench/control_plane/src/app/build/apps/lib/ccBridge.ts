@@ -60,7 +60,7 @@ import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
-import { ASSET_NAME, type AssetBytes, isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -554,7 +554,7 @@ __CF_FAIL__      e.code = code;
     window.cc = Object.freeze({
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
-        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES____SA_ASSET__
+        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__CF_DOOR____SF_FILES____SA_ASSET__
       })__CF_CC____SM_MAPS__
     });
   })();
@@ -595,10 +595,11 @@ const MAPS_PLACE_SDK = `,
  * STUDIO_CODE_FIRST_ORGS: `cc.me`, the member words of an error, `err.hint` and `cc.rendered`. Off, each marker
  * is filled with main's text, so the script is main's, byte for byte (`ccBridge.test.ts`).
  */
-const CODE_FIRST_SDK: Readonly<Record<"CF_VIEWER" | "CF_WORDS" | "CF_FAIL" | "CF_CC", { on: string; off: string }>> = {
+const CODE_FIRST_SDK: Readonly<Record<"CF_VIEWER" | "CF_WORDS" | "CF_FAIL" | "CF_DOOR" | "CF_CC", { on: string; off: string }>> = {
   CF_VIEWER: { on: "    // STU-CF-R4: the viewer, as the parent read it from its session. Two strings, and no other identity data.\n    var VIEWER = Object.freeze(__ME__);\n", off: "" },
   CF_WORDS: { on: "    var MEMBER_WORDS = __MEMBER_WORDS__;\n    var DEV_REASON = new RegExp(__DEV_REASON__, \"i\");\n    // STU-CF-R3: a screen shows err.message to a member. The sentence of the code is a note for the author and for Mira,\n    // so it moves to err.hint. The message is the plain reason of the door, or the member sentence of the code.\n", off: "" },
   CF_FAIL: { on: "      var r = reason ? String(reason).trim() : \"\";\n      var plain = code === \"door_refused\" && r && r.length <= 200 && !DEV_REASON.test(r);\n      var e = new Error(plain ? r : (Object.prototype.hasOwnProperty.call(MEMBER_WORDS, code) ? MEMBER_WORDS[code] : MEMBER_WORDS.door_refused));\n      e.hint = String(message);\n", off: "      var e = new Error(String(message));\n" },
+  CF_DOOR: { on: ",\n        // Task 6459: how many changes this page can still send, and whether a card waits now. The parent counts them.\n        changes: function () { return call(\"door.changes\"); }", off: "" },
   CF_CC: { on: ",\n      // STU-CF-R4: the member who views the screen. A value, not a call: the parent puts it in at build time.\n      me: VIEWER,\n      // Task 5761: true only in the frame of the author check. The runtime then opens each tab and view once.\n      walk: __WALK__,\n      // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.\n      rendered: function (painted, note) { postConsole(\"render\", (painted ? \"painted\" : \"blank\") + (note ? \": \" + String(note) : \"\"), null); }", off: "" },
 };
 
@@ -679,7 +680,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   const route = maps && opts.mapsRoute === true;
   const place = maps && opts.mapsPlace === true;
   const template = SCREEN_SDK
-    .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
+    .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_DOOR|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
     .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
     .replace("__SA_ASSET__", on && opts.art === true ? ASSET_SDK : "")
@@ -1615,6 +1616,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         }
       }
     },
+    // Task 6459. The two counts of this frame live here only, so a screen asks for them and never counts for itself.
+    // A click write needs a click write left, and each other write needs a card left.
+    "door.changes": async (): Promise<PageChanges> => ({
+      left: Math.max(0, lim.asks_per_mount - asks) + (clickWrites ? Math.max(0, lim.click_writes_per_mount - clicks) : 0),
+      card: asking,
+    }),
     // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before
     // it, so the activation of the click in the frame still holds. Then the size, the accept, the thumbnail
     // and the upload. A door with no `upload` (the preview) sends no byte and answers `id: null`.
