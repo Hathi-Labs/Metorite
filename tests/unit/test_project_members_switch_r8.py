@@ -146,9 +146,12 @@ def test_the_script_needs_a_name_for_a_write(capsys) -> None:
         "pjm5_switch", m._ROOT / "scripts/project_members_switch.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.main(["--org", "x", "--apply"]) == 2
-    assert mod.main(["--org", "x", "--undo", "y"]) == 2
+    org = str(uuid.uuid4())
+    assert mod.main(["--org", org, "--apply"]) == 2
+    assert mod.main(["--org", org, "--undo", org]) == 2
     assert "--by" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        mod.main(["--org", org, "--undo", "not-a-run"])
 
 
 @m._DB_GATE
@@ -291,9 +294,15 @@ class TestTheSwitch:
                 m._grant(clean, t.sub, who, "admin")
             _run(clean, "UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid)",
                  l=gone, p=t.sub)
+            # A sealed project keeps its roles, so the list does not name them.
+            shut = _open(clean)
+            m._grant(clean, shut.sub, gone, "admin")
+            _run(clean, "UPDATE pm_projects SET lead = :l, sealed_at = now()"
+                        " WHERE id = CAST(:p AS uuid)", l=gone, p=shut.sub)
             got = await _switch(clean)
             assert {(r["subject"], r["role"]) for r in got["stale"]} == {
                 (gone, "admin"), (gone, "lead"), ("group:no-such-team", "admin")}
+            assert shut.sub not in {r["project_id"] for r in got["stale"]}
             assert [r["subject"] for r in got["unknown"]] == [later]
             run = (await _switch(clean, apply=True))["run_id"]
             assert m._rows(clean, t.sub) == {later: "admin"}
@@ -304,6 +313,69 @@ class TestTheSwitch:
             assert m._rows(clean, t.sub) == {later: "admin"}
         finally:
             _run(clean, "DELETE FROM app_user WHERE email = :e", e=gone)
+
+    async def test_the_list_names_what_the_run_cannot_repair(self, on, clean):
+        """An invited person with open work, a channel whose group loses the
+        project, and an open project under a personal one."""
+        t, mine = _open(clean, maker=m.PADMIN), _open(clean)
+        _run(clean, "UPDATE pm_projects SET personal_owner = :w WHERE id = CAST(:p AS uuid)",
+             w=f"solo-{uuid.uuid4().hex[:6]}@pjm5.test", p=mine.top)
+        _run(clean, "DELETE FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)", p=mine.top)
+        m._grant(clean, mine.sub, "org")
+        invited, slug = "invited@pjm5.test", f"g{uuid.uuid4().hex[:6]}"
+        _run(clean, "INSERT INTO app_user (email, organization_id, status)"
+                    " VALUES (:e, CAST(:o AS uuid), 'invited')", e=invited, o=clean.org)
+        _assign(clean, _aged(clean, t, t.sub, status=t.todo), invited, 1)
+        _run(clean, "INSERT INTO org_group (organization_id, slug, display_name)"
+                    " VALUES (CAST(:o AS uuid), :s, :s)", o=clean.org, s=slug)
+        [ch] = _run(clean, "INSERT INTO team_channels (organization_id, kind, title, created_by)"
+                           " VALUES (CAST(:o AS uuid), 'email', 'Design room', 'x@pjm5.test')"
+                           " RETURNING id", o=clean.org)
+        _run(clean, "INSERT INTO team_channel_policies"
+                    " (organization_id, channel_id, group_subject, scope, updated_by) VALUES"
+                    " (CAST(:o AS uuid), CAST(:c AS uuid), :g, jsonb_build_object('projects',"
+                    "  jsonb_build_array(CAST(:p AS text), CAST(:q AS text))), 'x@pjm5.test')",
+             o=clean.org, c=ch.id, g=f"group:{slug}", p=t.sub, q=mine.sub)
+        try:
+            got = await _switch(clean, apply=True)
+            [p] = got["projects"]
+            assert p["waiting"] == [{"who": invited, "status": "invited"}]
+            assert invited not in m._rows(clean, t.top)
+            assert got["left_open"][0]["project_id"] == mine.sub
+            assert m._rows(clean, mine.sub) == {"org": None}
+            assert got["channels"] == [
+                {"channel": "Design room", "group": f"group:{slug}", "project_id": t.sub}]
+        finally:
+            _run(clean, "DELETE FROM team_channels WHERE id = CAST(:c AS uuid)", c=ch.id)
+            _run(clean, "DELETE FROM org_group WHERE slug = :s", s=slug)
+            _run(clean, "DELETE FROM app_user WHERE email = :e", e=invited)
+
+    async def test_an_undo_keeps_the_only_way_in(self, on, clean):
+        """The project of a lead moved into a members-only space after the run."""
+        t, shut = _open(clean, maker=m.PADMIN), _open(clean)
+        _run(clean, "DELETE FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)", p=shut.top)
+        _run(clean, "UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid)", l=m.LEAD, p=t.sub)
+        run = (await _switch(clean, apply=True))["run_id"]
+        _run(clean, "UPDATE pm_projects SET parent_project_id = CAST(:n AS uuid)"
+                    " WHERE id = CAST(:p AS uuid)", n=shut.top, p=t.sub)
+        got = await _undo(clean, run)
+        assert m._rows(clean, t.sub) == {m.LEAD: "admin"}
+        assert got["kept"] == [{"project_id": t.sub, "subject": m.LEAD}]
+
+    async def test_the_run_waits_for_a_removal(self, on, clean, monkeypatch):
+        """Else a person who goes during the run keeps a new grant (rule 13)."""
+        from gateway.routes.projects import member_switch
+        from sqlalchemy.exc import DBAPIError
+
+        t = _open(clean, maker=m.PADMIN)
+        monkeypatch.setattr(member_switch, "_LOCK_PEOPLE_SQL", text(
+            str(member_switch._LOCK_PEOPLE_SQL).replace("FOR SHARE", "FOR SHARE NOWAIT")))
+        with clean.admin.begin() as held:
+            held.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(clean.org)})
+            held.execute(text("UPDATE app_user SET status = status WHERE email = :e"), {"e": m.MEMBER})
+            with pytest.raises(DBAPIError, match="could not obtain lock"):
+                await _switch(clean, apply=True)
+        assert m._rows(clean, t.top) == {"org": None}
 
     async def test_another_company_sees_no_run(self, on, clean):
         from gateway.db import tenant_session

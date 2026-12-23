@@ -21,6 +21,9 @@ apply writes.
 * A stale row goes too: a lead or a grant of a removed person, and a grant of a
   group that is gone. It goes through the doors of PJM-6. An undo does not put
   a stale row back.
+* The list names what a run cannot repair: a person with open work who may not
+  sign in now, a team channel whose group loses a project, and an open project
+  under a personal one, which stays open.
 * The undo record commits with the work, or neither does.
 """
 from __future__ import annotations
@@ -35,7 +38,14 @@ WINDOW_DAYS = 90
 
 #: The nodes that an ``org`` grant opens by itself.
 _OPEN_NODES_SQL = text("""
-SELECT p.id, p.name, p.archived_at IS NOT NULL AS archived
+SELECT p.id, p.name, p.archived_at IS NOT NULL AS archived, EXISTS (
+    WITH RECURSIVE up AS (
+        SELECT p.parent_project_id AS next, false AS personal
+        UNION
+        SELECT q.parent_project_id, q.personal_owner IS NOT NULL
+        FROM pm_projects q JOIN up ON q.id = up.next
+        WHERE q.organization_id = CAST(:org AS uuid)
+    ) SELECT 1 FROM up WHERE personal) AS under_personal
 FROM pm_project_grants g JOIN pm_projects p ON p.id = g.project_id
 WHERE g.organization_id = CAST(:org AS uuid) AND g.subject = 'org'
   AND p.organization_id = CAST(:org AS uuid)
@@ -46,6 +56,60 @@ ORDER BY p.name, p.id
 _ACTIVE_PEOPLE_SQL = text("""
 SELECT lower(email) AS email FROM app_user
 WHERE organization_id = CAST(:org AS uuid) AND status = 'active' ORDER BY 1
+""")
+
+#: A removal waits for the run, and the run for a removal. So a person who goes
+#: meanwhile keeps no new grant. The person comes before the projects, as in
+#: `routes/admin/members.py`.
+_LOCK_PEOPLE_SQL = text("""
+SELECT id FROM app_user WHERE organization_id = CAST(:org AS uuid) ORDER BY id FOR SHARE
+""")
+
+#: Who holds an open task of one tree and may not sign in now, such as an
+#: invited person. The run adds active people only, so the list names these.
+_WAITING_SQL = text("""
+WITH RECURSIVE down AS (
+    SELECT id FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+    UNION
+    SELECT c.id FROM pm_projects c JOIN down d ON c.parent_project_id = d.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+      AND c.personal_owner IS NULL AND c.sealed_at IS NULL
+)
+SELECT DISTINCT lower(au.email) AS email, au.status
+FROM pm_task_assignees a
+JOIN pm_tasks t ON t.id = a.task_id AND t.organization_id = CAST(:org AS uuid)
+JOIN down ON down.id = t.project_id
+JOIN pm_task_statuses s ON s.id = t.status_id
+JOIN app_user au ON lower(au.email) = lower(a.assignee)
+WHERE t.archived_at IS NULL AND s.category NOT IN ('done', 'cancelled')
+  AND au.organization_id = CAST(:org AS uuid) AND au.status NOT IN ('active', 'removed')
+ORDER BY 1
+""")
+
+#: The projects that the policy of each active team channel names.
+_CHANNELS_SQL = text("""
+SELECT c.title, p.group_subject, x.id AS project_id
+FROM team_channel_policies p
+JOIN team_channels c ON c.id = p.channel_id AND c.organization_id = p.organization_id
+CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE WHEN jsonb_typeof(p.scope -> 'projects') = 'array'
+         THEN p.scope -> 'projects' ELSE '[]'::jsonb END) AS x(id)
+WHERE p.organization_id = CAST(:org AS uuid) AND c.state = 'active'
+ORDER BY c.title, c.id, x.id
+""")
+
+#: Does an ``org`` grant on one project, or above it, open it now?
+_IS_OPEN_SQL = text("""
+WITH RECURSIVE up AS (
+    SELECT id, parent_project_id FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+    UNION
+    SELECT p.id, p.parent_project_id FROM pm_projects p JOIN up ON p.id = up.parent_project_id
+    WHERE p.organization_id = CAST(:org AS uuid)
+)
+SELECT 1 FROM up JOIN pm_project_grants g ON g.project_id = up.id
+WHERE g.subject = 'org' AND g.organization_id = CAST(:org AS uuid) LIMIT 1
 """)
 
 #: The live grants of one project, by subject.
@@ -63,6 +127,7 @@ SELECT g.project_id, p.name, g.subject, g.role,
             WHEN au.id IS NULL THEN 'unknown' ELSE 'gone' END AS why
 FROM pm_project_grants g
 JOIN pm_projects p ON p.id = g.project_id AND p.personal_owner IS NULL
+     AND p.sealed_at IS NULL
 LEFT JOIN app_user au ON lower(au.email) = lower(g.subject)
      AND au.organization_id = CAST(:org AS uuid)
 WHERE g.organization_id = CAST(:org AS uuid) AND g.subject <> 'org'
@@ -189,13 +254,33 @@ async def _add_losses(
         )).fetchall()}
         entry["loses"] = [{"who": who, "changed_a_task": who in changed}
                           for who in people if pid not in reach[who]]
+        entry["waiting"] = [
+            {"who": r.email, "status": r.status}
+            for r in (await db.execute(_WAITING_SQL, {"org": org, "pid": pid})).fetchall()]
+
+
+async def _channel_reads(db: Any, org: str) -> set[tuple[str, str, str]]:
+    """``(channel, group, project id)`` for each project that a team channel names
+    and that its group reads now. The read is the one of the channel policy."""
+    from gateway.team_channels.group_read import bound_group_read
+    from gateway.team_channels.policy import group_projects
+
+    named: dict[tuple[str, str], list[str]] = {}
+    for r in (await db.execute(_CHANNELS_SQL, {"org": org})).fetchall():
+        named.setdefault((r.title, r.group_subject), []).append(str(r.project_id))
+    seen: set[tuple[str, str, str]] = set()
+    for (title, group), ids in named.items():
+        read = await bound_group_read(db, group)
+        if read is not None:
+            seen |= {(title, group, pid) for pid in await group_projects(db, read.visibility, ids)}
+    return seen
 
 
 async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str, Any]:
     """Switch *org* over, or with *apply* false list what a run would do.
 
-    Answers ``run_id`` (``None`` for a dry run), ``projects``, ``stale`` and
-    ``unknown``. Raises :class:`SwitchRefused` when an apply may not run.
+    Answers ``run_id`` (``None`` for a dry run), ``projects``, ``stale``,
+    ``unknown``, ``left_open`` and ``channels``. Raises :class:`SwitchRefused` when an apply may not run.
     """
     from gateway.db import tenant_session
     from gateway.routes.projects import authority
@@ -208,10 +293,12 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
         )
     readers = await _org_readers(org)
     bind = {"org": org}
-    out: dict[str, Any] = {"run_id": None, "projects": [], "stale": [], "unknown": []}
+    out: dict[str, Any] = {"run_id": None, "projects": [], "stale": [], "unknown": [],
+                           "left_open": [], "channels": []}
     changes: list[dict[str, Any]] = []
     async with tenant_session(org) as db:
-        # The lock comes before the check, so a second run waits and then refuses.
+        # The locks come before the check, so a second run waits and then refuses.
+        await db.execute(_LOCK_PEOPLE_SQL, bind)
         await db.execute(text(authority.LOCK_SWITCH_PROJECTS_SQL), bind)
         live = (await db.execute(_LIVE_RUN_SQL, bind)).fetchone()
         if live is not None and apply:
@@ -221,9 +308,14 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
                 " opened again."
             )
         nodes = (await db.execute(_OPEN_NODES_SQL, bind)).fetchall()
+        channels = await _channel_reads(db, org)
         await _end_old_roles(db, org, ran_by, out)
         for node in nodes:
             pid = str(node.id)
+            if node.under_personal:
+                # With no `org` grant, it would read as a part of the personal tree.
+                out["left_open"].append({"project_id": pid, "project": node.name})
+                continue
             adds = await _add_people(db, org, pid, ran_by, changes)
             await db.execute(
                 text("DELETE FROM pm_project_grants WHERE project_id = CAST(:pid AS uuid)"
@@ -245,6 +337,9 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
                 db, org, entry["project_id"], granted_only=True)
         people = [r.email for r in (await db.execute(_ACTIVE_PEOPLE_SQL, bind)).fetchall()]
         await _add_losses(db, org, out["projects"], [p for p in people if p not in readers])
+        out["channels"] = [
+            {"channel": c, "group": g, "project_id": pid}
+            for c, g, pid in sorted(channels - await _channel_reads(db, org))]
         if not apply:
             await db.rollback()
             return out
@@ -283,7 +378,8 @@ async def undo_switch(org: str, run_id: str, *, ran_by: str) -> dict[str, Any]:
         await db.execute(text(authority.LOCK_PROJECTS_SQL), {
             **bind, "ids": sorted({c["project_id"] for c in changes}),
         })
-        for c in changes:
+        # Each project opens first, so the check of a way in sees all of them.
+        for c in sorted(changes, key=lambda c: c["kind"] != "org"):
             row = {**bind, "pid": c["project_id"], "who": c.get("subject"),
                    "before": c.get("before"), "after": c.get("after"), "by": ran_by}
             if c["kind"] == "org":
@@ -308,7 +404,10 @@ async def undo_switch(org: str, run_id: str, *, ran_by: str) -> dict[str, Any]:
                          " AND organization_id = CAST(:org AS uuid) AND role = :after RETURNING id")
                 sql = ("UPDATE pm_project_grants SET role = CAST(:before AS text)"
                        if c["had_row"] else "DELETE FROM pm_project_grants")
-                if (await db.execute(text(sql + where), row)).fetchone() is None:
+                # A project that moved since can be shut, and the row is then the way in.
+                shut = not c["had_row"] and (
+                    await db.execute(_IS_OPEN_SQL, row)).fetchone() is None
+                if shut or (await db.execute(text(sql + where), row)).fetchone() is None:
                     out["kept"].append({"project_id": c["project_id"], "subject": c["subject"]})
                 else:
                     out["undone"] += 1

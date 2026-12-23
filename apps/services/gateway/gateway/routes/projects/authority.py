@@ -799,7 +799,7 @@ STALE_LEADS_SQL = """
 SELECT p.id, p.name, lower(btrim(p.lead)) AS email
 FROM pm_projects p JOIN app_user au ON lower(au.email) = lower(btrim(p.lead))
 WHERE p.organization_id = CAST(:org AS uuid) AND p.personal_owner IS NULL
-  AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
+  AND p.sealed_at IS NULL AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
 ORDER BY p.name, p.id
 """
 
