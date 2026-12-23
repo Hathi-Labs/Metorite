@@ -8,7 +8,9 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * pushed Send out of the window, and the window does not scroll sideways.
  *
  * Task 6602. The From row of a member with two mailboxes had the same fault:
- * the dropdown of the sending mailbox ended outside the window.
+ * the dropdown of the sending mailbox ended outside the window. Task 6613: so
+ * did the button in the warning below it, and the address in the open list
+ * left no room for the name.
  */
 
 const ACCOUNT = {
@@ -93,6 +95,34 @@ test.describe("The footer of the New Message window", () => {
 
       await dropdown.click();
       await expect(page.getByRole("option").filter({ hasText: SECOND.label })).toBeVisible();
+    });
+
+    test(`the warning and the list name each mailbox at ${width} px`, async ({ page }) => {
+      const label = "Contoso support";
+      await page.setViewportSize({ width, height: 844 });
+      await installMocks(page, [
+        ACCOUNT,
+        { ...SECOND, work_domain: "contoso.example.com" },
+        { ...SECOND, id: "6fa459ea-ee8a-4ca4-894e-db77e160355e", display_label: label, label },
+      ]);
+      await page.goto("/email");
+      await page.getByRole("button", { name: "Write" }).last().click({ timeout: 60_000 });
+      await page.getByPlaceholder("Email address...").fill("ravi@contoso.example.com");
+
+      // The warning offers the mailbox of that domain, and its button wraps.
+      const button = page.getByRole("button", { name: `Send from ${SECOND.label}`, exact: true });
+      await expect(button).toBeVisible();
+      const over = await button.evaluate((el) => {
+        const box = (el.parentElement as HTMLElement).getBoundingClientRect();
+        return el.getBoundingClientRect().right - box.right;
+      });
+      expect(over).toBeLessThanOrEqual(0);
+
+      // The whole name of a mailbox is readable beside a long address.
+      await page.getByRole("button", { name: /^Send from/ }).first().click();
+      const name = page.getByRole("option").getByText(label, { exact: true });
+      await expect(name).toBeVisible();
+      expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     });
   }
 });
