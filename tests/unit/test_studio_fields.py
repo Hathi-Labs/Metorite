@@ -744,3 +744,27 @@ def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
     assert re.search(r"step = replace\(step, data=drop_blank_texts\(held\.fields, step\.data\)\)\s+"
                      r"_refuse_hidden_write\(held, step\.data, create=True\)", create)
 
+
+def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
+    """Task 6685 (round 5 rescore). A Mira edit screen resends every field, so a quote with no email sent
+    ``email: ""`` on each save, and the store refused every edit. Now such a blank is no change: the key drops, the
+    stored value stays. A text field holds "" and keeps it (a blanked note clears the note). A required or a
+    sensitive field keeps its "". Mutation: drop the check_value test -> a blank note drops; drop the helper call
+    -> the source fence below is red."""
+    import re
+    from pathlib import Path
+
+    from acb_common.studio_fields import FieldSpec, drop_unsaveable_blanks
+
+    fields = [FieldSpec("title", "text", required=True), FieldSpec("email", "email"), FieldSpec("phone", "phone"),
+              FieldSpec("note", "text"), FieldSpec("visits", "number"), FieldSpec("due", "date"),
+              FieldSpec("iban", "text", sensitivity="restricted"), FieldSpec("pin", "phone", sensitivity="personal")]
+    sent = {"title": "", "email": "", "phone": "  ", "note": "", "visits": "", "due": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, sent) == {"title": "", "note": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, {"email": "a@x.test", "visits": 0}) == {"email": "a@x.test", "visits": 0}
+    assert drop_unsaveable_blanks(fields, None) is None
+    src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
+        encoding="utf-8")
+    assert re.search(r"changes = dict\(drop_unsaveable_blanks\(held\.fields, step\.data or \{\}\)\)\s+"
+                     r"# The row rule before the change", src)
+

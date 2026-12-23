@@ -356,3 +356,22 @@ describe("task 6674: a create drops a blank text of an optional field, as the st
   });
 });
 
+describe("task 6685: an update drops a resent blank that the field cannot hold, as the store does", () => {
+  // Round 5 rescore: quote-builder resent email "" on each edit, and every edit was refused. Mutation: drop the
+  // dropUnsaveableBlanks call of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    customer: [{ key: "name", type: "text", required: true }, { key: "email", type: "email" }, { key: "note", type: "text" }],
+  };
+  it("saves an edit that resends a blank email, keeps the stored email, and still clears a blanked note", async () => {
+    const door = makeDraftDoor("p:h", objects, { codeFirst: true });
+    const made = await door.run("object:customer.create", { data: { name: "Acme", email: "a@x.test", note: "hi" } });
+    const id = (made.data as { record: { id: string } }).record.id;
+    const edit = await door.run("object:customer.update", { id, data: { name: "Acme Ltd", email: "", note: "" } });
+    expect(edit.ok).toBe(true);
+    const row = (await door.read({ action: "object:customer.list" })).find((r) => r.id === id);
+    expect(row?.name).toBe("Acme Ltd");
+    expect(row?.email).toBe("a@x.test");
+    expect(row?.note ?? "").toBe("");
+  });
+});
+

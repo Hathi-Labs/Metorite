@@ -429,6 +429,7 @@ from acb_common.studio_fields import (
     autonumber_text,
     check_can_be_hot,
     drop_blank_texts,
+    drop_unsaveable_blanks,
     entry_bytes,
     filled_fields,
     hot_value,
@@ -6265,7 +6266,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         batch.lookups.forget(oid)
         mark.after = None
         return True
-    changes = dict(step.data or {})
+    # Task 6685: a resent blank that the field cannot hold (an email, a phone, a number) is no change.
+    changes = dict(drop_unsaveable_blanks(held.fields, step.data or {}))
     # The row rule before the change (P1-1). The delete rule of P1-C is no
     # part of it, so `_check_row` asks the scope alone.
     _check_row(held, mark.after)
