@@ -443,6 +443,15 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
     }
     if (context) parts.push({ text: ". It can also read company context" });
   }
+  // STU-ONE-5 and STU-MCP S1: a publish reaches other people, so the line names it.
+  const release = f.scopes.includes("studio:release");
+  if (release || f.scopes.includes("studio:write")) {
+    parts.push(
+      { text: ". It can " },
+      { text: release ? "build and publish" : "build", strong: true },
+      { text: release ? " your Studio apps" : " your Studio apps, and not publish them" },
+    );
+  }
   parts.push({ text: "." });
   if (f.offline) parts.push({ text: " It stays connected until you remove it." });
   return parts;

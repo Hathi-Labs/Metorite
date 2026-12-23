@@ -145,7 +145,7 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
   // No other scope gives it, and it never publishes an app: `studio:release` does.
   "studio:write": {
     label: "Build your Studio apps",
-    detail: "Read and save the drafts of your Studio apps. You publish them yourself.",
+    detail: "Read and save the drafts of your Studio apps. This switch never publishes one.",
   },
   // STU-MCP S1 (ai_studio.md §6.9): `studio_publish`. An older grant never gives it.
   "studio:release": {

@@ -445,6 +445,12 @@ describe("the summary line", () => {
     expect(summaryText(grantSummary(read))).toBe("claude.ai will only read tasks in 1 project.");
     // A pick with no personal root pinned makes no claim about personal projects.
     expect(summaryText(grantSummary({ ...facts, personalPinned: 0 }))).not.toContain("personal");
+    // STU-MCP S1: the line names a build, and a publish by its own switch only.
+    const build = { ...facts, scopes: ["projects:read", "studio:write"] };
+    expect(summaryText(grantSummary(build))).toContain("It can build your Studio apps, and not publish them.");
+    expect(summaryText(grantSummary({ ...build, scopes: [...build.scopes, "studio:release"] }))).toContain(
+      "It can build and publish your Studio apps.");
+    expect(summaryText(grantSummary(facts))).not.toContain("Studio");
     expect(summaryText(grantSummary({ ...facts, mode: "all" }))).toContain(
       "in all your team projects and your personal projects",
     );
