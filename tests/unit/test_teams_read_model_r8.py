@@ -512,6 +512,43 @@ class TestTheTeamsOfAMember:
         tops = {s["id"] for s in _team_row(r.json(), "team-a")["spaces"]}
         assert gannet.space not in tops
 
+    async def test_a_hidden_archive_root_is_not_named_by_a_top(self, live):
+        """Task 6484 (§14.9, row HP-3a, A1). The archive of Gannet space filed
+        Tern project, and team A holds the project only. The top names no
+        archive root for a member who cannot read the space, and it has the
+        flag. The mutation: ``teams._team_row`` reads no archive root for
+        the flag, so the flag is false."""
+        gannet = live.spaces["G"]
+
+        def file_it(root: str | None) -> None:
+            with live.admin.begin() as c:
+                c.execute(text(
+                    "UPDATE pm_projects SET archived_root_id = CAST(:r AS uuid),"
+                    " archived_at = CASE WHEN CAST(:r AS uuid) IS NULL THEN NULL"
+                    " ELSE now() END WHERE id = CAST(:p AS uuid)"),
+                    {"r": root, "p": gannet.project})
+
+        def top(body: dict[str, Any]) -> dict[str, Any]:
+            return next(s for s in _team_row(body, "team-a")["spaces"]
+                        if s["id"] == gannet.project)
+
+        file_it(gannet.space)
+        try:
+            for who in (A, AB):
+                r = await _ok(live, who, "/projects/teams?team=team-a")
+                row = top(r.json())
+                assert (row["archived_root_id"], row["archived_root_hidden"]) == (None, True)
+                assert gannet.space not in r.text
+            admin = top((await _ok(live, ADMIN, "/projects/teams?team=team-a")).json())
+            assert (admin["archived_root_id"], admin["archived_root_hidden"]) == (
+                gannet.space, False)
+            file_it(gannet.project)
+            own = top((await _ok(live, A, "/projects/teams?team=team-a")).json())
+            assert (own["archived_root_id"], own["archived_root_hidden"]) == (
+                gannet.project, False)
+        finally:
+            file_it(None)
+
     async def test_a_space_that_no_team_holds_is_in_no_row(self, live):
         """Plover has a grant to ``org``: each member reads it, no team holds it."""
         plover = live.spaces["P"]

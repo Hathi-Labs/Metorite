@@ -38,6 +38,7 @@ from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     _tenant_session,
     actor,
+    attach_owner_hidden,
     clean_payload,
     governed_tasks_scope,
     hue_values,
@@ -349,10 +350,11 @@ async def list_tags(
             {"root": root},
         )).fetchall()
         rows = shadowed(rows, lambda r: r.name.lower())
-        return {
-            "rows": [_row(r, int(r.task_count or 0)) for r in rows],
-            "total": len(rows),
-        }
+        # Task 6484: a hidden root is never named, also as the owner of a tag.
+        shown = await attach_owner_hidden(
+            db, vis, project_id, [_row(r, int(r.task_count or 0)) for r in rows],
+        )
+        return {"rows": shown, "total": len(shown)}
 
 
 @router.post("/nodes/{project_id}/tags", status_code=201)
@@ -420,7 +422,7 @@ async def create_tag(
             row = await update_row(db, "pm_tags", str(row.id), {
                 k: v for k, v in values.items() if k in ("color", "description")
             })
-        return _row(row, 0)
+        return (await attach_owner_hidden(db, vis, project_id, [_row(row, 0)]))[0]
 
 
 @router.patch("/tags/{tag_id}")
