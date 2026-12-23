@@ -6,7 +6,7 @@ Gate: UI gate. Task 6547. Group ART of `ai_studio.md` §14. Dark behind `STUDIO_
 
 ## What
 
-The IDE: the graphics of the app in the Files branch. Make, make again, upload, delete, with a confirm that says it uses one picture of AI credits.
+The IDE: the graphics of the app in the Files branch. Make, make again, upload, delete, with a confirm that says it uses one picture of AI credits. `draftDiffers` (`lib/studio/draftLive.ts`) compares hashes, so it must compare the graphics too. Without that, a change of graphics only shows no "Publish changes".
 
 Fence: `AssetsPanel.test.tsx`, captures
 

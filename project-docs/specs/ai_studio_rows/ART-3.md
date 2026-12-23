@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. Task 6546. Group ART of `ai_studio.md` §14. Dark behind `STUD
 
 ## What
 
-Mira's tool `studio_image` in the dark pack `studio-art`, the chat parity rows, and the code rule that an app must look right with no picture. Lane `pc-eval` owns the code rules, so tell task 6522.
+Mira's tool `studio_image` in the dark pack `studio-art`, the chat parity rows, and the code rule that an app must look right with no picture. The version read of Mira answers `same_as_draft` by hash, so it compares the graphics too. Lane `pc-eval` owns the code rules, so tell task 6522.
 
 Fence: `test_studio_art_tool.py`, parity fences
 

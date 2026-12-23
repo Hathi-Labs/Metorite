@@ -90,7 +90,7 @@ CREDITS_TEXT = "Your organization is out of AI credits. An admin can add credits
 #: Each one buys a picture, so a loop of one generate each 15 s stops here,
 #: before the credits of the org run out.
 DAILY_GENERATE_CAP = 20
-DAILY_TEXT = "You made {cap} logos in the last 24 hours. Try again tomorrow, or upload an image."
+DAILY_TEXT = "You made {cap} pictures in the last 24 hours. Try again tomorrow, or upload an image."
 #: The ``op`` of the ``app_audit`` row of one generate. The daily cap counts these rows.
 GENERATE_OP = logo_store.GENERATE_OP
 MAX_HINT_BODY = 2_000

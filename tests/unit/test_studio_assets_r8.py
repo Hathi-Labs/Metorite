@@ -34,6 +34,7 @@ from acb_common import get_settings
 from acb_common.studio_manifest import manifest_hash
 from fastapi import HTTPException
 from gateway.routes.studio import art, logo, packages
+from gateway.studio import assets_store
 from PIL import Image
 from sqlalchemy import text
 
@@ -226,30 +227,76 @@ def test_r8_a_revert_brings_the_old_picture_back(
     assert got["map"]["assets"]["flag"]["stamp"] == got["first"]["stamp"]
 
 
-def test_r8_a_save_keeps_the_map_and_refuses_a_stamp_that_the_app_does_not_hold(
-        world: Any) -> None:  # noqa: F811
+def test_r8_a_save_keeps_the_stored_map_and_a_stale_save_drops_no_graphic(world: Any) -> None:  # noqa: F811
+    """``manifest_hash`` leaves ``assets`` out, so the ``based_on`` of a save cannot see a
+    graphic that was made or deleted after the member read the draft."""
     who = _who(world)
 
     async def go() -> dict[str, Any]:
         pid = await _new_app(who.ana)
-        await _generate(who.ana, pid, "flag")
-        held = (await _call(who.ana, packages.get_package, package_id=pid))["package"]
-        plain = {k: v for k, v in held["manifest"].items() if k != "assets"}
-        saved = await _call(who.ana, packages.save_draft, package_id=pid, request=_Request(plain),
-                            based_on=held["manifest_hash"])
-        bad = await _call(who.ana, packages.save_draft, package_id=pid, based_on=held["manifest_hash"],
-                          request=_Request({**plain, "assets": {"flag": {"stamp": "a" * 64,
-                                                                        "kind": "icon"}}}))
-        gone = await _call(who.ana, art.delete_asset, package_id=pid, name="flag")
-        return {"saved": saved, "bad": bad, "gone": gone, "map": await _map(who.ana, pid),
+        await _generate(who.ana, pid, "a")
+        read = (await _call(who.ana, packages.get_package, package_id=pid))["package"]
+        await _generate(who.ana, pid, "b")
+
+        async def save(manifest: dict[str, Any]) -> Any:
+            return await _call(who.ana, packages.save_draft, package_id=pid,
+                               request=_Request(manifest), based_on=read["manifest_hash"])
+
+        stale = await save(read["manifest"])
+        forged = await save({**read["manifest"],
+                             "assets": {"a": {"stamp": "a" * 64, "kind": "icon"}}})
+        await _call(who.ana, art.delete_asset, package_id=pid, name="a")
+        undeleted = await save(read["manifest"])
+        return {"stale": stale, "forged": forged, "undeleted": undeleted,
+                "map": await _map(who.ana, pid),
                 "rows": _rows(world, "SELECT count(*) FROM studio_app_assets "
                                      "WHERE package_id = CAST(:p AS uuid)", p=pid)}
 
     got = _run(world, go)
-    assert set(got["saved"]["package"]["manifest"]["assets"]) == {"flag"}
-    assert got["bad"].status_code == 422, got["bad"]
+    assert set(got["stale"]["package"]["manifest"]["assets"]) == {"a", "b"}
+    assert set(got["forged"]["package"]["manifest"]["assets"]) == {"a", "b"}
+    assert got["forged"]["package"]["manifest"]["assets"]["a"]["stamp"] != "a" * 64
+    assert set(got["undeleted"]["package"]["manifest"]["assets"]) == {"b"}
+    assert set(got["map"]["assets"]) == {"b"}
+    assert got["rows"][0][0] == 2  # the pictures stay for the revisions that name them
+
+
+def test_r8_the_cap_prunes_old_pictures_and_a_revert_drops_a_pruned_name(
+        world: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "studio_revisions_orgs", "*")
+    monkeypatch.setattr(assets_store, "MAX_IMAGES_PER_PACKAGE", 3)
+    monkeypatch.setattr(assets_store, "_PRUNE_SQL", assets_store._PRUNE_SQL.replace(
+        f"LIMIT {assets_store.KEPT_REVISIONS})", "LIMIT 2)"))
+    who = _who(world)
+
+    async def go() -> dict[str, Any]:
+        pid = await _new_app(who.ana)
+        colour = 0
+
+        async def upload(name: str) -> Any:
+            nonlocal colour
+            colour += 40
+            return await _call(who.ana, art.upload_asset, package_id=pid, name=name,
+                               kind="icon", request=_Raw(_picture((colour, 9, 9))))
+
+        first = await upload("flag")
+        listed = await _call(who.ana, packages.list_draft_revisions, package_id=pid)
+        seq = max(r["seq"] for r in listed["revisions"])
+        made = [await upload("flag") for _ in range(5)]
+        current = (await _call(who.ana, packages.get_package, package_id=pid))["package"]
+        reverted = await _call(who.ana, packages.revert_draft_revision, package_id=pid,
+                               seq=str(seq), based_on=current["manifest_hash"])
+        return {"first": first, "made": made, "reverted": reverted,
+                "map": await _map(who.ana, pid),
+                "rows": _rows(world, "SELECT stamp FROM studio_app_assets "
+                                     "WHERE package_id = CAST(:p AS uuid)", p=pid)}
+
+    got = _run(world, go)
+    stamps = {r[0] for r in got["rows"]}
+    assert all(not isinstance(m, HTTPException) for m in got["made"]), got["made"]
+    assert len(stamps) <= 3 and got["first"]["stamp"] not in stamps
+    assert not isinstance(got["reverted"], HTTPException), got["reverted"].detail
     assert got["map"]["assets"] == {}
-    assert got["rows"][0][0] == 1  # the picture stays for the revisions that name it
 
 
 def test_r8_an_upload_counts_no_generate_and_the_daily_cap_stops_a_generate(

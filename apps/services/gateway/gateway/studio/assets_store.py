@@ -61,12 +61,18 @@ _COUNT_SQL = (
 
 #: The pictures that no manifest of the package names: the draft, each version
 #: and each draft revision. A manifest with no ``assets`` object names none.
+#: The newest draft revisions whose pictures the prune keeps.
+KEPT_REVISIONS = 10
+
 _PRUNE_SQL = (
     "WITH named AS ("
     " SELECT a.value->>'stamp' AS stamp FROM ("
     f"  SELECT manifest FROM apps WHERE organization_id = {_BOUND_ORG} AND id = CAST(:pid AS uuid)"
     "  UNION ALL SELECT manifest FROM app_versions WHERE app_id = CAST(:pid AS uuid)"
-    "  UNION ALL SELECT manifest FROM studio_draft_revisions WHERE app_id = CAST(:pid AS uuid)"
+    # Only the newest revisions: the store never deletes one, so all of them would
+    # keep each picture for ever and the cap would be a dead end.
+    "  UNION ALL (SELECT manifest FROM studio_draft_revisions WHERE app_id = CAST(:pid AS uuid)"
+    f"   ORDER BY seq DESC LIMIT {KEPT_REVISIONS})"
     " ) m CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(m.manifest->'assets') = 'object'"
     "  THEN m.manifest->'assets' ELSE '{}'::jsonb END) a"
     ") DELETE FROM studio_app_assets s "
@@ -128,6 +134,7 @@ async def count_assets(db: Any, *, package_id: str) -> int:
 
 
 async def prune(db: Any, *, package_id: str) -> int:
-    """Delete the pictures that no draft, version or revision names."""
+    """Delete the pictures that the draft, no version and none of the newest
+    :data:`KEPT_REVISIONS` revisions names."""
     done = await db.execute(text(_PRUNE_SQL), {"pid": _id(package_id)})
     return int(getattr(done, "rowcount", 0) or 0)

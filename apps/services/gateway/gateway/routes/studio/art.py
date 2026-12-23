@@ -59,8 +59,8 @@ BUSY_TEXT = "A picture is being made. Wait a few seconds, then try again."
 NO_PICTURE = "The picture could not be made now. Try again in a moment."
 DAILY_TEXT = "You made {cap} pictures in the last 24 hours. Try again tomorrow, or upload an image."
 NAMES_FULL = f"An app holds at most {MAX_NAMES} graphics. Delete one first."
-IMAGES_FULL = ("The app holds the most pictures that it can keep, and each one is used by a "
-               "version. Delete a graphic and publish, then try again.")
+IMAGES_FULL = ("This app holds the most pictures that it can. The pictures of its published "
+               "versions stay.")
 NAME_TEXT = "The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters."
 KIND_TEXT = "The kind is icon, illustration, banner or cover."
 MAX_BODY = 2_000
@@ -165,11 +165,16 @@ async def _check_room(user: UserContext, pid: str, package: store.Package, name:
     if name not in names and len(names) >= MAX_NAMES:
         raise _unprocessable(NAMES_FULL)
     async with _tenant_session() as db:
-        if await assets_store.count_assets(db, package_id=pid) < assets_store.MAX_IMAGES_PER_PACKAGE:
-            return
-        await assets_store.prune(db, package_id=pid)
-        if await assets_store.count_assets(db, package_id=pid) >= assets_store.MAX_IMAGES_PER_PACKAGE:
-            raise _unprocessable(IMAGES_FULL)
+        await _check_images(db, pid)
+
+
+async def _check_images(db: Any, pid: str) -> None:
+    """Refuse a picture past the cap of the app, after one prune."""
+    if await assets_store.count_assets(db, package_id=pid) < assets_store.MAX_IMAGES_PER_PACKAGE:
+        return
+    await assets_store.prune(db, package_id=pid)
+    if await assets_store.count_assets(db, package_id=pid) >= assets_store.MAX_IMAGES_PER_PACKAGE:
+        raise _unprocessable(IMAGES_FULL)
 
 
 async def _keep(user: UserContext, pid: str, name: str, kind: str, raw: bytes,
@@ -187,6 +192,13 @@ async def _keep(user: UserContext, pid: str, name: str, kind: str, raw: bytes,
             names = _map(current.manifest)
             if name not in names and len(names) >= MAX_NAMES:
                 raise _unprocessable(NAMES_FULL)
+            if source == "uploaded":
+                # Under the row lock. A generate is paid, so an upload yields to it.
+                if (user.organization_id, pid) in logo_route._busy:
+                    raise HTTPException(status_code=429, detail={
+                        "code": "logo_busy", "message": BUSY_TEXT},
+                        headers={"Retry-After": "15"})
+                await _check_images(db, pid)
             await assets_store.put_asset(
                 db, user.email, package_id=pid, stamp=made.stamp, kind=kind, data=made.data,
                 width=made.width, height=made.height, source=source)
@@ -194,7 +206,7 @@ async def _keep(user: UserContext, pid: str, name: str, kind: str, raw: bytes,
                         "assets": {**names, name: {"stamp": made.stamp, "kind": kind}}}
             if await store.update_manifest(db, user.email, pid, manifest,
                                            author=_draft_author(user),
-                                           message=SAVED_TEXT) is None:
+                                           message=SAVED_TEXT, set_pictures=True) is None:
                 raise _not_found()
     return {"name": name, "stamp": made.stamp, "kind": kind, "source": source}
 
@@ -217,7 +229,6 @@ async def generate_asset(
         raise _unprocessable("The subject is text.")
     package = await _owned(user, pid)
     kind = _kind_of(body.get("kind"), _map(package.manifest).get(name))
-    await _check_room(user, pid, package, name)
     slot = logo_route._cooldown(org, pid, name, BUSY_TEXT)
 
     # The gateway adds no importer of the Console client (test_console_dependency_boundary.py).
@@ -225,6 +236,11 @@ async def generate_asset(
 
     billed = True
     try:
+        try:
+            await _check_room(user, pid, package, name)
+        except HTTPException:
+            billed = False
+            raise
         await logo_route._count_and_record(user, pid, extra={"asset": name}, refusal=DAILY_TEXT)
         async with _tenant_session() as db:
             logo = await logo_store.read_logo(db, package_id=pid)
@@ -297,6 +313,6 @@ async def delete_asset(
                         "assets": {k: v for k, v in names.items() if k != name}}
             if await store.update_manifest(db, user.email, pid, manifest,
                                            author=_draft_author(user),
-                                           message=DELETED_TEXT) is None:
+                                           message=DELETED_TEXT, set_pictures=True) is None:
                 raise _not_found()
     return {"name": name, "deleted": True}

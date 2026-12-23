@@ -1278,6 +1278,31 @@ async def _check_pictures(db: Any, package_id: str | None, manifest: Any, stored
         raise PackageStoreError("The manifest is not valid.", errors)
 
 
+def _stored_pictures(manifest: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    """*manifest* with the ``assets`` map of the *stored* draft (STU-ART). ``manifest_hash``
+    leaves the map out, so the ``based_on`` of a save cannot see a graphic that was made
+    after the member read the draft. So a save of a manifest or a folder never changes it."""
+    have = stored.get("assets") if isinstance(stored, Mapping) else None
+    if manifest.get("assets") == have:
+        return manifest
+    out = {k: v for k, v in manifest.items() if k != "assets"}
+    if have is not None:
+        out["assets"] = have
+    return out
+
+
+async def _held_pictures(db: Any, pid: str, manifest: dict[str, Any]) -> dict[str, Any]:
+    """*manifest* without the names whose picture the store pruned (STU-ART). A revert and
+    a rollback copy the map of an old draft."""
+    refs = _picture_refs(manifest)
+    if not refs:
+        return manifest
+    held = await assets_store.kinds_of(
+        db, package_id=pid, stamps=sorted({stamp for stamp, _ in refs.values()}))
+    keep = {n: v for n, v in manifest["assets"].items() if n in refs and refs[n][0] in held}
+    return manifest if len(keep) == len(manifest["assets"]) else {**manifest, "assets": keep}
+
+
 def _same_pictures(a: Any, b: Any) -> bool:
     """True when the two manifests name the same graphics. ``manifest_hash`` leaves ``assets``
     out, so each place that asks "did anything change" asks this too (STU-ART)."""
@@ -1915,8 +1940,12 @@ async def update_manifest(db: Any, member: str, package_id: str,
                           author: Author | _NoHistory,
                           expected_hash: str | None = None,
                           message: str = "",
-                          open_keys: Mapping[str, bool] | None = None) -> Package | None:
+                          open_keys: Mapping[str, bool] | None = None,
+                          set_pictures: bool = False) -> Package | None:
     """Replace the manifest of the package *package_id* of *member*.
+
+    STU-ART: the save keeps the stored ``assets`` map and ignores the map of
+    *manifest*. Only the graphics routes pass *set_pictures*.
 
     The name and the description follow the new manifest. The slug, the
     visibility, the status and the format do not change. Answers None when
@@ -1957,10 +1986,13 @@ async def update_manifest(db: Any, member: str, package_id: str,
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     _refuse_new_dark_keys(manifest, current.manifest, open_keys)
-    await _check_pictures(db, pid, manifest, current.manifest)
+    if set_pictures:
+        await _check_pictures(db, pid, manifest, current.manifest)
     # STU-LOGO: a save that names no logo keeps the stamp of the stored one. The hash leaves the
     # key out, so a save that read the draft before the logo was made still passes its check.
     kept = _keep_logo(manifest, current.manifest)
+    if not set_pictures:
+        kept = _stored_pictures(kept, current.manifest)
     if kept is not manifest:
         manifest = kept
         encoded = check_manifest(manifest, held=asked)
@@ -2688,7 +2720,8 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
         raise PackageStoreError(ROLLBACK_LIVE)
     # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
     # holds now, as a revert does. The rollback writes the copy to the draft and the new version.
-    restored = _keep_logo(old.manifest, current.manifest, stored_wins=True)
+    restored = await _held_pictures(
+        db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     encoded = _check_publishable(restored, known)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
@@ -4837,7 +4870,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         return None
     # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
     # holds now. No revision keeps a logo, so an older stamp would name a logo that is gone.
-    restored = _keep_logo(old.manifest, current.manifest, stored_wins=True)
+    restored = await _held_pictures(
+        db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
     encoded = check_manifest(restored, held=held_targets(restored))
@@ -5009,10 +5043,9 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     _refuse_new_dark_keys(manifest, current.manifest, open_keys)
-    await _check_pictures(db, pid, manifest, current.manifest)
     # STU-LOGO (PR 4187 review P2-1): a folder that names no logo keeps the stored stamp,
     # as a save of the manifest does (:func:`update_manifest`).
-    kept = _keep_logo(manifest, current.manifest)
+    kept = _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest)
     if kept is not manifest:
         manifest = kept
         encoded = check_manifest(manifest, held=asked)
