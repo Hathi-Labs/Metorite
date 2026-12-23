@@ -19,6 +19,7 @@ export const BLOCK_COPY = {
   boxPlaceholder: "Tell the agent what to do on this task…",
   defaultBody: "Work on this task",
   pickLabel: "Machine",
+  groups: { computers: "Your computers", machines: "Company machines", cloud: "Cloud" },
   startOn: (name: string) => `Start on ${name}`,
   failed: "The agent could not start. Try again.",
   listFailed: "Could not load your machines. Try again.",

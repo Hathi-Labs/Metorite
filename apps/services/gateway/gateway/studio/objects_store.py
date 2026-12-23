@@ -367,6 +367,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
+    AccessChanged,
     AccessError,
     Grant,
     Scope,
@@ -378,6 +379,7 @@ from acb_common.studio_access import (
     parse_access,
     rollup_hidden,
     scope_for,
+    source_scope,
     stored_access,
     tainted_rules,
     with_formulas,
@@ -615,9 +617,10 @@ _SHARE_OBJECT_SQL = (
 )
 
 #: C8a. The rules and the grants of one object of the package, and the owner
-#: of the package, in one statement, for a read. No lock.
+#: of the package, in one statement, for a read. No lock. SHARE-1a: the name of
+#: the object, which finds its installed grants.
 _VIEW_SQL = (
-    "SELECT o.constraints, o.access, lower(a.owner_email) FROM studio_objects o "
+    "SELECT o.constraints, o.access, lower(a.owner_email), o.name FROM studio_objects o "
     f"JOIN apps a ON a.organization_id = {_BOUND_ORG} AND a.id = o.package_id "
     f"WHERE o.organization_id = {_BOUND_ORG} AND o.id = CAST(:oid AS uuid) "
     "AND o.package_id = CAST(:pid AS uuid)"
@@ -2724,21 +2727,26 @@ async def _tainted(db: Any, pid: str, rules: Sequence[Rule], viewer: Viewer,
     rows = (await db.execute(text(_SOURCE_ACCESS_SQL), {"pid": pid, "names": names})).all()
     # Fix round 2 (P1-B): the source view runs the formulas of the source, so a
     # roll-up of a formula of a hidden key is hidden too.
-    sources = {str(r[0]): scope_for(stored_access(_json(r[1])), viewer, owner=False,
-                                    rules=stored_rules(_json(r[2]))) for r in rows}
+    # SHARE-1a: a source with other grants than the installed version is closed.
+    sources = {str(r[0]): source_scope(stored_access(_json(r[1])), viewer, name=str(r[0]),
+                                       rules=stored_rules(_json(r[2]))) for r in rows}
     return rollup_hidden(rules, sources)
 
 
 async def _view(db: Any, oid: str, pid: str, viewer: Viewer) -> _View | None:
     """The view of *viewer* on the object *oid* of the package *pid*, or None
     when the package holds no such object. The owner comes from the ``apps``
-    row of the package, never from the caller."""
+    row of the package, never from the caller.
+
+    SHARE-1a: for a viewer of an install, the grants of this statement must
+    equal the installed ones, else :class:`AccessChanged` leaves the read."""
     row = (await db.execute(text(_VIEW_SQL), {"oid": oid, "pid": pid})).first()
     if row is None:
         return None
     owner = row[2] is not None and str(row[2]) == viewer.email
     rules = stored_rules(_json(row[0]))
-    scope = scope_for(stored_access(_json(row[1])), viewer, owner=owner, rules=rules)
+    scope = scope_for(stored_access(_json(row[1])), viewer, owner=owner, rules=rules,
+                      name=None if viewer.installed is None else str(row[3]))
     return _View(scope, rules, await _tainted(db, pid, rules, viewer, owner), owner)
 
 
@@ -4810,8 +4818,10 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
         # A delete computes nothing, so only a create or an update builds the plan.
         plan = plan_formulas(rules, str(row[0]), fields) if oid in writes else None
         batch.owner = row[3] is not None and str(row[3]) == batch.viewer.email
+        # SHARE-1a: under the row lock, so the grants of this scope are the ones
+        # that bind until the commit. A difference raises AccessChanged.
         scope = scope_for(stored_access(_json(row[2])), batch.viewer, owner=batch.owner,
-                          rules=rules)
+                          rules=rules, name=str(row[0]))
         if oid in stepped and not scope.writes:
             raise AccessDenied(f"Your roles in this app cannot change records of `{row[0]}`.")
         if oid in stepped:
@@ -5048,8 +5058,9 @@ def _new_parents(batch: _Batch) -> dict[str, dict[str, tuple[int, _Lines]]]:
     return out
 
 
-async def _parent_scope(db: Any, batch: _Batch, oid: str) -> Scope:
-    """C8a. The scope of the viewer of the batch on the parent object *oid*.
+async def _parent_scope(db: Any, batch: _Batch, oid: str, name: str) -> Scope:
+    """C8a. The scope of the viewer of the batch on the parent object *oid*,
+    which has the name *name* (SHARE-1a: it finds the installed grants).
     A parent object that the batch writes has its scope already. A parent
     object that is gone reads nothing."""
     held = batch.objects.get(oid)
@@ -5060,7 +5071,7 @@ async def _parent_scope(db: Any, batch: _Batch, oid: str) -> Scope:
     rows = (await db.execute(text(_OBJECT_ACCESS_SQL), {"oid": oid, "pid": batch.pid})).all()
     if not rows:
         return Scope(batch.viewer.email, False)
-    return scope_for(stored_access(_json(rows[0][0])), batch.viewer, owner=False)
+    return scope_for(stored_access(_json(rows[0][0])), batch.viewer, owner=False, name=name)
 
 
 def _no_parent(link: _Lines) -> FieldError:
@@ -5081,13 +5092,69 @@ async def _check_line_parents(db: Any, batch: _Batch, deadline: float) -> None:
             binds = {"oid": parent_id, "pid": batch.pid, "ids": sorted(ids)}
             # C8a: a parent that the viewer cannot read is not found, so its
             # refusal is the one of a parent that is not there.
-            scope = await _parent_scope(timed, batch, parent_id)
+            scope = await _parent_scope(timed, batch, parent_id,
+                                        next(iter(ids.values()))[1].parent)
             sql = _scoped(_LINE_PARENTS_SQL, _LINE_PARENTS_SCOPED_SQL, scope, binds)
             found = {str(r[0]) for r in (await timed.execute(text(sql), binds)).all()}
             for rid, (index, link) in sorted(ids.items(), key=lambda kv: kv[1][0]):
                 if rid not in found:
                     batch.index = index
                     raise _no_parent(link)
+
+
+def _no_change_right(batch: _Batch, via: str, parent: str) -> Exception:
+    """The one text of a child write whose parent the viewer cannot read, or
+    cannot write, or that is not there. SHARE-1a: a parent object that only a
+    newer version declares gives :class:`AccessChanged`, so no text names it."""
+    if batch.viewer.installed is not None and parent not in batch.viewer.installed:
+        return AccessChanged(parent)
+    return FieldError(via, f"Field `{via}` names no `{parent}` record that you can change.")
+
+
+def _line_parents_of(batch: _Batch) -> dict[tuple[str, str], dict[str, tuple[int, str]]]:
+    """SHARE-1a. The parent records of each line that the batch writes, by the
+    parent object (its id and name), each with the place of the write and the
+    link field. A create gives the new parent, a delete the old one, and a move
+    both. A parent that the batch writes too is left out, because its own write
+    ran the row rule."""
+    out: dict[tuple[str, str], dict[str, tuple[int, str]]] = {}
+    for (oid, rid), mark in sorted(batch.marks.items(), key=lambda kv: kv[1].index):
+        link = batch.lines.get(oid)
+        if link is None:
+            continue
+        for data in (mark.before, mark.after):
+            parent = _parent_of(link.via, data)
+            if parent is None or (link.parent_id, parent) in batch.marks:
+                continue
+            out.setdefault((link.parent_id, link.parent), {}).setdefault(
+                parent, (batch.moved.get((oid, rid), mark.index), link.via))
+    return out
+
+
+async def _check_line_rights(db: Any, batch: _Batch, deadline: float) -> None:
+    """Step 4a' (SHARE-1a, finding 6). The viewer may write the parent record of
+    each line that the batch writes, also with no roll-up. ``_lock_parents``
+    sees only the parents of a roll-up. The owner, and a caller that no install
+    binds, run no statement."""
+    if batch.owner or batch.viewer.installed is None:
+        return
+    wanted = _line_parents_of(batch)
+    if not wanted:
+        return
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        for (parent_id, name), ids in sorted(wanted.items()):
+            scope = await _parent_scope(timed, batch, parent_id, name)
+            if scope.open:
+                continue
+            binds: dict[str, Any] = {"oid": parent_id, "pid": batch.pid,
+                                     "rids": sorted(i for i in ids if _plain_id(i))}
+            sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, scope, binds)
+            rows = [_record(r) for r in (await timed.execute(text(sql), binds)).all()]
+            may = {r.id for r in rows if scope.may_write(r.data)}
+            for rid, (index, via) in sorted(ids.items(), key=lambda kv: kv[1][0]):
+                if rid not in may:
+                    batch.index = index
+                    raise _no_change_right(batch, via, name)
 
 
 # --- the cross-package relations (OPM-1f) ---------------------------------------
@@ -5351,13 +5418,16 @@ def _check_write(held: _Held, before: Mapping[str, Any] | None,
                                "changes every record sets it.")
         raise AccessDenied(f"This write would show you more of this record of `{held.name}`, "
                            "so your roles cannot make it.")
-    if not held.blocked or (before is None and after is None):
-        return
     if after is None:
         # Fix round 4 (rule 14): `_check_delete` decides a delete, because most
         # blocked keys come from rules that never run on one.
         return
     changed = _changed(held, before, after) if sent is None else sent
+    # SHARE-1a (finding 1): a role that only reads never widens a write role.
+    hides = scope.unwritable(after) | (frozenset() if before is None else scope.unwritable(before))
+    for key in sorted(changed & hides):
+        raise AccessDenied(f"Your roles cannot set `{key}` of `{held.name}`. The role that "
+                           "changes this record hides it.")
     for key in sorted(changed & held.blocked):
         raise AccessDenied(f"Your roles cannot set `{key}` of `{held.name}`, because a rule "
                            "over data that you cannot read uses it.")
@@ -6033,9 +6103,7 @@ async def _lock_parents(db: Any, batch: _Batch,
         row = (await db.execute(text(sql), binds)).first()
         data = None if row is None else dict(_json(row[2]))
         if bound is not None and (data is None or not bound.may_write(data)):
-            via = str(work[key][0].via)
-            raise FieldError(via, f"Field `{via}` names no `{batch.objects[oid].name}` record "
-                             "that you can change.")
+            raise _no_change_right(batch, str(work[key][0].via), batch.objects[oid].name)
         if data is None:
             del work[key]
             continue
@@ -6168,6 +6236,7 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
     # aggregates and the derived writes of the roll-ups (C7b), then the key checks.
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     await _check_line_parents(db, batch, deadline)
+    await _check_line_rights(db, batch, deadline)
     await _check_cross_relations(db, batch, deadline)
     await _check_note_parents(db, batch, deadline)
     await _recompute_parents(db, batch, deadline)
@@ -6924,7 +6993,8 @@ def _bell_reach(app: Any, name: str, rule: Rule) -> tuple[bool, Collection[str] 
 
 
 async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
-                      package_of: Callable[[str], Awaitable[Any]]) -> TimersSoon:
+                      package_of: Callable[[str], Awaitable[Any]],
+                      viewer_of: Callable[[Any], Viewer] | None = None) -> TimersSoon:
     """The records of the bound org whose timer ends soon and that name
     *viewer* in the person field of the timer, the oldest due first, at most
     *limit* (1 to :data:`MAX_TIMER_READ`). E9c-1.
@@ -6940,6 +7010,9 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
       when that version declares the due, person and pause fields. Its titles
       take only the keys of that version, as the record doors of
       ``routes/studio/invoke.py`` do.
+      SHARE-1a: ``viewer_of`` gives the viewer for that answer, with the roles
+      of the install. None keeps *viewer*. An object whose access changed
+      after the install is left out.
     * **The object.** It counts only when the scope of *viewer* reads a record
       of it, and its due field and its person field are not in
       ``maybe_hidden``. A row-bound scope adds the row rule to the SQL. A
@@ -6974,16 +7047,22 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
         timers.sort(key=lambda t: (t[0], t[1], t[4].name))
         capped = len(timers) > MAX_BELL_TIMERS
         packages: dict[str, Any] = {}
+        viewers: dict[str, Viewer] = {}
         for pid, name, oid, label, rule in timers[:MAX_BELL_TIMERS]:
             if pid not in packages:
                 # The check runs on the same session, so the LOCAL timeout of
                 # the deadline binds its statements too (decision 9).
                 await timed.arm()
                 packages[pid] = await package_of(pid)
+                viewers[pid] = who if viewer_of is None else _check_viewer(
+                    viewer_of(packages[pid]))
             reads, only_keys = _bell_reach(packages[pid], name, rule)
             if not reads:
                 continue
-            view = await _view(timed, oid, pid, who)
+            try:
+                view = await _view(timed, oid, pid, viewers[pid])
+            except AccessChanged:
+                continue  # SHARE-1a: the bell leaves the object out, and the app says why
             if view is None or not view.scope.reads:
                 continue
             hidden = view.maybe_hidden()
@@ -7009,7 +7088,7 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
             keys_of[(pid, oid)] = only_keys
             for r in soon[:limit]:
                 found.append((pid, name, oid, label, rule, str(r[0]), str(r[1])))
-        titles = await _bell_titles(db, found, who, deadline, keys_of)
+        titles = await _bell_titles(db, found, viewers, deadline, keys_of)
     found.sort(key=lambda f: (f[6], f[5]))
     capped = capped or len(found) > limit
     out = tuple(
@@ -7020,12 +7099,13 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
     return TimersSoon(out, capped, min(edges) if edges else None)
 
 
-async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]], who: Viewer,
+async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]],
+                       viewers: Mapping[str, Viewer],
                        deadline: float,
                        keys_of: Mapping[tuple[str, str], Collection[str] | None],
                        ) -> dict[tuple[str, str], str]:
     """The title of each found record, by ``(object id, record id)``, through
-    :func:`record_titles` with *who*, inside what is left of *deadline*. For an
+    :func:`record_titles` with the viewer of its package, inside what is left of *deadline*. For an
     install viewer, ``keys_of`` holds the keys of the installed version, and
     the title takes no other key. A title that is only the record id counts
     as no title."""
@@ -7034,9 +7114,12 @@ async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]], who: Viewer,
         by_object.setdefault((pid, oid), []).append(rid)
     out: dict[tuple[str, str], str] = {}
     for (pid, oid), ids in by_object.items():
-        named = await record_titles(db, oid, ids, package_id=pid, viewer=who,
-                                    only_keys=keys_of.get((pid, oid)),
-                                    budget_s=deadline - _clock())
+        try:
+            named = await record_titles(db, oid, ids, package_id=pid, viewer=viewers[pid],
+                                        only_keys=keys_of.get((pid, oid)),
+                                        budget_s=deadline - _clock())
+        except AccessChanged:
+            continue  # SHARE-1a: a publish between the two reads, so no title
         for rid, title in named.items():
             if title and title != rid:
                 out[(oid, rid)] = title

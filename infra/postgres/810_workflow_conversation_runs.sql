@@ -1,5 +1,5 @@
 -- ============================================================================
--- 804: a workflow run that waits for the next WhatsApp message (WB-46b-1)
+-- 810: a workflow run that waits for the next WhatsApp message (WB-46b-1)
 -- ============================================================================
 -- Spec: project-docs/specs/whatsapp_bots.md §14.3, "WB-46b. The second design
 --       pass" (task 6518).

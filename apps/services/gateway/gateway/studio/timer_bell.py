@@ -9,9 +9,10 @@ no bell of its own).
   ``tenant_session`` for the org of the session (R5). The org and the member
   come from :class:`~acb_auth.UserContext`, never from request input.
   ``needs.py`` writes no SQL.
-* **The viewer is the member.** ``Viewer(user.email)``, as the routes build it
-  (``routes/studio/invoke._row_viewer``). So the row rules and the ``hide`` of
-  C8a bind the read as they bind that member.
+* **The viewer is the member.** ``package_host.viewer.row_viewer`` builds it
+  for each package, as the door does (SHARE-1a: with the roles of the
+  install). So the row rules and the ``hide`` of C8a bind the read as they
+  bind that member.
 * **The package check.** ``access.member_package`` resolves each package, in
   the same session. It answers the owner's draft, the installed version of an
   install (J2a), or None. An install viewer reads only the objects and the
@@ -32,7 +33,7 @@ from typing import Any
 from acb_common.studio_access import Viewer
 
 from gateway.db import tenant_session
-from gateway.package_host.viewer import InstalledApp
+from gateway.package_host.viewer import InstalledApp, row_viewer
 from gateway.studio import access, objects_store, packages_store
 
 
@@ -64,4 +65,6 @@ async def bell_rows(user: Any, *, limit: int) -> objects_store.TimersSoon:
                 db, member=viewer.email, package_id=package_id, organization_id=org,
                 studio_held=True))
 
-        return await objects_store.timers_soon(db, viewer, limit=limit, package_of=package_of)
+        return await objects_store.timers_soon(
+            db, viewer, limit=limit, package_of=package_of,
+            viewer_of=lambda app: row_viewer(member, app, org))
