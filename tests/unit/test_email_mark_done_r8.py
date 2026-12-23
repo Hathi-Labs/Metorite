@@ -2240,6 +2240,12 @@ class _MailServer(_Provider):
     def export_credentials(self) -> dict:
         return {}
 
+    def label_name(self, label_id):
+        return label_id
+
+    async def labels_listed_now(self, label_ids):
+        return {name: name for name in label_ids}
+
     async def get_message(self, _pid):
         raise RuntimeError("no body backfill here")
 
