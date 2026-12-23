@@ -933,6 +933,10 @@ def test_the_r8_shards_have_pr_checks_two_databases(parsed: dict, pr_check: dict
     # The stock image has no pgvector, and 01_schema.sql cannot build there.
     assert services["tenant-postgres"]["image"] == "pgvector/pgvector:pg16"
     assert services["tenant-postgres"]["ports"] == ["5434:5432"]
+    # CIV-9e: four workers write at once, so the data stays in memory, as in pr-check.
+    for name in ("platform-postgres", "tenant-postgres"):
+        for svc in (services[name], pr_check["jobs"]["test"]["services"][name]):
+            assert "--tmpfs /var/lib/postgresql/data:rw" in svc["options"], name
 
 
 def test_both_gates_run_the_link_suites_on_a_real_redis(parsed: dict, pr_check: dict) -> None:
@@ -1096,9 +1100,12 @@ def _run_r8_step(parsed: dict, tmp_path: Path, files: list[str]) -> tuple[int, s
         "}\n"
         "uv() {\n"
         "  printf '%s\\n' \"$@\" > \"$UV_LOG\"\n"
+        "  printf '%s\\n' \"$PYTHONHASHSEED\" \"$PYTHONPATH\" > \"$UV_LOG.env\"\n"
+        "  cat \"$SHARD_SELECTED_FILES\" > \"$UV_LOG.selected\"\n"
         "}\n"
     )
-    env = {**os.environ, **step["env"], "R8_LIST": " ".join(files), "UV_LOG": log.as_posix()}
+    clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONHASHSEED", "PYTHONPATH", "SHARD_SELECTED_FILES")}
+    env = {**clean, **step["env"], "R8_LIST": " ".join(files), "UV_LOG": log.as_posix()}
     done = subprocess.run(
         [_BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", shims + run],
         env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path,
@@ -1126,9 +1133,16 @@ def test_the_r8_step_gives_pytest_the_list_the_guard_files_and_the_split(
     code, out, args = _run_r8_step(parsed, tmp_path, files)
     assert code == 0, out
     assert args[:4] == ["run", "python", "-m", "pytest"]
-    also = _guard_also(parsed)
-    assert args[4:4 + len(files) + len(also)] == files + also
-    rest = args[4 + len(files) + len(also):]
+    # CIV-9e: the file list goes through the plugin, and pytest gets the folder.
+    assert args[4:7] == ["tests/unit/", "-p", "pytest_only_selected"]
+    selected = (tmp_path / "uv.log.selected").read_text(encoding="utf-8").split()
+    assert selected == files + _guard_also(parsed)
+    seed, python_path = (tmp_path / "uv.log.env").read_text(encoding="utf-8").splitlines()
+    assert seed == "0", "each worker must collect the same test ids"
+    assert python_path.endswith("/scripts"), "pytest must find the plugin"
+    rest = args[7:]
+    assert rest[rest.index("-n") + 1] == "4", "one worker for each vCPU of the runner"
+    assert rest[rest.index("--dist") + 1] == "loadfile", "a file shares its database rows, so one worker runs it"
     assert rest[rest.index("--group") + 1] == "3"
     assert "--junitxml=junit/r8-shard-3.xml" in rest
     assert "-x" not in rest

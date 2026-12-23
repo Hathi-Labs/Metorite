@@ -75,7 +75,7 @@ jobs:
       # The commit that the release ships (CIV-30).
       - uses: actions/checkout@v5
         with:
-          ref: 54d673e743
+          ref: 54d673e7439379fc00cf193c4cd72404fac2d5e0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.3.0
