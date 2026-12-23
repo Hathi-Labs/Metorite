@@ -192,7 +192,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         return _package(row)
 
     async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
-                              files_expected_hash=None, studio_held=None):
+                              files_expected_hash=None, studio_held=None, via=""):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)

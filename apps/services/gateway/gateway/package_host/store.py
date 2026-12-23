@@ -1048,6 +1048,38 @@ _INSTALL_ROW_AT_SCOPE_SQL = (
 )
 
 
+#: STU-MCP S1. The org and the group installs of one app of the bound org that
+#: are not at ``:v``. A publish moves the private install of the owner only.
+_INSTALLS_BEHIND_SQL = (
+    "SELECT scope_subject, version FROM package_install "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:app AS uuid) "
+    "AND scope_kind IN ('org', 'group') AND state <> 'archived' "
+    "AND version IS DISTINCT FROM :v ORDER BY scope_kind DESC, scope_subject"
+)
+
+#: STU-MCP S1. How many people the owner shared the private install with.
+_SHARED_COUNT_SQL = (
+    "SELECT count(DISTINCT lower(g.subject)) FROM package_install JOIN app_grants AS g"
+    f" ON g.organization_id = {_BOUND_ORG} AND {SHARE_ROW}"
+    f" WHERE package_install.organization_id = {_BOUND_ORG}"
+    " AND package_install.app_id = CAST(:app AS uuid)"
+    " AND package_install.scope_kind = 'private' AND package_install.state <> 'archived'"
+)
+
+
+async def reach_of_publish(db: Any, *, app_id: str, version: int
+                           ) -> tuple[list[tuple[str, int | None]], int]:
+    """Who sees version *version* of *app_id* after a publish (STU-MCP S1,
+    ``ai_studio.md`` §6.9): the org and the group installs that kept another
+    version, each ``(subject, version)``, and the number of people who share
+    the private install and so got the new version. A read: no lock. The
+    caller owns the app."""
+    app = _app_id(app_id)
+    rows = (await db.execute(text(_INSTALLS_BEHIND_SQL), {"app": app, "v": version})).all()
+    shared = (await db.execute(text(_SHARED_COUNT_SQL), {"app": app})).scalar()
+    return [(str(r[0]), None if r[1] is None else int(r[1])) for r in rows], int(shared or 0)
+
+
 async def install_at_scope(
     db: Any, *, app_id: str, scope_kind: str, scope_subject: str,
 ) -> Install | None:

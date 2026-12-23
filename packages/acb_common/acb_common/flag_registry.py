@@ -3283,6 +3283,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # SHARE-2a (task 6585): STUDIO_FIELD_SENSITIVITY_ORGS lists the org ids
+    # where a publish may give a field a new `sensitivity`, or a grant a new
+    # `reveal`. `*` opens every org. Empty opens none, and such a publish is
+    # refused. A stored level binds with the flag on or off. DO NOT open it
+    # before SHARE-2c is on each box: until then no reader hides a value.
+    # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.
+    studio_field_sensitivity_orgs: str = ""
+
     # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
     # member uploads a file to a `file` field of a Studio record
     # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.
@@ -3347,6 +3357,18 @@ class FlagRegistry(BaseSettings):
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.
     studio_logo_orgs: str = ""
+
+    # STU-MCP S1 (task 6505): STUDIO_MCP_PUBLISH_ORGS lists the org ids where an
+    # outside agent (a member's own coding agent on the MCP edge) may publish a
+    # Studio app of that member with `studio_publish`. `*` opens every org.
+    # Empty opens none: the edge hides the tool, and POST
+    # /studio/packages/{id}/versions answers 404 to an outside agent. A person is
+    # never behind it. Reader: `acb_auth.agent_oauth.studio_publish_allowed`, which
+    # also needs STUDIO_FOLDER_ORGS and STUDIO_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # an agent then changes an app that other members use. Spec: ai_studio.md
+    # section 6.9.
+    studio_mcp_publish_orgs: str = ""
 
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
@@ -3954,6 +3976,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     seamless_tools_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
+    studio_mcp_publish_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
