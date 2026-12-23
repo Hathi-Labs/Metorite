@@ -286,6 +286,10 @@ export function treeBody(args: Record<string, unknown> | undefined): Record<stri
 
 /** BRAIN-8b. The most rows of one page of a core read: `MAX_ROWS` of `routes/studio/door_op.py`. */
 export const CORE_PAGE = 50;
+/** BRAIN-8b. A screen asks for more rows than one page of the door holds. */
+export const CORE_PAGE_SENTENCE = `One page holds at most ${CORE_PAGE} rows. Ask Mira to fix the screen.`;
+/** BRAIN-8b. The rows of the page are over the byte cap of one answer, and no smaller page of the door has them all. */
+export const CORE_BIG_SENTENCE = "These records are too large to show together. Ask Mira to show fewer on one page.";
 /** BRAIN-8b. The most reads that put one cut page together. */
 export const CORE_PARTS = 5;
 
@@ -571,34 +575,40 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
 
   // BRAIN-8b. The rows of a core read. A get gives one row. A list gives its page, with the count of all rows.
   // When the byte cap of the door cut the page, the door reads the same page again in smaller parts.
+  // The bridge to a code screen drops the hidden facts of the rows (`withMeta`). So a list is whole, or the read
+  // fails with a sentence. It never gives a page with rows missing. A cut record holds the plain key `truncated`.
   async function coreRead(action: string, id: string, args: Record<string, unknown> | undefined): Promise<Row[]> {
     const body = coreBody(args);
     if (!body) throw new DoorReadError(CORE_ARGS_SENTENCE, 0);
+    // The door lowers a larger page to 50 rows, and a screen that counts on its own size then misses rows.
+    if (Number(body.page_size) > CORE_PAGE) throw new DoorReadError(CORE_PAGE_SENTENCE, 0);
     const first = await corePost(id, body);
     if (action.includes(".get_")) {
       if (!isObject(first.result) || typeof first.result.id !== "string") throw new DoorReadError(ACTION_FAILED, 502);
-      return withMeta([first.result], { truncated: first.truncated === true });
+      return [first.truncated === true ? { ...first.result, truncated: true } : first.result];
     }
     const rows = coreRows(first.result);
     if (!rows) throw new DoorReadError(ACTION_FAILED, 502);
     const total = (first.result as Record<string, unknown>).total;
     const meta = typeof total === "number" ? { total } : {};
     const size = Math.min(CORE_PAGE, Math.trunc(Number(body.page_size ?? CORE_PAGE)));
-    const plan = typeof first.page_size_fits === "number"
+    if (first.truncated !== true) return withMeta(rows, meta);
+    // The near pass of the CRM answers page 1 only, so smaller parts of it lose rows.
+    const plan = typeof first.page_size_fits === "number" && body.near === undefined
       ? corePages(Math.max(1, Math.trunc(Number(body.page ?? 1))), size, first.page_size_fits) : null;
-    if (!plan) return withMeta(rows, { ...meta, truncated: first.truncated === true });
-    const all: Row[] = [];
-    let cut = false;
+    if (!plan) throw new DoorReadError(CORE_BIG_SENTENCE, 0);
+    const all = new Map<string, Row>();
     for (const page of plan.pages) {
       const part = await corePost(id, { ...body, page, page_size: plan.size });
       const got = coreRows(part.result);
       if (!got) throw new DoorReadError(ACTION_FAILED, 502);
-      all.push(...got);
-      // `truncated` is also true for a full page of a lowered limit, so only a lost row counts here.
-      cut = cut || typeof part.page_size_fits === "number";
-      if (got.length < plan.size && !cut) break;
+      // A part is under the row cap, so `truncated` means that the byte cap took a row of it.
+      if (part.truncated === true) throw new DoorReadError(CORE_BIG_SENTENCE, 0);
+      // A record that moved between two reads comes one time.
+      for (const r of got) all.set(String(r.id), r);
+      if (got.length < plan.size) break;
     }
-    return withMeta(all, { ...meta, truncated: cut });
+    return withMeta([...all.values()], meta);
   }
 
   return {

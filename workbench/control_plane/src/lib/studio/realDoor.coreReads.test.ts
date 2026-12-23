@@ -11,10 +11,11 @@ import { rowsMeta } from "./dataDoor";
 import { CORE_READS, unknownActionMessage } from "./doorVet";
 import { previewControls } from "./packagePreview";
 import {
-  CORE_ARGS_SENTENCE, CORE_DENIED_SENTENCE, CORE_PARTS, GONE_SENTENCE, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, corePages, createRealDoor,
+  CORE_ARGS_SENTENCE, CORE_BIG_SENTENCE, CORE_DENIED_SENTENCE, CORE_PAGE_SENTENCE, CORE_PARTS, GONE_SENTENCE, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, corePages, createRealDoor,
   isReadSource, refusalOf,
 } from "./realDoor";
 import { makeSampleDoor } from "./sampleDoor";
+import { isMemberReason } from "./screenMemberWords";
 
 const PKG = "123e4567-e89b-12d3-a456-426614174000";
 const ACTIONS = [...CORE_READS.map((uses, i) => ({ id: `core_${i}`, uses })), { id: "find", uses: "object:visit.list" }, { id: "add", uses: "object:visit.create" }];
@@ -88,26 +89,56 @@ describe("the core reads of the real door", () => {
     const { door } = doorOver(() => list([{ id: "a" }, { name: "no id" }, null]));
     const rows = await door.read({ action: "crm.list_deals" });
     expect(rows).toEqual([{ id: "a" }]);
-    expect(rowsMeta(rows)).toMatchObject({ total: 70, truncated: false });
+    expect(rowsMeta(rows)).toEqual({ total: 70 });
   });
 
   it("puts a page that the byte cap cut together, with the paging of the screen", async () => {
     const { door, calls } = gateway(30);
     const one = await door.read({ action: "projects.list_tasks" });
     expect(ids(one)).toEqual(range(0, 50));
-    expect(rowsMeta(one)).toMatchObject({ total: 70, truncated: false });
+    expect(rowsMeta(one)).toEqual({ total: 70 });
     expect(calls.map((c) => [c.body.page, c.body.page_size])).toEqual([[undefined, undefined], [1, 25], [2, 25]]);
     // The second page of the screen holds the next rows: no row is lost and no row comes twice.
     expect(ids(await gateway(15).door.read({ action: "projects.list_tasks", args: { page: 2, page_size: 50, q: "x" } }))).toEqual(range(50, 70));
     expect(ids(await gateway(12).door.read({ action: "projects.list_tasks", args: { page: 2, page_size: 20 } }))).toEqual(range(20, 40));
   });
 
-  it("says that rows are missing when too many reads are necessary", async () => {
-    const { door, calls } = gateway(3);
-    const rows = await door.read({ action: "crm.list_deals" });
-    expect(ids(rows)).toEqual(range(0, 3));
-    expect(rowsMeta(rows)).toMatchObject({ truncated: true });
-    expect(calls).toHaveLength(1);
+  it("never gives a page with rows missing: it fails with a sentence for the member", async () => {
+    // 50 rows in parts of 3 need more than 5 reads.
+    const many = gateway(3);
+    await expect(many.door.read({ action: "crm.list_deals" })).rejects.toThrow(CORE_BIG_SENTENCE);
+    expect(many.calls).toHaveLength(1);
+    // One record alone is over the cap: its part has no row, `truncated`, and no `page_size_fits`.
+    const one = doorOver((b) => (b.page_size === 1
+      ? (b.page === 3 ? list([], { truncated: true }) : list([{ id: `d${b.page}` }]))
+      : list([{ id: "d1" }, { id: "d2" }], { truncated: true, page_size_fits: 2 })));
+    await expect(one.door.read({ action: "crm.list_deals", args: { page_size: 5 } })).rejects.toThrow(CORE_BIG_SENTENCE);
+    expect(one.calls).toHaveLength(4);
+    // The near pass answers page 1 only, so its parts lose rows.
+    const near = doorOver(() => list([{ id: "a" }], { truncated: true, page_size_fits: 25 }));
+    await expect(near.door.read({ action: "crm.list_deals", args: { q: "x", near: true } })).rejects.toThrow(CORE_BIG_SENTENCE);
+    expect(near.calls).toHaveLength(1);
+    for (const said of [CORE_BIG_SENTENCE, CORE_PAGE_SENTENCE, CORE_DENIED_SENTENCE]) expect(isMemberReason(said), said).toBe(true);
+  });
+
+  it("refuses a page of more than 50 rows, because the door lowers it with no word to the screen", async () => {
+    const { door, calls } = doorOver(() => list([]));
+    for (const page_size of [51, "100"]) {
+      await expect(door.read({ action: "crm.list_deals", args: { page_size } })).rejects.toThrow(CORE_PAGE_SENTENCE);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("gives a record one time when it moves between two parts", async () => {
+    const { door } = doorOver((b) => (b.page_size === 2
+      ? list(b.page === 1 ? [{ id: "a" }, { id: "b" }] : [{ id: "b" }, { id: "c" }])
+      : list([{ id: "a" }], { truncated: true, page_size_fits: 3 })));
+    expect(ids(await door.read({ action: "crm.list_deals", args: { page_size: 4 } }))).toEqual(["a", "b", "c"]);
+  });
+
+  it("marks a cut record with a plain key, because the bridge to a screen drops a hidden one", async () => {
+    const { door } = doorOver(() => ({ body: { result: { id: "a", notes: [1] }, truncated: true } }));
+    expect(structuredClone(await door.read({ action: "crm.get_deal", args: { record_id: "a" } }))).toEqual([{ id: "a", notes: [1], truncated: true }]);
   });
 
   it("plans the parts of a page", () => {
