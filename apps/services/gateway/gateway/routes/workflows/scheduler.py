@@ -46,7 +46,7 @@ from acb_common.studio_query import QueryError
 # for an org that `STUDIO_ORGS` holds too. It binds no tenant and never calls
 # `triggers.dispatch_event`. It calls `start_run` with the org of the workflow
 # row. Fence: `tests/unit/test_workflows_start_run_org_fence.py`.
-from gateway.routes.workflows import channel_post, human_step, park, unattended
+from gateway.routes.workflows import channel_post, conversation, human_step, park, unattended
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -1071,6 +1071,24 @@ async def scan_channel_acts() -> int:
     return ended
 
 
+async def scan_idle_conversations() -> int:
+    """End the WhatsApp conversation runs that nobody can continue (WB-46b-1,
+    ``whatsapp_bots.md`` §14.3). It loops over EACH org of
+    ``_organization_ids()`` and reads no list and no flag, because it only
+    ends runs: an org that leaves a list must keep no run that waits. It
+    starts and resumes nothing. One fault never stops the other orgs."""
+    ended = 0
+    for org in await _organization_ids():
+        try:
+            ended += await conversation.end_idle_runs(org)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one org must not hide the others
+            _log.warning("workflows.conversation_org_failed", organization_id=org,
+                         error=type(exc).__name__)
+    return ended
+
+
 async def scan_channel_reports() -> int:
     """File each report of a post at Act and report that a restart lost
     (CH-TEAM-2f, task 6333, D131.3).
@@ -1154,6 +1172,12 @@ async def _scheduler_loop() -> None:
             raise
         except Exception as exc:
             _log.warning("workflows.channel_acts_scan_failed", error=str(exc)[:200])
+        try:
+            await scan_idle_conversations()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("workflows.conversation_scan_failed", error=str(exc)[:200])
         try:
             await scan_channel_reports()
         except asyncio.CancelledError:

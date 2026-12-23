@@ -38,6 +38,7 @@ from gateway.routes.email.mailbox_access import (
     mailbox_predicate,
     private_predicate,
 )
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -49,15 +50,6 @@ _SIGNATURE_SCAN_MESSAGES = 6
 # Only the tail of a message can plausibly be a signature. Bounded so a long
 # newsletter body never gets regex-scanned in full.
 _SIGNATURE_TAIL_CHARS = 1200
-
-# Free mail hosts — the domain says nothing about where the person works, so
-# don't offer it as their organisation.
-_GENERIC_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
-    "msn.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "icloud.com", "me.com",
-    "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me", "gmx.com",
-    "mail.com", "zoho.com", "fastmail.com", "hey.com", "qq.com", "163.com",
-})
 
 # Hyphen, en dash and em dash — signature blocks use all three interchangeably
 # as separators, so every place that strips or matches one must accept all.
@@ -291,7 +283,7 @@ def _parse_title_and_org(block: str, name: str | None) -> tuple[str | None, str 
 
 def _org_from_domain(domain: str | None) -> str | None:
     """A corporate domain names the company; a free mail host names nothing."""
-    if not domain or domain in _GENERIC_DOMAINS:
+    if not domain or domain in CONSUMER_DOMAINS:
         return None
     label = domain.split(".")[0]
     if len(label) < 2 or label in {"mail", "email", "smtp", "info", "no-reply"}:
