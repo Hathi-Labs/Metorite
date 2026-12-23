@@ -1,0 +1,79 @@
+/**
+ * FORGE-STEER (task 6527): the "Open session" values. A program typed each
+ * one, so a bad link or a bad command must not show.
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { OpenSessionBody } from "../components/AgentOpenSession";
+
+import {
+  CLAUDE_CODE_URL,
+  attachCommand,
+  newestSteer,
+  openSessionUrl,
+  reachOf,
+  steerPayload,
+} from "./agentReach";
+
+const reach = reachOf({
+  session: "0a1b2c3d",
+  url: "https://claude.ai/code/session_01Abcdefgh",
+  account: "v***@example.com",
+  name: "6524 · Open it",
+  machine: "metorite-home",
+});
+
+describe("the link", () => {
+  it("takes a claude.ai session link only", () => {
+    expect(openSessionUrl(reach)).toBe("https://claude.ai/code/session_01Abcdefgh");
+    for (const url of ["javascript:alert(1)", "https://claude.ai.evil.test/code", "http://claude.ai/code"]) {
+      expect(openSessionUrl(reachOf({ url }), url)).toBe(CLAUDE_CODE_URL);
+    }
+    expect(openSessionUrl(null, "https://claude.ai/code/session_01Zzzzzzzz")).toContain("session_01Z");
+  });
+});
+
+describe("the terminal command", () => {
+  it("names the machine only when it is one safe word", () => {
+    expect(attachCommand(reach)).toBe("ssh metorite-home -t claude attach 0a1b2c3d");
+    for (const machine of ["-oProxyCommand=x", "a; rm -rf ~", "a b", "$(x)", null]) {
+      expect(attachCommand(reachOf({ session: "0a1b2c3d", machine }))).toBe("claude attach 0a1b2c3d");
+    }
+    expect(attachCommand(reachOf({ session: "x; rm" }))).toBeNull();
+    expect(attachCommand(null)).toBeNull();
+  });
+});
+
+describe("the popover", () => {
+  const draw = (props: Parameters<typeof OpenSessionBody>[0]) =>
+    renderToStaticMarkup(createElement(OpenSessionBody, props));
+
+  it("draws the link, the account and the command", () => {
+    const html = draw({ reach, onMessage: () => undefined });
+    expect(html).toContain('href="https://claude.ai/code/session_01Abcdefgh"');
+    expect(html).toContain("v***@example.com");
+    expect(html).toContain("claude attach 0a1b2c3d");
+    expect(html).toContain("Send a message");
+  });
+
+  it("with no report, draws the list link and no command", () => {
+    const html = draw({ reach: null });
+    expect(html).toContain(`href="${CLAUDE_CODE_URL}"`);
+    expect(html).not.toContain("claude attach");
+    expect(html).not.toContain("Send a message");
+  });
+});
+
+describe("the message to the running agent", () => {
+  it("reads the newest one and its state", () => {
+    expect(newestSteer([{ id: "n1", read: true }])).toEqual({ id: "n1", read: true });
+    expect(newestSteer([])).toBeNull();
+    expect(newestSteer(undefined)).toBeNull();
+  });
+
+  it("sends a steer with its key", () => {
+    expect(steerPayload(" go on ", "k1")).toEqual({ kind: "steer", body: "go on", idempotency_key: "k1" });
+  });
+});

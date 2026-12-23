@@ -21,6 +21,7 @@ export function AgentReplyBox({
   sendLabel,
   autoFocus = false,
   rows = 1,
+  inputRef,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -32,6 +33,8 @@ export function AgentReplyBox({
   /** Put the cursor in the box when it mounts. */
   autoFocus?: boolean;
   rows?: number;
+  /** The host moves the cursor here (FORGE-STEER). */
+  inputRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
 }) {
   const box = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
@@ -40,7 +43,10 @@ export function AgentReplyBox({
   return (
     <div className="flex min-w-0 flex-1 items-end gap-2" data-agent-reply="">
       <Textarea
-        ref={box}
+        ref={(el) => {
+          box.current = el;
+          if (inputRef) inputRef.current = el;
+        }}
         className="min-w-0 flex-1 resize-none"
         value={value}
         onChange={(e) => onChange(e.target.value)}

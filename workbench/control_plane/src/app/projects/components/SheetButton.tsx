@@ -23,6 +23,7 @@ export function SheetButton({
   icon,
   phone,
   highlighted = false,
+  iconOnly = false,
   ariaLabel,
   children,
 }: {
@@ -35,6 +36,8 @@ export function SheetButton({
   phone: boolean;
   /** The button wears the active pair while something it holds is on. */
   highlighted?: boolean;
+  /** Draw the icon only. `label` is then its name, its tip and the sheet title. */
+  iconOnly?: boolean;
   ariaLabel?: string;
   /** The content, given a function that closes the sheet. */
   children: (close: () => void) => ReactNode;
@@ -49,19 +52,20 @@ export function SheetButton({
   return (
     <span ref={root} className="inline-flex shrink-0">
       <Button
-        variant="secondary"
+        variant={iconOnly ? "ghost" : "secondary"}
         size="sm"
         icon={icon}
         className={highlighted ? OFF_DEFAULT : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? (iconOnly ? label : undefined)}
+        title={iconOnly ? label : undefined}
         onClick={(event) => {
           setAnchor(event.currentTarget);
           setOpen((now) => !now);
         }}
       >
-        {label}
+        {iconOnly ? null : label}
       </Button>
       {phone ? (
         <Modal
