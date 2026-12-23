@@ -27,10 +27,11 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from gateway.routes.workflows import human_step, unattended
+from gateway.routes.workflows import human_step, triggers, unattended
 from gateway.routes.workflows.core import (
     MAX_RUN_STEPS,
     MAX_RUNS_PAGE,
+    _log,
     _tenant_session,
     _uid,
     check_author,
@@ -215,6 +216,48 @@ async def list_runs(
     ]
 
 
+def _studio_event_run(row: Any) -> bool:
+    """True for a run of a Studio record, form or timer event (SHARE-1e). Only
+    server code writes the two facts: ``started_by`` of the door and of the
+    timer scan, and the record link. The stored payload does not decide."""
+    from gateway.routes.workflows.scheduler import TIMER_STARTED_BY
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
+
+    doors = {TIMER_STARTED_BY, *(f"event:{s}" for s in STUDIO_EVENT_SOURCES)}
+    return row.started_by in doors or getattr(row, "package_id", None) is not None
+
+
+async def _payload_for_reader(row: Any, reader: str) -> Any:
+    """``trigger_payload`` of *row* for the member *reader* (SHARE-1e).
+
+    The payload of a Studio event names a record and its writer. So only the
+    owner of the app reads it in full, by the rule of the event door. Each
+    other reader gets ``triggers.shared_payload``, with the source and the
+    event type. It covers the rows that the door wrote before the rule. It
+    fails closed: a deleted app or a fault gives the short payload."""
+    payload = parse_jsonb(row.trigger_payload, {})
+    if not _studio_event_run(row):
+        return payload
+    from gateway.studio import access, packages_store
+
+    stored = payload if isinstance(payload, dict) else {}
+    try:
+        org = str(row.organization_id)
+        # Before the session: the resolver opens a session of its own.
+        held = await access.members_holding_studio([reader], org)
+        async with _tenant_session() as db:
+            found = await access.member_package(
+                db, member=reader, package_id=row.package_id or stored.get("package_id"),
+                organization_id=org, studio_held=held.get(reader, False))
+        if isinstance(found, packages_store.Package):
+            return payload
+    except Exception as exc:  # fail closed
+        _log.warning("workflows.run_payload_check_failed", run_id=str(row.id),
+                     error=type(exc).__name__)
+    return {**{k: stored[k] for k in ("source", "event_type") if k in stored},
+            **triggers.shared_payload(stored)}
+
+
 @router.get("/runs/{run_id}")
 async def get_run(
     run_id: str,
@@ -246,7 +289,8 @@ async def get_run(
         "workflow_name": row.workflow_name,
         "version": row.version,
         "trigger_kind": row.trigger_kind,
-        "trigger_payload": parse_jsonb(row.trigger_payload, {}),
+        "trigger_payload": await _payload_for_reader(
+            row, str(getattr(user, "email", "") or "").strip().lower()),
         "status": status,
         "error": error,
         "node_results": parse_jsonb(row.node_results, {}),

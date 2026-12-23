@@ -1179,6 +1179,101 @@ def test_other_event_sources_skip_the_package_check(promoted, monkeypatch):
     assert _started_names(promoted, started) == {"Event in A"}
 
 
+# ── SHARE-1e: the payload of a member who does not own the app ───────────────
+
+#: The keys that only the owner of the app gets.
+_OWNER_ONLY = {"record_id", "actor", "changed"}
+
+
+def _payloads(promoted, name: str) -> list[dict]:
+    with promoted.admin_engine.connect() as c:
+        return list(c.execute(text(
+            "SELECT trigger_payload FROM workflow_runs "
+            "WHERE workflow_id = CAST(:w AS uuid) ORDER BY started_at"),
+            {"w": promoted.wf[name]}).scalars())
+
+
+def _full_record(org: str) -> dict:
+    """Each key of ``invoke._record_payload``, and the org of the emit."""
+    return {"package_id": PKG_ORG, "object": "claim", "object_id": "obj-1",
+            "record_id": "11111111-0000-4000-8000-000000000001", "op": "create",
+            "actor": _OWNERS["A"], "changed": ["cost"], "organization_id": org}
+
+
+def test_a_record_event_gives_the_full_payload_to_the_owner_only(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    _host_on(monkeypatch, promoted.org_a, promoted.org_b)
+    payload = _full_record(promoted.org_a)
+    started = _emit_record(promoted, promoted.org_a, payload)
+    assert _started_names(promoted, started) == {"Org package by M1", "Org package by M2"}
+    head = {"source": "studio", "event_type": "studio.record.created"}
+    assert _payloads(promoted, "Org package by M1") == [{**head, **payload}]
+    assert _payloads(promoted, "Org package by M2") == [
+        {**head, **{k: v for k, v in payload.items() if k not in _OWNER_ONLY}}]
+    # Org B hears nothing, and it reads no run of org A.
+    assert _runs_of(promoted, "Org package in B") == []
+
+
+def test_a_form_event_gives_the_full_payload_to_the_owner_only(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a)
+    _host_on(monkeypatch, promoted.org_a)
+    payload = {**_FORM, "package_id": PKG_ORG}
+    names = ("Form in A", "Form by M2")
+    for name in names:
+        _add_trigger(promoted, name, {"source": "studio.form", "event_type": _FORM_EVENT})
+    try:
+        started = _emit_form(promoted, promoted.org_a, payload)
+    finally:
+        for name in names:
+            _drop_unfiltered(promoted, name)
+    assert _started_names(promoted, started) == set(names)
+    head = {"source": "studio.form", "event_type": _FORM_EVENT}
+    assert _payloads(promoted, "Form in A") == [{**head, **payload}]
+    assert _payloads(promoted, "Form by M2") == [
+        {**head, "package_id": PKG_ORG, "view": "new_claim", "action": "add"}]
+
+
+def test_an_event_of_another_source_keeps_each_key(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a)
+    payload = {"record_id": "r1", "actor": M2, "changed": ["x"], "lead": 1}
+    _on_app_role(promoted, promoted.org_a, lambda: triggers.dispatch_event(
+        _SOURCE, _EVENT, dict(payload)))
+    assert _payloads(promoted, "Event in A") == [
+        {"source": _SOURCE, "event_type": _EVENT, **payload}]
+
+
+def test_a_viewer_of_an_install_reads_the_run_of_the_owner_with_the_short_payload(
+        promoted, monkeypatch):
+    """The run read makes the cut of the door. M2 reads the app through an
+    install, so M2 is no owner. Org B gets a 404."""
+    from acb_auth import UserContext, UserRole, build_access
+
+    _list_orgs(monkeypatch, promoted.org_a)
+    _host_on(monkeypatch, promoted.org_a, promoted.org_b)
+    payload = _full_record(promoted.org_a)
+    started = _emit_record(promoted, promoted.org_a, payload)
+    run_id = next(s["run_id"] for s in started
+                  if s["workflow_id"] == promoted.wf["Org package by M1"])
+
+    def read(who: str, org: str):
+        user = UserContext(email=who, role=UserRole.EMPLOYEE, organization_id=org,
+                           access=build_access(["feature:workflows"]))
+
+        async def go():
+            try:
+                return (await runs.get_run(run_id, user=user))["trigger_payload"]
+            except HTTPException as exc:
+                return exc.status_code
+
+        return _on_app_role(promoted, org, go)
+
+    head = {"source": "studio", "event_type": "studio.record.created"}
+    assert read(_OWNERS["A"].upper(), promoted.org_a) == {**head, **payload}
+    assert read(M2, promoted.org_a) == {
+        **head, **{k: v for k, v in payload.items() if k not in _OWNER_ONLY}}
+    assert read(_OWNERS["B"], promoted.org_b) == 404
+
+
 # ── STU-E3 pool fix: the author check holds one connection at a time ─────────
 
 import acb_auth.access as _acb_access  # noqa: E402

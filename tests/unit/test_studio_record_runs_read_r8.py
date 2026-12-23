@@ -872,3 +872,93 @@ def test_r8_a_real_breach_names_the_last_change_of_the_record(w) -> None:
             "SELECT change_id FROM workflow_runs WHERE record_id = CAST(:r AS uuid)"),
             {"r": rid}).scalars().all() == [last]
     assert [r.trigger for r in _as_viewer(w, AS_E1, rid).runs.runs] == ["breach"]
+
+
+# ── SHARE-1e. The run read of the Workflows app ──────────────────────────────
+
+_FULL = {"source": "studio", "event_type": "studio.record.updated", "object": "visit",
+         "object_id": "obj-1", "op": "update", "actor": LEAD, "changed": ["cost"],
+         "record_id": "11111111-0000-4000-8000-000000000001", "organization_id": "org-a"}
+
+
+def _stored_run(w: Any, payload: dict[str, Any], *, by: str, kind: str = "event",
+                link: str | None = None) -> str:
+    """One run row of org A, as an older release left it."""
+    rid = str(uuid.uuid4())
+    with w.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_runs (id, workflow_id, workflow_name, version, "
+            "trigger_kind, trigger_payload, status, started_by, organization_id, "
+            "package_id, record_id) VALUES (CAST(:id AS uuid), CAST(:wf AS uuid), 'Old', 1, "
+            ":k, CAST(:tp AS jsonb), 'succeeded', :by, CAST(:org AS uuid), "
+            "CAST(:pkg AS uuid), CAST(:rec AS uuid))"),
+            {"id": rid, "wf": w.wf["On update"], "k": kind, "tp": json.dumps(payload),
+             "by": by, "org": w.org["A"], "pkg": link,
+             "rec": None if link is None else payload["record_id"]})
+    return rid
+
+
+def _read_run(w: Any, run_id: str, email: str, tag: str = "A") -> Any:
+    from gateway.routes.workflows import runs
+
+    async def body() -> Any:
+        try:
+            got = await runs.get_run(run_id, user=_user(w.org[tag], email))
+        except HTTPException as exc:
+            return exc.status_code
+        assert not {"package_id", "record_id", "change_id", "delivery_key"} & set(got)
+        return got["trigger_payload"]
+
+    return _on_app_role(w, body, ambient=w.org[tag])
+
+
+@pytest.mark.parametrize(("by", "linked"), [
+    ("event:studio", False), ("event:studio", True), ("event:studio.form", False),
+    ("scheduler:timer", False), ("an old writer", True),
+])
+def test_r8_only_the_owner_reads_the_full_payload_of_a_stored_run(w, by, linked) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id, "rule": "secret", "view": "v", "action": "save"}
+    run_id = _stored_run(w, payload, by=by, link=w.pkg.id if linked else None)
+    assert _read_run(w, run_id, OWNER_A) == payload
+    assert _read_run(w, run_id, E1) == {
+        k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed", "rule")}
+    assert _read_run(w, run_id, OWNER_B, "B") == 404
+
+
+def test_r8_the_link_decides_the_app_and_not_the_payload(w) -> None:
+    """The owner of the app in the payload is not the owner of the linked app."""
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg_b.id)
+    assert "record_id" not in _read_run(w, run_id, OWNER_A)
+
+
+@pytest.mark.parametrize("package_id", [
+    None, "not-a-uuid", "6f0b2d3a-0000-4000-8000-0000000000ff"])
+def test_r8_a_run_of_a_deleted_app_shows_the_short_payload_to_everyone(w, package_id) -> None:
+    run_id = _stored_run(w, {**_FULL, "package_id": package_id}, by="event:studio")
+    got = _read_run(w, run_id, OWNER_A)
+    assert got["object"] == "visit"
+    assert not {"record_id", "actor", "changed"} & set(got)
+
+
+def test_r8_a_fault_of_the_owner_check_shows_the_short_payload(w, monkeypatch) -> None:
+    from gateway.studio import access, packages_store
+
+    run_id = _stored_run(w, {**_FULL, "package_id": w.pkg.id}, by="event:studio")
+
+    async def dies(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("no database")
+
+    for owner, name in ((packages_store, "get_package"), (access, "members_holding_studio")):
+        with monkeypatch.context() as m:
+            m.setattr(owner, name, dies)
+            assert "record_id" not in _read_run(w, run_id, OWNER_A), name
+
+
+@pytest.mark.parametrize(("kind", "by"), [
+    ("manual", OWNER_A), ("webhook", "webhook"), ("event", "event:crm"),
+])
+def test_r8_a_run_that_is_no_studio_event_keeps_its_payload(w, kind, by) -> None:
+    payload = {**_FULL, "package_id": w.pkg.id}
+    run_id = _stored_run(w, payload, by=by, kind=kind)
+    assert _read_run(w, run_id, E1) == payload
