@@ -1220,6 +1220,16 @@ marker with a named owner. The red rate over the next 50 runs is under 20%.
 **Verify:** the sorted table, in the task.
 AGENT-SAFE. STANDARD tier.
 
+**A PR also runs its database tests with no database (task 5744).** The shards
+of pr-check have a database, and main's unit batch has none. So a database test
+with no gate passed on the PR and turned main red. That was 8 of the 10 red
+batches in the week to 2026-12-23. The `Lint` job now runs
+`scripts/no_db_tests.py` on the database tests that the PR adds or changes. A
+missing `_DB_GATE` blocks the PR there.
+
+Limit: a changed helper or fixture file does not select the tests that import
+it. Fence: `tests/unit/test_no_db_tests.py`.
+
 ### CIV-9 · A faster full suite
 
 **Done when:**
