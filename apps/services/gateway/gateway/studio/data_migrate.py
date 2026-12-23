@@ -78,16 +78,20 @@ _CLEAR_SQL = (
 _UNSTAGE_SQL = _CLEAR_SQL + " AND is_new AND record_id = ANY(CAST(:ids AS uuid[]))"
 _STAGE_SQL = (
     "INSERT INTO studio_migration_rows "
-    "(backup_id, record_id, object_name, is_new, data, created_by, via) "
-    "SELECT CAST(:bid AS uuid), r.id, :name, r.is_new, r.data, lower(:me), :via "
+    "(backup_id, record_id, object_name, is_new, data, size_bytes, created_by, via) "
+    "SELECT CAST(:bid AS uuid), r.id, :name, r.is_new, r.data, "
+    "coalesce(octet_length(r.data::text), 0), lower(:me), :via "
     "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(id uuid, is_new boolean, data jsonb) "
     "ON CONFLICT (organization_id, backup_id, record_id) DO UPDATE SET "
     "object_name = EXCLUDED.object_name, is_new = EXCLUDED.is_new, data = EXCLUDED.data, "
+    "size_bytes = EXCLUDED.size_bytes, "
     "created_by = EXCLUDED.created_by, via = EXCLUDED.via, updated_at = now()"
 )
+#: The staged records of the backup, then the records and the bytes of the org.
 _TOTAL_SQL = (
-    "SELECT count(*), coalesce(sum(octet_length(data::text)), 0) FROM studio_migration_rows "
-    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid)"
+    "SELECT count(*) FILTER (WHERE backup_id = CAST(:bid AS uuid)), count(*), "
+    "coalesce(sum(size_bytes), 0) FROM studio_migration_rows "
+    f"WHERE organization_id = {_BOUND_ORG}"
 )
 
 NOT_IN_BACKUP = ("The backup holds no record of this id. Leave id out for a new record, or send "
@@ -127,7 +131,7 @@ class DoesNotFit(Exception):
 
 
 class TooMuch(Exception):
-    """The staged records pass a limit of the org."""
+    """The staged records of all backups of the org pass a limit."""
 
 
 @dataclass(frozen=True)
@@ -174,10 +178,11 @@ def _draft(objects: Any, name: str, live: Sequence[objects_store.StudioObject]) 
     return _Draft(tuple(fields), filled, tuple(f.key for f in fields if f.type == "file"))
 
 
-def new_id(backup_id: str, key: str, index: int) -> str:
+def new_id(backup_id: str, name: str, key: str, index: int) -> str:
     """The id of a new record. The same call gives the same id, so a repeat
-    after a lost answer stages the record again and makes no second one."""
-    return str(uuid.uuid5(uuid.UUID(backup_id), f"{key}:{index}"))
+    after a lost answer stages the record again and makes no second one. The
+    table is in it, so one key on two tables replaces nothing."""
+    return str(uuid.uuid5(uuid.UUID(backup_id), f"{name}:{key}:{index}"))
 
 
 def _parse(records: Sequence[Any], call: _Call) -> list[tuple[int, str | None, Any]]:
@@ -207,16 +212,18 @@ def _parse(records: Sequence[Any], call: _Call) -> list[tuple[int, str | None, A
 
 
 def _check(call: _Call, draft: _Draft, i: int, rid: str | None, data: Mapping[str, Any],
-           old: Mapping[str, Any], withheld: Sequence[str], *, moves: bool) -> dict[str, Any] | None:
+           old: Mapping[str, Any], withheld: Sequence[str], target: Sequence[str],
+           *, moves: bool) -> dict[str, Any] | None:
     """The values to stage for one record, or None with a problem. *old* is the
-    record of the backup, and it is empty for a new record."""
+    record of the backup, and it is empty for a new record. *withheld* holds the
+    sensitive keys of its table, and *target* those of the table that takes it."""
     keys = {f.key for f in draft.fields}
     held = [k for k in withheld if not is_blank(old.get(k))]
     if moves and held:
         call.refuse(i, rid, held[0], SENSITIVE_STAYS.format(key=held[0]))
         return None
     values = dict(data)
-    for key in sorted(k for k in values if isinstance(k, str) and k in withheld):
+    for key in sorted(k for k in values if isinstance(k, str) and (k in withheld or k in target)):
         call.refuse(i, rid, key, SENSITIVE.format(key=key))
         return None
     gone = [k for k in held if k not in keys]
@@ -247,6 +254,37 @@ def _check(call: _Call, draft: _Draft, i: int, rid: str | None, data: Mapping[st
     return {k: v for k, v in whole.items() if k not in kept}
 
 
+def _remove(call: _Call, i: int, rid: str | None, home: str | None, name: str,
+            old: Mapping[str, Any], withheld: Sequence[str]) -> bool:
+    """Stage the removal of one record of the table *home*. A new record only
+    leaves the staged rows. Answers False with a problem."""
+    held = next((k for k in withheld if not is_blank(old.get(k))), None)
+    if rid is None:
+        call.refuse(i, None, None, NEW_IS_NULL)
+    elif home is None:
+        call.unstage.append(rid)
+        return True
+    elif home != name:
+        call.refuse(i, rid, None, OTHER_TABLE)
+    elif held is not None:
+        call.refuse(i, rid, held, SENSITIVE_STAYS.format(key=held))
+    else:
+        call.rows.append({"id": rid, "is_new": False, "data": None})
+        return True
+    return False
+
+
+async def _check_files(db: Any, backup: data_backups.Backup, call: _Call) -> None:
+    """Refuse each value that names a file outside *backup*."""
+    if not call.files:
+        return
+    known = {r[0] for r in (await db.execute(text(_FILES_SQL), {
+        "bid": backup.id, "ids": sorted({f[3] for f in call.files})})).all()}
+    for i, rid, key, fid in call.files:
+        if fid not in known:
+            call.refuse(i, rid, key, NO_FILE.format(key=key))
+
+
 async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any, name: str,
                 records: Sequence[Any], *, key: str, via: str | None = None,
                 start_over: bool = False) -> Staged:
@@ -275,49 +313,30 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
         staged_new = {r[0] for r in (await db.execute(
             text(_NEW_SQL), {"bid": backup.id, "ids": ids})).all()}
     withheld = await data_backups.sensitive_keys(db, backup)
+    target = next((withheld.get(oid, []) for oid, n in names.items() if n == name), [])
 
     out: list[str] = []
     for i, rid, data in parsed:
         home, before = old.get(rid or "", ("", {}))
         secret = withheld.get(home, [])
-        is_new = rid not in old
-        if rid is not None and is_new and rid not in staged_new:
+        if rid is not None and not home and rid not in staged_new:
             call.refuse(i, rid, None, NOT_IN_BACKUP)
-            continue
-        if data is None:
-            if is_new:
-                if rid is None:
-                    call.refuse(i, None, None, NEW_IS_NULL)
-                else:
-                    call.unstage.append(rid)
-                    out.append(rid)
-                continue
-            held = next((k for k in secret if not is_blank(before.get(k))), None)
-            if names[home] != name:
-                call.refuse(i, rid, None, OTHER_TABLE)
-            elif held is not None:
-                call.refuse(i, rid, held, SENSITIVE_STAYS.format(key=held))
-            else:
-                call.rows.append({"id": rid, "is_new": False, "data": None})
+        elif data is None:
+            if _remove(call, i, rid, names.get(home), name, before, secret):
                 out.append(str(rid))
-            continue
-        # A new record cannot name a sensitive field of its table either.
-        for oid, n in names.items():
-            if is_new and n == name:
-                secret = withheld.get(oid, [])
-        values = _check(call, draft, i, rid, data, before, secret,
-                        moves=not is_new and names[home] != name)
-        if values is not None:
-            rid = rid or new_id(backup.id, key, i)
-            call.rows.append({"id": rid, "is_new": is_new, "data": values})
-            out.append(rid)
+        else:
+            values = _check(call, draft, i, rid, data, before, secret, target,
+                            moves=bool(home) and names[home] != name)
+            if values is None:
+                continue
+            made = rid or new_id(backup.id, name, key, i)
+            if rid is None and made in ids:
+                call.refuse(i, made, None, TWICE)
+                continue
+            call.rows.append({"id": made, "is_new": not home, "data": values})
+            out.append(made)
 
-    if call.files:
-        known = {r[0] for r in (await db.execute(text(_FILES_SQL), {
-            "bid": backup.id, "ids": sorted({f[3] for f in call.files})})).all()}
-        for i, rid, fkey, fid in call.files:
-            if fid not in known:
-                call.refuse(i, rid, fkey, NO_FILE.format(key=fkey))
+    await _check_files(db, backup, call)
     if call.problems:
         raise DoesNotFit(sorted(call.problems, key=lambda p: p["index"]))
     if call.unstage:
@@ -326,7 +345,7 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
         await db.execute(text(_STAGE_SQL), {
             "bid": backup.id, "name": name, "me": member, "via": via,
             "rows": json.dumps(call.rows, ensure_ascii=False)})
-    total, size = (await db.execute(text(_TOTAL_SQL), {"bid": backup.id})).one()
-    if total > MAX_RECORDS_PER_ORG or size > MAX_RECORD_BYTES_PER_ORG:
+    total, of_org, size = (await db.execute(text(_TOTAL_SQL), {"bid": backup.id})).one()
+    if of_org > MAX_RECORDS_PER_ORG or size > MAX_RECORD_BYTES_PER_ORG:
         raise TooMuch
     return Staged(out, int(total))

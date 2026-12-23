@@ -21,6 +21,7 @@ signed agent also needs ``studio:release`` at branch 0.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from typing import Any
 
@@ -55,8 +56,11 @@ FILE_WITHHELD = ("The app made this PDF from its records, and the app holds a se
 #: S3b-1. The most bytes of one import. The edge takes 1 MB for a whole call.
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
 IMPORT_OVER_CAP = "One import holds at most 2 MB. Send fewer records in each call."
+#: The pattern of ``idempotency_key`` on the edge.
+_IMPORT_KEY = re.compile(r"[A-Za-z0-9._:-]{8,128}")
 BAD_IMPORT = ("The body is {\"tree_sha\", \"object\", \"records\", \"key\"}, with 1 to "
-              f"{data_migrate.IMPORT_RECORDS} records and a key of 1 to 128 characters. "
+              f"{data_migrate.IMPORT_RECORDS} records and a key of 8 to 128 "
+              "letters, digits and . _ : -. "
               "start_over is true or false.")
 NO_TABLE = "The draft has no table of that name. Push the draft first."
 USED = "A migration used this backup, or the backup has expired. Make a new one."
@@ -259,7 +263,7 @@ async def import_records(package_id: str, backup_id: str, request: Request,
     start_over = body.get("start_over", False)
     if (tree is None or not isinstance(name, str) or not isinstance(records, list)
             or not 1 <= len(records) <= data_migrate.IMPORT_RECORDS
-            or not isinstance(key, str) or not 1 <= len(key) <= 128
+            or not isinstance(key, str) or not _IMPORT_KEY.fullmatch(key)
             or not isinstance(start_over, bool)):
         raise _unprocessable(BAD_IMPORT)
     async with _tenant_session() as db:

@@ -101,7 +101,7 @@ def _total(doc: dict[str, Any]) -> None:
 
 async def _import(w: Any, bid: str, sha: str, records: Any, name: str = "invoice",
                   member: str = OWEN, org: str | None = None, **kw: Any) -> Any:
-    body = {"tree_sha": sha, "object": name, "records": records, "key": "k1", **kw}
+    body = {"tree_sha": sha, "object": name, "records": records, "key": "import-1", **kw}
     token = kw.pop("agent", True)
     body.pop("agent", None)
     return await _call(org or w.a, member, _route, package_id=w.pid, backup_id=bid,
@@ -150,7 +150,7 @@ def test_r8_an_import_stages_and_changes_no_live_record(world) -> None:
         first = await _import(world, bid, sha, records)
         return bid, sha, records, first, await _import(world, bid, sha, records)
 
-    bid, sha, records, first, again = _run(world, go)
+    bid, sha, _, first, again = _run(world, go)
     assert not isinstance(first, HTTPException), first.detail
     # A repeat of the call stages the same three, and no second new record.
     assert first == again and (first["staged"], first["total"]) == (3, 3)
@@ -165,10 +165,10 @@ def test_r8_an_import_stages_and_changes_no_live_record(world) -> None:
 
     # A new record takes a change by its id, and a null unstages it.
     async def more() -> Any:
-        a = await _import(world, bid, sha, [{"id": new, "data": {"name": "3"}}], key="k2")
+        a = await _import(world, bid, sha, [{"id": new, "data": {"name": "3"}}], key="import-2")
         mid = _staged(world, bid)[new]
-        b = await _import(world, bid, sha, [{"id": new, "data": None}], key="k3")
-        c = await _import(world, bid, sha, [{"data": {"name": "4"}}], key="k4", start_over=True)
+        b = await _import(world, bid, sha, [{"id": new, "data": None}], key="import-3")
+        c = await _import(world, bid, sha, [{"data": {"name": "4"}}], key="import-4", start_over=True)
         return a, mid, b, c
 
     a, mid, b, c = _run(world, more)
@@ -243,6 +243,55 @@ def test_r8_a_sensitive_value_stays_and_no_import_reaches_it(world) -> None:
         assert _staged(world, bid) == {}
 
 
+def test_r8_a_moved_record_sets_no_sensitive_field_of_its_new_table(world) -> None:
+    """``claim.title`` is sensitive, and ``invoice.title`` is not."""
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        return bid, await _import(world, bid, await _draft(world), [
+            {"id": world.r1, "data": {"title": "x"}}], "claim")
+
+    _level(world, "title", "restricted", "claim")
+    bid, got = _run(world, go)
+    _, key, message = _problem(got)
+    assert key == "title" and "no import can set it" in message
+    assert _staged(world, bid) == {}
+
+
+def test_r8_one_key_on_two_tables_replaces_nothing(world) -> None:
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world)
+        new = [{"data": {"title": "x"}}]
+        a = await _import(world, bid, sha, new)
+        b = await _import(world, bid, sha, new, "claim")
+        # A new record of this key gets an id that the call names already.
+        c = await _import(world, bid, sha, [*new, {"id": a["ids"][0], "data": {"title": "y"}}])
+        return bid, a, b, c
+
+    bid, a, b, c = _run(world, go)
+    assert a["ids"] != b["ids"] and b["total"] == 2
+    assert _problem(c)[2] == data_migrate.TWICE
+    assert {v[0] for v in _staged(world, bid).values()} == {"invoice", "claim"}
+
+
+def test_r8_the_limit_counts_each_backup_of_the_org(world, monkeypatch) -> None:
+    async def go() -> Any:
+        one = (await _export(world))["backup_id"]
+        two = (await _export(world))["backup_id"]
+        sha = await _draft(world)
+        new = [{"data": {"title": "x"}}]
+        out = [await _import(world, bid, sha, new) for bid in (one, two)]
+        monkeypatch.setattr(data_migrate, "MAX_RECORDS_PER_ORG", 2)
+        return two, [*out, await _import(world, two, sha, new, key="import-2")]
+
+    two, (a, b, full) = _run(world, go)
+    assert (a["total"], b["total"]) == (1, 1)
+    assert (full.status_code, full.detail["code"]) == (409, "staged_full")
+    assert len(_staged(world, two)) == 1
+    sizes = _admin(world, "SELECT size_bytes, octet_length(data::text) FROM studio_migration_rows")
+    assert sizes and all(r[0] == r[1] for r in sizes)
+
+
 def test_r8_a_record_moves_to_another_table_and_a_null_names_its_own(world) -> None:
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
@@ -271,6 +320,7 @@ def test_r8_who_and_when(world, monkeypatch) -> None:
             "no records": await _import(world, bid, sha, []),
             "too many": await _import(world, bid, sha, good * 501),
             "no key": await _import(world, bid, sha, good, key=""),
+            "bad key": await _import(world, bid, sha, good, key="\ud800" * 9),
             "too large": await _import(world, bid, sha, [
                 {"data": {"title": "x" * routes.MAX_IMPORT_BYTES}}])}
         _admin(world, "UPDATE studio_data_backups SET used_at = now() WHERE id = "
@@ -283,7 +333,7 @@ def test_r8_who_and_when(world, monkeypatch) -> None:
     bid, out = _run(world, go)
     assert {k: v.status_code for k, v in out.items()} == {
         "member": 404, "other org": 404, "old draft": 409, "no backup": 404, "no table": 404,
-        "no records": 422, "too many": 422, "no key": 422, "too large": 413, "used": 409,
+        "no records": 422, "too many": 422, "no key": 422, "bad key": 422, "too large": 413, "used": 409,
         "off": 404}
     assert out["old draft"].detail["code"] == "draft_changed"
     assert out["used"].detail["code"] == "backup_used"

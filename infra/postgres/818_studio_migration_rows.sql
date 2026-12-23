@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS studio_migration_rows (
     is_new           BOOLEAN NOT NULL,
     -- NULL: the migration removes the record.
     data             JSONB NULL,
+    -- The bytes of data as text, so the limit of the org reads no value.
+    size_bytes       INTEGER NOT NULL DEFAULT 0,
     created_by       TEXT NOT NULL,
     -- The connection of the agent, or NULL for a person.
     via              TEXT NULL,
