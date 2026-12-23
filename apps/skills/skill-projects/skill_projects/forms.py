@@ -70,6 +70,7 @@ from skill_projects.writes import (
     _follow_new_task,
     _held_chat,
     _join_rows,
+    _local,
     _matches_by_name,
     _NewTask,
     _node,
@@ -2155,7 +2156,7 @@ def _vocab_exists(spec: _VocabKind, rows: list[dict[str, Any]], name: str) -> st
     found = _matches_by_name(rows, name)
     if not found:
         return ""
-    if any(r.get("project_id") is not None for r in found):
+    if _local(found):  # a row of a hidden root too (task 6484)
         return f"a {spec.noun} with this name exists here already"
     return (
         f"an organization-wide {spec.noun} with this name exists. Tick it only to add a "

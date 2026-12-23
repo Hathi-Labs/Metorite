@@ -106,6 +106,7 @@ from gateway.routes.projects.core import (
     validate_icon_slot,
     validate_lifecycle_settings,
     validate_work_style,
+    visible_parent_ids,
     wire,
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
@@ -279,34 +280,11 @@ async def attach_levels(db: Any, nodes: list[dict[str, Any]]) -> None:
         )
 
 
-#: Task 3852 (``project_management_app.md`` §14.9 rule 4). The parents in
-#: ``:parent_ids`` that the caller may see, by the ONE predicate
-#: ``Visibility.project_clause``. Not a second visibility rule.
-_VISIBLE_PARENTS_SQL = (
-    "SELECT id FROM pm_projects"
-    " WHERE id = ANY(CAST(:parent_ids AS uuid[])) AND {clause}"
-)
-
-
-async def visible_parent_ids(
-    db: Any, vis: Any, parent_ids: Iterable[Any],
-) -> set[str]:
-    """The ids in *parent_ids* that the caller may see. One read, or none."""
-    wanted = sorted({str(p) for p in parent_ids if p})
-    if not wanted:
-        return set()
-    rows = (await db.execute(
-        text(_VISIBLE_PARENTS_SQL.format(clause=vis.project_clause())),
-        {"parent_ids": wanted, **vis.params},
-    )).fetchall()
-    return {str(r.id) for r in rows}
-
-
 async def attach_parent_hidden(
     db: Any, vis: Any, nodes: list[dict[str, Any]],
     *, known: Iterable[str] = (),
 ) -> None:
-    """Stamp ``parent_hidden`` on each node, and null the id of a hidden parent.
+    """Stamp the hidden flags of each node, and null the id of a hidden node.
 
     True when the node has a parent that the caller may not see. A node that
     draws at the top because its parent is hidden is not a root, and the
@@ -318,24 +296,42 @@ async def attach_parent_hidden(
     the tops of ``teams.py`` and the project rows of
     :func:`portfolio_project_rows`.
 
+    ``archived_root_id`` follows the same rule (task 6484, row HP-3a). It names
+    the node whose archive filed this one. When the caller may not see that
+    node, the id goes null and ``archived_root_hidden`` is true. A null id
+    alone says nothing, because the foreign key is ``SET NULL``. The two flags
+    are independent: a visible parent can sit under a hidden archive root. A
+    node that was archived by itself names itself, so it is never hidden.
+
     ⚠️ "Not in the drawn set" is NOT "hidden". ``_visible_projects`` leaves
     out the personal rows, so a team node under the member's OWN personal
     root draws at the top with a parent that the member sees (migration
     297). Only ``Visibility.project_clause`` decides. *known* holds ids that
     that clause already returned in this request, so their children need no
-    read. One read for the rest, and none when nothing is left.
+    read. One read for the rest of both ids, and none when nothing is left.
     """
     seen = {str(k) for k in known}
-    parents = {
+    above = {
         str(n["parent_project_id"]) for n in nodes
         if n.get("parent_project_id")
+    } | {
+        str(n["archived_root_id"]) for n in nodes
+        if n.get("archived_root_id")
+        and str(n["archived_root_id"]) != str(n.get("id"))
     }
-    seen |= await visible_parent_ids(db, vis, parents - seen)
+    seen |= await visible_parent_ids(db, vis, above - seen)
     for node in nodes:
         parent = node.get("parent_project_id")
         node["parent_hidden"] = bool(parent) and str(parent) not in seen
         if node["parent_hidden"]:
             node["parent_project_id"] = None
+        filed_by = node.get("archived_root_id")
+        node["archived_root_hidden"] = (
+            bool(filed_by) and str(filed_by) != str(node.get("id"))
+            and str(filed_by) not in seen
+        )
+        if node["archived_root_hidden"]:
+            node["archived_root_id"] = None
 
 
 async def require_node_precondition(
@@ -344,7 +340,8 @@ async def require_node_precondition(
     """``core.require_precondition`` for a node (task 3885).
 
     The 412 body carries the node as it is now, in ``current``. That row then
-    has ``parent_hidden`` and no id of a hidden parent, as each node read has.
+    has the hidden flags and no id of a hidden parent or archive root, as each
+    node read has.
     The visibility read runs on the 412 path only, so a write that passes
     costs nothing more.
     """
@@ -365,6 +362,17 @@ HIDDEN_PARENT_MOVE_REFUSED = (
     "You cannot see the space above this project, so it cannot move to the "
     "top level from here. Move it into a team space you can see first, then "
     "move it to the top level."
+)
+
+
+#: Task 6484 (row HP-3a, acceptance A3). The words of the 422 when a member
+#: restores a node that a hidden node's archive filed. They hold no id and no
+#: name (§14.9 rule 4). The chat holds a copy
+#: (``skill_projects.guarded.HIDDEN_ARCHIVE_REFUSAL``), and
+#: ``test_hidden_parent_flag.py`` pins the two equal.
+HIDDEN_ARCHIVE_ROOT_REFUSED = (
+    "This was archived together with a space or project that you cannot open. "
+    "Ask a person who can open it to restore it."
 )
 
 
@@ -2436,6 +2444,11 @@ async def unarchive_node(
 
         origin = getattr(row, "archived_root_id", None)
         if origin is not None and str(origin) != project_id:
+            # Task 6484: a hidden origin is never named, also by its id.
+            if str(origin) not in await visible_parent_ids(db, vis, [origin]):
+                raise HTTPException(
+                    status_code=422, detail=HIDDEN_ARCHIVE_ROOT_REFUSED,
+                )
             raise HTTPException(
                 status_code=422,
                 detail=(

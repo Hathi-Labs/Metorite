@@ -129,6 +129,7 @@ from skill_projects.writes import (
     _with_line,
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
+    owner_refusal,
     shared_set_line,
     shared_vocab_line,
     status_edit_refusal,
@@ -343,6 +344,17 @@ async def archive_project(project_id: str) -> str:
     )
 
 
+#: Task 6484 (row HP-3a, A3 and A5). The gateway's refusal
+#: (``tree.HIDDEN_ARCHIVE_ROOT_REFUSED``), said before the card. It says "not
+#: visible to you", as HP-2 does, because ``test_projects_agent_grants.py``
+#: allows no new permission claim in a tool. The skill imports no gateway code,
+#: and ``test_hidden_parent_flag.py`` pins the rest of the sentence.
+HIDDEN_ARCHIVE_REFUSAL = (
+    "This was archived together with a space or project that is not visible to you. "
+    "Ask a person who can open it to restore it."
+)
+
+
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def unarchive_project(project_id: str) -> str:
     """Bring an archived project back, with every row its own archive filed.
@@ -354,6 +366,8 @@ async def unarchive_project(project_id: str) -> str:
     pid, node = await _node(project_id)
     if not node.get("archived_at"):
         return f"{data(node.get('name'))} is not archived."
+    if node.get("archived_root_hidden") is True:
+        return HIDDEN_ARCHIVE_REFUSAL
     origin = node.get("archived_root_id")
     if origin and str(origin) != pid:
         # The route's 422 (tree.py `unarchive_node`), said before the card.
@@ -1722,6 +1736,9 @@ async def delete_type(project_id: str, type_name: str) -> str:
         return f"delete_type {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "types"), type_name, "type")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     if row.get("is_system"):
@@ -1758,6 +1775,9 @@ async def delete_field(project_id: str, field: str) -> str:
         return f"delete_field {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _field_of(await _vocab(pid, "fields"), field)
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     fid = uuid_of(str(row.get("id")), "field_id")
@@ -1795,6 +1815,9 @@ async def delete_tag(project_id: str, tag: str) -> str:
         return f"delete_tag {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "tags"), tag, "tag")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     gid = uuid_of(str(row.get("id")), "tag_id")
@@ -1830,6 +1853,9 @@ async def merge_tags(project_id: str, tag: str, into: str) -> str:
     target = _one_named(rows, into, "tag")
     if source.get("id") == target.get("id"):
         return "A tag cannot be merged into itself."
+    refused = owner_refusal(source) or owner_refusal(target)
+    if refused:
+        return refused
     if _org_wide(source) or _org_wide(target):
         return _shared_entry_text(source if _org_wide(source) else target, "merge")
     sid = uuid_of(str(source.get("id")), "tag_id")

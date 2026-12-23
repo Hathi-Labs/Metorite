@@ -29,7 +29,9 @@ import SelectButton from "@/components/ui/SelectButton";
 import { type TaskTypeRow, projectsApi } from "../lib/api";
 import { COLOR_SELECT_OPTIONS, TAG_COLORS, chipClass } from "../lib/tags";
 import { iconSelectOptions, iconValueFor, sortTypes, typeDeleteBody, typeOrgWide } from "../lib/taskTypes";
+import { OWNER_HIDDEN_NOTE, ownerHidden } from "../lib/vocabOwner";
 import ManagerFrame from "./ManagerFrame";
+import { OwnerHiddenBadge, OwnerHiddenNote } from "./OwnerHidden";
 
 interface Props {
   projectId: string;
@@ -96,7 +98,8 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
     }
   };
 
-  const locked = (t: TaskTypeRow) => typeOrgWide(t) || Boolean(t.is_system);
+  const notOurs = (t: TaskTypeRow) => typeOrgWide(t) || ownerHidden(t);
+  const locked = (t: TaskTypeRow) => notOurs(t) || Boolean(t.is_system);
 
   return (
     <ManagerFrame
@@ -174,12 +177,13 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                         Organization
                       </Badge>
                     ) : null}
+                    <OwnerHiddenBadge row={t} />
                     <span className="flex-1" />
                     <SelectButton
                       label={`Icon for ${t.name}`}
                       widthClass="w-[7.5rem]"
                       value={iconValueFor(t.icon)}
-                      disabled={typeOrgWide(t)}
+                      disabled={notOurs(t)}
                       onChange={(next) =>
                         void run(async () => {
                           await projectsApi.patchType(t.id, { icon: next });
@@ -192,7 +196,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       label={`Colour for ${t.name}`}
                       widthClass="w-[7rem]"
                       value={TAG_COLORS.includes(t.color as never) ? (t.color as string) : "gray"}
-                      disabled={typeOrgWide(t)}
+                      disabled={notOurs(t)}
                       onChange={(next) =>
                         void run(async () => {
                           await projectsApi.patchType(t.id, { color: next });
@@ -206,7 +210,15 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       size="icon-sm"
                       icon="Pencil"
                       aria-label={`Rename ${t.name}`}
-                      title={t.is_system ? EPIC_NOTE : typeOrgWide(t) ? ORG_NOTE : undefined}
+                      title={
+                        ownerHidden(t)
+                          ? OWNER_HIDDEN_NOTE
+                          : t.is_system
+                            ? EPIC_NOTE
+                            : typeOrgWide(t)
+                              ? ORG_NOTE
+                              : undefined
+                      }
                       disabled={locked(t)}
                       onClick={() => {
                         setEditing(t.id);
@@ -219,11 +231,13 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       icon="Trash2"
                       aria-label={`Delete ${t.name}`}
                       title={
-                        t.is_system
-                          ? EPIC_NOTE
-                          : typeOrgWide(t)
-                            ? ORG_NOTE
-                            : "Deletes it; its tasks stay, with no type"
+                        ownerHidden(t)
+                          ? OWNER_HIDDEN_NOTE
+                          : t.is_system
+                            ? EPIC_NOTE
+                            : typeOrgWide(t)
+                              ? ORG_NOTE
+                              : "Deletes it; its tasks stay, with no type"
                       }
                       disabled={locked(t)}
                       onClick={() => setDeleting(t)}
@@ -234,6 +248,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
             ))}
           </ul>
         )}
+        <OwnerHiddenNote rows={types} />
       </div>
 
       <form

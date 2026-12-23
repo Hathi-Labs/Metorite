@@ -62,7 +62,9 @@ describe("layout lint reads the marks that the kit draws (task 5761)", () => {
   const kit = (f: string) => readFileSync(path.join(__dirname, "kit", f), "utf8");
   const lint = readFileSync(path.join(__dirname, "layoutLint.ts"), "utf8");
   it("a kit title carries data-cc-title, and a kit search box data-cc-search", () => {
-    expect(kit("app.tsx").match(/data-cc-title=""/g)).toHaveLength(3);
+    expect(kit("app.tsx").match(/data-cc-title=""/g)).toHaveLength(2);
+    // STU-KIT-ONE: PageHeader marks the heading itself. A mark on a child of it counts the title twice.
+    expect(kit("app.tsx")).toContain('titleMarks={{ "data-cc-title": "" }} title={title}');
     expect(kit("record.tsx")).toContain('data-cc-search=""');
     expect(kit("dataTable.tsx")).toContain('data-cc-search=""');
     expect(lint).toContain("[data-cc-title]");
