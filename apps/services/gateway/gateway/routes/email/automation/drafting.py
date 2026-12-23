@@ -92,6 +92,7 @@ from gateway.routes.email.signature import (
     append_signature_text,
     html_holds_a_form,
     sign_html,
+    sign_live_html,
     signature_forms,
     strip_signature_text,
 )
@@ -4113,6 +4114,28 @@ async def _gmail_signed_html(
     return text_, text_html
 
 
+async def _signed_parts(
+    db: Any, provider: Any, req: DraftSendRequest, drow: Any, signature: str,
+    signed: tuple[str, str | None], *, live: Any, forms: SignatureForms, spaced: bool,
+) -> tuple[str, str | None]:
+    """The text and the HTML that a signed send writes over the draft.
+
+    A Gmail draft keeps its HTML and its inline images, and the signature goes
+    into that HTML (EM-G3a-f7 PR-C1b). An Outlook draft with a *live* read
+    keeps its HTML too (task 6457, ``signature.sign_live_html``). Each other
+    draft goes as ``signed``, the pair of ``build_signed_bodies``, as on main."""
+    unsigned = drow.body_text or ""
+    if _is_gmail(provider):
+        return await _gmail_signed_html(
+            db, provider, req, drow.provider_message_id, signature, signed,
+            unsigned=unsigned, forms=forms, spaced=spaced)
+    if live is None:
+        return signed
+    return sign_live_html(
+        signature, signed, str(getattr(live, "body_html", "") or ""),
+        unsigned=unsigned, above_quote=forms.rendered)
+
+
 def _chat_draft_text(req: DraftUpsertRequest) -> DraftUpsertRequest:
     """A chat save of a draft (§21 fix round 2): 422 for hidden characters in
     the subject or the text, else the text with NBSP and trailing spaces
@@ -4859,14 +4882,9 @@ async def send_draft_endpoint(
                 send_text, send_html = build_signed_bodies(
                     signature, drow.body_text or "", None, above_quote=forms.rendered,
                     spaced=spaced)
-                # A Gmail draft keeps its HTML and its inline images, and
-                # the signature goes into that HTML (EM-G3a-f7 PR-C1b). Each
-                # other provider signs as on main.
-                if _is_gmail(provider):
-                    send_text, send_html = await _gmail_signed_html(
-                        db, provider, req, drow.provider_message_id,
-                        signature, (send_text, send_html),
-                        unsigned=drow.body_text or "", forms=forms, spaced=spaced)
+                send_text, send_html = await _signed_parts(
+                    db, provider, req, drow, signature, (send_text, send_html),
+                    live=live, forms=forms, spaced=spaced)
                 try:
                     # A Gmail draft whose files make the signed mail too
                     # large answers 413 (EM-G3c-1 item 7).
