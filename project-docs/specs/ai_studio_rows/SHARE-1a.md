@@ -12,20 +12,20 @@ Gate: AGENT-SAFE. After J2a and C8a
 - **The keys of the map.** The roles that the installed version declares, and the reserved role `editor`. The door ignores each other key, so it fails closed.
 - **The role `editor`.** An object with no `access` is open to read. A member writes to it only in the role `editor`. An object with `access` follows its grants, and `editor` adds nothing there. The manifest check refuses a declared role with the name `editor`.
 - **The writer.** `package_host/store.py` holds the one writer, under the org lock. It refuses an unknown group and an unknown role. It also refuses more than 20 roles, and more than 200 subjects.
-- **The routes.** `GET` and `PUT /studio/packages/{id}/install/roles`. Only the owner of the package with `studio:publish` calls them, as for a share (D180.3). The audit row names the roles and the counts, and no address leaves in a log line.
-- **The roles of a call.** The one install read (`resolve.visible_installs`) gives the map of the install that the member sees. The door resolves the roles from the session member and the groups that this read already has. It does so at the second check and again at a spend. No second group query exists, and there is no `data:org:read` shortcut.
-- **What stays read-only for a viewer.** A logic module, a render, a CSV import, a file upload (SHARE-1b), and an ask or a spend (SHARE-1c). A class B or C action of another source stays closed too.
+- **The routes.** `GET` and `PUT /studio/packages/{id}/install/roles`. Both take `scope`: `org`, `group:<slug>` or `private`, because one app can have more than one install. Only the owner of the package with `studio:publish` calls them, as for a share (D180.3). The audit row names the roles and the counts, and no address leaves in a log line.
+- **The roles of a call.** The one install read (`resolve.visible_installs`) gives the map of the widest install that the member sees (`widest_per_app`). No other map counts. A `run_as` read takes the map of its own install. The door resolves the roles from the session member and the groups that this read already has. It does so at the second check and again at a spend. No second group query exists, and there is no `data:org:read` shortcut.
+- **What stays read-only for a viewer.** A preview write, a workflow write (`run_workflow_write`), a logic module, a render, a CSV import, a file upload (SHARE-1b), and an ask or a spend (SHARE-1c). A class B or C action of another source stays closed too.
 - **The other readers.** Search, saved views, the timer bell and the file route build their `Viewer` through the same helper. So a row rule binds there too.
 - **The flag.** `STUDIO_APP_ROLES_ORGS`, default empty. Off, each viewer has no role and each write answers `read_only`, as today.
 
 **The write-path review (2026-12-23).** The C8 record asks for it before C8b. Its findings bind this slice:
 
 1. **A read role must not widen a write role.** Today a member with a write role that hides `salary` and a second role that reads all may set `salary`. The scope must refuse a changed key that each matching write grant hides. It tests the record before and after the write.
-2. **The grants of the installed version bind.** The store reads the `access` of the newest publish. So a publish with no `access` opens each record to a member of an older version. While the flag holds the org, the door compares the installed `access` with the stored one for each object of the installed version. On a difference, each read and write of a member who is not the owner answers `app_changed`. The new version must be installed first.
+2. **The grants of the installed version bind.** The store reads the `access` of the newest publish. So a publish with no `access` opens each record to a member of an older version. The `Viewer` carries the installed `access` of each object. The store compares it with the stored one in the statement that it runs now. On a difference, each read and write of that member answers `app_changed`. A roll-up or lookup source that differs hides its target.
 3. **The installed version binds a write.** The door refuses each body key, line key and object that the installed version does not declare. The text is one. The answer goes through `project_record`, so it holds no address of another member.
-4. **An open object gives no write by default.** The role `editor` above is the rule.
+4. **An open object gives no write by default.** The role `editor` above is the rule. The store holds it, not only the door, so it binds a line and a parent too.
 5. **A write grant covers each declared action on the object.** A `set` is not a permission. The screen of SHARE-1b says so when the owner picks a role.
-6. **A line needs a parent that the member may write.** A parent that the member only reads refuses the line.
+6. **A line needs a parent that the member may write.** The check covers each line, also one with no roll-up. A parent that the member only reads refuses the line.
 
 ## Done when
 
@@ -34,3 +34,5 @@ R8, two orgs. A member of a mapped `group:<slug>` gets the grant of its role. A 
 A direct create, update and delete of a mapped member commit, and the audit row names the member. The answer holds only fields of the installed version. A body with a field of a newer version is refused. A role map with an unknown role or group is refused. A case covers each of the six findings above.
 
 The flag off gives the answers of today, also the texts. Fences: `test_studio_row_rules_r8.py`, `test_studio_package_install_r8.py`, and a test that no site builds a `Viewer` with roles outside the one helper
+
+Verify: `uv run pytest tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_package_install_r8.py tests/unit/test_studio_package_viewer_r8.py tests/unit/test_studio_action_door.py -q` on a database, then `ruff` and `mypy` on the changed files.
