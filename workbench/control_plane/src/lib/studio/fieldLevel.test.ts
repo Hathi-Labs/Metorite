@@ -17,34 +17,36 @@ import { CardValue } from "@/components/studio/StudioBoard";
 import { KEEP_HINT, FormView } from "@/components/studio/StudioForm";
 import { Value } from "@/components/studio/StudioDetail";
 import { rowSubject } from "@/components/studio/StudioTable";
-import { cardTitle, displayValue, fieldGrid, parseFields } from "./blocks";
+import { cardTitle, displayValue, fieldGrid, linkText, parseFields } from "./blocks";
 import { LOCKED_LANE, buildLanes, laneWithheld, parseBoard } from "./boardModel";
 import type { FieldSpec } from "./fieldCheck";
-import { MARK, idHint, titleSlot, withheldWord } from "./fieldLevel";
+import { MARK, idName, readsFor, titleSlot, withReads, withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
 import { parseGallery } from "./galleryModel";
 import { createEditor } from "./inlineEdit";
-import { objectBoardBlock, recordOption } from "./packagePreview";
+import { fieldSpecs, objectBoardBlock, readableDetail, recordName, recordTitle } from "./packagePreview";
 import { searchRecords } from "./relationPick";
 import { parseRowActions, rowActionSubject, rowActionsFor, rowArgs } from "./rowAction";
 import { EMPTY_BUFFER, addRow, cellOf, fromStored, setCell } from "./sheetModel";
 import { pasteInto } from "./sheetPaste";
 import { mapView } from "./viewBlocks";
+import { StudioTreeView } from "@/components/studio/StudioTree";
 
 const LEVELS = ["personal", "restricted"] as const;
 const f = (key: string, type: FieldSpec["type"], more: Partial<FieldSpec> = {}): FieldSpec => ({ key, type, ...more });
 const ID = "0197aaaa-bbbb-7ccc-8ddd-0123456789ab";
 const ROW = { id: ID, name: "Ada", note: "tall", stage: "Open" };
 const fieldsOf = (level?: string): FieldSpec[] => [
-  f("name", "text", level ? { sensitivity: level } : {}), f("note", "text"),
+  f("name", "text", level ? { sensitivity: level, record: "People" } : {}), f("note", "text"),
   f("stage", "select", { options: ["Open", "Done"] }), f("day", "date"),
 ];
-const object = (level?: string) => ({ name: "person", label: "Person", fields: fieldsOf(level), rules: [] });
+const NAME = "People 456789ab";
+const object = (level?: string) => ({ name: "person", label: "People", fields: fieldsOf(level), rules: [] });
 
 describe("a title", () => {
   const data = (level?: string, titleField?: string) => ({ fields: fieldsOf(level), groupBy: "stage", titleField });
   it.each([...LEVELS, undefined])("a board and a gallery, level %s", (level) => {
-    const want = level ? ID : "Ada";
+    const want = level ? NAME : "Ada";
     for (const named of ["name", undefined]) {
       const board = parseBoard(data(level, named));
       const gallery = parseGallery(data(level, named));
@@ -70,7 +72,7 @@ describe("a title", () => {
     expect(titleSlot(undefined)).toBeNull();
   });
   it("the subject of a row and of its question", () => {
-    expect(rowSubject(fieldsOf("personal"), ROW)).toBe(ID);
+    expect(rowSubject(fieldsOf("personal"), ROW)).toBe(NAME);
     expect(rowSubject(fieldsOf(), ROW)).toBe("Ada");
     const spec = { action: "a", label: "Do", args: {}, subject: fieldsOf("personal")[0] };
     expect(rowActionSubject(spec as never, ROW)).toBeNull();
@@ -78,17 +80,91 @@ describe("a title", () => {
   });
 });
 
-describe("a pick", () => {
-  it("shows the last marks of the id only when the title is the id", async () => {
-    expect(recordOption(fieldsOf("personal"), ROW)).toEqual({ value: ID, label: ID, hint: "456789ab" });
-    expect(recordOption(fieldsOf(), ROW)).toEqual({ value: ID, label: "Ada" });
-    expect(idHint(undefined, ID)).toBeUndefined();
+describe("the words that name a record on the screen", () => {
+  it("are the object and the last marks of the id, and the data keeps the id", () => {
+    expect(recordName(fieldSpecs(object("personal") as never), ROW)).toBe(NAME);
+    expect(recordTitle(fieldSpecs(object("personal") as never), ROW)).toBe(ID);
+    expect(recordName(fieldSpecs({ ...object("personal"), label: null } as never), ROW)).toBe("person 456789ab");
+    expect(idName(null, ID)).toBe("Record 456789ab");
+  });
+  it("with no level the title is as before, also when it is empty", () => {
+    expect(recordName(fieldsOf(), ROW)).toBe("Ada");
+    expect(recordName(fieldsOf(), { id: ID })).toBe(ID);
+    const p = parseBoard({ fields: fieldsOf(), groupBy: "stage", titleField: "id" });
+    expect(p.ok && p.config.titleField?.key).toBe("name");
+  });
+  it("a picker names each hit so, and finds one by the last marks", async () => {
     const door = { scope: "t", read: async () => [ROW], run: vi.fn() };
     const find = (level: string | undefined, q: string) =>
       searchRecords(door as never, "person", { label: "Person", fields: fieldsOf(level) }, q, []);
-    expect(await find("personal", "")).toEqual([{ id: ID, name: "Linked record", hint: "456789ab" }]);
+    expect(await find("personal", "")).toEqual([{ id: ID, name: NAME }]);
     expect(await find("personal", "6789AB")).toHaveLength(1);
+    expect(await find("personal", "ada")).toHaveLength(0);
     expect(await find(undefined, "")).toEqual([{ id: ID, name: "Ada" }]);
+  });
+  it("a stored link reads as the picker names it, and a restricted record stays so", () => {
+    const boss = f("boss", "relation", { to: "person" });
+    expect(linkText(boss, ID, { [ID]: ID }, fieldsOf("personal"))).toBe(NAME);
+    expect(linkText(boss, ID, { [ID]: null }, fieldsOf("personal"))).toBe("Restricted");
+    expect(linkText(boss, ID, { [ID]: ID }, fieldsOf())).toBe("Linked record");
+    expect(linkText(boss, ID, { [ID]: "Ada" }, fieldsOf())).toBe("Ada");
+  });
+  it("a tree row and a grid cell with a withheld title", () => {
+    const model = (labelWithheld?: FieldSpec) => ({ kind: "tree", title: "T", object: "person", field: "up", labelField: labelWithheld ? null : "name",
+      ...(labelWithheld ? { labelWithheld } : {}), metaFields: [], source: { action: "a", args: {} }, canMove: false, update: null });
+    const draw = (level?: string) => renderToStaticMarkup(createElement(StudioTreeView, {
+      model: model(level ? fieldsOf(level)[0] : undefined) as never, rows: [ROW] as never, door: null }));
+    expect(draw("personal")).toContain(NAME);
+    expect(draw("personal")).not.toContain("Ada");
+    expect(draw()).toContain("Ada");
+    expect(fieldGrid(fieldsOf("personal"), [{ id: ID, note: "x" }]).rows[0].cells.slice(0, 2)).toEqual([NAME, "x"]);
+  });
+  it("a tree view and a calendar view carry the sensitive field to the block", () => {
+    const o = { ...object("personal"), fields: [...fieldsOf("personal"), f("up", "relation", { to: "person" })], rules: [{ kind: "hierarchy", field: "up" }] };
+    const ctx = { actions: [{ id: "t", uses: "object:person.tree" }, { id: "l", uses: "object:person.list" }], objects: [o], owner: true };
+    expect(mapView({ id: "t", block: "tree", object: "person" } as never, ctx as never)).toMatchObject({ labelField: null, labelWithheld: { key: "name", record: "People" } });
+    expect(mapView({ id: "c", block: "calendar", object: "person", start: "day" } as never, ctx as never)).toMatchObject({ titleWithheld: { key: "name" } });
+  });
+});
+
+describe("a member who reads the field (the owner)", () => {
+  const owner = (level?: string) => fieldSpecs(readableDetail({ access: "owner", objects: [object(level)] } as never as { access: "owner"; objects: never[] }).objects[0]);
+  const viewer = () => fieldSpecs(readableDetail({ access: "viewer", objects: [object("personal")] } as never as { access: "viewer"; objects: never[] }).objects[0]);
+  it("only the owner reads each field, and an app with no level keeps its objects", () => {
+    expect(owner("personal").map((x) => x.reads)).toEqual([true, undefined, undefined, undefined]);
+    expect(viewer().some((x) => x.reads)).toBe(false);
+    const plain = [object()];
+    expect(withReads(plain as never, readsFor("owner"))).toBe(plain);
+    const one = withReads([object("personal")] as never, (o, k) => o === "person" && k === "name") as unknown as { fields: FieldSpec[] }[];
+    expect(one[0].fields[0].reads).toBe(true);
+  });
+  it("no value reads as empty, and the mark stays a mark", () => {
+    const [name] = parseFields(owner("personal"));
+    expect(displayValue(name, undefined)).toBe("");
+    expect(displayValue(name, MARK)).toBe("Restricted");
+    expect(displayValue(viewer()[0], undefined)).toBe("Hidden");
+  });
+  const fields: FieldSpec[] = [
+    f("mail", "text", { sensitivity: "personal", reads: true }), f("ok", "checkbox", { sensitivity: "personal", reads: true }), f("note", "text"),
+  ];
+  it("a blank save works, and a value that the form showed clears", () => {
+    const stored = { id: "r", note: "x" };
+    const blank = checkForm(fields, initialDrafts(fields, stored), stored, { opened: stored });
+    expect(blank.ok && blank.value).toEqual({ note: "x" });
+    const full = { ...stored, mail: "a@b.c", ok: true };
+    const cleared = checkForm(fields, { ...initialDrafts(fields, full), mail: "", ok: false }, full, { opened: full });
+    expect(cleared.ok && cleared.value).toEqual({ mail: null, ok: false, note: "x" });
+    const need = [{ ...fields[0], required: true }];
+    expect(checkForm(need, initialDrafts(need, stored), stored).ok).toBe(false);
+  });
+  it("a form that opened on a read with no proof clears nothing, before and after the late read", () => {
+    // `test_r8_an_open_object_gives_a_personal_value_to_no_surface_but_the_app` shows that such a read exists for the owner.
+    const opened = { id: "r", note: "x" };
+    const drafts = initialDrafts(fields, opened);
+    for (const now of [opened, { ...opened, mail: "a@b.c", ok: true }]) {
+      const out = checkForm(fields, drafts, now, { opened });
+      expect(out.ok && out.value).toEqual({ note: "x" });
+    }
   });
 });
 
@@ -201,6 +277,8 @@ describe("the board, the cell, the sheet and the row button", () => {
     // The member copied the rows of the sheet and pasted them back: the word of the screen is no value.
     const back = pasteInto(typed, columns as never, `${stored ? "Restricted" : "Hidden"}\tz`, { uid, key: "name" });
     expect(back.ok && back.buf.rows[0].edits).toEqual({ note: "z" });
+    const named = pasteInto(typed, columns as never, `${idName(name, "l1")}\tz`, { uid, key: "name" });
+    expect(named.ok && named.buf.rows[0].edits).toEqual({ note: "z" });
     expect(cellOf(addRow(EMPTY_BUFFER).rows[0], "name")).toBeNull();
   });
   it("a row action leaves out a withheld arg, and keeps null for a normal one", () => {

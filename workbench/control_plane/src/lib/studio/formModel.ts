@@ -33,7 +33,7 @@ export function initialDrafts(
 ): Drafts {
   const out: Drafts = {};
   for (const f of fields) {
-    const open = initial ? isWithheld(f, initial[f.key]) : isSensitive(f) && !f.required;
+    const open = initial ? isSensitive(f) && (initial[f.key] === undefined || isWithheld(f, initial[f.key])) : isSensitive(f) && !f.required;
     out[f.key] = f.type === "checkbox" && open ? UNTOUCHED : initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
   }
   return out;
@@ -50,7 +50,12 @@ export interface LeaveOut {
 /**
  * SHARE-2c-2. THE keys that a save leaves out: each locked key, and each sensitive field that the member did not
  * type in while the server keeps its value back. A key that is left out gets no check, no "required" and no
- * `null`, so the stored value stays. `checkForm` and `blurProblem` both ask it.
+ * `null`, so the stored value stays.
+ *
+ * ⚠️ A member who reads the field (`reads`) sees no value as an empty field. But a read with no direct proof also
+ * leaves out a personal value of an open object, for the owner too (`withheld_keys`), and the answer does not say
+ * so. The form opens blank then, and a later read can show the value. So a blank that opened blank is never a clear:
+ * the key goes only when the member typed, or cleared a value that the form showed. `checkForm` and `blurProblem` both ask it.
  */
 export function leaveOut(
   fields: readonly FieldSpec[], drafts: Drafts, initial?: Record<string, unknown>, opts: LeaveOut = {},
@@ -59,8 +64,10 @@ export function leaveOut(
   for (const f of fields) {
     const d = drafts[f.key];
     const typed = d !== undefined && !(f.type === "checkbox" && d === UNTOUCHED) && !isBlank(draftToValue(f, d));
-    const kept = initial ? isWithheld(f, initial[f.key]) || (!!opts.opened && isWithheld(f, opts.opened[f.key]))
-      : f.type === "checkbox" && d === UNTOUCHED;
+    const first = opts.opened ?? initial;
+    const kept = (f.type === "checkbox" && d === UNTOUCHED)
+      || (!!initial && (isWithheld(f, initial[f.key]) || isWithheld(f, first?.[f.key])
+        || (isSensitive(f) && first?.[f.key] === undefined && initial[f.key] !== undefined)));
     if (opts.locked?.has(f.key) || (kept && !typed)) out.add(f.key);
   }
   return out;

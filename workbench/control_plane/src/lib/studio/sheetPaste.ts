@@ -18,7 +18,7 @@
  *    rule of a sum would refuse each chunk. A paste of more rows waits on the batch of E8.
  */
 import { labelOf } from "./blocks";
-import { withheldWord } from "./fieldLevel";
+import { idName, withheldWord } from "./fieldLevel";
 import {
   MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, addRow, blankOverWithheld, cellValue, saveCount, withValue,
 } from "./sheetModel";
@@ -144,7 +144,7 @@ export function pasteInto(
       // SHARE-2c-2: a blank, or the word that the sheet itself shows for a withheld value, keeps that value.
       const row = next.rows[pos];
       const word = row.id === null ? null : withheldWord(field, row.base[field.key]);
-      if (blankOverWithheld(row, field, draft) || (word !== null && norm(raw) === norm(word))) {
+      if (blankOverWithheld(row, field, draft) || (word !== null && [word, idName(field, row.id)].map(norm).includes(norm(raw)))) {
         next = withValue(next, uid, field.key, row.base[field.key]);
         continue;
       }

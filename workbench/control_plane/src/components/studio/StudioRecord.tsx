@@ -34,9 +34,9 @@ import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/
 import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { titleSlot } from "@/lib/studio/fieldLevel";
+import { titleFieldOf, titleSlot } from "@/lib/studio/fieldLevel";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
-import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleFieldOf } from "@/lib/studio/packagePreview";
+import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
 import {
   type RelatedList, activityReads, activityShown, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
 } from "@/lib/studio/recordPageModel";
@@ -96,7 +96,7 @@ function Details({ object, recordId, door, actions, owner, onDeleted, targets, d
             ) : null}
             {buttons.remove ? (
               <DeleteRecordButton door={door} object={object.name} id={recordId}
-                title={recordTitle(fields, record, names)} onDeleted={onDeleted} />
+                title={recordName(fields, record, names)} onDeleted={onDeleted} />
             ) : null}
           </div>
         ) : null}
@@ -207,7 +207,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
   const targets = useMemo(() => relationTargets(objects, actions), [objects, actions]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
   const { record, names } = useRecordRead(object, recordId, door, actions);
-  const title = record ? recordTitle(detailFields(fieldSpecs(object)), record, names) : null;
+  const title = record ? recordName(detailFields(fieldSpecs(object)), record, names) : null;
   useEffect(() => { if (title !== null) onTitle?.(title); }, [title, onTitle]);
   // The header facts (STU-LY-3): the few values a member needs first, on every tab, above the tabs.
   const facts = useMemo(() => {

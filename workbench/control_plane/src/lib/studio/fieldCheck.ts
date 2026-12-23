@@ -86,6 +86,10 @@ export interface FieldSpec {
   format?: string;
   /** C13. A lines relation: the field of the object `to` that names this record. It holds no value. */
   lines?: string;
+  /** SHARE-2c-2. This member reads the sensitive value, so no value in the answer means an empty field (`withReads`). */
+  reads?: boolean;
+  /** SHARE-2c-2. The label of the object of a sensitive field. It names a record whose title is withheld (`idName`). */
+  record?: string;
   /** C15a. An autonumber: the text before the number, the pad width and `never` or `day`. */
   prefix?: string;
   pad?: number;

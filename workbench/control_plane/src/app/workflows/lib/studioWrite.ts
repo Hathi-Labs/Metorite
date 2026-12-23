@@ -28,7 +28,7 @@ import { sourceKey, type Row, type StudioDataDoor, type StudioSource } from "@/l
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, type Drafts } from "@/lib/studio/formModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { fieldSpecs, formFields, recordTitle } from "@/lib/studio/packagePreview";
+import { fieldSpecs, formFields, recordName } from "@/lib/studio/packagePreview";
 import {
   GONE_SENTENCE,
   NEEDS_CONNECTION_SENTENCE,
@@ -418,7 +418,7 @@ export interface RecordOption {
 }
 
 /**
- * The options of the picker: one for each loaded row, named by `recordTitle`.
+ * The options of the picker: one for each loaded row, named by `recordName`.
  * A saved record that the rows do not hold comes first, named by its title from
  * the one get read, or by its id.
  */
@@ -437,7 +437,7 @@ export function recordOptions(
     seen.add(id);
     // The last marks of the id tell two records with one title apart. A
     // time-ordered id shares its first marks, so the hint takes the end.
-    out.push({ value: id, label: recordTitle(fields, row, names), hint: id.slice(-8) });
+    out.push({ value: id, label: recordName(fields, row, names), hint: id.slice(-8) });
   }
   if (recordId && !seen.has(recordId)) out.unshift({ value: recordId, label: savedTitle || recordId });
   return out;

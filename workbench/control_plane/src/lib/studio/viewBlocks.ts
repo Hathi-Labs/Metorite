@@ -12,7 +12,7 @@
  * `NOT_DECLARED_SENTENCE`, as the door guard answers.
  */
 import type { FieldSpec } from "./fieldCheck";
-import { TITLE_IS_ID, titleSlot } from "./fieldLevel";
+import { TITLE_IS_ID, isSensitive, titleSlot } from "./fieldLevel";
 import { tableBlock } from "./blocks";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
 import { galleryBlock } from "./galleryModel";
@@ -107,6 +107,8 @@ export interface ViewCalendar {
   titleField: string;
   /** REL-R2. The title field when it is a relation: its words come from the names of the read. */
   titleRelation?: FieldSpec;
+  /** SHARE-2c-2. The sensitive title field. Each event reads the words of `idName`. */
+  titleWithheld?: FieldSpec;
   /** The `list` of the object. The block adds the date window to its `filter`. */
   source: { action: string; args: Record<string, unknown> };
   /** The start of the record link, or null when the app declares no get. */
@@ -137,6 +139,8 @@ export interface ViewTree {
   field: string;
   /** The text field that gives the label of a node, or null (the label is then the id). */
   labelField: string | null;
+  /** SHARE-2c-2. The sensitive label field. Each row reads the words of `idName`. */
+  labelWithheld?: FieldSpec;
   /** Up to two more fields, drawn as muted words after the label. */
   metaFields: FieldSpec[];
   /** The tree read: `object:<name>.tree` with the cap of one read. */
@@ -328,15 +332,15 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     if (verbs[action] === undefined) return problem(NOT_DECLARED_SENTENCE);
     // The first text field of the view's order is the label. Up to two more fields are meta.
     // SHARE-2c-2: a sensitive one gives no label, and it may still show as meta.
-    const labelKey = titleSlot(shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field));
-    const labelSpec = shown.find((f) => f.key === labelKey);
+    const first = shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field);
+    const labelSpec = isSensitive(first) ? undefined : first;
     const meta = shown
       .filter((f) => f !== labelSpec && f.key !== rule.field && f.type !== "longText" && f.type !== "richText")
       .slice(0, 2);
     const update = `object:${name}.update`;
     const canMove = ctx.owner && verbs[update] !== undefined;
     return {
-      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, metaFields: meta,
+      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && !labelSpec ? { labelWithheld: first } : {}), metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
     };
   }
@@ -407,7 +411,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const end = endField && (endField.type === "date" || endField.type === "datetime") && !endField.many ? endField.key : null;
       // The title: `card.title` when it names a field, else the first text field, else the id.
       const named = specs.find((f) => f.key === view.card?.title);
-      const titleField = titleSlot(named ?? specs.find((f) => f.type === "text" && !f.many)) ?? TITLE_IS_ID;
+      const titleSpec = named ?? specs.find((f) => f.type === "text" && !f.many);
+      const titleField = titleSlot(titleSpec) ?? TITLE_IS_ID;
       // A `me` view waits for the session email. The door refuses a literal `me`.
       if (waitsForEmail(view, object.fields, ctx.email)) return { kind: "loading" };
       // The own filter of the view comes first, with `me` resolved. The block adds the window after it.
@@ -416,6 +421,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       return {
         kind: "calendar", object: name, start: startField.key, startType: startField.type, end, titleField,
         ...(named?.type === "relation" && titleField === named.key ? { titleRelation: named } : {}),
+        ...(isSensitive(titleSpec) ? { titleWithheld: titleSpec } : {}),
         source: { action: list.action, args: { limit: VIEW_LIMIT, ...(own.length ? { filter: own } : {}) } },
         openBase: ctx.recordBase?.(name) ?? null, title: view.title ?? object.label ?? object.name,
       };

@@ -29,7 +29,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { accentForHue } from "@/lib/statusAccent";
 import {
   FLAG_HUE, type Draft, type RelationNames, isLines, joinLinks, labelOf, manyUnsupported, quantityReading,
-  relationText, splitLinks,
+  linkText, relationText, splitLinks,
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -242,7 +242,7 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   const stored = links?.stored ?? [];
   const gone = stored.some((s) => !ids.includes(s));
   const label = labelOf(field);
-  const words = (rid: string) => picked[rid] ?? relationText(field, rid, names);
+  const words = (rid: string) => picked[rid] ?? linkText(field, rid, names, "fields" in target ? target.fields : []);
   const choose = (hit: SearchHit | null) => {
     if (!hit) return;
     setPicked((p) => ({ ...p, [hit.id]: hit.name }));

@@ -15,7 +15,7 @@ import {
   type FieldSpec, type QuantityConversion, type QuantityFlag, type QuantityRange,
   checkValue, minorDigits, quantityFlag, ratingRange,
 } from "./fieldCheck";
-import { TITLE_IS_ID, isSensitive, isWithheld, withheldWord } from "./fieldLevel";
+import { TITLE_IS_ID, idName, isSensitive, isWithheld, titleFieldOf, withheldWord } from "./fieldLevel";
 import type { FieldType } from "./manifest";
 import type { BulkAction } from "./bulkAction";
 import type { RowAction } from "./rowAction";
@@ -69,6 +69,16 @@ export function relationText(f: FieldSpec, id: string, names?: RelationNames): s
   return title.trim() && idForm(title) !== idForm(id) ? title : LINKED_RECORD;
 }
 
+/**
+ * SHARE-2c-2. `relationText` for a form that knows the fields of the target. A linked record with a sensitive title
+ * reads the same words as in the picker (`idName`). A record that the member may not read stays "Restricted".
+ */
+export function linkText(f: FieldSpec, id: string, names: RelationNames | undefined, target: readonly FieldSpec[]): string {
+  const words = relationText(f, id, names);
+  const title = titleFieldOf(target);
+  return words === LINKED_RECORD && isSensitive(title) ? idName(title, id) : words;
+}
+
 /** REL-R2. The ids that a stored relation value holds, one value or many. */
 export function relationIds(v: unknown): string[] {
   return (Array.isArray(v) ? v : [v]).flatMap((x) => (isObject(x) && typeof x.id === "string" && x.id ? [x.id] : []));
@@ -114,6 +124,8 @@ export function parseFields(raw: unknown): FieldSpec[] {
       to: typeof r.to === "string" ? r.to : undefined,
       ...extrasOf(r),
       ...(typeof r.sensitivity === "string" ? { sensitivity: r.sensitivity } : {}),
+      ...(typeof r.record === "string" ? { record: r.record } : {}),
+      ...(r.reads === true ? { reads: true } : {}),
     });
   }
   return out;
@@ -317,18 +329,22 @@ export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): s
 }
 
 /**
- * SHARE-2c-2. The ONE title of a card. A sensitive title field gives the id of the record, as
- * `recordTitle` does. With no title field the title is empty, and the card reads "Untitled".
+ * SHARE-2c-2. The ONE title of a card. A sensitive title field gives the words of `idName`, as
+ * `recordName` does. With no title field the title is empty, and the card reads "Untitled".
  */
 export function cardTitle(field: FieldSpec | null, row: Record<string, unknown>, names?: RelationNames): string {
   if (!field) return "";
-  return isSensitive(field) ? String(row.id ?? "") : displayValue(field, row[field.key], names);
+  return isSensitive(field) ? idName(field, row.id) : displayValue(field, row[field.key], names);
 }
 
-/** The title field of a card block: the named one, or the record id (`TITLE_IS_ID`), else `fallback`. */
+/**
+ * The title field of a card block: the named one, else `fallback`. `TITLE_IS_ID` names the sensitive title field that
+ * the builder left out, so `cardTitle` gives its `idName`. With no sensitive field, `id` is no title field.
+ */
 export function cardTitleField(named: unknown, fields: readonly FieldSpec[], fallback: () => FieldSpec | undefined): FieldSpec | null {
   const own = typeof named === "string" ? fields.find((f) => f.key === named) : undefined;
-  if (!own && named === TITLE_IS_ID) return { key: TITLE_IS_ID, type: "text" };
+  const kept = !own && named === TITLE_IS_ID ? fields.find(isSensitive) : undefined;
+  if (kept) return { key: TITLE_IS_ID, type: "text", sensitivity: kept.sensitivity, record: kept.record };
   return own ?? fallback() ?? null;
 }
 
@@ -342,6 +358,7 @@ export function fieldGrid(
   rows: readonly Record<string, unknown>[],
   names?: RelationNames,
 ): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[]; muted?: number[] }[] } {
+  const title = titleFieldOf(fields);
   return {
     columns: fields.map(labelOf),
     kinds: fields.map((f) => cellKindFor(f.type)),
@@ -352,7 +369,8 @@ export function fieldGrid(
         const muted = fields.flatMap((f, i) => (isWithheld(f, r[f.key]) ? [i] : []));
         return {
           ...(r.id !== undefined ? { id: r.id } : {}),
-          cells: fields.map((f) => displayValue(f, r[f.key], names)),
+          // The withheld title of a row names the record, as its heading does.
+          cells: fields.map((f, i) => (f === title && r.id !== undefined && muted.includes(i) ? idName(f, r.id) : displayValue(f, r[f.key], names))),
           ...(muted.length > 0 ? { muted } : {}),
         };
       }),

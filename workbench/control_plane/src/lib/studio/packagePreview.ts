@@ -6,7 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
-import { idHint, isSensitive, titleSlot } from "./fieldLevel";
+import { idName, isSensitive, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
@@ -37,7 +37,7 @@ export function previewControls(access: PackageAccess, actions: readonly Declare
 export const VIEWER_NO_OBJECT = "This app has no object to show yet. Its owner adds one in Studio.";
 
 /** The fields of an object row of the gateway, as the blocks read them. */
-export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
+export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<ObjectRow, "name" | "label">>): FieldSpec[] {
   const out: FieldSpec[] = [];
   for (const f of object.fields ?? []) {
     if (!f || typeof f.key !== "string" || !FIELD_TYPE_LIST.includes(f.type as FieldType)) continue;
@@ -51,7 +51,8 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
       to: f.to ?? undefined,
       ...extrasOf(f as unknown as Record<string, unknown>),
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
-      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity } : {}),
+      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity, record: object.label || object.name } : {}),
+      ...((f as { reads?: unknown }).reads === true ? { reads: true } : {}),
     });
   }
   return out;
@@ -158,22 +159,26 @@ export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
   return titleFieldOf(fields)?.key ?? null;
 }
 
-/** The field of `titleKeyOf`. It may be sensitive, and then it names no record (`titleSlot`). */
-export function titleFieldOf(fields: readonly FieldSpec[]): FieldSpec | undefined {
-  return fields.find((f) => f.type === "text" && !f.many) ?? fields[0];
-}
-
-/** The option of one record in a record select. SHARE-2c-2: a record that only its id names gets the last marks as a hint. */
-export function recordOption(
-  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
-): { value: string; label: string; hint?: string } {
-  const id = String(row.id);
-  const hint = idHint(titleFieldOf(fields), id);
-  return { value: id, label: recordTitle(fields, row, names), ...(hint ? { hint } : {}) };
+/** SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`). */
+export function readableDetail<D extends { access: "owner" | "viewer"; objects: ObjectRow[] }>(detail: D): D {
+  const objects = withReads(detail.objects, readsFor(detail.access));
+  return objects === detail.objects ? detail : { ...detail, objects: objects as ObjectRow[] };
 }
 
 /**
- * The words that name a record in a list or a dialog. A title never holds a sensitive value. A relation title reads the names of the
+ * The words on the SCREEN that name a record: a heading, an option of a select, a dialog. SHARE-2c-2: a record with
+ * a sensitive title reads as its object and the last marks of its id (`idName`). Each other record reads `recordTitle`.
+ */
+export function recordName(
+  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
+): string {
+  const field = titleFieldOf(fields);
+  return isSensitive(field) ? idName(field, row.id) : recordTitle(fields, row, names);
+}
+
+/**
+ * The title of a record as DATA, the twin of `record_title` of the gateway (`studio_title_rule.json` holds the two
+ * equal). A screen draws `recordName`. A title never holds a sensitive value. A relation title reads the names of the
  * linked records (REL-R2, `relationText`). A record with no title text is named by its id.
  */
 export function recordTitle(

@@ -41,7 +41,7 @@ import { type BulkStore, type BulkTarget, bulkStoreFor, parseBulkActions } from 
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
-import { isSensitive } from "@/lib/studio/fieldLevel";
+import { idName, isSensitive } from "@/lib/studio/fieldLevel";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
 import { parseRowActions, rowActionSubject } from "@/lib/studio/rowAction";
 
@@ -57,11 +57,11 @@ export function updateOf(source: StudioSource | null): string | null {
 /**
  * The words that name a row in the question of a row action (STU task 4849): the first text
  * field of the table with a value, else the id of the record. SHARE-2c-2: when the first text field is
- * sensitive, the id names the row, because the words go to a toast and a question.
+ * sensitive, `idName` names the row, because the words go to a toast and a question.
  */
 export function rowSubject(fields: readonly FieldSpec[], row: Row): string | null {
   for (const f of fields) {
-    if (f.type === "text" && !f.many && isSensitive(f)) break;
+    if (f.type === "text" && !f.many && isSensitive(f)) return row.id == null ? null : idName(f, row.id);
     const v = row[f.key];
     if (f.type === "text" && !f.many && typeof v === "string" && v.trim()) return v.trim();
   }
