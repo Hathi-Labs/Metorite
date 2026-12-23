@@ -116,8 +116,8 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
     draft paths that don't already hold it via _load_assistant_about.
 
     WS-17 SG-2 (D-EM-66): the resolver gives them. A failed read gives no
-    signature, as main did. SG-5a: each backstop, seal and strip takes its
-    form from :func:`draft_form`."""
+    signature, as main did. Each backstop takes its form from
+    :func:`draft_form`, and each seal and strip from :func:`held_form`."""
     try:
         return await signature_forms(db, account_id)
     except Exception:  # noqa: BLE001 — a draft save must not fail on settings
@@ -125,33 +125,61 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
 
 
 def draft_form(
-    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+    forms: SignatureForms, body_text: str | None, kind: str | None, *,
+    spaced: bool = False,
 ) -> str:
-    """THE form of a stored draft: the one that its send adds, its backstop
-    adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
+    """THE form that a draft of *kind* carries: its writer adds it, and
+    ``/drafts/send`` adds it (WS-17 SG-5b part 2, §23.3.6 decision 1).
 
-    A draft row records its kind (``draft_kind``), but no code reads it until
-    SG-5b part 2, so the kind is ``new``.
-    ``SignatureForms.for_body`` keeps a form that the text holds, so a draft
-    that holds the compact form keeps it. ``/drafts/send``,
-    ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
-    stored text, so one draft gets one seal digest. Otherwise a chat-card
-    send of a compact reply answers 409. With ``rendered`` False the form is
-    ``forms.of("new")``, the signature of main.
+    *kind* is ``new``, ``reply`` or ``forward``, from the writer or from the
+    ``draft_kind`` of the row. NULL reads as ``new`` (decision 7).
+    ``SignatureForms.for_body`` keeps a form that the text holds, so an old
+    draft with the full form gets no second signature. ``""`` means that the
+    draft carries none (``reply_mode`` ``none``). With the flag off, or no
+    row, it is the signature of main for each kind.
 
     ``spaced`` (task 6469) is True under ``EMAIL_DRAFT_STALE_BODY_ORGS``:
     *body_text* is a live read of the draft (``_live_draft_row``), or the
-    stored text of an IMAP draft. The send and the two seals pass it alike, so
-    the digest of a card stays equal to the digest of its send."""
-    return forms.for_body("new", body_text, spaced=spaced)
+    stored text of an IMAP draft."""
+    return forms.for_body(kind or "new", body_text, spaced=spaced)
 
 
-def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> str:
+def held_form(
+    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+    seal: bool = False,
+) -> str:
+    """THE form that a seal or a strip takes out of a text: the one that the
+    text holds, whatever the kind of the draft (WS-17 SG-5b part 2).
+
+    ``/drafts/send``, ``GET /drafts/seal`` and ``held_card.seal_of`` each
+    call this with the stored text, so one draft gets one seal digest
+    (§23.3.6 decision 9). It takes no kind on purpose. The kind and the
+    ``reply_mode`` say what a send ADDS, and they are no part of the text that
+    a card showed. So a card, or a schedule, from before a change of either
+    keeps its digest, and its send does not answer 409. It gives the form that
+    each seal took before SG-5b part 2.
+
+    The strips compare two texts of one draft (:func:`_fold_own`). A compact,
+    a full and an unsigned text fold the same, and so does a copy with other
+    white space, so a draft does not read as edited because of its signature.
+    A name inside a sentence is a word of the member, and it stays in the fold.
+    ``spaced`` is the keyword of :func:`draft_form`.
+
+    ``seal`` True is for the three seals (task 6608). A digest that a card or
+    a schedule holds took out the first match of the form, also a name inside
+    a sentence. So each seal keeps that rule, and an old digest still sends.
+    The rule is for the digest only, and never for what a send adds."""
+    return forms.for_body("new", body_text, spaced=spaced, in_sentence=seal)
+
+
+def _signed_draft(
+    forms: SignatureForms, body: str, kind: str | None, *, spaced: bool = False,
+) -> str:
     """The backstop of a draft write: ``body`` with :func:`draft_form` under
     the new text and above the quote. A body that holds the form comes back
     unchanged. A rendered form counts only above the quote (SG-5a).
     ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
-    return append_signature_text(draft_form(forms, body, spaced=spaced), body,
+    return append_signature_text(draft_form(forms, body, kind, spaced=spaced), body,
                                  above_quote=forms.rendered, spaced=spaced)
 
 
@@ -616,8 +644,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
             def _fold(body: str) -> str:
                 # SG-5a: each text drops the form that it holds.
-                return _normalize_text(
-                    strip_signature_text(draft_form(forms, body), body or ""))
+                return _fold_own(forms, body)
 
             wrote = {_fold(r.draft_text) for r in records
                      if (r.draft_text or "").strip()}
@@ -902,7 +929,7 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # signature in the spacing of such a read.
             spaced = draft_stale_body_on()
             sent_text = strip_signature_text(
-                draft_form(forms, sent_text, spaced=spaced), sent_text, spaced=spaced)
+                held_form(forms, sent_text, spaced=spaced), sent_text, spaced=spaced)
             row = (await db.execute(text(
                 "SELECT draft_text FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
@@ -911,7 +938,7 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 return
             drafted = row.draft_text or ""
             original = strip_signature_text(
-                draft_form(forms, drafted, spaced=spaced), drafted, spaced=spaced)
+                held_form(forms, drafted, spaced=spaced), drafted, spaced=spaced)
             await db.execute(text(
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
@@ -2729,7 +2756,7 @@ async def draft_reply_smart(
         files = await load_draft_files(db, req.message_id, user)
         email["_files"] = files
         # Rank the KB by relevance to THIS message, not recency (3.5).
-        about, signature = await _load_assistant_about(
+        about, forms = await _load_assistant_about(
             db, req.account_id,
             query=f"{email.get('subject', '')} {email.get('body', '')}")
         # Synchronous request → keep the orchestration budget under the proxy
@@ -2738,7 +2765,7 @@ async def draft_reply_smart(
         # stored choice changes it (D-EM-61).
         try:
             draft = await _agent_draft_reply(
-                email, about, signature, user.email or "",
+                email, about, forms.of("reply"), user.email or "",
                 max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
                 model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
                 interactive_fallback=True, extra_instructions=req.instruction,
@@ -2763,8 +2790,8 @@ async def draft_reply_smart(
         # The signature lives IN the draft body, so the provider draft shows it
         # upstream (Gmail/Outlook) too — it used to be added only at send time,
         # leaving synced drafts looking unsigned. Idempotent; send re-signing
-        # dedups against this same text.
-        draft = append_signature_text(signature, draft)
+        # dedups against this same text. SG-5b: the form of a reply.
+        draft = _signed_draft(forms, draft, "reply")
 
         created = False
         kept_draft = False
@@ -2890,9 +2917,13 @@ class _ComposeStep:
         await _emit_activity(
             on_activity, kind="stage", id="context", status="start")
         # Rank the KB by what's being composed, not recency (3.5).
-        self.about, self.signature = await _load_assistant_about(
+        self.about, forms = await _load_assistant_about(
             db, req.account_id,
             query=f"{req.subject or ''} {req.body or ''}")
+        # The form that the text in the composer holds, so the strips below
+        # find it and the result carries it again, once. A text with none gets
+        # the form of new mail. SG-5c makes the composer name the kind.
+        self.signature = held_form(forms, req.body)
         # Reply/forward: load the FULL reply context (the message being replied
         # to + thread + direction/recipients) via the ONE shared builder — the
         # same one /draft-reply uses — in its phased form. This is what was
@@ -3341,6 +3372,25 @@ async def compose_assist_stream(
     )
 
 
+async def _put_sign_kind(
+    db: Any, req: DraftUpsertRequest, forms: SignatureForms,
+) -> str | None:
+    """The kind that the backstop of ``PUT /email/drafts`` signs with: the
+    kind of the request, else the ``draft_kind`` of the row (SG-5b part 2,
+    §23.3.6 answer a). The caller has checked the mailbox.
+
+    While each kind has the full form, the kind changes nothing, so no read
+    runs. That holds with the flag off and with no row, as on main."""
+    kind = _put_draft_kind(req)
+    if kind is not None or forms.reply_mode == "full":
+        return kind
+    row = (await db.execute(text(
+        "SELECT draft_kind FROM email_messages WHERE id = :id AND account_id = :aid"
+        " AND LOWER(folder) IN ('drafts', 'draft')"
+    ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
+    return row.draft_kind if row else None
+
+
 def _put_draft_kind(req: DraftUpsertRequest) -> str | None:
     """The ``draft_kind`` that one ``PUT /email/drafts`` writes (SG-5b).
 
@@ -3386,7 +3436,7 @@ async def _upsert_local_draft(
 
     ``kind`` is ``new``, ``reply`` or ``forward``, and it has no default, so
     each caller names it (SG-5b, §23.3.6 decision 4). None keeps the stored
-    kind. No code reads the column yet. Fences:
+    kind. The backstop of the PUT and ``/drafts/send`` read it. Fences:
     ``tests/unit/test_email_draft_kind_r8.py`` and
     ``tests/unit/test_email_draft_kind_calls.py``."""
     if kind is not None and kind not in SIGNATURE_KINDS:
@@ -3700,14 +3750,17 @@ _CHAT_RECORD_SQL = (
     " WHERE account_id = :aid AND thread_id = :tid")
 
 
-def _fold_draft(sig: str, body: str) -> str:
-    """A draft body, less the signature, with its whitespace folded."""
-    return _normalize_text(strip_signature_text(sig, body or ""))
+def _fold_draft(sig: str, body: str, *, seal: bool = False) -> str:
+    """A draft body, less the signature, with its whitespace folded.
+    ``seal`` is the keyword of :func:`held_form`. A compare of drafts folds the
+    white space before the strip too (``folded``), and a seal never does."""
+    return _normalize_text(
+        strip_signature_text(sig, body or "", in_sentence=seal, folded=not seal))
 
 
 def _fold_own(forms: SignatureForms, body: str | None) -> str:
     """:func:`_fold_draft` of a text, less the form that it holds (SG-5a)."""
-    return _fold_draft(draft_form(forms, body), body or "")
+    return _fold_draft(held_form(forms, body), body or "")
 
 
 async def chat_draft_record(db: Any, account_id: str, thread_id: str | None) -> list[str]:
@@ -4029,8 +4082,8 @@ class DraftUpsertRequest(BaseModel):
     # the save of before, so the Email app's composer does not change.
     expect_digest: str | None = Field(default=None, max_length=64)
     # SG-5b (``email_app_master_plan.md`` §23.3.6 decision 6): what the draft
-    # is. ``_put_draft_kind`` gives the kind of a save that names none. It
-    # changes the stored ``draft_kind`` only, never the signature.
+    # is. ``_put_draft_kind`` gives the kind of a save that names none. The
+    # backstop signs with it (``_put_sign_kind``).
     kind: Literal["new", "reply", "forward"] | None = None
 
 
@@ -4247,15 +4300,13 @@ async def upsert_draft(
         # Task 6416 fix round 7: a save that keeps the body is the narrowed
         # held send, whose text is a live read. Under the flag its dedupe
         # reads the signature in the forms of such a read.
-        # The keyword goes only when it is True, so a flag-off call is
-        # main's two-argument call (test fakes of _signed_draft take two).
         spaced = bool(
             req.keep_body
             and draft_stale_body_on(getattr(user, "organization_id", None)))
         forms = await _account_forms(db, req.account_id)
-        body = (
-            _signed_draft(forms, req.body, spaced=True) if spaced
-            else _signed_draft(forms, req.body))
+        # SG-5b: the kind of the draft picks the form.
+        body = _signed_draft(
+            forms, req.body, await _put_sign_kind(db, req, forms), spaced=spaced)
         if req.from_chat:
             # §21 fix round 3: the signature can carry NBSP or a line-end
             # space ("-- "). A chat draft keeps none, so its send is clean.
@@ -4571,7 +4622,7 @@ async def draft_text_seal(
     """The seal of a draft's text: its subject, its stored text, and its live
     text at the provider. THE one rule (§21 fix round 1, P1-b).
 
-    Each part is folded as ``_fold_draft`` folds it (the signature out, the
+    Each part is folded as ``_fold_draft`` folds it for a seal (the signature out, the
     whitespace and the case folded), so a sync that only reflows text keeps
     the seal. Any edit of a word changes it. A failed or slow read of the
     provider raises, and the caller sends nothing.
@@ -4589,8 +4640,9 @@ async def draft_text_seal(
         live = await asyncio.wait_for(
             provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
     check_draft_text(_live_draft_text(live))
-    parts = (_normalize_text(str(subject or "")), _fold_draft(signature, str(body_text or "")),
-             _fold_draft(signature, _live_draft_text(live)))
+    parts = (_normalize_text(str(subject or "")),
+             _fold_draft(signature, str(body_text or ""), seal=True),
+             _fold_draft(signature, _live_draft_text(live), seal=True))
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -4748,7 +4800,7 @@ async def draft_seal(
         ), {"id": draft_id, "aid": account_id})).fetchone()
         if not drow:
             raise HTTPException(status_code=404, detail="Draft not found")
-        # SG-5a decision 9: the form of the send, from the one helper.
+        # SG-5a decision 9: the seal of the send, from the one helper.
         forms = await _account_forms(db, account_id)
         async with provider_session(
             db, user.email or "anonymous", account_id=account_id,
@@ -4760,7 +4812,7 @@ async def draft_seal(
                 detail=DRAFT_TEXT_READ_FAILED_DETAIL)
             # Task 6457: by the flag, as at the send. An IMAP draft makes no
             # live read, and its chat save changed the spacing too.
-            signature = draft_form(forms, drow.body_text, spaced=draft_stale_body_on(
+            signature = held_form(forms, drow.body_text, seal=True, spaced=draft_stale_body_on(
                 getattr(user, "organization_id", None)))
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
@@ -4832,7 +4884,7 @@ async def send_draft_endpoint(
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
             " bcc_addresses, body_text, thread_id, internet_message_id,"
-            " thread_refs"
+            " thread_refs, draft_kind"
             " FROM email_messages WHERE id = :id AND account_id = :aid"
             " AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
@@ -4864,26 +4916,34 @@ async def send_draft_endpoint(
             # without an update/send-draft primitive (IMAP) fall back to a
             # thread-aware fresh send.
             from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
-            # WS-17 SG-2 (D-EM-66): the resolver gives the signature. The
-            # send does not read the ``draft_kind`` of the row until SG-5b
-            # part 2, so it asks for ``new``, as each draft path does. SG-5a:
-            # the send keeps the form that the text holds above the quote, and
-            # the seal check, the two seal routes and the signing all use this
-            # one form (``draft_form``, decision 9).
+            # WS-17 SG-2 (D-EM-66): the resolver gives the signature. SG-5b:
+            # the ``draft_kind`` of the row picks the form, and NULL reads as
+            # ``new``. A form that the text holds above the quote stays
+            # (``draft_form``). In ``none`` mode a reply gets no signature, so
+            # it goes as it is. The seal check takes no kind (``held_form``,
+            # decision 9), as the two seal routes.
             forms = await signature_forms(db, req.account_id)
+            kind = getattr(drow, "draft_kind", None)
             # Task 6416: a signed send writes the text of the row over the
             # provider draft, and a chat card checks it. So the text is read
             # live first. An unsigned send with no card writes no body.
+            # Task 6457: ``spaced`` is by the flag and not by ``live``. An IMAP
+            # draft makes no live read, and its chat save changed the spacing
+            # too. The skip asks with the same ``spaced`` as the signature
+            # below. Else it skips the read of a draft that the send rewrites,
+            # and the stored text goes over an edit of the mail app.
+            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
             drow, live = await _live_draft_row(
                 provider, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_BODY_UNREAD_DETAIL,
-                skip=req.expect is None and not draft_form(forms, drow.body_text).strip())
-            # Task 6457: by the flag and not by ``live``. An IMAP draft makes
-            # no live read, and its chat save changed the spacing too.
-            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
-            signature = draft_form(forms, drow.body_text, spaced=spaced)
+                skip=(req.expect is None
+                      and not draft_form(
+                          forms, drow.body_text, kind, spaced=spaced).strip()))
+            signature = draft_form(forms, drow.body_text, kind, spaced=spaced)
             if req.expect is not None:
-                await _check_chat_send(provider, drow, req.expect, signature, live=live)
+                await _check_chat_send(
+                    provider, drow, req.expect,
+                    held_form(forms, drow.body_text, spaced=spaced, seal=True), live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
             # F1 and F2). Gmail rebuilds the whole draft on the signing
             # update, and Outlook PATCHes each list that it gets.
@@ -5041,7 +5101,8 @@ async def save_draft(
         reply_to = await _reply_to_list(
             req.message_id, user.email or "anonymous", frm.get("email", ""))
         # Signature-in-body (idempotent): the saved draft shows it upstream too.
-        body = _signed_draft(await _account_forms(db, req.account_id), req.body)
+        # SG-5b: ``message_id`` names the mail it answers, so it is a reply.
+        body = _signed_draft(await _account_forms(db, req.account_id), req.body, "reply")
         async with provider_session(
             db, user.email or "anonymous",
             message_id=req.message_id, require_auth=False,

@@ -752,6 +752,7 @@ _ROUTES: dict[str, tuple[str, str, Any, Any]] = {
     # The seat's run is still created, and a finish of a created run is 409.
     "finish": ("POST", "finish", {"summary": "Done."}, {"pinned": 200, "flag_off": 409}),
     "release": ("POST", "release", {}, 200),
+    "reach": ("POST", "reach", {"session": "9b6d3d50"}, 200),
     "children": ("POST", "children", {"agent_id": "f12-a1", "agent_label": "Explore"}, 201),
     "jobs": (
         "POST",
@@ -771,7 +772,8 @@ class TestEachRunRoute:
 
     @pytest.fixture(autouse=True)
     def _map_flags(self, monkeypatch) -> None:
-        # The sub-agent, job and dispatch routes are dark behind these two.
+        # The sub-agent, job, dispatch and reach routes are dark behind these.
+        monkeypatch.setattr(get_settings(), "forge_steer_orgs", "*")
         monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
         monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", "*")
 

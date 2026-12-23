@@ -971,3 +971,369 @@ def test_r8_the_install_locks_the_app_row_before_the_org_lock(world) -> None:
     assert out.free, "the install held the org lock while it waited for the apps row"
     assert out.answer[0] == 201, out.answer
     assert len(_shared(world, y)) == 1
+
+
+# ── SHARE-1a: the roles of an install ──────────────────────────────────────
+
+_ROLED = ["clerk", "reader"]
+
+
+async def _roles_app(org: str, *, scope: str | None = OPS) -> str:
+    """An app of Owen with two roles, published, and installed at *scope*."""
+    doc = {**_manifest(_mid()), "roles": _ROLED}
+    status, got = await _call("create_package", org, OWEN, payload=doc)
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    assert (await _call("publish", org, OWEN, pid, payload={}))[0] == 200
+    if scope is not None:
+        status, got = await _install(org, OWEN, pid, scope)
+        assert status == 201, got
+    return pid
+
+
+async def _roles(org: str, email: str, pid: str, body: Any = None, *, scope: str = OPS,
+                 grants: tuple[str, ...] = PUBLISHER) -> tuple[int, Any]:
+    """The GET, or the PUT when *body* is given."""
+    token = bind_tenant(org)
+    user = _user(org, email, grants)
+    try:
+        if body is None:
+            return 200, await packages.read_install_roles(package_id=pid, scope=scope, user=user)
+        return 200, await packages.set_install_roles(
+            package_id=pid, request=_Request(body), user=user)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+@pytest.fixture
+def rworld(world, monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    return world
+
+
+def _map_of(world: Any, pid: str, kind: str = "group") -> Any:
+    with world.p.admin_engine.connect() as c:
+        return c.execute(text("SELECT role_map FROM package_install WHERE app_id = "
+                              "CAST(:p AS uuid) AND scope_kind = :k"), {"p": pid, "k": kind}).scalar()
+
+
+def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld) -> None:
+    async def go() -> dict[str, Any]:
+        pid = await _roles_app(rworld.a)
+        return {
+            "pid": pid, "empty": await _roles(rworld.a, OWEN, pid),
+            "group": await _roles(rworld.a, OWEN, pid, {"scope": OPS.upper().replace(
+                "GROUP", "group"), "role_map": {"clerk": [ANA, OPS, ANA_LOW], "+editor": [ENG],
+                                                "reader": []}}),
+            "private": await _roles(rworld.a, OWEN, pid, {
+                "scope": "private", "role_map": {"reader": ["org"]}}),
+            "read": await _roles(rworld.a, OWEN, pid),
+            "clear": await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": None}),
+        }
+
+    got = _run(rworld, go)
+    base = {"scope": OPS, "version": 1, "roles": [*_ROLED, "+editor"]}
+    assert got["empty"] == (200, {**base, "role_map": {}})
+    want = {"clerk": sorted([ANA_LOW, OPS]), "+editor": [ENG]}
+    assert got["group"] == got["read"] == (200, {**base, "role_map": want})
+    assert got["private"] == (200, {**base, "scope": "private", "role_map": {"reader": ["org"]}})
+    assert got["clear"] == (200, {**base, "role_map": {}})
+    # One map for each install, and a clear is NULL.
+    assert _map_of(rworld, got["pid"]) is None
+    assert _map_of(rworld, got["pid"], "private") == {"reader": ["org"]}
+    rows = [d for d in _role_audits(rworld, got["pid"])]
+    assert [(r["scope_kind"], r["scope"], r["roles"], r["was"]) for r in rows] == [
+        ("group", OPS, {"clerk": 2, "+editor": 1}, {}), ("private", "private", {"reader": 1}, {}),
+        ("group", OPS, {}, {"clerk": 2, "+editor": 1})]
+    assert "@" not in json.dumps(rows)
+
+
+def _role_audits(world: Any, pid: str) -> list[dict[str, Any]]:
+    with world.p.admin_engine.connect() as c:
+        rows = c.execute(text("SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                              "AND detail->>'op' = 'package.roles' ORDER BY id"), {"p": pid}).all()
+    return [r[0] for r in rows]
+
+
+@pytest.mark.parametrize(("role_map", "code"), [
+    ({"ghost": [ANA]}, "unknown_role"),
+    ({"clerk": ["group:nobody"]}, "unknown_group"),
+    # A group of org B is unknown in org A.
+    ({"clerk": [EXT]}, "unknown_group"),
+    ({"clerk": ["not-a-subject"]}, "bad_role_map"),
+    ({"clerk": ANA}, "bad_role_map"),
+    ({"clerk": [f"m{i}@x.test" for i in range(201)]}, "bad_role_map"),
+    ({f"r{i}": [ANA] for i in range(21)}, "bad_role_map"),
+])
+def test_r8_a_bad_role_map_is_refused_and_writes_nothing(rworld, role_map: Any, code: str) -> None:
+    async def go() -> tuple[str, Any]:
+        pid = await _roles_app(rworld.a)
+        assert (await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": {"clerk": [ANA]}}))[0] == 200
+        return pid, await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": role_map})
+
+    pid, (status, detail) = _run(rworld, go)
+    assert status == 422 and detail["code"] == code and "@" not in detail["message"], detail
+    assert _map_of(rworld, pid) == {"clerk": [ANA_LOW]} and len(_role_audits(rworld, pid)) == 1
+
+
+def test_r8_only_the_owner_with_the_share_verb_reaches_the_map(rworld, monkeypatch) -> None:
+    put = {"scope": OPS, "role_map": {"clerk": [ANA]}}
+
+    async def go() -> dict[str, tuple[int, Any]]:
+        pid = await _roles_app(rworld.a)
+        out = {}
+        for name, body in (("get", None), ("put", put)):
+            out[f"{name}_no_verb"] = await _roles(rworld.a, OWEN, pid, body, grants=STUDIO)
+            out[f"{name}_other"] = await _roles(rworld.a, ANA, pid, body)
+        out["no_key"] = await _roles(rworld.a, OWEN, pid, {"scope": OPS})
+        for bad in (ANA_LOW, None, "team"):
+            out[f"scope_{bad}"] = await _roles(rworld.a, OWEN, pid, {**put, "scope": bad})
+        out["no_install"] = await _roles(rworld.a, OWEN, pid, {**put, "scope": ENG})
+        # Org B is on the two switches, and the app is of org A.
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*")
+        monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+        out["org_b_get"] = await _roles(rworld.b, ZED, pid)
+        out["org_b_put"] = await _roles(rworld.b, ZED, pid, put)
+        out["org_b_as_owner"] = await _roles(rworld.b, OWEN, pid, put)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        out["off_get"] = await _roles(rworld.a, OWEN, pid)
+        out["off_put"] = await _roles(rworld.a, OWEN, pid, put)
+        out["pid"] = pid  # type: ignore[assignment]
+        return out
+
+    got = _run(rworld, go)
+    pid = got.pop("pid")
+    want = {"get_no_verb": 403, "put_no_verb": 403, "no_key": 422, "no_install": 404}
+    for name, (status, detail) in got.items():
+        assert status == want.get(name, 422 if name.startswith("scope_") else 404), (name, detail)
+    assert _map_of(rworld, pid) is None and _role_audits(rworld, pid) == []
+
+
+def test_r8_the_check_of_the_column_refuses_a_map_of_another_shape(rworld) -> None:
+    pid = _run(rworld, lambda: _roles_app(rworld.a))
+    for bad in ("[]", '"x"', "{}", json.dumps({"a": ["x" * 140_000]})):
+        with pytest.raises(Exception, match="package_install_role_map"), \
+                rworld.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE package_install SET role_map = CAST(:m AS jsonb) "
+                           "WHERE app_id = CAST(:p AS uuid)"), {"m": bad, "p": pid})
+
+
+# ── SHARE-1d: a subject that goes loses its roles ──────────────────────────
+
+FOLK = {"clerk": [ANA_LOW, BEN], "reader": [ANA_LOW], "+editor": [ENG, OPS, ANA_LOW]}
+
+
+@pytest.fixture
+def gone(rworld, monkeypatch):
+    """The same map in org A and in org B, and a call of a real admin writer as
+    Owen, an owner of org A. The hops off Postgres are stubbed."""
+    from gateway.routes.admin import _run_as, groups, members
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+
+    async def nothing(*a: Any, **k: Any) -> int:
+        return 0
+
+    for module in (members, groups):
+        monkeypatch.setattr(module, "record_admin_change", lambda *a, **k: None)
+    monkeypatch.setattr(members, "mirror_membership_status", nothing)
+    monkeypatch.setattr(members, "_mirror_removal_to_console", nothing)
+    monkeypatch.setattr(questions, "forget_member_keys", nothing)
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+    w = rworld
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("INSERT INTO org_role (organization_id, slug, display_name, is_system, "
+                       "rank) VALUES (CAST(:o AS uuid), 'owner', 'Owner', true, 0) "
+                       "ON CONFLICT DO NOTHING"), {"o": w.a})
+        c.execute(text("INSERT INTO user_role (user_id, role_id, organization_id) "
+                       "SELECT u.id, r.id, u.organization_id FROM app_user u JOIN org_role r "
+                       "ON r.organization_id = u.organization_id AND r.slug = 'owner' "
+                       "WHERE u.email = :e"), {"e": OWEN})
+        # An org deletes only an empty group.
+        c.execute(text("DELETE FROM org_group_member WHERE group_id IN "
+                       "(SELECT id FROM org_group WHERE slug = :s)"),
+                  {"s": ENG.removeprefix("group:")})
+
+    async def setup() -> None:
+        w.pid = await _roles_app(w.a)
+        assert (await _roles(w.a, OWEN, w.pid, {"scope": OPS, "role_map": FOLK}))[0] == 200
+        assert (await _roles(w.a, OWEN, w.pid, {
+            "scope": "private", "role_map": {"reader": [ANA_LOW]}}))[0] == 200
+        w.other = await _roles_app(w.b, scope=EXT)
+    _run(w, setup)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE package_install SET role_map = CAST(:m AS jsonb) "
+                       "WHERE app_id = CAST(:p AS uuid)"), {"m": json.dumps(FOLK), "p": w.other})
+
+    async def act(name: str) -> None:
+        owen = _user(w.a, OWEN, ("*",))
+        token = bind_tenant(w.a)
+        try:
+            if name == "purge":
+                async with tenant_session(w.a) as db:
+                    await members.purge_member_rows(
+                        db, w.a, await get_member(db, w.a, ANA), actor_email=OWEN)
+            elif name == "delete":
+                await members.remove_member(ANA, owen)
+            elif name == "group":
+                await groups.delete_group(ENG.removeprefix("group:"), owen)
+            else:
+                await members.update_member(ANA, members.MemberPatch(status=name), owen)
+        finally:
+            release_tenant(token)
+
+    w.act, w.drop = act, _run_as.drop_app_roles
+    return w
+
+
+@pytest.mark.parametrize("how", ["purge", "delete", "removed"])
+def test_r8_a_member_who_goes_leaves_each_map_of_that_org_only(gone, how: str) -> None:
+    """Three doors. A role with no subject left goes, and an empty map is NULL.
+    Mutation: drop the call of one door, and its case goes red."""
+    _run(gone, lambda: gone.act(how))
+    assert _map_of(gone, gone.pid) == {"clerk": [BEN], "+editor": sorted([ENG, OPS])}
+    assert _map_of(gone, gone.pid, "private") is None
+    assert _map_of(gone, gone.other) == FOLK
+    rows = [r for r in _role_audits(gone, gone.pid) if r.get("reason") == "subject_removed"]
+    assert sorted((r["scope"], r["was"], r["roles"]) for r in rows) == [
+        (OPS, {"+editor": 3, "clerk": 2, "reader": 1}, {"+editor": 2, "clerk": 1}),
+        ("private", {"reader": 1}, {})]
+    assert "@" not in json.dumps(rows)
+
+
+def test_r8_a_deleted_group_leaves_the_map_and_a_new_one_gets_no_role(gone) -> None:
+    _run(gone, lambda: gone.act("group"))
+    assert _map_of(gone, gone.pid) == {**FOLK, "+editor": sorted([OPS, ANA_LOW])}
+    assert _map_of(gone, gone.other) == FOLK
+
+
+def test_r8_a_deleted_group_clears_the_map_of_its_own_installs(gone) -> None:
+    """``org`` in the map of an install at ``eng`` meant the members of ``eng``. A
+    new group with that slug gets no role, and the other installs keep ``org``."""
+    async def go() -> None:
+        assert (await _install(gone.a, OWEN, gone.pid, ENG))[0] == 201
+        for scope in (ENG, OPS):
+            assert (await _roles(gone.a, OWEN, gone.pid, {
+                "scope": scope, "role_map": {"+editor": ["org"]}}))[0] == 200
+        await gone.act("group")
+    _run(gone, go)
+    with gone.p.admin_engine.connect() as c:
+        left = dict(c.execute(text(
+            "SELECT scope_subject, role_map FROM package_install WHERE app_id = "
+            "CAST(:p AS uuid) AND scope_kind = 'group'"), {"p": gone.pid}).all())
+    assert left == {ENG: None, OPS: {"+editor": ["org"]}}
+    rows = [r for r in _role_audits(gone, gone.pid) if r.get("reason") == "subject_removed"]
+    assert [(r["scope"], r["was"], r["roles"]) for r in rows] == [(ENG, {"+editor": 1}, {})]
+
+
+def test_r8_a_suspend_and_a_rollback_keep_the_map(gone) -> None:
+    class _Stop(Exception):
+        pass
+
+    async def go() -> None:
+        await gone.act("suspended")
+        with pytest.raises(_Stop):
+            async with tenant_session(gone.a) as db:
+                assert await gone.drop(db, subject=ANA, actor_email=OWEN) == 2
+                assert await gone.drop(db, subject="org", actor_email=OWEN) == 0
+                raise _Stop
+    _run(gone, go)
+    assert _map_of(gone, gone.pid) == {r: sorted(s) for r, s in FOLK.items()}
+    assert len(_role_audits(gone, gone.pid)) == 2
+
+
+@pytest.mark.parametrize("how", ["purge", "delete", "removed", "suspended"])
+def test_r8_a_stale_save_brings_no_leaver_back(gone, how: str) -> None:
+    """The text names the place in the map as the caller sent it. A suspended
+    member stays valid, and a member of org B is no member here."""
+    async def go() -> tuple[Any, Any]:
+        await gone.act(how)
+        stale = {"scope": OPS, "role_map": {"reader": ["org"], "clerk": [OPS, BEN, BEN, ANA]}}
+        return (await _roles(gone.a, OWEN, gone.pid, stale),
+                await _roles(gone.a, OWEN, gone.pid, {"scope": OPS, "role_map": {"clerk": [ZED]}}))
+
+    (status, got), foreign = _run(gone, go)
+    assert foreign[0] == 422 and foreign[1]["code"] == "not_a_member"
+    if how == "suspended":
+        assert status == 200 and got["role_map"]["clerk"] == sorted([ANA_LOW, BEN, OPS])
+        return
+    assert (status, got) == (422, {
+        "code": "not_a_member", "place": {"role": "clerk", "position": 4},
+        "message": "Entry 4 of the role `clerk` is a person who is not in your organization. "
+                   "Remove that person, then save again."})
+    assert _map_of(gone, gone.pid) == {"clerk": [BEN], "+editor": sorted([ENG, OPS])}
+
+
+# ── SHARE-1f: a refusal names the place, and a gone group takes no map ─────
+
+
+def test_r8_a_refused_map_names_the_role_and_the_position_and_no_address(rworld, capsys) -> None:
+    """The dialog marks the entry from ``place``. The position counts what the caller
+    sent. A role that is no role name, such as an address, never comes back, and no
+    address goes to a log line."""
+    ghost = f"ghost.{TAG}@nowhere.test"
+    cases = {
+        "leaver": {"reader": [ANA], "clerk": ["org", ANA, ANA, ghost]},
+        "group": {"+editor": [OPS, "group:nobody"]},
+        "shape": {"clerk": [ANA, "not a subject"]},
+        "role": {ghost: [ANA, "not a subject"]},
+        "unknown role": {ghost: [ANA]},
+    }
+
+    async def go() -> dict[str, Any]:
+        pid = await _roles_app(rworld.a)
+        capsys.readouterr()
+        return {name: await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": m})
+                for name, m in cases.items()}
+
+    got = _run(rworld, go)
+    logged = capsys.readouterr()
+    assert {n: (s, d["code"], d.get("place")) for n, (s, d) in got.items()} == {
+        "leaver": (422, "not_a_member", {"role": "clerk", "position": 4}),
+        "group": (422, "unknown_group", {"role": "+editor", "position": 2}),
+        "shape": (422, "bad_role_map", {"role": "clerk", "position": 2}),
+        "role": (422, "bad_role_map", {"role": None, "position": 2}),
+        "unknown role": (422, "unknown_role", None),
+    }
+    assert "@" not in json.dumps(got) and ghost not in logged.out + logged.err
+
+
+def test_r8_an_old_save_gives_a_new_group_of_the_same_slug_no_role(gone) -> None:
+    """The install at ``eng`` outlives its group. A screen from before the delete saves
+    its map, and then a new ``eng`` starts with Cat in it. Mutation: drop the check of
+    the scope group in ``set_role_map``, and Cat gets the role."""
+    from gateway.package_host import resolve
+
+    old = {"scope": ENG, "role_map": {"+editor": ["org"], "clerk": [CAT]}}
+
+    async def go() -> dict[str, Any]:
+        assert (await _install(gone.a, OWEN, gone.pid, ENG))[0] == 201
+        assert (await _roles(gone.a, OWEN, gone.pid, old))[0] == 200
+        await gone.act("group")
+        out = {"save": await _roles(gone.a, OWEN, gone.pid, old),
+               "clear": await _roles(gone.a, OWEN, gone.pid, {"scope": ENG, "role_map": None}),
+               "other": await _roles(gone.a, OWEN, gone.pid, {
+                   "scope": OPS, "role_map": {"clerk": [BEN]}})}
+        with gone.p.admin_engine.begin() as c:
+            c.execute(text(
+                "WITH g AS (INSERT INTO org_group (organization_id, slug, display_name) "
+                "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id, organization_id) "
+                "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                "SELECT g.id, u.id, g.organization_id FROM g, app_user u WHERE u.email = :e"),
+                {"o": gone.a, "s": ENG.removeprefix("group:"), "e": CAT})
+        async with tenant_session(gone.a) as db:
+            rows = await resolve.visible_installs(db, viewer=CAT)
+        out["roles"] = [r.roles for r in rows if r.app_id == gone.pid]
+        out["again"] = await _roles(gone.a, OWEN, gone.pid, old)
+        return out
+
+    got = _run(gone, go)
+    status, detail = got["save"]
+    assert (status, detail["code"]) == (422, "unknown_group") and "place" not in detail, detail
+    assert "is gone" in detail["message"]
+    assert got["clear"][0] == got["other"][0] == 200
+    assert got["roles"] == [frozenset()]
+    # The new group exists, so a new save takes the map.
+    assert got["again"][0] == 200

@@ -11,6 +11,12 @@ import uuid
 
 import pytest
 
+from tests import _route_cache
+from tests._kept_fakes import KeptFakes
+
+# Task 5747: a second test app reuses the routes that the first one built.
+_route_cache.install()
+
 # ── CIV-4e-2 (task 4499): a test id never holds a random value ──────────────
 #
 # Under pytest-xdist each worker collects the tree, and every worker must find
@@ -895,6 +901,34 @@ def _turn_off_the_structlog_cache() -> None:
         structlog_config.configure = _never_caches(structlog_config.configure)
         structlog.configure = structlog_config.configure
     structlog_config._CONFIG.cache_logger_on_first_use = False
+    _undo_of_a_logger_patch_leaves_nothing(structlog_config.BoundLoggerLazyProxy)
+
+
+def _undo_of_a_logger_patch_leaves_nothing(proxy_class) -> None:
+    """Tasks 5374, 5864 and 6646: the undo of a patched log method removes it.
+
+    ``monkeypatch.setattr(module._log, "info", keep)`` reads the old value
+    first. A lazy logger has no ``info`` of its own, so the read gives a method
+    that is bound to the setup of that moment. The undo then WRITES that method
+    on the logger, and it stays for the life of the process. After a later
+    ``structlog.configure``, the logger writes past ``capture_logs``, and a
+    test in another file reads []. So a write of a method of a real bound
+    logger over a patch removes the patch, and writes nothing.
+    Fence: tests/unit/test_structlog_cache_off.py.
+    """
+    from structlog._base import BoundLoggerBase
+
+    if getattr(proxy_class, "_acb_clean_undo", False):
+        return
+
+    def __setattr__(self, name, value):
+        if name in vars(self) and isinstance(getattr(value, "__self__", None), BoundLoggerBase):
+            object.__delattr__(self, name)
+            return
+        object.__setattr__(self, name, value)
+
+    proxy_class.__setattr__ = __setattr__
+    proxy_class._acb_clean_undo = True
 
 
 _turn_off_the_structlog_cache()
@@ -924,3 +958,38 @@ def _reset_job_worker_stop_flag():
     _clear()
     yield
     _clear()
+
+
+# ── CIV-8p (task 6648): no product module keeps a fake after its file ───────
+
+_kept_fakes: KeptFakes | None = None
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item, nextitem):
+    """Take back each fake that a product module keeps after its test file."""
+    kept: list[str] = []
+    try:
+        result = yield
+    finally:
+        # Also after a teardown error, so the next file meets no fake and no blame.
+        if _kept_fakes is not None:
+            _kept_fakes.after_test(item.nodeid)
+            if nextitem is None or nextitem.path != item.path:
+                kept = _kept_fakes.end_of_file()
+    if kept:
+        pytest.fail(
+            "A product module keeps a fake of this file, and the check cannot "
+            "take it back. Import the module before the patch, or undo the "
+            "patch (tests/_kept_fakes.py):\n  " + "\n  ".join(kept),
+            pytrace=False,
+        )
+    return result
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtestloop(session):
+    """Start the check after the collection, so its imports are not new."""
+    global _kept_fakes
+    _kept_fakes = KeptFakes()
+    return (yield)

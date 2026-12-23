@@ -5431,6 +5431,7 @@ def status_edit_refusal(
     *,
     guard_shared: bool = False,
     change_shared: bool = False,
+    switch: bool = False,
 ) -> str:
     """The server's "no" before a status card, or ``""`` to go on.
 
@@ -5444,11 +5445,19 @@ def status_edit_refusal(
     and its ``edit_refusal`` is the write's own 403 words. So a member is not
     shown a card that the write will refuse, and the words are the server's.
 
+    WS-64 PJM-2: ``switch`` asks about the switch of this project's own set.
+    ``may_switch`` answers it, because a member of a sub-project may take a
+    set of its own while the lanes above belong to a space. A read with no
+    ``may_switch`` answers with ``may_edit``, as before.
+
     ⚠️ Only an explicit ``False`` stops the tool. A read that does not carry
     the flag (an older gateway) lets the tool go on to the card, and the
     write then decides. Fence: ``tests/unit/test_projects_agent_grants.py``.
     """
-    if status_set.get("may_edit") is not False:
+    may = status_set.get("may_edit")
+    if switch:
+        may = status_set.get("may_switch", may)
+    if may is not False:
         if (
             guard_shared
             and not change_shared
@@ -5610,8 +5619,14 @@ class _Space:
 
 
 def _reach_count(body: Any) -> int | None:
-    """N from the reach read, or ``None`` for an answer of another shape."""
-    if not isinstance(body, dict) or not body.get("root_id"):
+    """N from the reach read, or ``None`` for an answer of another shape.
+
+    Task 6484: a hidden root has ``root_id`` null and ``root_hidden`` true, and
+    N still counts. A null id with no true flag is another shape.
+    """
+    if not isinstance(body, dict):
+        return None
+    if not body.get("root_id") and body.get("root_hidden") is not True:
         return None
     n = body.get("projects")
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
@@ -5635,7 +5650,8 @@ async def _space_of(pid: str, node: dict[str, Any]) -> _Space:
         body = None
     n = _reach_count(body)
     if n is not None:
-        return _Space(str(body["root_id"]), body.get("root_name"), n)
+        root = body.get("root_id")
+        return _Space(str(root) if root else None, body.get("root_name"), n)
     try:
         root = await _root_of(pid, node)
     except Exception:  # a hidden parent ends the walk: the card names no space
@@ -5680,12 +5696,39 @@ def _tree_scope(space: _Space, node: dict[str, Any]) -> str:
 
 def _local(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Root-local rows only. A root-local row may SHADOW an org-wide one of
-    the same name (D-PM-16), so a duplicate check compares these alone."""
-    return [r for r in rows if r.get("project_id") is not None]
+    the same name (D-PM-16), so a duplicate check compares these alone. A row
+    of a hidden root is root-local too."""
+    return [r for r in rows if not _org_wide(r)]
 
 
 def _org_wide(row: dict[str, Any]) -> bool:
-    return row.get("project_id") is None
+    """True for a row that every project shares.
+
+    Task 6484: a row of a root that the member cannot see has no ``project_id``
+    either, and ``owner_hidden`` is true. It is not organization-wide.
+    """
+    return row.get("project_id") is None and not _owner_hidden(row)
+
+
+def _owner_hidden(row: dict[str, Any]) -> bool:
+    """True for a type, tag or field of a root that the member cannot see."""
+    return row.get("owner_hidden") is True
+
+
+def owner_refusal(row: dict[str, Any]) -> str:
+    """``""``, or the text for a row of a root that the member cannot see.
+
+    Task 6484 (``project_management_app.md`` §14.9, acceptance A7). The gateway
+    answers 404 to a change of such a row. So the tool says it before the card,
+    and it names no space (§14.9 rule 4).
+    """
+    if not _owner_hidden(row):
+        return ""
+    return (
+        f"{data(row.get('name'))} belongs to a space or project that is not visible to you. "
+        "The server refuses the change. Nothing was done. A task can still use it. "
+        "Ask a person who can open that space or project to change it."
+    )
 
 
 def _yes_no(value: str, what: str) -> bool | None:
@@ -5999,6 +6042,9 @@ async def update_type(
     pid, node = await _node(project_id)
     rows = await _vocab(pid, "types")
     row = _one_named(rows, type_name, "type")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     tid = uuid_of(str(row.get("id")), "type_id")
     payload: dict[str, Any] = {}
     before: dict[str, Any] = {}
@@ -6166,6 +6212,9 @@ async def update_field(
     holds a value). The key never changes. The card shows before → after."""
     pid, node = await _node(project_id)
     row = _field_of(await _vocab(pid, "fields"), field)
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     fid = uuid_of(str(row.get("id")), "field_id")
     payload: dict[str, Any] = {}
     before: dict[str, Any] = {}
@@ -6284,6 +6333,9 @@ async def update_tag(
     amber, green, blue or violet. Merging is a guarded act."""
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "tags"), tag, "tag")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     gid = uuid_of(str(row.get("id")), "tag_id")
     payload: dict[str, Any] = {}
     before: dict[str, Any] = {}

@@ -34,10 +34,10 @@ or C op asks the member for each call (§19.5). No op is a proposal, and no
 op sends.
 
 * Status editing stays off the door. The chat client holds guards that the
-  routes lack: the PST-4 guard of a shared status set, the counts of the
-  preview, and the visibility check of ``copy_from``. The read
-  ``GET .../status-set`` names projects with no visibility check. The
-  registration slice (MCP-G24b) moves each guard to the route first.
+  routes lack: the PST-4 guard of a shared status set, and the counts of the
+  preview. The route itself checks that the member can see ``copy_from``
+  (task 6484), and ``GET .../status-set`` masks a hidden project (task 3885).
+  The registration slice (MCP-G24b) moves each guard to the route first.
 * Template apply stays off the door (EA3-53). An MCP write of a template
   needs a preview and a confirm step, and the apply adds vocabulary to the
   whole space.
@@ -130,12 +130,12 @@ STATUS_GUARD = (
     "door opens it."
 )
 
-#: The chat client shows the preview counts and checks the copy_from project.
+#: The chat client shows the preview counts.
 STATUS_SET_GUARDS = (
-    "The chat client shows the counts of the preview on its card, and it checks "
-    "that the member can see the copy_from project (skill_projects/guarded.py). "
-    "This route does neither. The registration slice (MCP-G24b) adds both before "
-    "the door opens it."
+    "The chat client shows the counts of the preview on its card "
+    "(skill_projects/guarded.py), and this route does not. The route checks that "
+    "the member can see the copy_from project. The registration slice (MCP-G24b) "
+    "adds the counts before the door opens it."
 )
 
 #: SF-7a (task 4380): the GitHub repository of a project.
@@ -144,12 +144,12 @@ REPO_LINK = (
     "integrations:manage. The chat sets it behind one card. No MCP tool does."
 )
 
-#: The status-set read names projects with no visibility check.
+#: The status-set read waits with the rest of status editing.
 STATUS_SET_NAMES = (
-    "The answer names the owner project and the project to inherit from, and "
-    "the route reads them with no visibility check (admin.py, _inherit_target). "
-    "A pinned connection could learn a name outside its pin (D-EA-12). The "
-    "registration slice (MCP-G24b) fixes the read before the door opens it."
+    "The answer names the owner project and the project to inherit from. The "
+    "route masks each one that the caller cannot see (task 3885), so a pinned "
+    "connection learns no name outside its pin (D-EA-12). The registration "
+    "slice (MCP-G24b) decides the door op of status editing."
 )
 
 #: EA3-53: a template write needs a preview and a confirm step.
@@ -381,6 +381,12 @@ _RUN_SEEN = (
     "person sends it, dark behind AGENT_READY_ORGS. The route refuses an agent "
     "caller, and the chat has no card to mark."
 )
+#: FORGE-STEER (task 6526). How to reach a live session.
+_SESSION_REACH = (
+    "The typed tool report_session_reach of §9 serves this route. Only a signed "
+    "agent reports how to reach the session of its own open run, dark behind "
+    "FORGE_STEER_ORGS. The chat starts no session on a machine."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_RECORD = (
     "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
@@ -452,6 +458,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C",
               off_door=LATER),
         Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A", off_door=GRANT),
+        # WS-64 PJM-2: the members and their roles, with the projects above.
+        Route("GET", "/projects/nodes/{project_id}/members", "project_access", "A",
+              off_door=GRANT),
         # RX-1: who can see a project, for the card of a held chat.
         Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A",
               off_door=GRANT),
@@ -523,13 +532,15 @@ PROJECTS_DOOR = App(
               title="Close an active cycle, with a choice for each task that is not done.",
               plain=PLAIN),
         # ── tasks.py ─────────────────────────────────────────────────────────
-        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True,
+              studio_op="list_tasks", studio_title="List the project tasks that you can see"),
         # MCP-G19a (task 1957): the count read. The chat tool is task 2223.
         Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
         # MCP-G21 (task 2216): the members a task can go to. The chat tool waits.
         Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED,
               sandbox=True),
-        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True,
+              studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
         Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
@@ -661,6 +672,8 @@ PROJECTS_DOOR = App(
         # `my_work` never reads it, and the route answers no row for a person.
         Route("GET", "/projects/agent-work/landing", "land_your_pr", "A", off_door=TYPED),
         Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER, sandbox=True),
+        # WS-64 PJM-3: "My projects | All projects" of the sidebar. A view state.
+        Route("PUT", "/projects/my/scope", "", "X", reason=_SCREEN),
         Route("POST", "/projects/my/project", "", "X", reason=_MY_PROJECT),
         Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER,
               sandbox_write=True),
@@ -974,6 +987,7 @@ PROJECTS_DOOR = App(
         # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X", reason=_DISPATCH_RECORD),
+        Route("POST", "/projects/agent-runs/{run_id}/reach", "", "X", reason=_SESSION_REACH),
         # WS-MCP SW-64 (task 5462): a steer or a pause to a running agent, by a person.
         Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", reason=_NOTICE),
         # WS-MCP EOS-3 (task 5463): one steer or pause to each run of a target.

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from acb_llm.voice import voice_prompt
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import BackgroundTasks, Depends, HTTPException, Query, status
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.identity import resolve_self
 from gateway.routes.email.automation.senders import DISPOSED_FOLDERS
@@ -1500,6 +1500,7 @@ def _conv_key(rules_of_mailbox: dict[str, Any], rid: str | None) -> str:
 @router.post("/rules/feedback")
 async def rule_feedback(
     req: RuleFeedbackRequest,
+    background: BackgroundTasks,
     user: UserContext = Depends(get_current_user),
 ):
     """Persist a Fix correction as learned patterns so it sticks (inbox-zero
@@ -1520,7 +1521,9 @@ async def rule_feedback(
 
     When block 2 fails after the status was saved, the answer is a success
     with ``lesson_saved: false``, and ``learned`` names the status only. An
-    error there would tell the member that the status was not saved."""
+    error there would tell the member that the status was not saved. That
+    matters for the label too (task 6488): a Fix on a busy thread queues its
+    label step in *background*, and FastAPI drops the queue on an error."""
     who = user.email or "anonymous"
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, who)
@@ -1558,7 +1561,7 @@ async def rule_feedback(
         apply_thread_status_correction,
     )
     corrected = await apply_thread_status_correction(
-        req.account_id, thread_id, status_key)
+        req.account_id, thread_id, status_key, background=background)
 
     async def _again() -> dict[str, Any]:
         async with _tenant_session() as db:

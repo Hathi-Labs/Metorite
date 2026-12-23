@@ -52,6 +52,45 @@ and :func:`blocked_keys` hold them.
   viewer cannot read (:func:`blocked_keys`), because the refusal would show
   that data by bisection.
 
+**The installed access of a viewer (SHARE-1a, task 6550).** The gateway gives a
+member who reads through an install a :class:`Viewer` with ``installed``: the
+grants of each object, as the INSTALLED version declares them. ``installed``
+None means that no install binds the viewer, and each rule above holds as
+written. With ``installed`` set, :func:`scope_for` adds four rules:
+
+* An object that the installed version does not declare gives no access.
+* The installed grants must equal the stored grants, which come from the newest
+  publish. A difference raises :class:`AccessChanged`. For the source of a
+  roll-up or a lookup, :func:`source_scope` gives a closed scope instead, so
+  the target is hidden.
+* An object with no ``access`` is open to read. Only the reserved role
+  :data:`EDITOR` writes it, and no manifest can declare it.
+* An object with ``access`` follows its grants, and ``EDITOR`` adds nothing.
+
+SHARE-1a also adds one rule to each write (:meth:`Scope.unwritable`). A read
+role never widens a write role. So a write cannot change a key that each
+matching write grant hides, also when another role shows the key.
+
+**The right to a sensitive field (SHARE-2b, task 6586).** A grant names in
+``reveal`` the sensitive fields that its role may read. :func:`scope_for` adds
+each other sensitive field to the ``hide`` of the grant. So each rule above
+binds a sensitive field with no second path, and a key in ``hide`` and in
+``reveal`` stays hidden. The owner has each right. An open object has no roles,
+so each member has the right to its ``personal`` fields.
+
+**Where a value may go (SHARE-2c, task 6587).** The right is not the reach.
+``Viewer.surface`` names where the answer goes, and :func:`withheld_keys` names
+each value that leaves the answer of a viewer who HAS the right:
+
+* ``app``: each value.
+* ``chat``: a ``personal`` value of an object with ``access``. A ``restricted``
+  one reads :data:`MARK`. A sensitive value of an open object is absent.
+* ``search``, ``export``, ``logic`` and None: no sensitive value.
+
+The surface binds a read, a query and a refusal text, for the owner too. It never
+binds the right to write. ⚠️ Only the action door and the CSV import give ``app``,
+each after the direct proof. A viewer with no surface is as strict as ``export``.
+
 **One module of the grammar.** A2 (``studio_manifest.py``) and the object
 store (``gateway/studio/objects_store.py``) each call :func:`parse_access` and
 :func:`check_access_fit`, and neither keeps a copy. The store applies the
@@ -60,7 +99,7 @@ and no I/O.
 
 **Tenancy (D12, D15).** A role is a projection of the D12 grant grammar, never
 a third mechanism. Tenancy stays the row (``organization_id`` and RLS). A
-viewer's roles come from the install (C8b) and the email from the session,
+viewer's roles come from the install (SHARE-1a) and the email from the session,
 never from request input. ⚠️ RLS stays org-only, so a row rule is an
 app-level check. The one-reader fence and the R8 suite hold it.
 """
@@ -70,10 +109,17 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from dataclasses import field as dc_field
 from typing import Any
 
-from acb_common.studio_fields import MAX_FIELDS_PER_OBJECT, NAME_PATTERN, FieldSpec, storable_text
+from acb_common.studio_fields import (
+    MAX_FIELDS_PER_OBJECT,
+    NAME_PATTERN,
+    RESTRICTED,
+    FieldSpec,
+    storable_text,
+)
 from acb_common.studio_rules import (
     FORMULA,
     GROUP_SUM_MIN,
@@ -93,6 +139,19 @@ MAX_ROLES = 16
 ALL = "all"
 #: The marker of the viewer in a ``where``.
 ME = "$me"
+#: SHARE-1a. The reserved role that writes an object with no ``access``. An
+#: install maps members to it. The ``+`` keeps it out of :data:`_NAME_RE`, so
+#: no manifest can declare it, and a declared role ``editor`` is a plain role.
+EDITOR = "+editor"
+#: SHARE-2c. The surfaces: where the answer of one read goes.
+SURFACE_APP = "app"
+SURFACE_CHAT = "chat"
+SURFACE_SEARCH = "search"
+SURFACE_EXPORT = "export"
+SURFACE_LOGIC = "logic"
+SURFACES = frozenset({SURFACE_APP, SURFACE_CHAT, SURFACE_SEARCH, SURFACE_EXPORT, SURFACE_LOGIC})
+#: SHARE-2c. What a chat reads in the place of a ``restricted`` value.
+MARK = "[restricted]"
 #: The JSON text of the grants of one object, in bytes. The CHECK
 #: ``studio_objects_access_shape`` holds the same number, so a publish over it
 #: gets a sync problem and never a database fault.
@@ -101,7 +160,7 @@ MAX_ACCESS_BYTES = 16_384
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
 #: ``<field> = $me``, with optional spaces around ``=``. `fullmatch` only.
 _WHERE_RE = re.compile(rf"\s*({NAME_PATTERN})\s*=\s*\$me\s*", re.ASCII)
-_GRANT_KEYS = frozenset({"role", "read", "write", "hide"})
+_GRANT_KEYS = frozenset({"role", "read", "write", "hide", "reveal"})
 
 
 class AccessError(ValueError):
@@ -116,6 +175,19 @@ class AccessError(ValueError):
         self.message = message
 
 
+class AccessChanged(Exception):
+    """SHARE-1a. The grants of the object *name* differ between the installed
+    version of the viewer and the newest publish. So no rule of either version
+    is safe to apply, and the read or the write stops.
+
+    ⚠️ It is no subclass of a store error on purpose. A handler that turns a
+    store refusal into "not found" never swallows it."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__("The access rules of this app changed after it was installed.")
+        self.name = name
+
+
 @dataclass(frozen=True)
 class Grant:
     """The grant of one role on one object, after :func:`parse_access`.
@@ -127,6 +199,8 @@ class Grant:
     where: str | None = None
     write: bool = False
     hide: tuple[str, ...] = ()
+    #: SHARE-2a. The sensitive fields that the role may read (:func:`scope_for`).
+    reveal: tuple[str, ...] = ()
 
     def stored(self) -> dict[str, Any]:
         """The JSON of this grant, as the store keeps it."""
@@ -136,28 +210,42 @@ class Grant:
             out["write"] = ALL
         if self.hide:
             out["hide"] = list(self.hide)
+        if self.reveal:
+            out["reveal"] = list(self.reveal)
         return out
 
 
 @dataclass(frozen=True)
 class Viewer:
     """The member that reads or writes, and the roles of the member in the
-    package (C8b resolves them from the install).
+    package (SHARE-1a resolves them from the install).
 
     The email is the lower-case address, as ``studio_fields._person`` stores
     it. The caller takes it from the session (``user.email``), never from a
-    body. A role is a name of the manifest ``roles``."""
+    body. A role is a name of the manifest ``roles``.
+
+    SHARE-1a: *installed* holds the grants of each object that the installed
+    version declares, by name, and None for an open object. With no
+    *installed*, no install binds the viewer (see the module docstring).
+
+    SHARE-2c: *surface* is one of :data:`SURFACES`, or None for a caller that
+    names none. None shows no sensitive value."""
 
     email: str
     roles: frozenset[str] = frozenset()
+    installed: Mapping[str, tuple[Grant, ...] | None] | None = dc_field(default=None, hash=False)
+    surface: str | None = None
 
     def __post_init__(self) -> None:
+        if self.surface is not None and self.surface not in SURFACES:
+            raise ValueError("A surface is one of the surfaces of this module, or None.")
         email = self.email if isinstance(self.email, str) else ""
         clean = email.strip().lower()
         if "@" not in clean or not storable_text(clean) or len(clean) > 254:
             raise ValueError("A viewer is the email address of a member.")
         roles = frozenset(self.roles)
-        if not all(isinstance(r, str) and _NAME_RE.fullmatch(r) for r in roles):
+        if not all(isinstance(r, str) and (r == EDITOR or _NAME_RE.fullmatch(r))
+                   for r in roles):
             raise ValueError("A role is lower-case letters, digits and _, a letter first.")
         object.__setattr__(self, "email", clean)
         object.__setattr__(self, "roles", roles)
@@ -195,16 +283,18 @@ def _read(path: str, value: Any) -> str | None:
         f"{path}.read", 'A read is "all" or {"where": "<person field> = $me"}, and nothing else.')
 
 
-def _hide(path: str, value: Any) -> tuple[str, ...]:
+def _keys(path: str, name: str, value: Any) -> tuple[str, ...]:
+    """The field keys of ``hide`` or of ``reveal``. *name* is the key of the grant."""
     if value is None:
         return ()
+    shape = f"`{name}` is a list of field keys of this object."
     if not isinstance(value, list) or len(value) > MAX_FIELDS_PER_OBJECT:
-        raise AccessError(f"{path}.hide", "`hide` is a list of field keys of this object.")
+        raise AccessError(f"{path}.{name}", shape)
     for j, key in enumerate(value):
         if not isinstance(key, str) or not _NAME_RE.fullmatch(key):
-            raise AccessError(f"{path}.hide[{j}]", "`hide` is a list of field keys of this object.")
+            raise AccessError(f"{path}.{name}[{j}]", shape)
     if len(set(value)) != len(value):
-        raise AccessError(f"{path}.hide", "`hide` names each field once.")
+        raise AccessError(f"{path}.{name}", f"`{name}` names each field once.")
     return tuple(value)
 
 
@@ -226,7 +316,8 @@ def _grant(path: str, spec: Any, roles: Collection[str] | None) -> Grant:
     write = spec.get("write")
     if write is not None and write != ALL:
         raise AccessError(f"{path}.write", 'A write is "all" in v1, or no write at all.')
-    return Grant(role, where, write == ALL, _hide(path, spec.get("hide")))
+    return Grant(role, where, write == ALL, _keys(path, "hide", spec.get("hide")),
+                 _keys(path, "reveal", spec.get("reveal")))
 
 
 def parse_access(raw: Any, roles: Collection[str] | None = None) -> tuple[Grant, ...] | None:
@@ -281,6 +372,9 @@ def check_access_fit(grants: Sequence[Grant] | None, fields: Sequence[FieldSpec]
             if key in vias:
                 raise AccessError(f"[{i}].hide", f"`{key}` links each line to its record, so a "
                                   "grant cannot hide it. A save of the lines compares it.")
+        for key in grant.reveal:
+            if key not in by_key:
+                raise AccessError(f"[{i}].reveal", f"`{key}` is not a field of this object.")
 
 
 def access_reads(grants: Sequence[Grant] | None) -> frozenset[str]:
@@ -306,6 +400,20 @@ def stored_access(raw: Any) -> tuple[Grant, ...] | None:
         except AccessError:
             continue
     return tuple(out)
+
+
+def same_access(a: Sequence[Grant] | None, b: Sequence[Grant] | None) -> bool:
+    """SHARE-1a. True when the PARSED grants *a* and *b* give the same access.
+    None is an open object, and it equals only None. The order of the grants
+    and the order of ``hide`` and of ``reveal`` change nothing."""
+    if a is None or b is None:
+        return a is None and b is None
+
+    def form(grants: Sequence[Grant]) -> frozenset[tuple[Any, ...]]:
+        return frozenset((g.role, g.where, g.write, frozenset(g.hide), frozenset(g.reveal))
+                         for g in grants)
+
+    return len(a) == len(b) and form(a) == form(b)
 
 
 # --- the scope of one viewer ------------------------------------------------
@@ -446,6 +554,29 @@ class Scope:
             hidden &= frozenset(grant.hide)
         return hidden
 
+    def unwritable(self, data: Mapping[str, Any]) -> frozenset[str]:
+        """SHARE-1a. The keys that EACH grant hides that reads the record
+        *data* AND writes. A second role that only reads can show such a key,
+        and it gives no right to write it. Empty for an open scope, and for a
+        record that no write grant matches (:meth:`write_problem` refuses it)."""
+        writers = [frozenset(g.hide) for g in self._matching(data) if g.write]
+        if self.open or not writers:
+            return frozenset()
+        return writers[0].intersection(*writers[1:])
+
+    def closed_keys(self) -> frozenset[str]:
+        """SHARE-1f. The keys that no write of the viewer sets, on any record: the
+        keys of :meth:`maybe_hidden`, the keys that EACH write grant hides, and
+        the person fields that :meth:`write_problem` guards. Empty for an open
+        scope. A form leaves them out, and an upload to one is refused."""
+        if self.open:
+            return frozenset()
+        writers = [frozenset(g.hide) for g in self.grants if g.write]
+        out = self.maybe_hidden()
+        if writers:
+            out |= writers[0].intersection(*writers[1:])
+        return out if self.write_all else out | (self.guarded - set(self.write_keys))
+
     def create_widens(self, data: Mapping[str, Any]) -> bool:
         """Fix round 3 (rule 5). True when a grant that reads the new record
         *data* hides a key that another grant that reads it shows. The new
@@ -483,15 +614,105 @@ class Scope:
                    for g in self.grants)
 
 
+#: SHARE-1a. The scope of an open object for a member who is no editor: one
+#: grant that reads each record, hides nothing and writes nothing. So
+#: ``Scope.open`` keeps its one meaning: no rule binds. The name of the role is
+#: empty, so no role of a manifest equals it.
+_READ_ONLY = Grant("")
+
+
+def _bound(grant: Grant, sensitive: frozenset[str]) -> Grant:
+    """SHARE-2b. *grant* with each key of *sensitive* that it does not reveal in
+    its ``hide``. A grant with nothing to add stays the same object."""
+    more = sensitive - frozenset(grant.reveal) - frozenset(grant.hide)
+    return replace(grant, hide=(*grant.hide, *sorted(more))) if more else grant
+
+
+def withheld_keys(levels: Mapping[str, str], surface: str | None, *, owner: bool,
+                  is_open: bool) -> frozenset[str]:
+    """SHARE-2c. The keys of *levels* (the level of each sensitive field of one
+    object) whose value leaves the answer of a viewer who HAS the right to it,
+    on *surface* (``Viewer.surface``).
+
+    ⚠️ This is the ONE seam of the surface. It binds the owner and an open object
+    (*is_open*) too. An open object holds no ``restricted`` field, so a level
+    there that this code does not know shows on ``app`` to the owner only."""
+    if surface == SURFACE_APP:
+        return frozenset(k for k, v in levels.items() if is_open and not owner and v == RESTRICTED)
+    if surface == SURFACE_CHAT:
+        return frozenset(k for k, v in levels.items() if is_open or v == RESTRICTED)
+    return frozenset(levels)
+
+
+def marked_keys(levels: Mapping[str, str], surface: str | None, *, is_open: bool) -> frozenset[str]:
+    """SHARE-2c. The keys of :func:`withheld_keys` that read :data:`MARK` and are
+    not absent: the ``restricted`` keys of an object with ``access``, on ``chat``."""
+    if surface != SURFACE_CHAT or is_open:
+        return frozenset()
+    return frozenset(k for k, v in levels.items() if v == RESTRICTED)
+
+
+def quiet_keys(levels: Mapping[str, str], surface: str | None) -> frozenset[str]:
+    """SHARE-2c. The keys that no refusal text of a rule may follow: each
+    sensitive key, on each surface but ``app``."""
+    return frozenset() if surface == SURFACE_APP else frozenset(levels)
+
+
+def holds_mark(value: Any) -> bool:
+    """SHARE-2c. True when *value* is :data:`MARK`, or holds it in a list or an
+    object. A write that sends it would store the mark over the value."""
+    if isinstance(value, str):
+        return value.strip() == MARK
+    if isinstance(value, Mapping):
+        return any(holds_mark(v) for v in value.values())
+    return isinstance(value, (list, tuple)) and any(holds_mark(v) for v in value)
+
+
 def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
-              rules: Sequence[Rule] = ()) -> Scope:
+              rules: Sequence[Rule] = (), name: str | None = None,
+              sensitive: Collection[str] = ()) -> Scope:
     """The scope of *viewer* on an object with the stored *grants* and the
     *rules* of the object. *owner* is True when the viewer owns the package.
-    The store decides it from the package row, never from the caller."""
-    if owner or grants is None:
+    The store decides it from the package row, never from the caller.
+
+    SHARE-1a: *name* is the name of the object. With ``viewer.installed``, an
+    object that it does not hold gives a closed scope, and so does a call with
+    no *name*. Grants that differ from the installed ones raise
+    :class:`AccessChanged`.
+
+    SHARE-2b: *sensitive* holds the keys of the sensitive fields of the object,
+    from the STORED levels. A grant that does not reveal one hides it. ⚠️ A
+    caller that reads or writes a value must pass them. A caller that asks only
+    for the row rule needs none."""
+    if owner:
         return Scope(viewer.email, True)
-    return Scope(viewer.email, False, tuple(g for g in grants if g.role in viewer.roles),
+    roles = viewer.roles
+    if viewer.installed is not None:
+        if name is None or name not in viewer.installed:
+            return Scope(viewer.email, False)
+        if not same_access(viewer.installed[name], grants):
+            raise AccessChanged(name)
+        if grants is None and EDITOR not in roles:
+            return Scope(viewer.email, False, (_READ_ONLY,), rules=tuple(rules))
+        # A version from before the reserved name can declare it as a role.
+        roles = roles - {EDITOR}
+    if grants is None:
+        return Scope(viewer.email, True)
+    keys = frozenset(sensitive)
+    return Scope(viewer.email, False, tuple(_bound(g, keys) for g in grants if g.role in roles),
                  access_reads(grants), tuple(rules))
+
+
+def source_scope(grants: Sequence[Grant] | None, viewer: Viewer, *, name: str,
+                 rules: Sequence[Rule] = (), sensitive: Collection[str] = ()) -> Scope:
+    """SHARE-1a. The scope of a viewer who is not the owner on the source *name*
+    of a roll-up or a lookup. Grants that differ from the installed ones give a
+    closed scope, so :func:`rollup_hidden` hides the target."""
+    try:
+        return scope_for(grants, viewer, owner=False, rules=rules, name=name,
+                         sensitive=sensitive)
+    except AccessChanged:
+        return Scope(viewer.email, False)
 
 
 def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozenset[str]:
@@ -508,6 +729,14 @@ def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozen
         if scope is None or not scope.shows_all(source_reads(rule)):
             out.add(rule.target)
     return frozenset(out)
+
+
+def rollup_withheld(rules: Sequence[Rule], sources: Mapping[str, frozenset[str]]) -> frozenset[str]:
+    """SHARE-2b. The roll-up and lookup targets that read a key which the
+    surface of the viewer does not get from the source (:func:`withheld_keys`). *sources* holds
+    those keys for each source."""
+    return frozenset(str(r.target) for r in rules if r.kind in (ROLLUP, LOOKUP)
+                     and sources.get(str(r.source), frozenset()) & set(source_reads(r)))
 
 
 def with_formulas(hidden: frozenset[str], rules: Sequence[Rule]) -> frozenset[str]:

@@ -18,7 +18,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import * as blocks from "@cc/ui/blocks";
 import * as AppIcon from "@/components/Icon";
@@ -31,7 +31,7 @@ import * as AppBoard from "@/components/studio/StudioBoard";
 import * as AppTable from "@/components/studio/StudioTable";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
-import * as AppCheckbox from "@/components/ui/Checkbox";
+import * as KitCheckbox from "./kit/checkbox";
 import * as AppInput from "@/components/ui/Input";
 import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
@@ -148,7 +148,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Icon).toBe(AppIcon.default);
     expect(blocks.Input).toBe(AppInput.Input);
     expect(blocks.Textarea).toBe(AppInput.Textarea);
-    expect(blocks.Checkbox).toBe(AppCheckbox.default);
+    // The kit checkbox wraps the app checkbox and adds `onCheckedChange` (task 6673).
+    expect(blocks.Checkbox).toBe(KitCheckbox.Checkbox);
     // The kit hook wraps the app hook and adds `toast()` (STU-CF-R3, task 5554).
     expect(blocks.useToast).toBe(KitToast.useToast);
     // The first 13 names are the app parts. The rest are the shadcn-named parts of
@@ -527,6 +528,50 @@ describe("the door of the frame writes through cc.door.run (STU-L1c D2)", () => 
     }
     const src = readFileSync(path.join(__dirname, "screenRuntime.ts"), "utf8");
     expect(src).not.toMatch(/request_id|ask=1/);
+  });
+
+  // Task 6499. Mutation: drop `unsure` in `screenRuntime.ts` -> the first check fails.
+  it("marks a lost answer as unsure on a code-first org, and a refusal never", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const { UNSURE_SENTENCE } = await import("./screenMemberWords");
+    const fact = await import("./frameFact");
+    const on = vi.spyOn(fact, "codeFirstFrame").mockReturnValue(true);
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    let reason = UNSURE_SENTENCE;
+    g.window = { cc: { door: { read: async () => [], run: async () => { throw Object.assign(new Error("x"), { code: "door_refused", reason }); } } } };
+    try {
+      expect(await frameDoor().run("object:visit.create", {})).toEqual({ ok: false, unsure: true, message: UNSURE_SENTENCE });
+      reason = "The member declined this change.";
+      expect(await frameDoor().run("object:visit.create", {})).toEqual({ ok: false, message: reason });
+    } finally {
+      g.window = before;
+      on.mockRestore();
+    }
+  });
+});
+
+describe("the changes of a page (task 6459)", () => {
+  // Mutation: give each frame door `changes` -> the second and the third check fail.
+  it("the frame door asks the page, only on a code-first org and only when the SDK can", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const fact = await import("./frameFact");
+    const on = vi.spyOn(fact, "codeFirstFrame").mockReturnValue(true);
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const base = { read: async () => [], run: async () => ({ ok: true }) };
+    g.window = { cc: { door: { ...base, changes: async () => ({ left: 3, card: true, more: "x" }) } } };
+    try {
+      expect(await frameDoor().changes?.()).toEqual({ left: 3, card: true });
+      on.mockReturnValue(false);
+      expect(frameDoor().changes).toBeUndefined();
+      on.mockReturnValue(true);
+      g.window = { cc: { door: base } };
+      expect(frameDoor().changes).toBeUndefined();
+    } finally {
+      g.window = before;
+      on.mockRestore();
+    }
   });
 });
 

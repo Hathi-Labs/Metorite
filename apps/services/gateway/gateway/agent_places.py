@@ -41,11 +41,29 @@ RUN_WINDOW = timedelta(days=30)
 WRITE_SCOPE = "projects:write"
 
 NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
+
+#: CLD-3a (§19.1). The state of a place where the member sends the prompt.
+HAND_OFF = "hand_off"
+
+#: CLD-3a (§19.4). The name and the detail of a cloud place with no
+#: connection, by the kind of its record.
+_CLOUD_PLACES = {
+    "claude_cloud": ("Claude cloud", "Your Claude plan, opens on claude.ai"),
+}
 _RANK = {NOW: 0, WHEN_OPEN: 1, OFFLINE: 2}
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _KINDS = {"server": "Server", "computer": "Computer", "cloud": "Cloud"}
+
+#: CLD-1 (§19.1). The group and the kind of a place, from the machine kind
+#: that the runs claim. No claim reads as a computer. A claim changes only the
+#: group on the screen. It opens nothing (D140.2).
+_GROUPS = {"server": ("machines", "server"), "cloud": ("cloud", "claude_cloud")}
+_DEFAULT_GROUP = ("computers", "computer")
+
+#: CLD-1 (§19.1). The state of a place, from when a start there begins.
+_STATES = {NOW: "ready", WHEN_OPEN: "waits", OFFLINE: "asleep"}
 _SPACE = re.compile(r"\s+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩﻿]")
 _SUFFIX = re.compile(r"\s*\([^)]*\)\s*$")
@@ -157,31 +175,55 @@ def _hosts_of(uses: Sequence[RunUse]) -> tuple[set[str], str | None]:
     return set(hosts.values()), kind
 
 
+def _claimed_kind(uses: Sequence[RunUse]) -> str | None:
+    """The kind of the newest run that claims one, with or without a host.
+
+    CLD-1 takes the group from it (§19.1). ``host`` and ``host_kind`` are
+    separate fields of a claim, so a run can name a kind alone.
+    """
+    claimed = [(_utc(u.newest), u.kind) for u in uses if u.kind in _KINDS]
+    return max(claimed)[1] if claimed else None
+
+
 def _detail(kind: str | None, agent: str | None) -> str | None:
     parts = [p for p in (_KINDS.get(kind or ""), agent) if p]
     return ", ".join(parts) or None
 
 
-def _starts_text(starts: str, last_use: datetime | None) -> str:
+def _grouped_fields(starts: str, kind: str | None) -> dict[str, Any]:
+    """CLD-1: the four fields that ``FORGE_PLACES_ORGS`` adds to a place.
+
+    ``price`` is None until a paid cloud place exists (§19.2).
+    """
+    group, place_kind = _GROUPS.get(kind or "", _DEFAULT_GROUP)
+    return {"group": group, "kind": place_kind, "state": _STATES[starts], "price": None}
+
+
+def _starts_text(starts: str, last_use: datetime | None, *, grouped: bool = False) -> str:
     if starts == NOW:
         return "Starts right away"
     if starts == WHEN_OPEN:
         return "Waits until you open it"
     if last_use is None:
-        return "Not connected yet"
-    return f"Not connected since {day_text(last_use)}"
+        return "Asleep" if grouped else "Not connected yet"
+    words = "Asleep" if grouped else "Not connected"
+    return f"{words} since {day_text(last_use)}"
 
 
 def make_places(
     rows: Sequence[ConnectionLike],
     uses: Mapping[str, Sequence[RunUse]],
     now: datetime,
+    *,
+    grouped: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """The ``place`` of each row, by connection id (spec §11.4).
 
     *uses* holds, for each connection id, the runs of the last
     :data:`RUN_WINDOW` grouped by machine. A connection with no entry has no
-    run. *now* is the clock, a parameter so a test is exact.
+    run. *now* is the clock, a parameter so a test is exact. With *grouped*
+    (CLD-1, ``FORGE_PLACES_ORGS``) each place also has ``group``, ``kind``,
+    ``state`` and ``price``, and a silent box reads "Asleep since".
     """
     now = _utc(now)
     drafts: list[dict[str, Any]] = []
@@ -197,7 +239,9 @@ def make_places(
             starts = NOW if stamped and now - stamped <= NOW_WINDOW else OFFLINE
             name = _cut(_plain(row.client_name), NAME_MAX) or "Box"
             offer = writes and stamped is not None
-            detail = _detail("server", None)
+            # A box says `server` on each run (`agent_runs._box_place`).
+            kind = group_kind = "server"
+            detail = _detail(kind, None)
         else:
             # The stamp of an editor is its last token refresh, so its
             # newest run counts as a use too.
@@ -208,9 +252,11 @@ def make_places(
             name = _editor_name(agent, hosts, created)
             offer = writes and now - last_use <= EDITOR_IDLE
             detail = _detail(kind, agent)
+            group_kind = _claimed_kind(runs)
         drafts.append({
             "id": row.id, "name": name, "detail": detail, "starts": starts,
-            "starts_text": _starts_text(starts, last_use), "offer": offer,
+            "starts_text": _starts_text(starts, last_use, grouped=grouped),
+            "offer": offer, "_kind": group_kind,
             "_use": last_use or created, "_created": created,
             "anonymous": (not is_box) and len(hosts) != 1,
         })
@@ -236,6 +282,26 @@ def make_places(
         d["id"]: {
             "name": d["name"], "detail": d["detail"], "starts": d["starts"],
             "starts_text": d["starts_text"], "offer": d["offer"], "order": i,
+            **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
         }
         for i, d in enumerate(drafts)
+    }
+
+
+def make_cloud_place(place_id: str, kind: str) -> dict[str, Any] | None:
+    """The row of one cloud place (CLD-3a, spec §19.1), or ``None`` for a kind
+    that no slice draws yet.
+
+    A cloud place has no connection, so it is a row of its own and never a
+    ``place`` of :func:`make_places`. ``starts`` is ``when_open``, so the chat
+    never picks it by itself (§11.5 C5).
+    """
+    words = _CLOUD_PLACES.get(kind)
+    if words is None:
+        return None
+    name, detail = words
+    return {
+        "cloud_place_id": place_id, "name": name, "detail": detail,
+        "group": "cloud", "kind": kind, "state": HAND_OFF,
+        "starts": WHEN_OPEN, "starts_text": "You press send", "price": None,
     }

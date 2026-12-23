@@ -31,9 +31,10 @@
 # production stays on its current release. To change both at once, first
 # land a script that takes the old call and the new call. The jobs that this
 # skew reaches, with what each one runs from the release tree:
-#   test             (unit-batch.yml) scripts/fences.py, scripts/affected_tests.py
-#                    and scripts/ci_unit_guard.py
-#   r8-suite         scripts/affected_tests.py
+#   test             (unit-batch.yml) scripts/fences.py, scripts/affected_tests.py,
+#                    scripts/ci_unit_guard.py and scripts/pytest_only_selected.py
+#   r8-suite         scripts/affected_tests.py and scripts/pytest_only_selected.py.
+#                    The databases of its workers come from tests/conftest.py.
 #   r8-gate          scripts/ci_unit_guard.py. Its R8 lists come from the
 #                    release commit too (CIV-33c-2).
 #   deploy           scripts/ci_deploy_reach.sh, and scripts/vps_apply.sh on
@@ -496,7 +497,7 @@ jobs:
       - name: Typecheck
         working-directory: workbench/control_plane
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npx next typegen
           npx tsc --noEmit -p tsconfig.json
@@ -649,6 +650,7 @@ jobs:
         ports:
           - 5433:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
           --health-cmd "pg_isready -U cc"
           --health-interval 5s
           --health-timeout 5s
@@ -664,6 +666,7 @@ jobs:
         ports:
           - 5434:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
           --health-cmd "pg_isready -U acb"
           --health-interval 5s
           --health-timeout 5s
@@ -766,10 +769,40 @@ jobs:
             exit 1
           fi
           echo "R8 files: ${count}"
-          uv run python -m pytest $(cat r8_files.txt) $GUARD_ALSO -v -rs --reruns 1 \
+          # CIV-9e (task 6590). One process took 37 to 47 minutes for each shard, and
+          # that set the length of a release. The runner has 4 vCPU, so 4 workers run
+          # the shard, one FILE at a time each, as in pr-check. tests/conftest.py
+          # gives each worker its own two databases. PYTHONHASHSEED=0: each worker
+          # must collect the same test ids. The plugin reads the file list once in
+          # each worker. A long command line makes pytest list the tree per file.
+          # pytest-timeout fails a hung test at 600 s (pyproject.toml). At 900 s
+          # `faulthandler_timeout` prints the stacks of a test that no signal stops.
+          { cat r8_files.txt; printf '%s\n' $GUARD_ALSO; } > r8_selected.txt
+          export SHARD_SELECTED_FILES="$PWD/r8_selected.txt"
+          export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
+          # A memory line each 30 s, as in pr-check: a shard that runs out of memory
+          # leaves no other cause in the log. It changes no test.
+          ( while sleep 30; do
+              echo "SHARD-MONITOR $(date -u +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)" \
+                "$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^Shmem:/{sh=$2}
+                  END{printf "mem_avail=%dMB/%dMB shmem=%dMB", a/1024, t/1024, sh/1024}' /proc/meminfo)"
+            done ) &
+          MONITOR=$!
+          rc=0
+          PYTHONHASHSEED=0 uv run python -m pytest tests/unit/ -p pytest_only_selected -v -rs --reruns 1 \
+            -n 4 --dist loadfile -o faulthandler_timeout=900 \
             --splits 6 --group ${{ matrix.shard }} \
             --splitting-algorithm duration_based_chunks \
-            -o junit_family=xunit1 --junitxml=junit/r8-shard-${{ matrix.shard }}.xml
+            -o junit_family=xunit1 --junitxml=junit/r8-shard-${{ matrix.shard }}.xml || rc=$?
+          # The children first, so no `sleep` of the loop is left behind.
+          pkill -P "$MONITOR" 2>/dev/null || true
+          kill "$MONITOR" 2>/dev/null || true
+          # xdist can end with 0 and no test when each worker but one dies at its start.
+          if [ "$rc" -eq 0 ] && ! grep -q '<testcase ' junit/r8-shard-${{ matrix.shard }}.xml; then
+            echo "::error title=No R8 test ran::pytest ended with 0, and the report of this shard holds no test. This shard fails."
+            rc=1
+          fi
+          exit "$rc"
 
       - name: Keep this shard's report
         if: always()

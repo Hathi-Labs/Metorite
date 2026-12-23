@@ -1,4 +1,6 @@
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { MemberRole, MembersRead } from "./projectMembers";
+import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
@@ -215,6 +217,13 @@ export interface ProjectRow {
    * menu offers them no access item. Absent on a team node.
    */
   personal?: boolean;
+  /**
+   * WS-64 PJM-3 (D-OP-18). My role in the project, by a grant on it or above
+   * it, or null. Absent with the flag off. The sidebar draws the ones with a role.
+   */
+  my_role?: "member" | "admin" | null;
+  /** PJM-3 — everyone in the company can open it, so I can join it. */
+  open_to_all?: boolean;
   /** OP-3 — always false on a personal node, with the server's reason beside it. */
   can_write_grants?: boolean;
   grant_refusal?: string | null;
@@ -280,9 +289,14 @@ export interface ProjectRow {
    * filed out of the default surfaces; `archived_root_id` names which project's
    * archive filed it, so a subproject archived on its own survives its parent's
    * restore.
+   *
+   * Task 6484: when the member cannot see that project, the id is null and
+   * `archived_root_hidden` is true. The server then refuses a restore, so no
+   * surface offers one (`archiveBar.ts`, `projectMenu.ts`).
    */
   archived_at?: string | null;
   archived_root_id?: string | null;
+  archived_root_hidden?: boolean | null;
   children?: ProjectRow[];
 }
 
@@ -1837,6 +1851,8 @@ export interface TaskTypeRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id?: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   name: string;
   icon?: string | null;
   color?: string | null;
@@ -2171,8 +2187,14 @@ export interface StatusSetInfo {
   can_inherit: boolean;
   /** A set it owned before, kept so switching back restores those lanes. */
   has_dormant_set: boolean;
-  /** Does the caller hold `projects:settings:write`? */
+  /** May the caller change these lanes? The server's own rule. */
   may_edit: boolean;
+  /**
+   * WS-64 PJM-2 — may the caller give THIS project its own set, or take the
+   * parent's? A member of a sub-project may, also when the lanes belong to a
+   * space above. Absent while projects have no members: then `may_edit` rules.
+   */
+  may_switch?: boolean;
 }
 
 export interface StatusSetChange {
@@ -2281,6 +2303,12 @@ export interface TagRow {
    * re-exports this type, so both import paths still resolve here.
    */
   project_id: string | null;
+  /**
+   * Task 6484. True for a row of a root that the member cannot see. Then
+   * `project_id` is null too, and the row is NOT org-wide. Read both through
+   * `lib/vocabOwner.ts`, never `project_id === null` alone.
+   */
+  owner_hidden?: boolean;
   name: string;
   color: string;
   description?: string | null;
@@ -2294,6 +2322,8 @@ export interface FieldRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   field_key: string;
   name: string;
   description?: string | null;
@@ -2544,7 +2574,18 @@ export const projectsApi = {
       total: number;
       /** OP-3 — the caller's own personal tree, nested at every depth. Absent from an older gateway. */
       personal?: ProjectRow[];
+      /** WS-64 PJM-2 — projects have members here (`PROJECT_MEMBERS_ORGS`). */
+      members_on?: boolean;
+      /** WS-64 PJM-3 — "My projects" or "All projects". Only a person who sees each project gets it. */
+      scope?: "mine" | "all";
     }>("tree"),
+
+  /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */
+  setScope: (scope: "mine" | "all") =>
+    call<{ scope: "mine" | "all" }>("my/scope", {
+      method: "PUT",
+      body: JSON.stringify({ scope }),
+    }),
 
   /** The subtree roll-up behind every dashboard and every aggregate view. */
   summary: (nodeId: string) =>
@@ -2674,6 +2715,25 @@ export const projectsApi = {
 
   grants: (projectId: string) =>
     call<{ rows: GrantRow[]; total: number }>(`nodes/${projectId}/grants`),
+
+  /** WS-64 PJM-2 (D-OP-18) — who is a member, and who may change that. */
+  members: (projectId: string) => call<MembersRead>(`nodes/${projectId}/members`),
+
+  /**
+   * WS-64 PJM-2 — add a person, a `group:` or `org`, or change a role. No role
+   * keeps the stored one. The server decides who may (`authority.py`).
+   */
+  grantAccess: (projectId: string, subject: string, role?: MemberRole) =>
+    call<GrantRow>(`nodes/${projectId}/grants`, {
+      method: "POST",
+      body: JSON.stringify(role ? { subject, role } : { subject }),
+    }),
+
+  /** WS-64 PJM-2 — remove one grant. */
+  revokeAccess: (projectId: string, grantId: string) =>
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}`, {
+      method: "DELETE",
+    }),
 
   /**
    * WS-39 SP-3a — the cycles of one node, newest first (`cycles.py`, SP-1).
@@ -3604,6 +3664,13 @@ export const agentRunsApi = {
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },
+
+  /** FORGE-STEER: a member steers the running agent (SW-64b). */
+  steer: (runId: string, body: AgentSteerBody) =>
+    call<unknown>(`agent-runs/${encodeURIComponent(runId)}/notices`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** A member writes one `prompt`: an answer, a reply or a Stop. */
   post: (runId: string, body: AgentPromptBody) =>

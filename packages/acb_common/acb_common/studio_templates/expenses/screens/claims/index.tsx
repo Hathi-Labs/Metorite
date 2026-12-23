@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
-  useMe,
+  useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -11,6 +11,7 @@ import {
   NO_VIEWER_EDIT, paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { MAX_RECEIPTS, RECEIPT_TYPES, STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
@@ -45,13 +46,6 @@ type Open = { mode: "edit" | "view"; form: ClaimForm; before?: ClaimForm };
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   if (/declined/i.test(message ?? "")) {
@@ -80,8 +74,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [samples, setSamples] = useState<ClaimForm[] | null>(null);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
   // True when the store holds more claims than one read takes.
   const [capped, setCapped] = useState(false);
   // A receipt that the page picks or uploads now. The save waits for it, so a claim never goes without its receipt.
@@ -91,12 +83,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pickRun = useRef(0);
   // The number of the last open. A record that loads after the member went on has an older number, and it does not open.
   const openRun = useRef(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
-  };
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, busy);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `${sample ? "copy" : "new"}-${at}`), plan, ["number", "title", "claimant_email"], (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [sort, setSort] = useState("newest");
@@ -124,16 +115,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!busy || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [busy, door]);
-
   const real = useMemo(() => (records ?? []).map((r) => claimRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const sampleSet = useMemo(() => samples ?? sampleForms(today, me), [samples, today, me]);
@@ -178,6 +159,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readClaim(door, record);
       if (run !== openRun.current) return;
+      if (!failed) lost.current.delete(row.id);
       setOpen({ mode: "view", form, before: form });
     } catch {
       if (run !== openRun.current) return;
@@ -271,9 +253,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    */
   const checkFresh = async (at: number): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
+    const unread: Notice = lost.current.has(open.form.id) ? { tone: "error", title: `The change to claim ${open.form.number} may be saved`, text: READ_FAILED }
+      : { tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." };
     const fresh = await load();
     if (!fresh) {
-      setNotice({ tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return null;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
@@ -281,12 +265,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       now = record ? await readClaim(door, record) : null;
     } catch {
-      setNotice({ tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(unread);
       return null;
     }
     if (changedSince(open.before, now)) {
       if (openRun.current === at) setLeaving(null);
       setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
+      if (now && lost.current.has(open.form.id)) {
+        lost.current.delete(open.form.id);
+        setNotice({ tone: "error", title: `Check claim ${open.form.number}`, text: STORED_NOW });
+        return null;
+      }
       setNotice({ tone: "error", title: `Claim ${open.form.number} changed. Check it, then try again.`,
         text: open.mode === "edit"
           ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Receipts that you added are not kept either. Edit it again if it still needs your change."
@@ -316,22 +305,33 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setLeaving(null);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!sample && !(await checkFresh(at))) return;
       // One write: the claim, its expenses and its receipts. On the live app it is one approval.
-      const res = await run(plan);
+      const res = await run(plan, at);
+      if (res.unsure) {
+        if (sample || (await checkFresh(at))) setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, `Claim ${form.number}`));
         return;
       }
+      stored = true;
       await reopen(form.id ?? createdId(res.data), at);
       setTried(null);
-      setNotice(send
+      setNotice(res.edited ? { tone: "error", title: "Check the claim", text: FIRST_SAVE_TEXT } : send
         ? { tone: "success", title: `Claim ${form.number} is sent for approval`, text: "Another person approves it on the Approvals page." }
         : { tone: "success", title: `Claim ${form.number} is saved` });
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would file it twice.
+        setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ tone: "success", title: `Claim ${form.number} is saved`, text: "The page could not read it again. Open it from the list to check it." });
+      } else setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -353,7 +353,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(at))) return;
-      const res = await run(plan);
+      const res = await run(plan, at);
+      if (res.unsure) {
+        if (await checkFresh(at)) setNotice({ tone: "error", title: "The decision may not be saved", text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
@@ -417,14 +422,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !busy) ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any edit and any receipt that is not saved, so save first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>
@@ -446,7 +452,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>Only the first 2,000 claims show</AlertTitle>
-        <AlertDescription>The app holds more claims than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
+        <AlertDescription>The app holds more claims than one page reads. The counts, the tiles and the search cover these 2,000 only. A new claim can be outside them, so it can be missing from the lists.</AlertDescription>
       </div>
     </Alert>
   ) : null;

@@ -192,7 +192,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         return _package(row)
 
     async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
-                              files_expected_hash=None, studio_held=None):
+                              files_expected_hash=None, studio_held=None, via=""):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
@@ -1034,7 +1034,8 @@ def test_there_are_thirty_three_handlers():
     and the read of the layout report. WS-STU ONE-3 adds the read and the save
     of the draft as a folder. The G17 routes (task 5293) add the revisions
     list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
-    the two checks of a folder and the new draft from a folder."""
+    the two checks of a folder and the new draft from a folder. SHARE-1a (task
+    6550) adds the read and the write of the role map of an install."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
                      "consent_run_as", "create_from_template",
@@ -1047,13 +1048,14 @@ def test_there_are_thirty_three_handlers():
                      "list_app_templates",
                      "list_approvals", "list_draft_revisions", "list_packages",
                      "list_run_as_consent", "list_versions",
-                     "package_lifetime", "publish", "read_approval", "reject_approval",
+                     "package_lifetime", "publish", "read_approval", "read_install_roles",
+                     "reject_approval",
                      "remove_my_pin", "request_approval",
                      "restore_package", "revert_draft_revision",
                      "save_draft", "save_draft_files", "save_draft_tree",
                      "save_layout_report",
                      "save_screen_check",
-                     "set_install_run_as",
+                     "set_install_roles", "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package",
                      "withdraw_run_as_consent"]
 

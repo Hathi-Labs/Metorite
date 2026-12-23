@@ -123,7 +123,15 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     WS-STU I9b-2 adds one reader in `packages.py`:
     `approve_account_approval`, the approval of the org account of one
     version, with one `user.has_permission(SHARE_RIGHT)`. The answer goes to
-    the store as `can_publish`."""
+    the store as `can_publish`.
+
+    SHARE-1a adds one reader in `packages.py`: `_roles_gate`, the one gate of
+    `read_install_roles` and `set_install_roles` (403 for each other caller).
+
+    BRAIN-8a adds one reader of another right: `list_actions` in `actions.py`
+    reads the feature of a core app, and it hides the core reads of that app
+    from a member without it. It reads no share verb. The test takes out its
+    one entry first."""
     import ast
 
     from gateway.routes.studio import packages
@@ -160,6 +168,10 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
         assert names.count(share_name) == 1 and calls.count(share_call) == 1, (names, calls)
         names.remove(share_name)
         calls.remove(share_call)
+    # BRAIN-8a: the catalog hides a core read from a member without the feature.
+    core_read = ("actions.py", "list_actions", "user.has_permission(f'feature:{app.feature}')")
+    assert calls.count(core_read) == 1, calls
+    calls.remove(core_read)
     # WS-STU J2c: the skill share reads the verb once in each of four handlers.
     # WS-STU J3c-2: the holder path of the skill state reads it once too.
     for handler in ("list_skill_shares", "approve_skill_share", "reject_skill_share",
@@ -188,6 +200,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
+                             ("packages.py", "_roles_gate", "Load"),
                              ("packages.py", "approve_account_approval", "Load"),
                              ("packages.py", "approve_approval", "Load"),
                              ("packages.py", "install_consent", "Load"),
@@ -198,6 +211,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "set_install_run_as", "Load"),
                              ("packages.py", "uninstall_package", "Load")], names
     assert sorted(calls) == [("packages.py", "_delete_mode", "user.has_permission(ADMIN_RIGHT)"),
+                             ("packages.py", "_roles_gate", "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "approve_account_approval",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "approve_approval",
@@ -287,9 +301,10 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
     sources = _studio_sources()
     share = "    if not user.has_permission(SHARE_RIGHT):\n"
     text = sources["packages.py"].replace("\r\n", "\n")
-    assert text.count(share) == 6, (
+    assert text.count(share) == 7, (
         "non-vacuity: the share checks of the install, the consent read (J6b-1), the "
-        "uninstall, the run_as (B6a), the share of J2b-2 and the unshare of J2b-5")
+        "uninstall, the run_as (B6a), the share of J2b-2, the unshare of J2b-5 and the "
+        "roles of an install (SHARE-1a)")
     mutated = {**sources, "packages.py": text.replace(
         share, "    if not (user.has_permission(SHARE_RIGHT) or user.has_permission(ADMIN_RIGHT)):\n", 1)}
     assert admin_right_reads(mutated) == sorted(

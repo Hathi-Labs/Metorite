@@ -183,13 +183,18 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-ONE-5. `studio_check` checks a whole folder. It writes nothing"
         " (ai_studio.md §6.5 rule 1)."
     ),
+    ("POST", "/studio/packages/{package_id}/versions"): (
+        "STU-MCP S1. `studio_publish` publishes the draft that its tree_sha names,"
+        " on the route of the Studio page (ai_studio.md §6.9)."
+    ),
 }
 NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 
 #: STU-ONE-5 (§6.5 rule 11, owner answer 0b9c93d6). The tools whose scope is
 #: ``studio:write`` in place of ``projects:write``. The one exception of
 #: rule 3. A new entry needs a spec amendment.
-STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push"})
+#: STU-MCP S1 (§6.9) adds ``studio_publish``.
+STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish"})
 
 #: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
 #: writes nothing, and it is not a route of the Projects manifest.
@@ -256,6 +261,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         "SW-108b-1. The MCP door only: an orchestrator records a task that it"
         " gives out through dispatch_task, from its own open run. The chat gives"
         " out no task, and a person gets 403."
+    ),
+    # FORGE-STEER (metorite_forge.md §11.9).
+    ("POST", "/projects/agent-runs/{run_id}/reach"): (
+        "FORGE-STEER. The MCP door only: the program that started a session"
+        " reports how to reach it through report_session_reach, for its own open"
+        " run. The chat starts no session, and a person gets 403."
     ),
     # WS-55 MCP-G28b (external_agent_access.md §9.2, task 2541).
     ("POST", "/projects/tasks/batch"): (
@@ -381,6 +392,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/agent-runs/{run_id}/jobs"),
         # WS-MCP SW-108b-1: `dispatch_task` (agent_coordination.md SW-108b-1).
         ("POST", "/projects/agent-runs/{run_id}/dispatches"),
+        # FORGE-STEER: `report_session_reach`.
+        ("POST", "/projects/agent-runs/{run_id}/reach"),
         # WS-MCP SW-32: `set_run_plan` (agent_coordination.md SW-32). It
         # replaces the plan of the agent's own run.
         ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -398,6 +411,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/packages/tree"),
         ("POST", "/studio/packages/{package_id}/tree/check"),
         ("POST", "/studio/folder/check"),
+        # STU-MCP S1: `studio_publish` (ai_studio.md §6.9).
+        ("POST", "/studio/packages/{package_id}/versions"),
         # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
         ("POST", "/projects/tasks/batch"),
     }
@@ -440,14 +455,15 @@ NEVER_ON_THE_EDGE = (
     ("GET", "/projects/answer-stand-ins/candidates"),
     ("POST", "/projects/answer-stand-ins"),
     ("DELETE", "/projects/answer-stand-ins/{record_id}"),
-    # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool publishes,
+    # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool approves,
     # installs, shares, keeps or restores a Studio app, and no tool writes the
-    # code files of a draft past the folder join.
-    ("POST", "/studio/packages/{package_id}/versions"),
+    # code files of a draft past the folder join. STU-MCP S1 (§6.9, D255 point
+    # 5 as amended) took the publish out of this list, for `studio_publish`.
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("POST", "/studio/packages/{package_id}/install"),
     ("DELETE", "/studio/packages/{package_id}/install"),
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    ("PUT", "/studio/packages/{package_id}/install/roles"),
     ("POST", "/studio/packages/{package_id}/share"),
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),
@@ -690,7 +706,8 @@ def test_only_the_two_door_tools_leave_rules_3_and_4():
 def test_only_read_playbook_has_no_route():
     """PB-3a. A tool with no gateway route is the playbook tool and nothing
     else. It needs ``projects:read``, it has the hints of a read, and it makes
-    no gateway request. Mutation: give ``get_task`` an empty route, or drop the
+    no gateway request but the read of the member for the Studio step (S0).
+    Mutation: give ``get_task`` an empty route, or drop the
     ``playbook`` flag of ``read_playbook``, and this test fails."""
     from agent_edge.tools import READ_ANNOTATIONS, TOOLS
 
@@ -784,14 +801,15 @@ def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list
     """A write needs ``projects:write``. STU-ONE-5: the three Studio folder
     tools need ``studio:write`` and the Studio flag, and no other tool
     needs ``studio:write``."""
-    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_WRITE
+    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_RELEASE, STUDIO_WRITE
 
     if tool.name in STUDIO_TOOLS:
-        if tool.required_scope != STUDIO_WRITE or not tool.studio:
-            return [f"{tool.name}: a Studio folder tool needs {STUDIO_WRITE}"]
+        need = STUDIO_RELEASE if tool.name == "studio_publish" else STUDIO_WRITE
+        if tool.required_scope != need or not tool.studio:
+            return [f"{tool.name}: a Studio folder tool needs {need}"]
         return []
-    if tool.required_scope == STUDIO_WRITE:
-        return [f"{tool.name}: studio:write, and not a named Studio tool"]
+    if tool.required_scope in (STUDIO_WRITE, STUDIO_RELEASE):
+        return [f"{tool.name}: {tool.required_scope}, and not a named Studio tool"]
     if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
         return [f"{tool.name}: a write needs {PROJECTS_WRITE}"]
     return []
@@ -931,8 +949,13 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_push", "new_name"),
     ("studio_push", "base"),
     ("studio_push", "files"),
+    ("studio_push", "replace"),
     ("studio_check", "package_id"),
     ("studio_check", "files"),
+    ("studio_check", "replace"),
+    # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
+    ("studio_publish", "tree_sha"),
+    ("studio_publish", "notes"),
 })
 
 #: The reads of EA-15 (§12.4). Each composes routes that are already in

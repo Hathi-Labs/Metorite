@@ -10,6 +10,7 @@ export interface ActionResult {
     ok: boolean;
     message?: string;
     data?: unknown;
+    unsure?: boolean;
 }
 
 export declare function Alert(props: KitAlertProps): ReactElement;
@@ -17,6 +18,23 @@ export declare function Alert(props: KitAlertProps): ReactElement;
 export declare function AlertDescription(props: KitDivProps): ReactElement;
 
 export declare function AlertTitle(props: KitDivProps): ReactElement;
+
+export type AppCheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
+    size?: CheckboxSize;
+    indeterminate?: boolean;
+    className?: string;
+    ref?: React.Ref<HTMLInputElement>;
+};
+
+export declare function AppImage(raw: AppImageProps): ReactElement | null;
+
+export interface AppImageProps {
+    door: StudioDataDoor;
+    name: string;
+    alt?: string;
+    fallback?: ReactNode;
+    className?: string;
+}
 
 export interface AppNavItem {
     id: string;
@@ -54,6 +72,11 @@ export interface AskAwaiting {
     expiresAt: string | null;
 }
 
+export interface AssetBytes {
+    mime: string;
+    bytes: ArrayBuffer;
+}
+
 export declare function Avatar(props: KitDivProps): ReactElement;
 
 export declare function AvatarFallback(props: KitDivProps): ReactElement | null;
@@ -80,7 +103,7 @@ export interface BlockStateInput {
 }
 
 export interface BlockStateWords {
-    noun: string;
+    noun?: string;
     create?: string;
     askWho?: string;
     retryable?: boolean;
@@ -241,13 +264,11 @@ export interface ChartTheme {
     format: (value: number) => string;
 }
 
-export declare function Checkbox(props: CheckboxProps): React.ReactElement | null;
+export declare function Checkbox(props: KitCheckboxProps): ReactElement;
 
-export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
-    size?: CheckboxSize;
-    indeterminate?: boolean;
-    className?: string;
-    ref?: React.Ref<HTMLInputElement>;
+export type CheckboxProps = Omit<AppCheckboxProps, "checked"> & {
+    checked?: boolean | "indeterminate";
+    onCheckedChange?: (checked: boolean) => void;
 };
 
 export type CheckboxSize = "sm" | "md";
@@ -429,10 +450,13 @@ export interface FieldSpec {
     conversions?: readonly QuantityConversion[];
     format?: string;
     lines?: string;
+    reads?: boolean;
+    record?: string;
     prefix?: string;
     pad?: number;
     reset?: string;
     system?: string;
+    sensitivity?: string;
 }
 
 export type FieldType = "text" | "longText" | "number" | "money" | "date" | "datetime" | "checkbox" | "select" | "multiSelect" | "person" | "relation" | "file" | "url" | "email" | "phone" | "geo" | "richText" | "rating" | "duration" | "quantity" | "percent" | "barcode" | "autonumber" | "coded";
@@ -640,6 +664,11 @@ export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
     truncate?: boolean;
 };
 
+export type KitCheckboxProps = Omit<AppCheckboxProps, "checked"> & {
+    checked?: boolean | "indeterminate";
+    onCheckedChange?: (checked: boolean) => void;
+};
+
 export type KitDivProps = HTMLAttributes<HTMLDivElement>;
 
 export interface KitEmptyStateProps {
@@ -725,6 +754,11 @@ export declare function OverflowTip(raw: {
     className?: string;
     text?: ReactNode;
 }): ReactElement;
+
+export interface PageChanges {
+    left: number;
+    card: boolean;
+}
 
 export declare function PageHeader(raw: PageHeaderProps): ReactElement;
 
@@ -917,13 +951,14 @@ export interface StepperProps {
     className?: string;
 }
 
-export declare function StudioBlockState(props: StudioBlockStateProps): React.ReactElement | null;
+export declare function StudioBlockState(raw: StudioBlockStateProps): React.ReactElement | null;
 
-export interface StudioBlockStateProps extends BlockStateInput, BlockStateWords {
+export interface StudioBlockStateProps extends Partial<BlockStateInput>, BlockStateWords {
     shape?: BlockShape;
     onCreate?: () => void;
     onClearFilters?: () => void;
     onRetry?: () => void;
+    children?: ReactNode;
 }
 
 export declare function StudioBoard(props: StudioBoardProps): React.ReactElement | null;
@@ -946,7 +981,9 @@ export interface StudioDataDoor {
     file?(ref: FileRef): Promise<FileBytes>;
     fileUrl?(ref: FileRef): string;
     pickFile?(req: PickRequest): Promise<PickedFile | null>;
+    changes?(): Promise<PageChanges>;
     download?(ref: FileRef): Promise<boolean>;
+    asset?(name: string): Promise<AssetBytes | null>;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;
@@ -1202,6 +1239,8 @@ export declare function moneyValue(value: unknown): number;
 export declare function sameLink(a: unknown, b: unknown): boolean;
 
 export declare function sumMoney(values: Iterable<unknown>, currency?: string): MoneyValue;
+
+export declare function useChangesLeft(door: StudioDataDoor, busy: boolean): PageChanges;
 
 export declare function useMe(): ScreenMe;
 

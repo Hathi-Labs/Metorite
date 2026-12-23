@@ -6,11 +6,20 @@ holds the label of a session that a member starts.
 """
 from __future__ import annotations
 
+import json
+import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+from acb_auth import EffectiveAccess, UserContext, UserRole
+from acb_common import get_settings
 from gateway import agent_places as ap
-from gateway.routes.projects import agent_runs
+from gateway.routes import agent_access
+from gateway.routes.projects import agent_runs, forge_checks
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 WRITE = ("projects:read", "projects:write")
@@ -167,3 +176,170 @@ class TestTheSessionNameIsWorkedOutOnTheRead:
 
         src = inspect.getsource(agent_runs.start_agent_run)
         assert "session_name" not in src and "task_session_label" not in src
+
+
+class TestTheGroups:
+    """CLD-1 (§19.1): the group, the kind and the state of each place."""
+
+    def rows(self):
+        return [
+            box("b1", "aroh-dev-1", ago(minutes=1)),
+            box("b2", "old-box", datetime(2026, 12, 8, 9, 0, tzinfo=UTC)),
+            Row("e1", last_used_at=ago(hours=1)),
+            Row("e2", last_used_at=ago(hours=2)),
+            Row("e3", last_used_at=ago(hours=3)),
+        ]
+
+    def uses(self):
+        return {
+            "e1": [ap.RunUse(host="Ingenuity", kind="computer", newest=ago(hours=1))],
+            "e2": [ap.RunUse(host="vps-7", kind="server", newest=ago(hours=2))],
+            "e3": [ap.RunUse(host="web", kind="cloud", newest=ago(hours=3))],
+        }
+
+    def grouped(self):
+        return ap.make_places(self.rows(), self.uses(), NOW, grouped=True)
+
+    def test_each_place_has_one_group_kind_and_state(self) -> None:
+        got = {k: (p["group"], p["kind"], p["state"]) for k, p in self.grouped().items()}
+        assert got == {
+            "b1": ("machines", "server", "ready"),
+            "b2": ("machines", "server", "asleep"),
+            "e1": ("computers", "computer", "waits"),
+            "e2": ("machines", "server", "waits"),
+            "e3": ("cloud", "claude_cloud", "waits"),
+        }
+
+    def test_a_kind_with_no_host_still_picks_the_group(self) -> None:
+        uses = {"e1": [ap.RunUse(host=None, kind="cloud", newest=ago(hours=1))]}
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], uses, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["kind"]) == ("cloud", "claude_cloud")
+
+    def test_an_editor_with_no_claim_is_a_computer(self) -> None:
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["price"]) == ("computers", None)
+
+    def test_a_silent_box_reads_asleep(self) -> None:
+        assert self.grouped()["b2"]["starts_text"] == "Asleep since 8 Dec"
+
+    def test_off_the_place_is_as_before(self) -> None:
+        plain = places(self.rows(), self.uses())
+        assert plain["b2"]["starts_text"] == "Not connected since 8 Dec"
+        for place in plain.values():
+            assert set(place) == {"name", "detail", "starts", "starts_text", "offer", "order"}
+
+    def test_the_flag_reader_is_per_org_and_off_by_default(self, monkeypatch) -> None:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "forge_places_orgs", "")
+        assert not forge_checks.places_allowed("org-a")
+        monkeypatch.setattr(settings, "forge_places_orgs", "org-a")
+        assert forge_checks.places_allowed("org-a")
+        assert not forge_checks.places_allowed("org-b")
+        assert not forge_checks.places_allowed(None)
+
+    def test_a_box_that_never_connected_reads_asleep(self) -> None:
+        got = ap.make_places([box("b9", "new-box", None)], {}, NOW, grouped=True)
+        assert (got["b9"]["state"], got["b9"]["starts_text"]) == ("asleep", "Asleep")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True])
+class TestTheRoutes:
+    """CLD-1: the list and the change answer with the same place, per the flag."""
+
+    org = "11111111-1111-1111-1111-111111111111"
+
+    def stub(self, monkeypatch, on: bool) -> UserContext:
+        row = box("b1", "aroh-dev-1", ago(minutes=1))
+
+        async def rows(*a, **kw):
+            return [row]
+
+        async def changed(*a, **kw):
+            return SimpleNamespace(after=row, changed=False)
+
+        async def nothing(*a, **kw):
+            return None
+
+        def out(r, place=None):
+            return agent_access.AgentConnectionOut.model_construct(
+                id=r.id,
+                place=agent_access.AgentPlaceOut(**place) if place else None,
+            )
+
+        async def body(request):
+            return SimpleNamespace(
+                scopes=[], pinned_projects=[], left_out_projects=[], include_personal=False
+            )
+
+        monkeypatch.setattr(get_settings(), "forge_places_orgs", self.org if on else "")
+        monkeypatch.setattr(agent_access, "current_tenant", lambda: self.org)
+        monkeypatch.setattr(agent_access.agent_tokens, "list_connections", rows)
+        monkeypatch.setattr(agent_access.agent_tokens, "update_connection_grant", changed)
+        monkeypatch.setattr(agent_access, "audit_new_addresses", nothing)
+        monkeypatch.setattr(agent_access, "connection_out", out)
+        monkeypatch.setattr(agent_access, "_change_body", body)
+        return UserContext(
+            email="member@example.test",
+            role=UserRole.EMPLOYEE,
+            organization_id=self.org,
+            access=EffectiveAccess(is_active=True),
+        )
+
+    def check(self, place: dict, on: bool) -> None:
+        extra = {"group", "kind", "state", "price"}
+        assert extra <= set(place) if on else not extra & set(place)
+
+    async def test_the_list(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+
+        class Body:
+            def __init__(self, connections, **kw):
+                self.connections = connections
+
+            def model_dump(self):
+                return {"connections": [{"place": c.place.model_dump()} for c in self.connections]}
+
+        monkeypatch.setattr(agent_access, "AgentConnectionsOut", Body)
+        answer = await agent_access.list_my_connections(user)
+        self.check(json.loads(answer.body)["connections"][0]["place"], on)
+
+    async def test_the_change(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+        answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
+        place = json.loads(answer.body)["place"]
+        self.check(place, on)
+        assert place.get("group") == ("machines" if on else None)
+
+
+class TestTheCloudPlace:
+    """CLD-3a (§19.1): the row of a cloud place that has no connection."""
+
+    def test_the_claude_cloud_row(self) -> None:
+        assert ap.make_cloud_place("p-1", "claude_cloud") == {
+            "cloud_place_id": "p-1", "name": "Claude cloud",
+            "detail": "Your Claude plan, opens on claude.ai", "group": "cloud",
+            "kind": "claude_cloud", "state": "hand_off", "starts": "when_open",
+            "starts_text": "You press send", "price": None,
+        }
+
+    def test_a_kind_that_no_slice_draws_gives_no_row(self) -> None:
+        """CLD-6 draws a codespace. Until then a row of that kind is left out."""
+        assert ap.make_cloud_place("p-1", "codespace") is None
+
+    def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
+        row = ap.make_cloud_place("p-1", "claude_cloud")
+        assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]
+
+
+def test_only_the_one_module_writes_the_cloud_place_table() -> None:
+    """CLD-3a. The member purge builds its DELETE from ``_PersonRows``, so no
+    statement text of it names the table. It sits here and not in the R8 suite,
+    because a test that lists Python files is a scanner (``affected_tests.py``)."""
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
+             if "node_modules" not in p.parts
+             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert found == ["agent_cloud_places.py"]
+

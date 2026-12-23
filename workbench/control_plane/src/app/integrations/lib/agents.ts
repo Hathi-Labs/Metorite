@@ -11,6 +11,8 @@
 //     GET    /api/integrations/agent-connections      every one of the org
 //     DELETE /api/integrations/agent-connections/<id> revoke any of them
 //
+// CLD-3b adds two for the member's Claude cloud place, at the end of the file.
+//
 // The two org routes need `feature:integrations` and `integrations:manage`.
 // The gateway checks that. The page only hides what the member cannot use.
 
@@ -172,6 +174,11 @@ export interface AgentPlace {
   starts_text: string;
   offer: boolean;
   order: number;
+  /** CLD-1: sent only while the org has the grouped picker (§19.1). */
+  group?: "computers" | "machines" | "cloud" | string;
+  kind?: string;
+  state?: string;
+  price?: string | null;
 }
 
 /**
@@ -267,6 +274,31 @@ export interface MyAgents {
   connections: AgentConnection[];
   changeAccess: boolean;
   quickStart: boolean;
+  /**
+   * CLD-3b. The cloud places of the member. Absent while the server sends no
+   * `cloud_places` key (`FORGE_PLACES_ORGS` is off), and then no screen shows a
+   * cloud place. The server sends `[]` also when its own read failed, so an
+   * empty list never proves that the member has none.
+   */
+  cloudPlaces?: CloudPlaceRow[];
+}
+
+/** One cloud place, as the server names it (`metorite_forge.md` §19.1). It is no connection. */
+export interface CloudPlaceRow {
+  cloud_place_id: string;
+  name: string;
+  detail: string | null;
+  kind: string;
+  starts_text: string;
+}
+
+/** The rows of the `cloud_places` key, or `undefined` when the key is absent. */
+export function cloudPlaceRows(value: unknown): CloudPlaceRow[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (row): row is CloudPlaceRow =>
+      typeof row?.cloud_place_id === "string" && typeof row?.name === "string" && typeof row?.kind === "string",
+  );
 }
 
 async function readBody(res: Response): Promise<MyAgents | null> {
@@ -277,11 +309,14 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     connections?: AgentConnection[];
     change_access?: unknown;
     quick_start?: unknown;
+    cloud_places?: unknown;
   };
+  const cloudPlaces = cloudPlaceRows(body.cloud_places);
   return {
     connections: Array.isArray(body.connections) ? body.connections : [],
     changeAccess: body.change_access === true,
     quickStart: body.quick_start === true,
+    ...(cloudPlaces ? { cloudPlaces } : {}),
   };
 }
 
@@ -379,4 +414,47 @@ export async function saveAgentAccess(on: boolean): Promise<AgentAccess> {
     body: JSON.stringify({ delete_enabled: on }),
   });
   return readAccess(res, "The setting was not saved");
+}
+
+// ── The Claude cloud place (CLD-3b, `metorite_forge.md` §19.3) ────────────
+//
+//     POST   /api/agent-access/cloud-places        add it, body {kind}
+//     DELETE /api/agent-access/cloud-places/<id>   remove it
+//
+// The record holds no secret. It only makes "Claude cloud" a choice of the
+// place picker. Adding it twice gives the same record, so a press after a list
+// that did not load is safe.
+
+/** The one kind that a screen can add today. */
+export const CLAUDE_CLOUD = "claude_cloud";
+
+/** The words of the block. */
+export const CLOUD_PLACE_COPY = {
+  title: "Claude cloud",
+  body: "Start a task in a session on claude.ai. It uses your own Claude plan, and you press send there.",
+  setup: "First, connect your Claude account one time:",
+  add: "Add Claude cloud",
+  added: "Added. You can pick it when you start an agent on a task.",
+  remove: "Remove",
+  addFailed: "Claude cloud was not added. Try again.",
+  removeFailed: "Claude cloud was not removed. Try again.",
+} as const;
+
+/** The hash of the block, for the "Add a place" link of the picker. */
+export const CLOUD_PLACE_ANCHOR = "claude-cloud";
+
+/** Add the Claude cloud place of the member. */
+export async function addCloudPlace(): Promise<void> {
+  const res = await fetch("/api/agent-access/cloud-places", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: CLAUDE_CLOUD }),
+  });
+  if (!res.ok) throw new AgentsError(CLOUD_PLACE_COPY.addFailed, res.status);
+}
+
+/** Remove a cloud place. A 404 means that it is gone already, so it counts as removed. */
+export async function removeCloudPlace(id: string): Promise<void> {
+  const res = await fetch(`/api/agent-access/cloud-places/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new AgentsError(CLOUD_PLACE_COPY.removeFailed, res.status);
 }

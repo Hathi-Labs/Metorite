@@ -72,6 +72,27 @@ export function resultObject(result: string | undefined): Record<string, unknown
   }
 }
 
+/**
+ * The head of the result of a render, when the stream cut it (`studio_tools._rendered`). The keys
+ * have ONE order, in JSON or in a Python repr. The match starts at the first character, and no text
+ * of a person comes before its end. So no text of a record or of a file name can name a file.
+ */
+const RENDER_HEAD = new RegExp(
+  `^\\{\\s*` + ([
+    ["ok", "(?:true|True)"], ["errors", "\\[\\]"], ["diff", "\\[\\]"], ["saved", "(?:true|True)"], ["status", "200"],
+    ["request_id", "Q([0-9a-f-]{36})Q"], ["package_id", "Q([0-9a-f-]{36})Q"], ["object", "Q([a-z][a-z0-9_]{0,47})Q"],
+    ["record_id", "Q([0-9a-f-]{36})Q"], ["file_id", "Q([0-9a-f-]{36})Q"], ["size_bytes", "([0-9]+)"],
+  ] as const).map(([k, v]) => `["']${k}["']:\\s*${v.replaceAll("Q", `["']`)}`).join(",\\s*") + "[,}]",
+);
+
+/** The keys of a render that saved its file (BRAIN-3), or null for each other result. */
+export function renderedResult(result: string | undefined): Record<string, unknown> | null {
+  const obj = resultObject(result);
+  if (obj) return obj.ok === true && obj.saved === true && typeof obj.file_id === "string" ? obj : null;
+  const m = RENDER_HEAD.exec((result ?? "").trim());
+  return m && { package_id: m[2], object: m[3], record_id: m[4], file_id: m[5], size_bytes: Number(m[6]) };
+}
+
 /** The `ok` flag of a result, read from a cut text too. Null when it says nothing. */
 export function resultOk(result: string | undefined): boolean | null {
   const obj = resultObject(result);
@@ -495,6 +516,14 @@ function describeOne(
         return { kind: "edit", label: "Could not make the app logo", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making the app logo" : "Made the app logo", status };
+    case "studio_record_update":
+      // BRAIN-3: a resend that made a PDF. Each other call keeps "Updated a record".
+      return !running && renderedResult(result) ? { kind: "edit", label: "Made a PDF" } : null;
+    case "studio_image":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {

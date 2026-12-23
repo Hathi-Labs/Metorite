@@ -217,7 +217,8 @@ class _FakeDB:
             # C8a: the rules, the grants (an open object) and the owner of the package.
             for o in w.objects:
                 if (o["org"], o["package"], o["id"]) == (self.org, p["pid"], p["oid"]):
-                    return _Result([([], None, w.packages[o["package"]]["owner"].lower())])
+                    return _Result([([], None, w.packages[o["package"]]["owner"].lower(), o["name"],
+                                     None)])
             return _Result()
         if sql == objects_store._FIELDS_SQL:
             return _Result([("site", "text", {}, False), ("notes", "text", {}, False)])
@@ -1367,12 +1368,14 @@ class TestTheTables:
         (``run_workflow_write``) each run the same check once. I11a adds one:
         ``_run_live`` runs the same second check after the body read of a
         live preview read. D13c adds two: ``_render_steps`` runs the same check
-        in session A, after the body read, and in session B, after the render."""
+        in session A, after the body read, and in session B, after the render.
+        BRAIN-3 adds three: ``_run_render_ask`` once, and
+        ``_render_spend_steps`` in its session A and in its session B."""
         from pathlib import Path
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 7
+        assert src.count("await _check(") == 10
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):
@@ -3071,3 +3074,77 @@ def test_a_closed_unrun_request_reads_refused_and_never_done() -> None:
     from acb_skills import studio_tools
     assert code in studio_tools.WRITE_REFUSALS
     assert "saved the change" not in studio_tools.WRITE_REFUSALS[code]
+
+
+# ── SHARE-1a: the write of a viewer ────────────────────────────────────────
+
+
+def _refusal(uses: str, cls: str, **over: Any) -> str | None:
+    base = {"direct": True, "viewer": True, "writes": True, "documents": True, "logic": True}
+    ref = parse_uses(uses)
+    assert ref is not None
+    return invoke.refusal_for(ref, cls, **{**base, **over})
+
+
+def test_only_a_direct_write_of_a_role_opens_for_a_viewer():
+    """Mutation: drop ``direct``, ``not preview`` or the executor test of
+    ``refusal_for``, and a case below goes red."""
+    for verb in ("create", "update", "delete"):
+        uses = f"object:visit.{verb}"
+        assert _refusal(uses, "B") is None
+        for closed in ({"writes": False}, {"direct": False}, {"preview": True},
+                       {"direct": False, "delegated": True}, {"direct": False, "preview": True}):
+            assert _refusal(uses, "B", **closed) == "read_only", (verb, closed)
+        assert _refusal(uses, "X") == "class_x"
+    # No other class B or C action opens, whatever the role writes.
+    for uses in ("object:visit.render", "logic:post_entry", "knowledge.propose"):
+        assert _refusal(uses, "B") == "read_only", uses
+
+
+def test_the_flag_reaches_the_first_check_and_the_role_picks_the_verb(monkeypatch):
+    """The door asks ``package_host.viewer.may_write`` with the viewer of the one
+    helper. With the flag off, that viewer has no installed access."""
+    app = _viewer.InstalledApp(
+        id="p1", version=1, roles=frozenset({"+editor"}),
+        manifest={"objects": [{"name": "visit", "fields": []}]})
+    for listed, want in (("", False), ("o2", False), ("o1", True), ("*", True)):
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
+        got = invoke._row_viewer("ana@x.test", app, "o1")
+        assert _viewer.may_write(got, "visit") is want
+        # The owner and a call with no package never get a role.
+        assert invoke._row_viewer("ana@x.test") == Viewer("ana@x.test")
+
+
+def test_a_save_of_a_viewer_names_installed_keys_only():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = objects_store.StudioObject(
+        "o1", "p1", "job", None, "ben@x.test", now, now,
+        (FieldSpec(key="title", type="text"), FieldSpec(key="cost", type="number"),
+         FieldSpec(key="tasks", type="relation", to="task", lines="job"),
+         FieldSpec(key="newer", type="relation", to="part", lines="job")))
+    app = _viewer.InstalledApp(id="p1", version=1, manifest={"objects": [
+        {"name": "job", "fields": [{"key": "title"}, {"key": "tasks"}]},
+        {"name": "task", "fields": [{"key": "text"}]}]})
+    line = {"data": {"text": "a"}}
+    good = invoke._installed_save(app, "create", obj, {"data": {"title": "t", "tasks": [line]}})
+    assert not isinstance(good, invoke._Fail) and len(good[1]) == 1
+    said = set()
+    for data in ({"cost": 1}, {"ghost": 1}, {"newer": [line]}, {"newer": "x"},
+                 {"tasks": [{"data": {"cost": 1}}]}):
+        bad = invoke._installed_save(app, "create", obj, {"data": data})
+        assert isinstance(bad, invoke._Fail), data
+        said.add(json.dumps(bad.error.detail, sort_keys=True))
+    assert len(said) == 1 and invoke.NOT_INSTALLED_TEXT in said.pop()
+    assert invoke._installed_save(app, "delete", obj, {"id": "r1"}) == (None, [])
+
+
+def test_a_form_submit_of_a_viewer_that_wrote_emits_and_a_read_does_not():
+    """SHARE-1a: a submit that a role gave starts the same workflows as one of the
+    owner. The class comes from the check, and a read has the class A."""
+    rec = SimpleNamespace(id="r1")
+    for cls, want in (("B", True), ("C", True), ("A", False), (None, False)):
+        out = invoke._Outcome(action="add", form_view="new", viewer=True, cls=cls,
+                              record=rec)  # type: ignore[arg-type]
+        assert invoke._submitted(out) is want, cls

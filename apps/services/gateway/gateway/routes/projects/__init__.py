@@ -49,6 +49,7 @@ from gateway.routes.projects import agent_runs as _agent_runs  # noqa: F401
 from gateway.routes.projects import agent_run_starts as _agent_run_starts  # noqa: F401
 from gateway.routes.projects import agent_notices as _agent_notices  # noqa: F401
 from gateway.routes.projects import agent_questions as _agent_questions  # noqa: F401
+from gateway.routes.projects import agent_reach as _agent_reach  # noqa: F401
 from gateway.routes.projects import agent_review as _agent_review  # noqa: F401
 from gateway.routes.projects import agent_summary as _agent_summary  # noqa: F401
 from gateway.routes.projects import answer_stand_ins as _answer_stand_ins  # noqa: F401
@@ -74,6 +75,7 @@ from gateway.routes.projects import github_repo as _github_repo  # noqa: F401
 from gateway.routes.projects import imports as _imports  # noqa: F401
 from gateway.routes.projects import intake as _intake  # noqa: F401
 from gateway.routes.projects import me as _me  # noqa: F401
+from gateway.routes.projects import members as _members  # noqa: F401
 from gateway.routes.projects import merge as _merge  # noqa: F401
 from gateway.routes.projects import mine as _mine  # noqa: F401
 from gateway.routes.projects import move as _move  # noqa: F401
@@ -91,6 +93,7 @@ from gateway.routes.projects import reminders as _reminders  # noqa: F401
 from gateway.routes.projects import sequences as _sequences  # noqa: F401
 from gateway.routes.projects import reports as _reports  # noqa: F401
 from gateway.routes.projects import relations as _relations  # noqa: F401
+from gateway.routes.projects import scope as _scope  # noqa: F401
 from gateway.routes.projects import search as _search  # noqa: F401
 from gateway.routes.projects import spreadsheet as _spreadsheet  # noqa: F401
 from gateway.routes.projects import tags as _tags  # noqa: F401

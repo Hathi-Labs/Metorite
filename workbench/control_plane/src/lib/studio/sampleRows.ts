@@ -11,7 +11,7 @@ import { samplePlaces, type PlaceDoor } from "@/lib/maps/place";
 import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
-import { autonumberText, validateRecord } from "./fieldCheck";
+import { autonumberText, dropBlankTexts, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import { SAMPLE_ME } from "./screenMe";
@@ -392,12 +392,13 @@ function writeOn(
   if (verb === "delete") {
     const at = store.rows.findIndex((r) => r.id === args?.id);
     if (at < 0) return { ok: false, message: "That record is gone." };
-    store.rows.splice(at, 1);
-    return { ok: true, message: PREVIEW_KEPT };
+    const [gone] = store.rows.splice(at, 1);
+    return { ok: true, message: PREVIEW_KEPT, data: { deleted: true, id: gone.id } };
   }
   const at = verb === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
   if (verb === "update" && at < 0) return { ok: false, message: "That record is gone." };
-  let data: unknown = args?.data;
+  // Task 6674, as the store: on a create, a blank text of an optional field is no value.
+  let data: unknown = verb === "create" ? dropBlankTexts(fields, args?.data) : args?.data;
   if (at >= 0 && isPlain(data)) {
     // A patch joins the stored record before the check, and a null clears the field.
     const { id: _id, ...rest } = store.rows[at];
@@ -411,9 +412,12 @@ function writeOn(
     const fieldErrors = Object.fromEntries(checked.problems.map((p) => [p.field, p.message]));
     return { ok: false, message: checked.problems[0]?.message ?? "Fix the marked fields.", data: { fieldErrors } };
   }
-  if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...checked.value };
-  else store.rows.push({ id: `s${store.next++}`, ...checked.value });
-  return { ok: true, message: PREVIEW_KEPT };
+  const id = at >= 0 ? store.rows[at].id : `s${store.next++}`;
+  if (at >= 0) store.rows[at] = { id, ...checked.value };
+  else store.rows.push({ id, ...checked.value });
+  // Task 6658: the record in the shape of the live door, {ok, data: {record: {id, data}}}, so a screen that
+  // reads res.data.record.id after a create works in the draft as it does live.
+  return { ok: true, message: PREVIEW_KEPT, data: { record: { id, data: { ...checked.value } } } };
 }
 
 /**

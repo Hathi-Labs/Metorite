@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -79,17 +80,19 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import MARK, Viewer
 from fastapi import HTTPException, Response
 from gateway.package_host import resolve, store
+from gateway.package_host import store as host_store
 from gateway.routes.studio import invoke, packages
 from gateway.studio import objects_store
 from sqlalchemy import text
 
 from tests.unit._install_consent import with_consent
+from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -174,7 +177,7 @@ async def _call(route: str, org: str, email: str, pid: str | None = None,
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route in ("create_package", "save_draft", "publish", "install_package"):
+    if route in ("create_package", "save_draft", "publish", "install_package", "set_install_roles"):
         kwargs["request"] = _Request(payload)
     response = Response()
     response.status_code = None  # type: ignore[assignment]
@@ -661,3 +664,1175 @@ def test_r8_past_the_cap_a_viewer_gets_503_and_the_owner_reads(world) -> None:
     assert (refused.headers or {}).get("Retry-After") == invoke.BUSY_RETRY_AFTER
     assert owner == 200 and [r["id"] for r in page["records"]] == [world.rec]
     assert {world.a: invoke.READERS_PER_ORG} == invoke._READS_IN_FLIGHT
+
+
+# ── SHARE-1a: the roles of an install, through the real door ────────────────
+
+DIRECT_KEY = "share-1a-direct-key-share-1a-direct-key"
+_CLERK = {"role": "clerk", "read": "all", "write": "all", "hide": ["salary"]}
+_READER = {"role": "reader", "read": "all"}
+_WORKER = {"role": "worker", "read": {"where": "who = $me"}, "write": "all"}
+
+
+def _all(role: str) -> dict[str, str]:
+    return {"role": role, "read": "all", "write": "all"}
+
+
+_VERBS = ("get", "list", "create", "update", "delete")
+
+
+def _roles_manifest(mid: str) -> dict[str, Any]:
+    """`note` is open, and the others have access. `task` is the lines object of
+    `job`. A helper writes a task and only reads a job. A lead does the reverse."""
+    return {
+        "studio": 1, "id": mid, "name": "Shift slips", "purpose": "Track the shifts of a team.",
+        "roles": ["clerk", "reader", "worker", "helper", "lead"],
+        "objects": [
+            {"name": "note", "fields": [{"key": "text", "type": "text"}]},
+            {"name": "slip", "fields": [
+                {"key": "who", "type": "person", "hot": True}, {"key": "salary", "type": "number"},
+                {"key": "text", "type": "text"}], "access": [_CLERK, _READER, _WORKER]},
+            {"name": "job", "fields": [
+                {"key": "title", "type": "text"},
+                {"key": "tasks", "type": "relation", "to": "task", "lines": "job"}],
+             "access": [_all("clerk"), _all("lead"), _READER, {"role": "helper", "read": "all"}]},
+            {"name": "task", "fields": [
+                {"key": "job", "type": "relation", "to": "job", "hot": True},
+                {"key": "text", "type": "text"}],
+             "access": [_all("clerk"), _all("helper"), {"role": "lead", "read": "all"}]},
+        ],
+        "shell": {"search": ["slip"]},
+        "actions": [*({"id": f"{o}_{v}", "uses": f"object:{o}.{v}"}
+                      for o in ("note", "slip", "job", "task") for v in _VERBS),
+                    {"id": "note_done", "uses": "object:note.create", "set": {"text": "done"}}],
+    }
+
+
+async def _write_door(org: str, email: str, pid: str, action: str, payload: Any, *,
+                      query: dict[str, str] | None = None, direct: bool = True,
+                      on_read: Any = None) -> tuple[int, Any]:
+    """The door with the proof of the BFF for *email*, as a click of the app sends."""
+    request = _Request(payload, on_read)
+    path = f"/studio/apps/{pid}/actions/{action}"
+    request.url = SimpleNamespace(path=path)
+    if direct:
+        request.headers = {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, email, "POST", path)}
+    request.query_params = query or {}
+    return await _door(org, email, pid, action, request=request)
+
+
+async def _map(world: Any, pid: str, role_map: Any, scope: str = OPS) -> None:
+    async with tenant_session(world.a) as db:
+        found = await host_store.install_at_scope(
+            db, app_id=pid, scope_kind="group", scope_subject=scope)
+        assert found is not None
+        await host_store.set_role_map(db, install_id=found.id, role_map=role_map)
+
+
+async def _own(world: Any, pid: str, name: str, data: dict[str, Any]) -> str:
+    """One record that Owen writes in the store."""
+    async with tenant_session(world.a) as db:
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        assert obj is not None
+        rec = await objects_store.create_record(db, OWEN, obj.id, data, package_id=pid,
+                                                viewer=Viewer(OWEN))
+    assert rec is not None
+    return rec.id
+
+
+@pytest.fixture
+def rworld(world, monkeypatch):
+    """Owen installs the app of :func:`_roles_manifest` for ``ops``, and each
+    record event of the door goes to ``events``."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    monkeypatch.setattr(get_settings(), "studio_direct_key", DIRECT_KEY)
+    invoke._IN_FLIGHT.clear()
+    world.events = []
+
+    async def _event(kind: str, payload: dict[str, Any], **_kw: Any) -> None:
+        world.events.append((kind, payload))
+
+    monkeypatch.setattr(invoke, "emit_record_event", _event)
+    world.rmid = _mid()
+
+    async def setup() -> None:
+        status, got = await _call("create_package", world.a, OWEN,
+                                  payload=_roles_manifest(world.rmid))
+        assert status == 200, got
+        world.app = str(got["package"]["id"])
+        status, got = await _call("publish", world.a, OWEN, world.app, payload={})
+        assert status == 200, got
+        status, got = await _call("install_package", world.a, OWEN, world.app,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 201, got
+        world.slip = await _own(world, world.app, "slip",
+                                {"who": ANA_LOW, "salary": 10, "text": "a"})
+        world.slip2 = await _own(world, world.app, "slip",
+                                 {"who": BEN, "salary": 20, "text": "b"})
+        world.job = await _own(world, world.app, "job", {"title": "Paint"})
+        world.note = await _own(world, world.app, "note", {"text": "n"})
+
+    _run(world, setup)
+    yield world
+    invoke._IN_FLIGHT.clear()
+
+
+async def _publish_v2(world: Any, change: Callable[[dict[str, Any]], None]) -> None:
+    doc = _roles_manifest(world.rmid)
+    change(doc)
+    status, got = await _call("save_draft", world.a, OWEN, world.app, payload=doc)
+    assert status == 200, got
+    status, got = await _call("publish", world.a, OWEN, world.app, payload={})
+    assert status == 200, got
+
+
+def _codes(got: list[tuple[int, Any]]) -> list[tuple[int, Any]]:
+    return [(s, d.get("code") if isinstance(d, dict) else d) for s, d in got]
+
+
+def test_r8_a_mapped_group_member_writes_and_the_audit_names_the_member(rworld) -> None:
+    w = rworld
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [OPS]})
+        made = await _write_door(w.a, ANA, w.app, "slip_create",
+                                 {"data": {"who": BEN, "text": "new"}})
+        rid = made[1]["record"]["id"]
+        return [made,
+                await _write_door(w.a, ANA, w.app, "slip_update", {"id": rid, "data": {"text": "x"}}),
+                await _write_door(w.a, ANA, w.app, "slip_delete", {"id": rid}),
+                await _door(w.a, ANA, w.app, "slip_list", {})]
+
+    made, changed, gone, page = _run(w, go)
+    assert [r[0] for r in (made, changed, gone, page)] == [200] * 4, (made, changed, gone, page)
+    assert made[1]["record"]["data"] == {"who": BEN, "text": "new"}
+    for answer in (made, changed):
+        rec = answer[1]["record"]
+        assert (rec["created_by"], rec["updated_by"]) == ("", "")
+    rid = made[1]["record"]["id"]
+    assert gone[1] == {"deleted": True, "id": rid} and _record_data(w, rid) is None
+    assert {r["id"] for r in page[1]["records"]} == {w.slip, w.slip2}
+    assert "salary" not in json.dumps(page[1], default=str)
+    rows = _audits(w, w.app, ANA)
+    assert [(r["action"], r["outcome"], r["viewer"], r["version"], r.get("record_id"))
+            for r in rows[:3]] == [(a, "ran", True, 1, rid) for a in (
+                "slip_create", "slip_update", "slip_delete")]
+    assert [(k, p["actor"], p["record_id"]) for k, p in w.events] == [
+        (f"studio.record.{k}", ANA, rid) for k in ("created", "updated", "deleted")]
+
+
+def test_r8_a_member_in_no_subject_reads_no_row_and_writes_nothing(rworld) -> None:
+    """Ana is in `ops` and sees the install, and the map names Ben only."""
+    w = rworld
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [BEN]})
+        return [await _door(w.a, ANA, w.app, "slip_list", {}),
+                await _door(w.a, ANA, w.app, "slip_get", {"id": w.slip}),
+                await _write_door(w.a, ANA, w.app, "slip_create", {"data": {"text": "x"}}),
+                await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "x"}}),
+                await _write_door(w.a, ANA, w.app, "slip_delete", {"id": w.slip}),
+                await _write_door(w.a, CAT, w.app, "slip_delete", {"id": w.slip}),
+                await _write_door(w.b, ZED, w.app, "slip_delete", {"id": w.slip})]
+
+    page, *rest = _run(w, go)
+    assert page[0] == 200 and page[1]["records"] == ()
+    assert _codes(rest) == [(404, NOT_FOUND), *[(403, "read_only")] * 3, *[(404, NOT_FOUND)] * 2]
+    assert rest[1][1]["message"] == invoke.REFUSALS["read_only"]
+    assert _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_a_member_who_leaves_the_group_loses_the_role_at_the_next_call(rworld) -> None:
+    """The map names `eng` as clerk. Ana joins it, writes, and leaves it. A leave
+    during the body read stops the write at the second check."""
+    w = rworld
+    body = {"id": w.slip, "data": {"text": "x"}}
+
+    def member(on: bool) -> None:
+        if on:
+            _admin(w, "INSERT INTO org_group_member (group_id, user_id, organization_id) SELECT "
+                   "g.id, u.id, g.organization_id FROM org_group g, app_user u "
+                   "WHERE g.slug = :s AND u.email = :e", s=ENG.removeprefix("group:"), e=ANA)
+        else:
+            _admin(w, "DELETE FROM org_group_member m USING org_group g, app_user u WHERE "
+                   "m.group_id = g.id AND m.user_id = u.id AND g.slug = :s AND u.email = :e",
+                   s=ENG.removeprefix("group:"), e=ANA)
+
+    async def leave() -> None:
+        member(False)
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [ENG]})
+        out = [await _write_door(w.a, ANA, w.app, "slip_update", body)]
+        member(True)
+        out.append(await _write_door(w.a, ANA, w.app, "slip_update", body))
+        out.append(await _write_door(w.a, ANA, w.app, "slip_delete", {"id": w.slip}, on_read=leave))
+        out.append(await _door(w.a, ANA, w.app, "slip_get", {"id": w.slip}))
+        return out
+
+    got = _run(w, go)
+    assert _codes(got) == [(403, "read_only"), (200, None), (403, "read_only"), (404, NOT_FOUND)]
+    assert _record_data(w, w.slip)["text"] == "x"
+
+
+def test_r8_no_role_and_no_actor_comes_from_a_body(rworld) -> None:
+    w = rworld
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"reader": [OPS]})
+        return [await _write_door(w.a, ANA, w.app, "slip_delete",
+                                  {"id": w.slip, "roles": ["clerk"], "viewer": OWEN}),
+                await _door(w.a, ANA, w.app, "slip_list", {"roles": ["clerk"]})]
+
+    got = _run(w, go)
+    assert got[0][0] == 403 and got[1][0] == 422
+
+
+def test_r8_two_roles_together_do_not_widen_the_write(rworld) -> None:
+    """Finding 1 at the door. The reader role shows `salary`, and the clerk role
+    that writes hides it."""
+    w = rworld
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [ANA], "reader": [OPS]})
+        return [await _door(w.a, ANA, w.app, "slip_get", {"id": w.slip}),
+                await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"salary": 99}}),
+                await _write_door(w.a, ANA, w.app, "slip_create", {"data": {"salary": 99}}),
+                await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "ok"}})]
+
+    seen, *writes = _run(w, go)
+    assert seen[1]["record"]["data"]["salary"] == 10
+    assert _codes(writes) == [(422, "access_denied")] * 2 + [(200, None)]
+    assert _record_data(w, w.slip) == {"who": ANA_LOW, "salary": 10, "text": "ok"}
+
+
+def test_r8_a_row_rule_binds_the_write_of_a_worker(rworld) -> None:
+    w = rworld
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"worker": [OPS]})
+        return [await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": rid, "data": {"text": "mine"}})
+                for rid in (w.slip, w.slip2)]
+
+    assert [s for s, _ in _run(w, go)] == [200, 404]
+    assert _record_data(w, w.slip2)["text"] == "b"
+
+
+def test_r8_an_open_object_takes_a_write_from_the_editor_only(rworld) -> None:
+    """Finding 4. A declared `set` runs for the editor too (finding 5)."""
+    w = rworld
+    calls = [("note_create", {"data": {"text": "x"}}), ("note_done", {}),
+             ("note_update", {"id": w.note, "data": {"text": "y"}})]
+
+    async def go() -> list[list[tuple[int, Any]]]:
+        out = []
+        for role_map in ({"clerk": [OPS]}, {"+editor": [OPS]}):
+            await _map(w, w.app, role_map)
+            out.append([await _write_door(w.a, ANA, w.app, a, b) for a, b in calls])
+        out.append([await _write_door(w.a, ANA, w.app, "slip_update",
+                                      {"id": w.slip, "data": {"text": "y"}}),
+                    await _door(w.a, ANA, w.app, "slip_get", {"id": w.slip})])
+        return out
+
+    plain, editor, slip = _run(w, go)
+    assert _codes(plain) == [(403, "read_only")] * 3
+    assert [s for s, _ in editor] == [200] * 3, editor
+    assert editor[1][1]["record"]["data"] == {"text": "done"}
+    # `slip` has access, so the editor adds nothing there.
+    assert _codes(slip) == [(403, "read_only"), (404, NOT_FOUND)]
+
+
+def test_r8_a_save_with_lines_and_a_line_on_a_parent_that_the_member_only_reads(rworld) -> None:
+    """Finding 6 at the door. No roll-up reads the task. Ben writes tasks as a
+    helper and only reads the job, so he cannot add, change or delete one."""
+    w = rworld
+
+    async def go() -> dict[str, tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [ANA], "helper": [BEN], "+editor": [BEN]})
+        saved = await _write_door(w.a, ANA, w.app, "job_create", {"data": {
+            "title": "Roof", "tasks": [{"data": {"text": "one"}}, {"data": {"text": "two"}}]}})
+        assert saved[0] == 200, saved
+        job, (one, _two) = saved[1]["record"]["id"], saved[1]["lines"]["tasks"]
+        return {
+            "saved": saved,
+            "add": await _write_door(w.a, BEN, w.app, "task_create",
+                                     {"data": {"job": {"id": job}, "text": "x"}}),
+            "change": await _write_door(w.a, BEN, w.app, "task_update",
+                                        {"id": one, "data": {"text": "x"}}),
+            "drop": await _write_door(w.a, BEN, w.app, "task_delete", {"id": one}),
+            "clerk": await _write_door(w.a, ANA, w.app, "task_delete", {"id": one}),
+        }
+
+    got = _run(w, go)
+    assert (got["saved"][1]["record"]["created_by"], got["saved"][1]["record"]["updated_by"]) == ("", "")
+    for case in ("add", "change", "drop"):
+        assert got[case][0] == 422 and got[case][1]["code"] == "field_invalid", (case, got[case])
+    assert got["clerk"][0] == 200, got["clerk"]
+
+
+def test_r8_a_line_object_that_the_role_does_not_write_refuses_the_whole_save(rworld) -> None:
+    """Ana writes a job as a lead, and she only reads a task."""
+    w = rworld
+
+    async def go() -> tuple[int, Any]:
+        await _map(w, w.app, {"lead": [ANA]})
+        return await _write_door(w.a, ANA, w.app, "job_create", {"data": {
+            "title": "Roof", "tasks": [{"data": {"text": "one"}}]}})
+
+    before = _records(w, w.app)
+    status, got = _run(w, go)
+    assert status == 422 and got["code"] == "access_denied", got
+    assert _records(w, w.app) == before
+
+
+def test_r8_a_part_of_a_newer_version_never_takes_or_names_a_write(rworld) -> None:
+    """Finding 3. Version 2 adds a field, a required rule on it and a rule on an old
+    field. The install stays at version 1."""
+    w = rworld
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["objects"][0]["fields"].append({"key": "cost", "type": "number", "hot": True})
+        doc["objects"][0]["rules"] = [
+            {"name": "secret_rule", "kind": "unique", "fields": ["cost"]}]
+        doc["objects"][3]["fields"].append({"key": "cost", "type": "number"})
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"+editor": [OPS], "clerk": [OPS]})
+        await _publish_v2(w, change)
+        rid = await _own(w, w.app, "note", {"text": "n", "cost": 42})
+        return [
+            await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "x", "cost": 1}}),
+            await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "x", "ghost": 1}}),
+            await _write_door(w.a, ANA, w.app, "job_create", {"data": {
+                "title": "t", "tasks": [{"data": {"text": "a", "cost": 1}}]}}),
+            await _write_door(w.a, ANA, w.app, "note_update", {"id": rid, "data": {"text": "y"}}),
+            await _write_door(w.a, OWEN, w.app, "note_update", {"id": rid, "data": {"cost": 43}}),
+        ]
+
+    new, ghost, line, kept, owner = _run(w, go)
+    assert new == ghost == line and new[0] == 422, (new, ghost, line)
+    assert new[1]["message"] == invoke.NOT_INSTALLED_TEXT and new[1]["fieldErrors"] == []
+    assert kept[0] == 200 and kept[1]["record"]["data"] == {"text": "y"}
+    # The owner runs version 2, as before.
+    assert owner[0] == 200 and owner[1]["record"]["data"] == {"text": "y", "cost": 43}
+
+
+def test_r8_a_refusal_by_a_rule_of_a_newer_version_names_nothing_of_it(rworld) -> None:
+    w = rworld
+    old = {"name": "short", "kind": "unique", "fields": ["text"]}
+
+    def one(doc: dict[str, Any]) -> None:
+        doc["objects"][0]["fields"][0]["hot"] = True
+        doc["objects"][0]["rules"] = [old]
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"+editor": [OPS]})
+        await _publish_v2(w, one)
+        twice = [await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "n"}})]
+        # Now the install takes version 2, which declares the rule.
+        status, got = await _call("install_package", w.a, OWEN, w.app,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 200, got
+        twice.append(await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "n"}}))
+        return twice
+
+    hidden, shown = _run(w, go)
+    assert hidden[0] == 422 and hidden[1]["message"] == invoke.NEWER_RULE_TEXT, hidden
+    assert hidden[1]["rule"] is None and "short" not in json.dumps(hidden[1])
+    assert shown[0] == 422 and shown[1]["rule"] == "short", shown
+
+
+def test_r8_a_changed_access_answers_app_changed_until_the_install_moves(rworld) -> None:
+    """Finding 2 at the door. Version 2 opens `slip`. A member of version 1 reads
+    and writes nothing of it. The map stays when the install takes version 2."""
+    w = rworld
+
+    def change(doc: dict[str, Any]) -> None:
+        del doc["objects"][1]["access"]
+
+    async def calls() -> list[tuple[int, Any]]:
+        return [await _door(w.a, ANA, w.app, "slip_list", {}),
+                await _door(w.a, ANA, w.app, "slip_get", {"id": w.slip}),
+                await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "x"}})]
+
+    async def go() -> tuple[Any, Any, Any]:
+        await _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]})
+        await _publish_v2(w, change)
+        old = await calls()
+        other = await _door(w.a, ANA, w.app, "note_list", {})
+        status, got = await _call("install_package", w.a, OWEN, w.app, payload={
+            "scope": OPS}, grants=PUBLISHER)
+        assert status == 200, got
+        return old, other, await calls()
+
+    old, other, new = _run(w, go)
+    assert _codes(old) == [(409, "app_changed")] * 3
+    assert {d["message"] for _, d in old} == {invoke.ACCESS_CHANGED_TEXT}
+    assert other[0] == 200
+    assert [s for s, _ in new] == [200] * 3, new
+    assert [(r["outcome"], r["reason"]) for r in _audits(w, w.app, ANA)[:3]] == [
+        ("refused", "app_changed")] * 3
+
+
+def test_r8_each_other_write_path_of_a_viewer_stays_read_only(rworld, monkeypatch) -> None:
+    """Finding 5 of the audit: a preview, an ask, a spend, a call with no proof and
+    a workflow write. Each one runs with a role that writes the object."""
+    w = rworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def holds(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "_holds_studio", holds)
+    body = {"id": w.slip, "data": {"text": "x"}}
+
+    async def go() -> list[tuple[int, Any]]:
+        await _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]})
+        door = [await _write_door(w.a, ANA, w.app, "slip_update", body, query=q, direct=d)
+                for q, d in (({"preview": "1"}, True), ({"preview": "1"}, False),
+                             ({"ask": "1"}, False), ({"request_id": str(uuid.uuid4())}, False),
+                             ({}, False))]
+        token = bind_tenant(w.a)
+        try:
+            flow = await invoke.run_workflow_write(
+                organization_id=w.a, member=ANA, package_id=w.app, action="slip_update",
+                data=body["data"], record_id=w.slip, run_id=str(uuid.uuid4()), node_id="n1",
+                expected_digest=invoke.workflow_write_digest(
+                    package_id=w.app, action="slip_update", uses="object:slip.update",
+                    record_id=w.slip, data=body["data"]), decision_id=str(uuid.uuid4()))
+        finally:
+            release_tenant(token)
+        return [*door, (0, flow)]
+
+    *door, (_, flow) = _run(w, go)
+    assert _codes(door) == [(403, "read_only")] * 5
+    # A workflow runs an app of its owner only, so it finds no app of Owen.
+    assert (flow["ok"], flow["code"]) == (False, "not_found"), flow
+    assert _record_data(w, w.slip)["text"] == "a"
+
+
+def test_r8_the_flag_off_gives_the_answers_of_before(rworld, monkeypatch) -> None:
+    """The map stays in the row. With the flag off, or with another org on it, the
+    member has no role: each write is `read_only`, and the open object reads."""
+    w = rworld
+    _run(w, lambda: _map(w, w.app, {"clerk": [OPS], "+editor": [OPS]}))
+    for listed in ("", w.b):
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
+
+        async def go() -> list[tuple[int, Any]]:
+            return [await _write_door(w.a, ANA, w.app, "slip_update",
+                                      {"id": w.slip, "data": {"text": "x"}}),
+                    await _write_door(w.a, ANA, w.app, "note_create", {"data": {"text": "x"}}),
+                    await _door(w.a, ANA, w.app, "slip_list", {}),
+                    await _door(w.a, ANA, w.app, "note_list", {})]
+
+        one, two, slips, notes = _run(w, go)
+        for status, got in (one, two):
+            assert status == 403 and got == {
+                "code": "read_only", "message": invoke.REFUSALS["read_only"]}
+        assert slips[0] == 200 and slips[1]["records"] == ()
+        assert [r["id"] for r in notes[1]["records"]] == [w.note]
+
+
+def test_r8_only_the_map_of_the_widest_install_counts(rworld) -> None:
+    """Ana sees the app through `ops`, and through `eng` once she is in it. The
+    older group install wins, so the map of the other install gives nothing."""
+    w = rworld
+    _admin(w, "INSERT INTO org_group_member (group_id, user_id, organization_id) SELECT g.id, "
+           "u.id, g.organization_id FROM org_group g, app_user u WHERE g.slug = :s AND "
+           "u.email = :e", s=ENG.removeprefix("group:"), e=ANA)
+
+    async def go() -> tuple[int, Any]:
+        status, got = await _call("install_package", w.a, OWEN, w.app, payload={
+            "scope": ENG}, grants=PUBLISHER)
+        assert status == 201, got
+        await _map(w, w.app, {"clerk": [ANA]}, ENG)
+        return await _write_door(w.a, ANA, w.app, "slip_update",
+                                 {"id": w.slip, "data": {"text": "x"}})
+
+    assert _codes([_run(w, go)]) == [(403, "read_only")]
+
+
+# ── SHARE-1f: `can` is what the door allows ─────────────────────────────────
+
+#: `chief` only reads, so its person field is guarded for a worker.
+_CHIEF = {"role": "chief", "read": {"where": "boss = $me"}}
+_CARD = {"role": "carder", "read": "all", "write": "all", "reveal": ["card"]}
+_POSTER = "test_poster"
+
+
+def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
+    """Each kind of object of `can`. `log` is append-only, `ledger` and `books` are
+    written by a logic module, and `part` declares two verbs only. `card` is
+    sensitive with a grant that reveals it, and `phone` is sensitive on an open
+    object. `site_total` adds the parts, so a write of a part reads its parent.
+
+    The clerk cannot make a `ticket` (the required `code` is hidden), a `quote` (a
+    formula reads the hidden `rate`, so `qty` is blocked) or a `bin` (its total reads
+    crates that the clerk does not see). The initial state of a `job` is filled, so
+    the hidden `state` stops nobody. A worker of `own` cannot name itself."""
+    def cols(*more: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"key": "text", "type": "text"}, *more]
+
+    objects = [
+        {"name": "note", "fields": cols({"key": "phone", "type": "text", "sensitivity": "personal"})},
+        {"name": "slip", "fields": cols(
+            {"key": "who", "type": "person", "hot": True},
+            {"key": "boss", "type": "person", "hot": True}, {"key": "salary", "type": "number"},
+            {"key": "card", "type": "text", "sensitivity": "restricted"}),
+         "access": [_CLERK, _READER, _WORKER, _CHIEF, _CARD]},
+        {"name": "log", "append_only": True, "fields": cols()},
+        {"name": "ledger", "writer": _POSTER, "fields": cols()},
+        {"name": "books", "writer": _POSTER, "fields": cols(), "access": [_READER]},
+        {"name": "site_total", "fields": cols({"key": "n", "type": "number"}), "rules": [
+            {"name": "parts", "kind": "rollup", "target": "n", "source": "part", "via": "site",
+             "agg": "count"}]},
+        {"name": "part", "fields": cols(
+            {"key": "site", "type": "relation", "to": "site_total", "hot": True})},
+        {"name": "ticket", "fields": cols({"key": "code", "type": "text", "required": True}),
+         "access": [{**_all("clerk"), "hide": ["code"]}, _all("carder"), _READER]},
+        {"name": "own", "fields": cols({"key": "who", "type": "person", "hot": True}),
+         "access": [{**_WORKER, "hide": ["who"]}, _all("carder")]},
+        {"name": "job", "fields": cols(
+            {"key": "state", "type": "select", "options": ["open", "shut"], "required": True}),
+         "access": [{**_all("clerk"), "hide": ["state"]}, _all("carder")], "rules": [
+             {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+              "moves": [{"from": "open", "to": "shut"}]}]},
+        {"name": "quote", "fields": cols(
+            {"key": "qty", "type": "number", "required": True}, {"key": "rate", "type": "number"},
+            {"key": "total", "type": "number"}),
+         "access": [{**_all("clerk"), "hide": ["rate"]}, _all("carder")], "rules": [
+             {"name": "total", "kind": "formula", "target": "total",
+              "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"ref": "rate"}]}, "rounding": "half_up"}]},
+        {"name": "crate", "fields": cols(
+            {"key": "bin", "type": "relation", "to": "bin", "hot": True}),
+         "access": [_all("carder")]},
+        {"name": "bin", "fields": cols(
+            {"key": "size", "type": "number", "required": True}, {"key": "held", "type": "number"},
+            {"key": "left", "type": "number"}),
+         "access": [_all("clerk"), _all("carder")], "rules": [
+             {"name": "held", "kind": "rollup", "target": "held", "source": "crate", "via": "bin",
+              "agg": "count"},
+             {"name": "left", "kind": "formula", "target": "left",
+              "expr": {"fn": "sub", "args": [{"ref": "size"}, {"ref": "held"}]}, "rounding": "half_up"}]},
+    ]
+    # `shelf` is an open `bin`: its total reads crates that `+editor` alone does not see.
+    shelf = json.loads(json.dumps({k: v for k, v in objects[-1].items() if k != "access"}))
+    shelf["name"], shelf["rules"][0]["via"] = "shelf", "shelf"
+    objects[-2]["fields"].append({"key": "shelf", "type": "relation", "to": "shelf", "hot": True})
+    objects.append(shelf)
+    verbs = {"part": ("list", "create")}
+    return {"studio": 1, "id": mid, "name": "Slips", "purpose": "Track the slips of a team.",
+            "roles": ["clerk", "reader", "worker", "chief", "carder"], "objects": objects,
+            "actions": [*({"id": f"{o['name']}_{v}", "uses": f"object:{o['name']}.{v}"}
+                          for o in objects for v in verbs.get(o["name"], _VERBS)),
+                        {"id": "post", "uses": f"logic:{_POSTER}"},
+                        *([{"id": "deals", "uses": "crm.list_deals"}] if core else [])]}
+
+
+@pytest.fixture
+def cworld(world, monkeypatch):
+    """Owen installs the app of :func:`_can_manifest` for ``ops``, with one record of
+    each object. The field level flag is on for org A."""
+    from gateway.studio import logic
+
+    from tests.unit.test_studio_append_only_r8 import _poster
+
+    for name, value in (("studio_app_roles_orgs", world.a), ("studio_direct_key", DIRECT_KEY),
+                        ("studio_field_sensitivity_orgs", world.a), ("studio_logic_orgs", world.a),
+                        ("studio_core_reads_orgs", world.a)):
+        monkeypatch.setattr(get_settings(), name, value)
+    monkeypatch.setitem(logic.MODULES, _POSTER, _poster())
+    invoke._IN_FLIGHT.clear()
+
+    async def _event(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(invoke, "emit_record_event", _event)
+
+    async def app(**kind: Any) -> str:
+        world.cmid = _mid()
+        status, got = await _call("create_package", world.a, OWEN,
+                                  payload=_can_manifest(world.cmid, **kind))
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        status, got = await _call("publish", world.a, OWEN, pid, payload={})
+        assert status == 200, got
+        status, got = await _call("install_package", world.a, OWEN, pid,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 201, got
+        return pid
+
+    world.new_app = app
+    yield world
+    invoke._IN_FLIGHT.clear()
+
+
+#: The other keys of a record of each object that needs more than ``text``.
+_MORE: dict[str, dict[str, Any]] = {
+    "slip": {"who": ANA_LOW}, "own": {"who": ANA_LOW}, "ticket": {"code": "c1"},
+    "quote": {"qty": 2}, "bin": {"size": 9}, "shelf": {"size": 9}}
+
+
+async def _seed(w: Any, pid: str, name: str) -> str:
+    """One new record of *name* that each role with a row rule reads."""
+    data: dict[str, Any] = {"text": "a", **_MORE.get(name, {})}
+    if name == "slip":
+        data["boss"] = ANA_LOW
+    async with tenant_session(w.a) as db:
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        assert obj is not None
+        [rec] = await objects_store.apply_writes(
+            db, OWEN, package_id=pid, viewer=Viewer(OWEN), logic_module=obj.writer,
+            writes=[objects_store.Write("create", obj.id, data=data)])
+    return rec.id
+
+
+def _creates(name: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The bodies of a create: with the other keys of the object, and with none of
+    them. The roles of the member decide which of the two the store takes."""
+    more = _MORE.get(name)
+    return [{"data": data}] if more is None else [{"data": {**more, **data}}, {"data": data}]
+
+
+async def _verbs_of_the_door(w: Any, pid: str, email: str, name: str) -> list[str]:
+    """The verbs of *name* that the REAL door runs for *email*, on a record that the
+    owner just made. It copies no rule: it only calls the door."""
+    out = []
+    for verb in ("list", "get", "create", "update", "delete"):
+        rid = await _seed(w, pid, name)
+        bodies = {"list": [{}], "get": [{"id": rid}], "delete": [{"id": rid}],
+                  "create": _creates(name, {"text": "x"}),
+                  "update": [{"id": rid, "data": {"text": "y"}}]}[verb]
+        answers = [await _write_door(w.a, email, pid, f"{name}_{verb}", b) for b in bodies]
+        # A list of a member with no role is an empty page, and it is no read.
+        if any(s == 200 and (verb != "list" or got["records"]) for s, got in answers):
+            out.append(verb)
+    return out
+
+
+async def _closed_of_the_door(w: Any, pid: str, email: str) -> list[str]:
+    """The keys of ``slip`` that the real door takes in no create and no update. A
+    person key also tries the member, because a row rule can allow no other name."""
+    values = {"text": "z", "who": BEN, "boss": BEN, "salary": 7, "card": "4111"}
+    out = []
+    for key, value in values.items():
+        rid = await _seed(w, pid, "slip")
+        status, _ = await _write_door(w.a, email, pid, "slip_update", {
+            "id": rid, "data": {key: value}})
+        made = [(await _write_door(w.a, email, pid, "slip_create", b))[0]
+                for v in ((value, ANA_LOW) if value == BEN else (value,))
+                for b in _creates("slip", {key: v})]
+        if status != 200 and 200 not in made:
+            out.append(key)
+    return sorted(out)
+
+
+async def _can(w: Any, pid: str, email: str = ANA) -> Any:
+    status, got = await _call("get_package", w.a, email, pid)
+    assert status == 200, got
+    return got["package"].get("can")
+
+
+@pytest.mark.parametrize("roles", [
+    (), ("+editor",), ("clerk",), ("reader",), ("worker",), ("chief",), ("carder",),
+    ("clerk", "reader"), ("worker", "chief"), ("clerk", "worker", "+editor")],
+    ids=lambda r: "+".join(r) or "no role")
+def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> None:
+    """SHARE-1f, the key test. Each cell drives the real door, for each object, each
+    verb and each role. Mutations: drop the writer check, the append-only check or
+    the read check of ``viewer.can_do``, and this goes red."""
+    w = cworld
+
+    async def go() -> tuple[Any, dict[str, list[str]], list[str]]:
+        pid = await w.new_app()
+        await _map(w, pid, {r: [ANA] for r in roles})
+        names = [o["name"] for o in _can_manifest("x")["objects"]]
+        for name in names:
+            await _seed(w, pid, name)
+        can = await _can(w, pid)
+        door = {n: await _verbs_of_the_door(w, pid, ANA, n) for n in names}
+        return can, door, await _closed_of_the_door(w, pid, ANA)
+
+    can, door, closed = _run(w, go)
+    assert {n: c["verbs"] for n, c in can.items()} == door
+    if set(door["slip"]) & {"create", "update"}:
+        assert can["slip"]["closed"] == closed
+    else:
+        assert can["slip"]["closed"] == []
+    # A create that can never save is out, and the other two write verbs stay.
+    if roles == ("clerk",):
+        gone = {n for n, v in door.items() if "update" in v and "create" not in v}
+        assert gone == {"ticket", "quote", "bin"} and "create" in door["job"]
+    if roles == ("+editor",):
+        assert door["shelf"] == ["list", "get", "update", "delete"] and "create" in door["note"]
+    if roles == ("worker",):
+        assert door["own"] == ["list", "get", "update", "delete"]
+    if roles == ("carder",):
+        assert all("create" in door[n] for n in ("ticket", "own", "job", "quote", "bin"))
+    # The world is not empty of a difference: the reads and the writes both move.
+    assert door["note"][:2] == ["list", "get"] and ("create" in door["note"]) == ("+editor" in roles)
+    assert "@" not in json.dumps(can) and "group:" not in json.dumps(can)
+    for role in roles:
+        assert f'"{role}"' not in json.dumps(can)
+
+
+def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> None:
+    """The literal answer, for the renderer. ``phone`` of the open ``note`` is
+    sensitive, and the door takes a write of it. So it is not closed. The call has the
+    proof of the app, so its answer shows the value (SHARE-2c)."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA], "worker": [BEN]})
+        made = await _write_door(w.a, ANA, pid, "note_create", {"data": {"phone": "123"}})
+        return await _can(w, pid), await _can(w, pid, BEN), made
+
+    can, ben, made = _run(w, go)
+    assert can["slip"] == {"verbs": ["list", "get", "create", "update", "delete"],
+                           "closed": ["card", "salary"]}
+    assert ben["slip"]["closed"] == ["boss", "card"]
+    assert can["note"]["closed"] == [] and made[0] == 200
+    assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
+    assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
+    assert can["part"]["verbs"] == ["list", "create"]
+    assert can["ledger"] == {"verbs": ["list", "get"], "closed": []}
+
+
+def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
+        cworld, monkeypatch) -> None:
+    """SHARE-1f with SHARE-2c. A carder reads `card` in the app, and the form sends the
+    whole record back. The door takes it, and the value stays. A chat of the same
+    member reads the mark, and each write of it is ``read_only``, with the mark or with
+    a new value. So no card opens (SHARE-1c)."""
+    w = cworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def holds(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "_holds_studio", holds)
+
+    async def go() -> dict[str, Any]:
+        pid = await w.new_app()
+        await _map(w, pid, {"carder": [ANA], "+editor": [ANA]})
+        out: dict[str, Any] = {"can": await _can(w, pid)}
+        for name, key, value in (("slip", "card", "4111"), ("note", "phone", "123")):
+            rid = await _own(w, pid, name, {"text": "a", key: value})
+
+            async def call(verb: str, body: Any, at: str = name, **kw: Any) -> tuple[int, Any]:
+                return await _write_door(w.a, ANA, pid, f"{at}_{verb}", body, **kw)
+
+            seen = (await call("get", {"id": rid}))[1]["record"]["data"]
+            back = await call("update", {"id": rid, "data": {**seen, "text": "b"}})
+            chat = (await call("get", {"id": rid}, direct=False))[1]["record"]["data"]
+            asked = [await call("update", {"id": rid, "data": {key: v}}, query=q, direct=False)
+                     for v in (MARK, "9") for q in (None, {"ask": "1"})]
+            out[name] = (seen[key], back[0], back[1]["record"]["data"][key], chat.get(key),
+                         _codes(asked), _record_data(w, rid))
+        return out
+
+    count = "SELECT count(*) FROM pm_agent_run_activities"
+    cards = _admin(w, count)
+    got = _run(w, go)
+    assert got["can"]["slip"]["closed"] == [] == got["can"]["note"]["closed"]
+    no = [(403, "read_only")] * 4
+    assert got["slip"] == ("4111", 200, "4111", MARK, no, {"text": "b", "card": "4111"})
+    assert got["note"] == ("123", 200, "123", None, no, {"text": "b", "phone": "123"})
+    assert _admin(w, count) == cards, "a card opened"
+
+
+def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld) -> None:
+    """Version 2 closes ``note`` and ``site_total``, and it adds an object, a field
+    and a sensitive field. The install stays at version 1. A write of a part stops too, because the
+    store builds the scope of its roll-up parent. Mutation: drop ``app.field_keys``
+    from ``viewer.can_do``, and `novel` shows."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        for name in ("note", "part", "slip"):
+            await _seed(w, pid, name)
+        doc = _can_manifest(w.cmid)
+        grant = {**_all("clerk"), "reveal": ["phone"]}
+        doc["objects"][0]["access"] = [grant]
+        doc["objects"][5]["access"] = [_all("clerk")]
+        doc["objects"].append({"name": "newer", "fields": [{"key": "text", "type": "text"}]})
+        doc["objects"][2]["fields"].append({"key": "fresh", "type": "text"})
+        # A sensitive field of version 2 on an object with access. Each role of the
+        # scope hides it, and `closed` still names no field of a newer version.
+        doc["objects"][1]["fields"].append(
+            {"key": "novel", "type": "text", "sensitivity": "restricted"})
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+        door = {n: await _verbs_of_the_door(w, pid, ANA, n) for n in ("note", "part", "slip", "log")}
+        return await _can(w, pid), door
+
+    can, door = _run(w, go)
+    assert can["note"] == can["site_total"] == {"verbs": [], "closed": []}
+    assert {n: can[n]["verbs"] for n in door} == door
+    assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
+    assert "newer" not in can and "fresh" not in json.dumps(can)
+    assert can["slip"]["closed"] == ["card", "salary"] and "novel" not in json.dumps(can)
+
+
+def test_r8_a_required_field_of_a_newer_version_takes_create_out(cworld) -> None:
+    """Version 2 adds a required field to an empty object, and the install stays at
+    version 1. The door refuses a create with the key and with no key. A required field
+    that the store fills stops nobody. Mutation: drop *known* from
+    ``objects_store.create_never_saves``."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        before = await _can(w, pid)
+        doc = _can_manifest(w.cmid)
+        by_name = {o["name"]: o for o in doc["objects"]}
+        by_name["slip"]["fields"].append({"key": "must", "type": "text", "required": True})
+        by_name["note"]["fields"].append(
+            {"key": "step", "type": "select", "options": ["a", "b"], "required": True})
+        by_name["note"]["rules"] = [{"name": "steps", "kind": "state_machine", "field": "step",
+                                     "initial": "a", "moves": [{"from": "a", "to": "b"}]}]
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+        made = [(await _write_door(w.a, ANA, pid, f"{name}_create", {"data": {"text": "x", **more}}))[0]
+                for name, more in (("slip", {}), ("slip", {"must": "m"}), ("note", {}))]
+        return before, await _can(w, pid), made
+
+    before, can, made = _run(w, go)
+    assert "create" in before["slip"]["verbs"] and "create" in before["note"]["verbs"]
+    assert made[0] != 200 and made[1] != 200 and made[2] == 200, made
+    assert can["slip"]["verbs"] == ["list", "get", "update", "delete"]
+    assert "create" in can["note"]["verbs"] and "must" not in json.dumps(can)
+
+
+def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
+    """BRAIN-8a at the door, and in ``can``. Mutation: drop ``reads_core`` from
+    ``viewer.may_save``, and this goes red."""
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app(core=True)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        return await _can(w, pid), {n: await _verbs_of_the_door(w, pid, ANA, n)
+                                    for n in ("note", "slip")}
+
+    can, door = _run(w, go)
+    assert {n: can[n]["verbs"] for n in door} == door == {
+        "note": ["list", "get"], "slip": ["list", "get"]}
+
+
+def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
+        cworld, monkeypatch) -> None:
+    """Flag off, or another org on it: the answer of before, key for key. The owner
+    never gets ``can``. A member of org B still gets 404."""
+    w = cworld
+    keys = {"id", "name", "description", "access", "version", "manifest", "manifest_hash"}
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"+editor": [OPS]})
+        on = await _call("get_package", w.a, ANA, pid)
+        owner = await _call("get_package", w.a, OWEN, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        other = await _call("get_package", w.a, ANA, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        off = await _call("get_package", w.a, ANA, pid)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*")
+        return on, owner, other, off, await _call("get_package", w.b, ZED, pid)
+
+    on, owner, other, off, zed = _run(w, go)
+    assert set(on[1]["package"]) == keys | {"can"}
+    assert set(off[1]["package"]) == keys and off == other
+    assert {k: v for k, v in on[1]["package"].items() if k != "can"} == off[1]["package"]
+    assert on[1]["objects"] == off[1]["objects"]
+    assert owner[0] == 200 and "can" not in owner[1]["package"]
+    assert zed == (404, NOT_FOUND)
+
+
+def test_r8_the_saved_views_read_with_the_roles(rworld, monkeypatch) -> None:
+    """A clerk sees the slips, and `salary` is no key of a saved view."""
+    from gateway.package_host import viewer as host_viewer
+    from gateway.routes.studio import views
+
+    w = rworld
+
+    async def keys() -> frozenset[str]:
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as db:
+                app = await host_viewer.installed_app(db, viewer=ANA, app_id=w.app)
+                assert app is not None
+                return await views._readable(db, app, _user(w.a, ANA), w.app, "slip")
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[frozenset[str]]:
+        out = [await keys()]
+        await _map(w, w.app, {"clerk": [OPS]})
+        out.append(await keys())
+        await _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))
+        out.append(await keys())
+        return out
+
+    none, clerk, changed = _run(w, go)
+    assert (none, clerk, changed) == (frozenset(), {"who", "text"}, frozenset())
+
+
+def test_r8_the_search_reads_with_the_roles_of_the_install(rworld, monkeypatch) -> None:
+    """No role finds nothing, and a clerk finds the slip. After a newer publish
+    opens the object, the old install finds nothing (audit finding 1)."""
+    from gateway.studio import search
+
+    w = rworld
+    monkeypatch.setattr(get_settings(), "studio_search_orgs", "*")
+    monkeypatch.setattr(search, "BUDGET_S", 30.0)
+
+    async def found(org: str, email: str) -> set[str]:
+        token = bind_tenant(org)
+        try:
+            return {f.record_id for f in await search.search_records(_user(org, email), "a", 20)}
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[set[str]]:
+        out = [await found(w.a, ANA)]
+        await _map(w, w.app, {"clerk": [ANA]})
+        out += [await found(w.a, ANA), await found(w.a, BEN), await found(w.b, ZED)]
+        await _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))
+        out.append(await found(w.a, ANA))
+        return out
+
+    none, clerk, other, stranger, changed = _run(w, go)
+    assert w.slip in clerk
+    assert (none, other, stranger, changed) == (set(), set(), set(), set())
+
+
+def test_r8_an_org_map_on_an_org_install_opens_each_member_of_that_org(rworld, monkeypatch) -> None:
+    """The subject `org` on an org install, through the real route. Cat is in no
+    group of the app. Org B gets 404, and the change moves the My Day cache."""
+    from gateway.routes.studio import packages
+
+    w, bumped = rworld, []
+
+    async def bump(user: Any) -> None:
+        bumped.append(user.email)
+
+    monkeypatch.setattr(packages, "_bump_my_day", bump)
+
+    async def go() -> list[tuple[int, Any]]:
+        await approve_live(w.a, OWEN, w.app, BEN)
+        status, got = await _call("install_package", w.a, OWEN, w.app,
+                                  payload={"scope": "org"}, grants=PUBLISHER)
+        assert status == 201, got
+        status, got = await _call("set_install_roles", w.a, OWEN, w.app, payload={
+            "scope": "org", "role_map": {"+editor": ["org"]}}, grants=PUBLISHER)
+        assert status == 200, got
+        return [await _write_door(org, who, w.app, "note_update",
+                                  {"id": w.note, "data": {"text": who}})
+                for org, who in ((w.a, ANA), (w.a, CAT), (w.b, ZED))]
+
+    ana, cat, zed = _run(w, go)
+    assert (ana[0], cat[0], zed[0]) == (200, 200, 404)
+    assert bumped == [OWEN]
+
+
+def test_r8_a_click_write_of_a_custom_screen_is_the_same_direct_write(rworld, monkeypatch) -> None:
+    """STU-L1e and SHARE-1a: a role opens a click create once for each key. With no
+    write role the click is `read_only`, and it takes no key."""
+    from acb_common import tenant_redis
+    from acb_common.tenant_redis import TenantRedis
+
+    from tests.unit.test_studio_click_write import _Raw
+
+    w, raw = rworld, _Raw()
+    monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs", "*")
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(raw))
+    key, body = {"click": str(uuid.uuid4())}, {"data": {"who": ANA_LOW, "text": "c"}}
+
+    async def go() -> list[tuple[int, Any]]:
+        out = []
+        for role_map in ({"reader": [OPS]}, {"clerk": [OPS]}):
+            await _map(w, w.app, role_map)
+            out.append(await _write_door(w.a, ANA, w.app, "slip_create", body, query=key))
+        out.append(await _write_door(w.a, ANA, w.app, "slip_create", body, query=key))
+        out.append(await _write_door(w.a, ANA, w.app, "slip_delete", {"id": w.slip},
+                                     query={"click": str(uuid.uuid4())}))
+        return out
+
+    refused, ran, again, drop = _run(w, go)
+    assert _codes([refused]) == [(403, "read_only")]
+    assert ran[0] == 200 and ran[1]["record"]["created_by"] == ""
+    assert again[0] == 409 and _codes([drop]) == [(403, "approval_required")]
+    assert _record_data(w, w.slip) is not None
+
+
+def test_r8_a_run_as_read_takes_the_map_of_its_own_install(rworld, monkeypatch) -> None:
+    """The row of SHARE-1a: a run with no viewer reads with the roles that THIS
+    install gives its member. With the flag off it has no role, as before."""
+    w = rworld
+
+    async def may(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "may_run_as", may)
+
+    async def read() -> dict[str, Any]:
+        return await invoke.run_as_read(organization_id=w.a, install_id=w.iid,
+                                        action="slip_list", body={}, run_id="r1")
+
+    async def go() -> list[dict[str, Any]]:
+        async with tenant_session(w.a) as db:
+            found = await host_store.install_at_scope(
+                db, app_id=w.app, scope_kind="group", scope_subject=OPS)
+            assert found is not None
+            w.iid = found.id
+            await host_store.set_run_as(db, install_id=w.iid, run_as=ANA_LOW, set_by=ANA_LOW)
+        out = [await read()]
+        await _map(w, w.app, {"worker": [ANA]})
+        out.append(await read())
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        out.append(await read())
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
+        await _publish_v2(w, lambda doc: doc["objects"][1].pop("access"))
+        out.append(await read())
+        return out
+
+    none, mapped, off, changed = _run(w, go)
+    assert none["ok"] and none["result"]["records"] == ()
+    assert [r["id"] for r in mapped["result"]["records"]] == [w.slip]
+    assert off["ok"] and off["result"]["records"] == ()
+    assert (changed["ok"], changed["code"]) == (False, "app_changed")
+
+
+def test_r8_the_bell_reads_each_app_with_the_roles_of_its_own_install(world, monkeypatch) -> None:
+    """The timer bell takes one viewer for each app. A worker hears the own shift,
+    and a member with no role hears nothing. A changed access is left out."""
+    from datetime import UTC, datetime, timedelta
+
+    # `resolve` imports the CRM late. The gateway has it at the start, and
+    # here a cold import of 3 s would spend the 1 s deadline of the bell.
+    import gateway.routes.crm.access  # noqa: F401
+    from gateway.studio import timer_bell
+
+    w, mid = world, _mid()
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
+    doc = {"studio": 1, "id": mid, "name": "Shifts", "purpose": "Track the shifts of a team.",
+           "roles": ["worker"], "objects": [{
+               "name": "shift", "fields": [
+                   {"key": "who", "type": "person", "hot": True},
+                   {"key": "due", "type": "datetime", "hot": True}, {"key": "text", "type": "text"}],
+               "rules": [{"name": "late", "kind": "timer", "field": "due", "person": "who",
+                          "warn_before": 3600}],
+               "access": [_WORKER]}],
+           "actions": [{"id": "shift_get", "uses": "object:shift.get"}]}
+
+    async def bell() -> list[str]:
+        token = bind_tenant(w.a)
+        try:
+            got = await timer_bell.bell_rows(_user(w.a, ANA), limit=5)
+        finally:
+            release_tenant(token)
+        return [r.record_id for r in got.rows if r.package_id == w.shifts]
+
+    async def go() -> tuple[str, list[list[str]]]:
+        status, got = await _call("create_package", w.a, OWEN, payload=doc)
+        assert status == 200, got
+        w.shifts = str(got["package"]["id"])
+        assert (await _call("publish", w.a, OWEN, w.shifts, payload={}))[0] == 200
+        assert (await _call("install_package", w.a, OWEN, w.shifts, payload={"scope": OPS},
+                            grants=PUBLISHER))[0] == 201
+        soon = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+        rid = await _own(w, w.shifts, "shift", {"who": ANA_LOW, "due": soon, "text": "late"})
+        out = [await bell()]
+        await _map(w, w.shifts, {"worker": [OPS]})
+        out.append(await bell())
+        open_ = {**doc, "objects": [{k: v for k, v in doc["objects"][0].items()  # type: ignore[union-attr]
+                                     if k != "access"}]}
+        assert (await _call("save_draft", w.a, OWEN, w.shifts, payload=open_))[0] == 200
+        assert (await _call("publish", w.a, OWEN, w.shifts, payload={}))[0] == 200
+        out.append(await bell())
+        return rid, out
+
+    rid, (none, mapped, changed) = _run(w, go)
+    assert (none, mapped, changed) == ([], [rid], [])
+
+
+# ── BRAIN-3: the render of the chat, for a viewer with a role that writes ──
+
+
+@pytest.fixture
+def docworld(request, monkeypatch):
+    """:func:`rworld`, with a file field on ``slip`` and its render, and each flag of
+    the chat render on."""
+    plain = _roles_manifest
+
+    def with_render(mid: str) -> dict[str, Any]:
+        doc = plain(mid)
+        slip = next(o for o in doc["objects"] if o["name"] == "slip")
+        slip["fields"].append({"key": "doc", "type": "file"})
+        doc["actions"].append({"id": "slip_pdf", "uses": "object:slip.render"})
+        return doc
+
+    monkeypatch.setattr(sys.modules[__name__], "_roles_manifest", with_render)
+    for flag in ("app_requests_orgs", "studio_chat_render_orgs", "studio_documents_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+    w = request.getfixturevalue("rworld")
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e"),
+                  {"e": OWEN})
+
+
+def test_r8_a_viewer_with_a_writing_role_makes_no_pdf_from_the_chat(
+        docworld, monkeypatch) -> None:
+    """BRAIN-3 beside SHARE-1a. Ana's role ``clerk`` writes ``slip``, and a render stays
+    ``read_only`` on the ask, on the spend and on a direct call, until SHARE-1c. Two guards
+    hold it. Mutation: read ``viewer and not writes`` in the render branch of
+    ``refusal_for``, and drop the type guard of ``_held_render`` -> red."""
+    from gateway import app_requests, pdf_render
+    from gateway.routes.studio import invoke as door
+
+    w = docworld
+    renders: list[int] = []
+
+    async def fake(*_a: Any, **_k: Any) -> bytes:
+        renders.append(1)
+        return b"%PDF-1.7\n%%EOF"
+
+    monkeypatch.setattr(pdf_render, "render_pdf", fake)
+    body = {"id": w.slip, "field": "doc"}
+
+    async def go() -> Any:
+        await _map(w, w.app, {"clerk": [OPS]})
+        wrote = await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "by Ana"}})
+        _status, got = await _write_door(w.a, OWEN, w.app, "slip_pdf", body,
+                                         query={"ask": "1"}, direct=False)
+        rid = json.loads(got.body)["request_id"]
+        async with tenant_session(w.a) as db:
+            await app_requests.decide(db, org=w.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        ana = [await _write_door(w.a, ANA, w.app, "slip_pdf", body, query={"ask": "1"}, direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", body)]
+        made = len(renders)
+        owen = await _write_door(w.a, OWEN, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False)
+        return wrote, ana, made, owen
+
+    wrote, ana, made, owen = _run(w, go)
+    assert wrote[0] == 200, wrote
+    assert _codes(ana) == [(403, door.READ_ONLY)] * 3 and made == 0
+    assert owen[0] == 200, owen

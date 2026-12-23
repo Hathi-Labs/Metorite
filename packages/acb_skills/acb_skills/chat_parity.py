@@ -852,6 +852,10 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/studio/packages/{}/views": "studio_view_manage",
     "PATCH /api/studio/packages/{}/views/{}": "studio_view_manage",
     "DELETE /api/studio/packages/{}/views/{}": "studio_view_manage",
+    # BRAIN-4a (task 6662) paid the two rows of the History list of the IDE (STU-ONE-1c, task
+    # 5294). studio_revisions sends each one, and a restore always shows its one card first.
+    "GET /api/studio/packages/{}/revisions": "studio_revisions",
+    "POST /api/studio/packages/{}/revisions/{}/revert": "studio_revisions",
     "GET /api/studio/skills": "studio_skill_list",
     "GET /api/studio/skills/{}": "studio_skill_list",
     "PATCH /api/studio/skills/{}/state": "studio_skill_state",
@@ -931,7 +935,6 @@ COVERED: dict[str, str | tuple[str, str]] = {
         "read_integrations", "GET /integrations/github/app/repos"),
     "PUT /api/integrations/github/app/repos/{}": (
         "set_github_repo_issues", "PUT /integrations/github/app/repos/{}"),
-    "GET /api/integrations/plugins": "read_integrations",
     "GET /api/integrations/skills": "read_integrations",
     "GET /api/integrations/status": "read_integrations",
     # The two probes and the proposal leave the org (open_world=True).
@@ -944,7 +947,6 @@ COVERED: dict[str, str | tuple[str, str]] = {
         "revoke_agent_connection", "DELETE /integrations/agent-connections/{}"),
     "POST /api/integrations/connections/{}/disconnect": "disconnect_integration",
     "DELETE /api/integrations/github": "disconnect_integration",
-    "DELETE /api/integrations/plugins/{}": "disconnect_integration",
     "PATCH /api/integrations/mcp/{}": "set_mcp_server",
     # PAR-8a (task 3903, chat_parity.md section 6.4 rung 5): the other 18 acts of the
     # Workflows app, as the member, in the dark pack studio-workflows. Each write that a
@@ -1197,6 +1199,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The member picks an image on the device as the app logo. A model cannot hold the bytes.",
     ),
+    # STU-ART (task 6545): a graphic of an app, which `AppImage` draws in a screen. The chat makes
+    # one with studio_image (task 6546).
+    "GET /api/studio/packages/{}/assets": (
+        "download",
+        "The WebP of one graphic of an app, as the picture that a screen draws. It reads, and makes no change.",
+    ),
     # STORE-2 (task 5573): "Upload an app folder". The member picks a zip on the device, and the
     # browser sends its files. An outside agent has studio_check and studio_push for the same act.
     "POST /api/studio/folder/check": (
@@ -1358,8 +1366,9 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The bytes of an agent's file for a preview or a download. The chat lists files with list_artifacts.",
     ),
-    # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. The chat makes
-    # the PDF through the declared render action of the app, as the button does.
+    # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. BRAIN-3 (task 6535):
+    # the chat makes the PDF with `pdf_field` of studio_record_update, through the same declared
+    # render action, after one approval card. It is dark behind STUDIO_CHAT_RENDER_ORGS.
     # STU-L1b (task 4877): the source of an approved screen, which the sandbox frame of a code
     # view compiles and runs. It is code, not an act, like the bundle of a Custom App.
     "GET /api/studio/packages/{}/screen": (
@@ -1644,6 +1653,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "secret",
         "Gives a box a new token and shows it once. A secret never goes through the chat.",
     ),
+    # CLD-3b (task 6562, metorite_forge.md section 19.3): the member's Claude cloud place.
+    "POST /api/agent-access/cloud-places": (
+        "member-only",
+        "Adds the member's own Claude cloud place, where an agent can start on the member's paid "
+        "plan. The gateway refuses a signed agent (metorite_forge.md section 19.5).",
+    ),
+    "DELETE /api/agent-access/cloud-places/{}": (
+        "member-only",
+        "Removes the member's own Claude cloud place. The gateway refuses a signed agent "
+        "(metorite_forge.md section 19.5).",
+    ),
     "GET /api/integrations/api/salesforce": (
         "oauth",
         "API-11. Reads whether the org's Salesforce connection is set up, for the admin's form.",
@@ -1724,10 +1744,6 @@ DEBT: dict[str, str] = {
     # and consents, withdraws or declines one. No chat tool sends either. A later chat tool pays both.
     "GET /api/studio/run-as/consent": "P-9",
     "POST /api/studio/packages/{}/install/run-as/consent": "P-9",
-    # STU-ONE-1c (task 5294): the History list of the one IDE reads the G17 revisions and
-    # restores one. No chat tool sends either. A later chat tool pays both.
-    "GET /api/studio/packages/{}/revisions": "P-9",
-    "POST /api/studio/packages/{}/revisions/{}/revert": "P-9",
     # ── Tasks ──
     # The owner decides: retire the /tasks button, or build a tool with a card.
     "POST /api/tasks/ai/backfill-context": "P-1",
@@ -1920,9 +1936,8 @@ DEBT: dict[str, str] = {
     # Mira calls as the member and would approve her own change. So the
     # decision stays debt of P-8. Fence: test_integrations_admin_tools.py.
     "POST /api/agent-access/requests/{}/decision": "P-8",
-    # A save of a custom API definition, and the install of a plugin from a URL.
+    # A save of a custom API definition.
     "POST /api/integrations/custom": "P-8",
-    "POST /api/integrations/plugins": "P-8",
     # MIR-2a (task 4710): the Salesforce copy on the connection sheet. Its read, Sync
     # and Delete are admin acts with no chat tool yet. Paid by task 3932 (PAR-6b).
     "GET /api/integrations/api/salesforce/mirror": "P-8",
@@ -2021,8 +2036,8 @@ DEBT_CEILING: dict[str, int] = {
     "shell": 5,  # STU-MAPS MAPS-2 slice A (task 6250) added the road route of a screen, POST /api/maps/route (5 to 6). Slice B (task 6297) paid it with the chat tool map_route (6 to 5). PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row waits for an owner ruling on its kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860. PAR-13a (task 4928, owner answer cb7b2e30) exempted the four push rows as `device` (9 to 5).
     "settings": 0,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8). SW-31c (task 1531) then paid the guidance read and save (8 to 6). PAR-13b (task 4948, owner answer 144a6c64) exempted the agent-access switch (PUT /api/auth/me/agent-access) as `member-only` (6 to 5). PAR-14 (task 5117, owner answer cda8cbf1) paid Forget everything, the two interview resets and the two summary deletes with profile_delete, each after one card, counted from the rows (5 to 0).
     "admin": 14,  # ORG-USAGE-3a (task 6261) added the read of the member's own usage counts (13 to 14). No task of P-8 pays it yet. ORG-USAGE-1 (task 6259) added the read of the usage report (12 to 13). No task of P-8 pays it yet. ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
-    "integrations": 14,  # SEM-16a (task 3746) added the read, the verdict, Approve and Read it again of the model panel (10 to 14), below the P-0 baseline of 19. No task of P-8 pays them yet. CSY-9 (task 3409) added the brief read and the use read of the MCP side panel (8 to 10). No task of P-8 pays them yet. MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932. MIR-2c (task 4908) added the PUT of the include list (7 to 8), paid by task 3932.
-    "studio": 13,  # STU-ONE-1c (task 5294) added the revisions read and the restore of the History list (11 to 13), paid by P-9. LOOK-4c-2 (task 5183) added the layout report PUT of the preview page (10 to 11). SBX-6d (task 4802) added the read of one pending tool version (9 to 10), paid by task 3115. STU-G16c-2 (task 5162) added the check PUT of the screen preview (10 to 11), and paid the files read and save with studio_files and studio_file_save (11 to 9). STU-B6c-3 (task 5025) added the run-as consent read and write (8 to 10), paid by P-9. J7-UI (task 4868) added the read, the save, the pause and the resume of the code right (4 to 8). A chat write waits for the owner. B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4). G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). The chat tools are G16a (task 4787), which pays both rows. J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
+    "integrations": 13,  # INT-SHAPE (task 6557) removed the Plugins view, and the plugin install with it (14 to 13). SEM-16a (task 3746) added the read, the verdict, Approve and Read it again of the model panel (10 to 14), below the P-0 baseline of 19. No task of P-8 pays them yet. CSY-9 (task 3409) added the brief read and the use read of the MCP side panel (8 to 10). No task of P-8 pays them yet. MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932. MIR-2c (task 4908) added the PUT of the include list (7 to 8), paid by task 3932.
+    "studio": 11,  # BRAIN-4a (task 6662) paid the revisions read and the restore with studio_revisions (13 to 11). STU-ONE-1c (task 5294) added the revisions read and the restore of the History list (11 to 13), paid by P-9. LOOK-4c-2 (task 5183) added the layout report PUT of the preview page (10 to 11). SBX-6d (task 4802) added the read of one pending tool version (9 to 10), paid by task 3115. STU-G16c-2 (task 5162) added the check PUT of the screen preview (10 to 11), and paid the files read and save with studio_files and studio_file_save (11 to 9). STU-B6c-3 (task 5025) added the run-as consent read and write (8 to 10), paid by P-9. J7-UI (task 4868) added the read, the save, the pause and the resume of the code right (4 to 8). A chat write waits for the owner. B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4). G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). The chat tools are G16a (task 4787), which pays both rows. J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
     "team_chats": 6,  # TC-WA-3b (task 6231) paid the groups, the link and the unlink with the three tools of the pack whatsapp-groups (9 to 6). TC-WA-3 (task 6218) added the groups, the link and the unlink of Connect WhatsApp (6 to 9), paid by task 6231 (TC-WA-3b). The four pairing routes are EXEMPT member-only. TC-6 (task 6078) added the three calls of My Day (3 to 6). No task pays them yet. TC-5b (task 6077) added the read of What happened (2 to 3). No task pays it yet: no chat tool reads an insight (team_chats.md section 6.2). TC-4 (task 6038) added the page: the list, the messages, the search, the change and the remove of a group (0 to 5). Paid by task 6037 (TC-3b): the three reads (5 to 2). The change and the remove stay: one is an access write, and the other erases.
 }
 

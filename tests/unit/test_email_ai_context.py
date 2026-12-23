@@ -845,7 +845,7 @@ async def test_new_mail_in_compose_assist_names_the_sending_mailbox(monkeypatch)
     for name, value in (
         ("_tenant_session", bind_db(AsyncMock())),
         ("_assert_account_owner", AsyncMock()),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting_mod._NO_FORMS))),
         ("resolve_self", AsyncMock(return_value=SelfIdentity(
             address=BOX, label="Sales", self_addresses=frozenset({BOX})))),
         ("_llm_compose_assist", compose),
@@ -875,7 +875,7 @@ async def test_the_draft_reply_copy_stores_the_mailbox_as_from(monkeypatch) -> N
             "from": RAVI, "from_name": "Ravi", "subject": "Quote",
             "body": "Please send it.", "thread_id": "t1",
             "self": BOX, "self_label": "Sales"})),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting_mod._NO_FORMS))),
         ("_agent_draft_reply", AsyncMock(return_value="Hello Ravi")),
         ("_store_ai_draft", AsyncMock()),
         ("provider_session", _session),
@@ -903,7 +903,7 @@ async def test_a_rule_draft_copy_stores_the_mailbox_as_from() -> None:
             [{"type": "DRAFT_EMAIL", "content": "Thanks, we are on it."}],
             {"from": RAVI, "subject": "Quote", "body": "Send it.",
              "thread_id": "t1", "self": BOX},
-            "", "", SIGN_IN, account_id="acc-b")
+            "", drafting_mod._NO_FORMS, SIGN_IN, account_id="acc-b")
     assert done == ["DRAFT_EMAIL"]
     assert upsert.await_args.kwargs["owner_email"] == BOX
 
@@ -920,7 +920,7 @@ async def test_a_payload_with_no_self_reads_the_mailbox_row() -> None:
             AsyncMock(), provider, "m1", "pm-1",
             [{"type": "FORWARD", "to_address": "boss@fracktal-t8e.test"}],
             {"from": RAVI, "subject": "Quote", "body": "Send it."},
-            "", "", SIGN_IN, account_id="acc-b")
+            "", drafting_mod._NO_FORMS, SIGN_IN, account_id="acc-b")
     assert done == ["FORWARD"]
     assert upsert.await_args.kwargs["owner_email"] == BOX
     assert resolve.await_args.args[1] == "acc-b"
@@ -1111,10 +1111,12 @@ class TestThePairIsRefused:
                 matched_rule_ids=[f.rule_b], pin_sender=True))
         async with _as_app(f.p, f.org):
             with pytest.raises(HTTPException) as exc:
-                await rules_mod.rule_feedback(bad, user=f.user)
+                await rules_mod.rule_feedback(
+                    bad, background=BackgroundTasks(), user=f.user)
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender="news@vendor.test", expected=f.rule_a,
-                pin_sender=True), user=f.user)
+                pin_sender=True),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["created"] is True, "the positive control learns the pattern"
         assert _count(f.admin, (
@@ -1148,11 +1150,13 @@ class TestThePairIsRefused:
             with pytest.raises(HTTPException) as exc:
                 await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                     account_id=f.a, sender=RAVI, expected=f.label_rule_a,
-                    message_id=f.mail_b), user=f.user)
+                    message_id=f.mail_b),
+                    background=BackgroundTasks(), user=f.user)
             assert writes == [], "a provider label write reached the mail of B"
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender=RAVI, expected=f.label_rule_a,
-                message_id=f.mail_a), user=f.user)
+                message_id=f.mail_a),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["label_correction"]["added"] == ["Receipt"], "the control"
         assert writes == [(f.mail_a, ("Receipt",))], "one write, on the mail of A"
@@ -1172,10 +1176,12 @@ class TestThePairIsRefused:
             with pytest.raises(HTTPException) as exc:
                 await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                     account_id=f.a, sender=RAVI, expected=f.fyi_rule_a,
-                    thread_id=f.thread_b), user=f.user)
+                    thread_id=f.thread_b),
+                    background=BackgroundTasks(), user=f.user)
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender=RAVI, expected=f.fyi_rule_a,
-                thread_id=f.thread_a), user=f.user)
+                thread_id=f.thread_a),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["status_correction"]["ok"] is True, "the control writes A's row"
         assert _status_rows(f, f.a, f.thread_b) == 0

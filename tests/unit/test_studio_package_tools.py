@@ -1637,7 +1637,8 @@ def test_each_copy_of_the_route_matches_the_route() -> None:
     block = text.split("#: The kinds of a sync problem.", 1)[1].split("\n\n", 1)[0]
     kinds = set(re.findall(r'^[A-Z_]+ = "([a-z_]+)"$', block, re.MULTILINE))
     # C8a adds `access_refused`, OPM-1a adds `option_changed`, and D22b-1 adds `fill_added`.
-    assert len(kinds) == 10, "non-vacuity: the block holds the ten kinds"
+    # SHARE-2a adds `sensitivity_refused`.
+    assert len(kinds) == 11, "non-vacuity: the block holds the eleven kinds"
     assert set(st._FIX_LINES) == set(st._KIND_WORDS) == kinds
 
 
@@ -2540,6 +2541,15 @@ async def test_the_version_read_shows_the_outline_only(lgw) -> None:
     assert _verbs(lgw) == [("GET", "/studio/packages/{}/versions/1"), _PKG]
     lgw.packages[pid]["manifest"] = _jsonb(_visit(name="Site visits"))
     assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is False
+    # STU-ART: ``manifest_hash`` leaves out the graphics, so the read compares them too.
+    drawn = {**_jsonb(manifest), "assets": {"hero": {"stamp": "a" * 64, "kind": "banner"}}}
+    lgw.packages[pid]["manifest"] = drawn
+    assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is False
+    # The owner read lists them. A second read shows whether a picture was made.
+    assert (await st.studio_package_get(pid))["graphics"] == [
+        {"name": "hero", "kind": "banner", "stamp": "a" * 12}]
+    lgw.packages[pid]["manifest"] = {**_jsonb(manifest), "assets": {}}
+    assert (await st.studio_package_get(pid, version=1))["same_as_draft"] is True
 
 
 async def test_the_version_read_refuses_before_a_call_and_on_a_404(lgw) -> None:

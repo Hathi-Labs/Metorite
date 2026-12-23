@@ -47,7 +47,7 @@ from acb_common import studio_access as sa
 from acb_common import studio_fields as sf
 from acb_common import studio_query as sq
 from acb_common.studio_manifest import validate_manifest
-from acb_common.studio_rules import parse_rules
+from acb_common.studio_rules import parse_rules, stored_rules
 
 from tests.unit import _r8_lists as r8_lists
 
@@ -657,7 +657,8 @@ def test_the_door_builds_the_viewer_from_the_session_member_only() -> None:
     assert built, "the door builds no viewer"
     for call in built:
         assert [ast.unparse(a) for a in call.args] == ["member"], ast.unparse(call)
-        assert not call.keywords, ast.unparse(call)
+        # SHARE-2c: the surface adds no right. `test_studio_sensitivity.py` pins it.
+        assert {k.arg for k in call.keywords} <= {"surface"}, ast.unparse(call)
     source = inspect.getsource(invoke._run_executor)
     assert "member = str(user.email)" in source
 
@@ -824,3 +825,251 @@ def test_the_access_check_comes_before_the_formulas_on_each_write() -> None:
         "clean = run_formulas(held.plan, held.name, checked)")
     assert change.index("_check_write(held, mark.after, checked)") < change.index(
         "clean = _formulas(held, checked, mark.after)")
+
+
+# ── SHARE-1a: the roles of an install ──────────────────────────────────────
+
+
+def _installed(access: Any, *roles: str, name: str = "slip") -> sa.Viewer:
+    return sa.Viewer(ME, frozenset(roles), installed={name: access})
+
+
+_CLERK = sa.Grant("clerk", write=True, hide=("amount",))
+_READER = sa.Grant("reader")
+
+
+def test_a_viewer_with_no_install_keeps_the_scope_of_before() -> None:
+    """The owner path, a package of the product and each flag-off call."""
+    grants = (_CLERK, _READER)
+    for roles in ((), ("clerk",), ("reader", "clerk")):
+        viewer = sa.Viewer(ME, frozenset(roles))
+        assert viewer.installed is None
+        assert sa.scope_for(None, viewer, owner=False) == sa.Scope(ME, True)
+        assert sa.scope_for(grants, viewer, owner=False).grants == tuple(
+            g for g in grants if g.role in roles)
+    assert sa.scope_for(grants, _installed(None), owner=True, name="slip").open
+
+
+def test_an_object_that_the_installed_version_does_not_hold_gives_no_access() -> None:
+    viewer = _installed(None, sa.EDITOR)
+    for name in ("other", None):
+        scope = sa.scope_for(None, viewer, owner=False, name=name)
+        assert not scope.open and not scope.reads and not scope.writes
+
+
+@pytest.mark.parametrize(("installed", "stored"), [
+    ((_CLERK,), None), (None, (_CLERK,)), ((_CLERK,), (_CLERK, _READER)),
+    ((_CLERK,), (sa.Grant("clerk", write=True),)), ((_READER,), (sa.Grant("reader", write=True),)),
+    ((_READER,), (sa.Grant("reader", where="employee"),)), ((), None),
+])
+def test_grants_that_differ_from_the_installed_ones_stop_the_call(installed: Any, stored: Any) -> None:
+    viewer = _installed(installed, "clerk", "reader")
+    with pytest.raises(sa.AccessChanged):
+        sa.scope_for(stored, viewer, owner=False, name="slip")
+    closed = sa.source_scope(stored, viewer, name="slip")
+    assert not closed.open and not closed.reads and not closed.shows_all(())
+
+
+def test_the_same_grants_in_another_order_are_the_same_access() -> None:
+    a = (sa.Grant("clerk", write=True, hide=("amount", "note")), _READER)
+    b = (_READER, sa.Grant("clerk", write=True, hide=("note", "amount")))
+    assert sa.same_access(a, b) and sa.same_access(None, None)
+    assert not sa.same_access((_READER, _READER), (_READER,))
+    assert not sa.same_access((_READER, _READER), (_READER, _CLERK))
+
+
+def test_only_the_editor_writes_an_open_object_of_an_install() -> None:
+    read = sa.scope_for(None, _installed(None, "clerk"), owner=False, name="slip")
+    assert not read.open and read.shows_all(("amount",)) and read.sees(TEAM) and not read.row_bound
+    assert not read.writes and not read.may_write(TEAM)
+    assert read.write_problem(None, TEAM) is not None
+    assert read.write_problem(TEAM, None) == ("row", None)
+    assert read.maybe_hidden() == frozenset()
+    assert sa.scope_for(None, _installed(None, sa.EDITOR), owner=False, name="slip").open
+
+
+def test_the_editor_adds_nothing_to_an_object_with_access() -> None:
+    grants = (sa.Grant(sa.EDITOR, write=True), _READER)
+    scope = sa.scope_for(grants, _installed(grants, sa.EDITOR, "reader"), owner=False, name="slip")
+    assert scope.grants == (_READER,) and not scope.writes
+
+
+def test_a_read_role_never_widens_a_write_role() -> None:
+    """Finding 1. The reader shows `amount`, and the clerk grant hides it."""
+    scope = sa.scope_for((_CLERK, _READER), sa.Viewer(ME, frozenset({"clerk", "reader"})),
+                         owner=False)
+    assert scope.hidden_for(TEAM) == frozenset()
+    assert scope.unwritable(TEAM) == {"amount"}
+    wide = sa.scope_for((_CLERK, sa.Grant("boss", write=True)),
+                        sa.Viewer(ME, frozenset({"clerk", "boss"})), owner=False)
+    assert wide.unwritable(TEAM) == frozenset()
+    assert sa.Scope(ME, True).unwritable(TEAM) == frozenset()
+
+
+def test_no_manifest_declares_the_reserved_role_and_editor_is_a_plain_one() -> None:
+    """An app from before SHARE-1a may declare ``editor``. It still publishes,
+    and the role writes no open object."""
+    def errors(role: str) -> list[str]:
+        return [e.path for e in validate_manifest({
+            "studio": 1, "id": "x", "name": "X", "purpose": "p", "roles": [role],
+            "objects": [{"name": "visit", "fields": [{"key": "site", "type": "text"}]}],
+            "actions": []})]
+
+    assert "$.roles[0]" in errors(sa.EDITOR) and "$.roles[0]" not in errors("editor")
+    assert sa.parse_roles(["clerk", "editor"]) == ("clerk", "editor")
+    assert not sa.scope_for(None, _installed(None, "editor"), owner=False, name="slip").open
+
+
+def _app(roles: set[str], **over: Any) -> Any:
+    from gateway.package_host.viewer import InstalledApp
+
+    manifest = {"roles": ["clerk", "reader"], "objects": [
+        {"name": "slip", "fields": [], "access": [_CLERK.stored(), _READER.stored()]},
+        {"name": "note", "fields": []}, {"name": "bad", "fields": [], "access": "all"}]}
+    return InstalledApp(**{"id": "a", "version": 1, "manifest": manifest,
+                           "roles": frozenset(roles), **over})
+
+
+def test_the_one_helper_gives_roles_only_behind_the_flag(monkeypatch) -> None:
+    from acb_common import get_settings
+    from gateway.package_host import viewer as host
+
+    app = _app({"clerk", "+editor", "ghost"})
+    for listed, org in (("", "o1"), ("o2", "o1"), ("*", None)):
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", listed)
+        assert host.row_viewer(ME, app, org) == sa.Viewer(ME)
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "o1")
+    assert host.row_viewer(ME, object(), "o1") == sa.Viewer(ME)
+    got = host.row_viewer(ME, app, "O1")
+    # `ghost` is in the map and not in the version, so it gives nothing.
+    assert got.roles == {"clerk", "+editor"}
+    assert got.installed == {"slip": (_CLERK, _READER), "note": None, "bad": ()}
+    assert host.may_write(got, "slip") and host.may_write(got, "note")
+    assert not host.may_write(got, "bad") and not host.may_write(got, "other")
+    reader = host.row_viewer(ME, _app({"reader"}), "o1")
+    assert not host.may_write(reader, "slip") and not host.may_write(reader, "note")
+    editor = host.row_viewer(ME, _app({"+editor"}), "o1")
+    assert not host.may_write(editor, "slip") and host.may_write(editor, "note")
+    assert not host.may_write(sa.Viewer(ME, frozenset({"clerk"})), "slip")
+
+
+@pytest.mark.parametrize("raw", [
+    {"name": "floor", "kind": "group_sum_min", "group_by": ["state"], "field": "n", "min": 1},
+    {"name": "rate", "kind": "lookup", "target": "n", "source": "card", "field": "n",
+     "match": [{"field": "state", "ref": "state"}]}], ids=lambda r: r["kind"])
+def test_a_create_stops_when_a_tainted_rule_reads_the_initial_state(raw: dict[str, Any]) -> None:
+    """SHARE-1f. The store fills `state`, and it counts as set for a rule over data
+    that the viewer cannot read. So no create of a worker saves. Mutations: drop
+    ``_sent`` or ``_lookup_pins`` from ``create_never_saves``."""
+    from datetime import UTC, datetime
+
+    flow = {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+            "moves": [{"from": "open", "to": "shut"}]}
+    worker = sa.Grant("worker", where="who", write=True)
+
+    def row(name: str, access: Any, rules: list[dict[str, Any]]) -> store.StudioObject:
+        at = datetime.now(UTC)
+        return store.StudioObject(
+            name, "p", name, None, ME, at, at, access=access, constraints=stored_rules(rules),
+            fields=tuple(sf.parse_field_spec(f) for f in (
+                {"key": "who", "type": "person", "hot": True}, {"key": "n", "type": "number"},
+                {"key": "state", "type": "select", "options": ["open", "shut"], "hot": True})))
+
+    card = row("card", (sa.Grant("clerk"),), [])
+    for rules, stops in (([flow, raw], True), ([flow], False)):
+        obj = row("job", (worker,), rules)
+        viewer = sa.Viewer(ME, frozenset({"worker"}), {"job": (worker,), "card": card.access})
+        scope = store.object_scope(viewer, obj)
+        found = store.source_scopes(viewer, [obj, card])
+        known = frozenset(f.key for f in obj.fields)
+        assert store.create_never_saves(obj, scope, [obj, card], found, known) is stops
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    ({"clerk": [ME]}, {"clerk"}), ({"clerk": ["group:ops"]}, {"clerk"}),
+    ({"clerk": ["org"], "reader": ["group:eng"]}, {"clerk"}),
+    ('{"clerk": ["group:ops"], "reader": ["ana@x.test"]}', {"clerk", "reader"}),
+    (None, set()), ("{", set()), ([ME], set()), ({"clerk": ME}, set()), ({"clerk": [1, None]}, set()),
+])
+def test_a_role_map_gives_the_roles_of_the_member_and_the_groups(raw: Any, want: set[str]) -> None:
+    from gateway.package_host.resolve import member_roles
+
+    assert member_roles(raw, ME, ["group:ops"]) == want
+    assert member_roles(raw, "", ["group:ops"]) == frozenset()
+
+
+def test_a_role_map_is_stored_folded_and_capped() -> None:
+    from gateway.package_host import store as host
+
+    assert host.clean_role_map({"b": ["group:X", "Ana@X.test", "ana@x.test"], "a": []}) == {
+        "b": ("ana@x.test", "group:x")}
+    assert host.clean_role_map(None) == host.clean_role_map({}) == {}
+    full = {"a": [f"m{i}@x.test" for i in range(host.MAX_MAP_SUBJECTS)]}
+    assert len(host.clean_role_map(full)["a"]) == host.MAX_MAP_SUBJECTS
+    for bad in ([], "x", {"a": "ana@x.test"}, {"a": ["nobody"]}, {"a": [None]}, {"a": ["a\x00@x.t"]},
+                {**full, "b": [ME]}, {f"r{i}": [ME] for i in range(host.MAX_MAP_ROLES + 1)}):
+        with pytest.raises(host.RoleMapRefused) as caught:
+            host.clean_role_map(bad)
+        assert caught.value.code == "bad_role_map" and "@" not in str(caught.value)
+
+
+def test_the_scope_of_the_roles_route_takes_private_and_no_address() -> None:
+    from gateway.package_host import store as host
+    from gateway.package_host.studio_app import roles_scope
+
+    assert roles_scope("private", "Ana@X.test") == ("private", ME)
+    assert roles_scope("Org", ME) == ("org", "org")
+    assert roles_scope("group:Ops", ME) == ("group", "group:ops")
+    for bad in (None, "", "bob@x.test", 3, "team"):
+        with pytest.raises(host.ScopeRefused):
+            roles_scope(bad, ME)
+
+
+#: The call sites that may give a ``Viewer`` roles or an installed access. The
+#: helper of SHARE-1a is the one that answers a member. ``reader_hidden_keys``
+#: asks what ANY reader could miss, and it answers no member.
+_VIEWERS_WITH_ROLES = {
+    ("apps/services/gateway/gateway/package_host/viewer.py", "row_viewer"),
+    ("apps/services/gateway/gateway/studio/objects_store.py", "reader_hidden_keys"),
+}
+
+
+def test_only_the_one_helper_builds_a_viewer_with_roles() -> None:
+    found: set[tuple[str, str]] = set()
+    for root in ("apps", "packages"):
+        for path in (_ROOT / root).rglob("*.py"):
+            if ".venv" in path.parts or "node_modules" in path.parts:
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "Viewer(" not in source:
+                continue
+            for fn in ast.walk(ast.parse(source)):
+                if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                for call in ast.walk(fn):
+                    name = getattr(getattr(call, "func", None), "id", None) or getattr(
+                        getattr(call, "func", None), "attr", None)
+                    if name == "Viewer" and (len(call.args) > 1 or any(
+                            k.arg != "surface" for k in call.keywords)):
+                        found.add((path.relative_to(_ROOT).as_posix(), fn.name))
+    assert found == _VIEWERS_WITH_ROLES
+    # `dataclasses.replace(viewer, roles=...)` is the other way to add a role, or a surface.
+    for path in (_ROOT / "apps/services/gateway/gateway").rglob("*.py"):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(
+                    call.func, "id", "")) == "replace" and any(
+                    k.arg in ("installed", "roles", "surface") for k in call.keywords):
+                raise AssertionError(f"{path}: {ast.unparse(call)}")
+
+
+def test_the_role_map_migration_is_expand_only() -> None:
+    files = [p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+             if "package_install ADD COLUMN IF NOT EXISTS role_map" in p.read_text(encoding="utf-8")]
+    assert len(files) == 1, files
+    sql = "\n".join(line for line in files[0].read_text(encoding="utf-8").splitlines()
+                    if not line.startswith("--"))
+    assert sql.index("SET lock_timeout") < sql.index("ALTER TABLE")
+    assert "role_map JSONB NULL;" in sql and "NOT VALID" in sql
+    assert sql.index("NOT VALID") < sql.index("VALIDATE CONSTRAINT package_install_role_map")
+    for word in ("DEFAULT", "DROP", "SET NOT NULL", "UPDATE ", "RENAME"):
+        assert word not in sql, word

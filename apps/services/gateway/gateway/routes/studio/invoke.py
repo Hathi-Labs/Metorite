@@ -56,6 +56,9 @@ package declares. The route registers on the router of ``actions.py``, as
    ``no_person_present`` (AUTO-7a) after the first check, before the body.
    A viewer (J2a) gets 403 ``read_only`` for each class B and C action, with
    a proof, an ``ask=1`` or a ``preview=1`` (G4) too, before the body.
+   SHARE-1a opens one case, while ``STUDIO_APP_ROLES_ORGS`` holds the org: a
+   DIRECT create, update or delete of an object that a role of the member
+   writes. Each other call of a viewer keeps ``read_only``.
 7. The body. Only a call that an open or a direct executor runs, or that
    asks for a card, reads the body. So a non-owner and a refused action read
    no byte. The resend of an approved request reads no byte either. No session
@@ -161,6 +164,15 @@ parent_id}``. Unlike the aggregate, a viewer of an install (J2a) reads a tree,
 with the values of the installed fields only, because the reader applies the
 row rules and the hidden keys.
 
+**The write of a viewer (SHARE-1a).** The door resolves the roles of the member
+from the install that the member sees, at each of the two checks. The write
+runs through the same path as a write of the owner, with three more rules. A
+body key, a line key or an object that the installed version does not declare
+is 422 with ONE text. A refusal that would name such a key or rule gets one
+plain text too. The answer goes through ``project_record``, so it names no
+member. When the access of an object changed after the install, each read and
+each write of the viewer gets 409 ``app_changed``.
+
 **Tenancy and the member (R5).** The org is the bound session
 (``_tenant_session()``), and the member is ``user.email``. No check reads an
 org, a member or a package from the path, the query or the body. A key such
@@ -256,8 +268,10 @@ never falls through to a live write.
   lines) in a SAVEPOINT that ALWAYS rolls back (:func:`_run_preview_write`).
   So the answer shows what the write would give, and no row of the object
   store changes. Each other session sees nothing at any time, because the
-  write never commits. The call needs no proof and no card: it opens no
-  request and spends none.
+  write never commits. The call opens no request and spends none. SHARE-2c:
+  it needs the direct proof, as a write does, because a refusal of a rule
+  tells a bit of a sensitive value. With no proof it is 403
+  ``approval_required``, and so is the preview of a logic module.
 * A class B or C action of another source (a workflow, a door op such as a
   send, an integration) runs NO executor. The answer is 200
   ``{preview, simulated: {action, uses, class}}``. No sender, no workflow
@@ -274,7 +288,7 @@ a first-party module of ``gateway/studio/logic`` and applies the writes that it
 proposes in ONE ``apply_writes`` call, all or none. It is dark behind
 ``STUDIO_LOGIC_ORGS`` (``flags.logic_allowed``): a dark org gets 403
 ``source_not_open``. The class is B (:data:`gateway.studio.logic.LOGIC_CLASS`).
-Only a DIRECT call runs it, and a preview (G4). Each other call gets 403
+Only a DIRECT call runs it, also as a preview (G4). Each other call gets 403
 ``approval_required``, and the door builds NO card, because the card of a batch
 is B4b. A viewer gets 403 ``read_only``. The module reads as the caller (C8a),
 and it has no session. One audit row for each write holds the object name, the
@@ -291,6 +305,7 @@ refusals are in ``gateway/studio/logic/apply.py``, and each comes before a write
 ``read_only``. Only a DIRECT call runs it. A preview answers ``{preview,
 simulated}``, reads no body and starts no child process. Each other call, an
 ``ask=1`` too, gets 403 ``approval_required``, and the door builds no card.
+BRAIN-3 opens one more way behind ``STUDIO_CHAT_RENDER_ORGS``: see below.
 The render is in no executor set, so a workflow write never reaches it.
 
 * The body is ``{id, field}`` and no other key (422 ``bad_input``). The field
@@ -338,6 +353,26 @@ The render is in no executor set, so a workflow write never reaches it.
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
+
+**The render from the chat (BRAIN-3, ``ai_studio_rows/BRAIN-3.md``).** For an
+org on ``STUDIO_CHAT_RENDER_ORGS``, a delegated call (``ask=1`` or a
+``request_id``) of the owner may ask for one render and then spend it.
+
+* Only :func:`invoke_action` sets ``out.chat_render``, and only then does
+  :func:`_check` open the render (:func:`_chat_render_open`). So a workflow
+  write and a run with no viewer keep ``approval_required``.
+* The ask (:func:`_run_render_ask`) runs each check of :func:`_render_read` and
+  opens one class B card. It starts no child process and writes no file. The
+  stored call holds the stamp of the record in ``if_match``.
+* The spend (:func:`_render_spend_steps`) reads no body. Session A checks that
+  the approval can be spent, and rolls that check back. It then reads the record
+  again and compares the stamp. The PDF is made with NO session and NO writer
+  slot. Session B spends the request, writes the file and the field, and writes
+  the audit row in one transaction. A refused write rolls the spend back.
+* A refusal that a second try keeps closes the request (:func:`_closes_request`).
+  A 429 or a 5xx leaves it approved.
+
+Fences: ``test_studio_chat_render.py`` and ``test_studio_chat_render_r8.py``.
 
 OPM-1c: a module with a ``flag`` gets ``source_not_open`` for an org that the
 flag leaves out, at each run of :func:`_check` and again in :func:`_run_logic`.
@@ -475,7 +510,15 @@ from acb_common.app_manifests.base import OP_PATTERN, DoorOp
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import (
+    SURFACE_APP,
+    SURFACE_CHAT,
+    SURFACE_EXPORT,
+    SURFACE_LOGIC,
+    AccessChanged,
+    Viewer,
+    holds_mark,
+)
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
     NAME_PATTERN,
@@ -485,8 +528,19 @@ from acb_common.studio_fields import (
     core_kind_of,
     title_key_of,
 )
-from acb_common.studio_flags import connection_gate_on, live_preview_on
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
+from acb_common.studio_flags import (
+    chat_render_on,
+    connection_gate_on,
+    live_preview_on,
+    record_sums_on,
+)
+from acb_common.studio_manifest import (
+    OBJECT_OP_CLASSES,
+    RENDER_OP,
+    UsesRef,
+    parse_uses,
+    reads_core,
+)
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
     HIERARCHY,
@@ -867,6 +921,17 @@ CARD_TITLES: dict[str, str] = {
     "delete": "Delete a record of {object}.",
 }
 
+#: BRAIN-3. The title of the card of a render. The object and the field are keys
+#: of the manifest, never a text of the caller. A file name is a value, so it
+#: goes in ``card.files`` and never in the title.
+RENDER_CARD_TITLE = "Make the PDF of a record of {object} in its field {field}."
+RENDER_CARD_REPLACES = "It replaces 1 file, and the old file is deleted."
+#: The stamp of the ask covers the record and not its lines, so the card says it.
+RENDER_CARD_LINES = "The PDF shows the record and its lines at the time it is made."
+#: The class line of a render that replaces a file. The class stays B, but the
+#: store deletes the old file, so "You can undo this" is false.
+RENDER_CARD_CLASS_LINE = "You cannot undo this: the old file is deleted."
+
 #: The 503 of a catalog that fails, and the 404 of an object that the package
 #: does not hold. Each is one sentence that a model can act on.
 CATALOG_DOWN = "The action catalog is not available now, so try the action again later."
@@ -935,6 +1000,19 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 #: Round 2 (P0). A publish of the package came between the read and the write.
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
+#: SHARE-1a. The 409 of a viewer when the grants of an object of the newest publish differ
+#: from the ones of the installed version. The code is :data:`APP_CHANGED`.
+ACCESS_CHANGED_TEXT = (
+    "The access rules of this app changed after it was installed. "
+    "Ask the owner of the app to update it, then try again.")
+#: SHARE-1a. The one text of a viewer's body that names a field or an object
+#: which the installed version does not declare. It echoes no name.
+NOT_INSTALLED_TEXT = (
+    "This save names a field that the installed version of this app does not have, "
+    "so open the app again and resend.")
+#: SHARE-1a. The one text of a refusal by a part of a newer version.
+NEWER_RULE_TEXT = (
+    "A newer version of this app refuses this save. Ask the owner of the app to update it.")
 #: D13c-3. A render needs a live version that holds its object. The code and
 #: the status are those of :data:`NOT_PUBLISHED`.
 NO_LIVE_VERSION_TEXT = (
@@ -988,6 +1066,10 @@ class _Outcome:
     refusal: str | None = None
     #: WS-STU I9a. The connection need behind a ``needs_connection`` refusal.
     unmet: _Unmet | None = None
+    #: SHARE-2c. Where the answer goes, for each viewer of the call. Only
+    #: :func:`invoke_action` sets it. None (a workflow, a run with no viewer)
+    #: shows no sensitive value.
+    surface: str | None = None
     record: objects_store.Record | None = None
     page: objects_store.RecordPage | None = None
     #: REL-R1. The titles of the records that the relation cells of a get or a list
@@ -1003,6 +1085,11 @@ class _Outcome:
     core_pending: _CorePending | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
+    #: BRAIN-2b. True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, so an
+    #: aggregate gives the names of its relation groups. :func:`_run_executor` sets it.
+    sums: bool = False
+    #: BRAIN-2b. True when a declared list ran as an aggregate.
+    summed_list: bool = False
     #: One page of the history of a record (C4a-2).
     history: objects_store.ChangePage | None = None
     #: One page of the runs of a record (D22c-1). Typed loosely, because the
@@ -1039,6 +1126,9 @@ class _Outcome:
     #: of their lines field, each list in the order of the body. The audit row
     #: holds their count only.
     lines: dict[str, list[str]] | None = None
+    #: BRAIN-3. True when a delegated HTTP call may ask for a render or spend
+    #: one. Only :func:`invoke_action` sets it, so no workflow has it.
+    chat_render: bool = False
     #: J2a. True when the last run of :func:`_check` read the app as a
     #: viewer, through an install, and not as its owner.
     viewer: bool = False
@@ -1112,7 +1202,8 @@ class _Outcome:
 
 #: What the door reads an action of: the package of its owner with the manifest
 #: of the PUBLISHED version (STU-RUN-2), or the installed version that a viewer
-#: reads (J2a). Both hold ``id`` and ``manifest``. A viewer's app reaches only the read executors.
+#: reads (J2a). Both hold ``id`` and ``manifest``. A viewer's app reaches the read
+#: executors, and since SHARE-1a the direct write of an object that a role writes.
 _App = packages_store.Package | _viewer.InstalledApp
 
 
@@ -1208,20 +1299,25 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
                 delegated: bool = False, viewer: bool = False,
                 preview: bool = False, door_ops: bool = False,
                 logic: bool = False, live: bool = False,
-                documents: bool = False) -> str | None:
+                documents: bool = False, writes: bool = False) -> str | None:
     """The refusal code of an action of *ref* and class *cls*, or None when
     an executor runs it. *cls* is None when no source gives the action a
     class. A class B or C object action runs for a *direct* call when
     :data:`DIRECT_EXECUTORS` holds it (B2c-1). For a *delegated* call it asks
     the member first, when :data:`DELEGATED_EXECUTORS` holds it (B2c-2a). A
     *viewer* (J2a) runs no class B or C action, whatever the proof, and a
-    preview does not change that.
+    preview does not change that. SHARE-1a: with *writes* (a role of the viewer
+    writes the object), a *direct* call that is no *preview* runs a write of
+    :data:`DIRECT_EXECUTORS`.
     For a *preview* (G4), each class B or C action passes: an object write
     runs and rolls back, and each other source gets a simulated result.
+    SHARE-2c: an object write and a logic module need a *direct* call too. A
+    rule over a sensitive value answers each try, so a preview with no proof
+    would tell the value, one try at a time, with no card.
     Class X and an id outside the catalog stay refused. A class A door op
     runs only with *door_ops*, the switch of B2b-2b. A logic module (B4a) runs
     only with *logic*, the switch of ``STUDIO_LOGIC_ORGS``. It is class B, and
-    it needs a *direct* call or a *preview*. It is never delegated.
+    it needs a *direct* call, also in a *preview*. It is never delegated.
     An MCP tool (B1b-1) gets :data:`SOURCE_NOT_OPEN` for each class but X.
     A preview of it is never simulated, so it sends nothing. One exception
     (I11a): a class A tool in a *preview* of a member who is no viewer, with
@@ -1230,8 +1326,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     A render of a record (D13c, ``object:<name>.render``) runs only with
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
-    simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`, and the
-    door builds no card."""
+    simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`.
+    :func:`_chat_render_open` (BRAIN-3) lifts that for a render of the chat."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -1241,14 +1337,15 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
             return None
         return SOURCE_NOT_OPEN
     if ref.source == "logic":
-        return _switched_refusal(logic, viewer, direct, preview)
+        return _switched_refusal(logic, viewer, direct, False)
     if ref.source == "object" and ref.op == RENDER_OP:
         return _switched_refusal(documents, viewer, direct, preview)
     if cls in ("B", "C") and viewer:
-        return READ_ONLY
+        mine = writes and direct and not preview and (ref.source, ref.op) in DIRECT_EXECUTORS
+        return None if mine else READ_ONLY
     if cls in ("B", "C"):
         key = (ref.source, ref.op)
-        if preview and (ref.source != "object" or key in DIRECT_EXECUTORS):
+        if preview and ref.source != "object":
             return None
         if (direct and key in DIRECT_EXECUTORS) or (delegated and key in DELEGATED_EXECUTORS):
             return None
@@ -1262,12 +1359,22 @@ def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> st
     """The refusal of a class B action behind its own switch: a logic module
     (B4a) and a render (D13c). With the switch *on* off it is
     :data:`SOURCE_NOT_OPEN`. A viewer gets :data:`READ_ONLY`. A direct call
-    and a preview pass, and each other call gets :data:`APPROVAL_REQUIRED`."""
+    and a *preview* that runs nothing (the render) pass, and each other call
+    gets :data:`APPROVAL_REQUIRED`."""
     if not on:
         return SOURCE_NOT_OPEN
     if viewer:
         return READ_ONLY
     return None if direct or preview else APPROVAL_REQUIRED
+
+
+def _chat_render_open(ref: UsesRef, out: _Outcome, org: str | None) -> bool:
+    """BRAIN-3. True when the only refusal of the render *ref* is the missing
+    approval, the call is a delegated HTTP call, and the flag holds the org. So
+    a viewer, a dark ``STUDIO_DOCUMENTS_ORGS`` and a workflow stay refused.
+    :func:`_check` asks it at each run, so a flag that went off stops a spend."""
+    return (out.chat_render and ref.op == RENDER_OP
+            and out.refusal == APPROVAL_REQUIRED and chat_render_on(org))
 
 
 def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
@@ -1282,6 +1389,9 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
     if user.agent is not None:
         return OUTSIDE_AGENT, None
     door = app_manifests.door_op(ref.app, ref.op)
+    if door is None and flags.core_reads_allowed(user.organization_id):
+        # BRAIN-8a: a CRM record or a project task, as the caller.
+        door = app_manifests.studio_read_op(ref.app, ref.op)
     if door is None:
         return NOT_IN_CATALOG, None
     path = door.route.path
@@ -1351,21 +1461,26 @@ def _list_input(raw: bytes) -> dict[str, Any]:
     return payload
 
 
-def _row_viewer(member: str) -> Viewer:
+def _row_viewer(member: str, package: _App | None = None, org: str | None = None,
+                surface: str | None = None) -> Viewer:
     """The viewer of a call (C8a): the session's member, and never a body.
 
-    The door reaches the executors for the owner of the package and, since
-    J2a, for a viewer of an install (``InstalledApp``). The store reads the
-    owner from the ``apps`` row, and the owner passes every row rule, so the
-    owner reads and writes as before C8a. A viewer who is not the owner gets
-    no role from the role map yet, so the rules treat it as a bound viewer. C8b gives a member who is not the owner
-    the roles of the role map of the install. It resolves them here, in the
-    session of the second check, and again at a spend.
+    The store reads the owner from the ``apps`` row, and the owner passes every
+    row rule. SHARE-1a: for a viewer of an install, *package* holds the roles
+    that the install gives the member. ``package_host.viewer.row_viewer`` is the
+    one helper that turns them into a viewer, while ``STUDIO_APP_ROLES_ORGS``
+    holds *org*. The door calls it with the package of the check that ran in
+    this session, so the second check resolves the roles again.
 
     B6a: a run with no viewer (:func:`run_as_read`) calls it too, with the
-    ``run_as`` member that the install row names, so that member's rules bind
-    the run."""
-    return Viewer(member)
+    ``run_as`` member and the install that the row names. So the rules, and the
+    roles of that install, bind the run.
+
+    SHARE-2c: *surface* is ``out.surface`` for a call at the door
+    (:func:`invoke_action`). A caller that passes none gets no sensitive value."""
+    if isinstance(package, _viewer.InstalledApp):
+        return _viewer.row_viewer(member, package, org, surface=surface)
+    return Viewer(member, surface=surface)
 
 
 def _installed_object(package: _App, name: str) -> bool:
@@ -1570,7 +1685,9 @@ async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str
                 only_keys=(package.field_keys(target.name)
                            if isinstance(package, _viewer.InstalledApp) else None),
                 budget_s=left)
-    except (objects_store.ObjectStoreError, studio_query.QueryError, DBAPIError) as exc:
+    except (objects_store.ObjectStoreError, studio_query.QueryError, DBAPIError,
+            AccessChanged) as exc:
+        # SHARE-1a: a target whose access changed after the install gives no title.
         _stop_if_cancelled(exc)
         if isinstance(exc, ProgrammingError):
             raise  # a fault of the statement itself, never a reason for None
@@ -1828,8 +1945,36 @@ async def _run_object_aggregate(db: Any, package: _App, ref: UsesRef,
         return
     if result is None:
         out.object_missing = True
-    else:
-        out.aggregate = result
+        return
+    out.aggregate = result
+    if out.sums:
+        core = _CorePending() if out.core_names else None
+        out.names = await _relation_names(
+            db, package, obj, _group_records(body.get("group_by"), result), viewer, core=core) or None
+        out.core_pending = core
+
+
+def _group_records(group_by: Any, result: objects_store.AggregateResult) -> list[Any]:
+    """BRAIN-2b. The group keys of *result* as records with a cell for each
+    group field, so :func:`_relation_names` reads their names under the rules
+    of a list page. A key of a field that is no relation gives no name."""
+    specs = group_by if isinstance(group_by, list) else [group_by]
+    fields = [g["field"] for g in specs if isinstance(g, dict) and isinstance(g.get("field"), str)]
+    keys = ([(c.key, c.key2) for c in result.cells] if result.cells
+            else [(g.key,) for g in result.groups])
+    return [SimpleNamespace(data={f: {"id": k} for f, k in zip(fields, row, strict=False)})
+            for row in keys]
+
+
+def _wants_sums(ref: UsesRef, raw: bytes, out: _Outcome) -> bool:
+    """BRAIN-2b. True when a call of a declared list asks for an aggregate: the
+    flag holds the org, and the body has ``measures`` or ``group_by``. A list
+    gives the same rows under the same rules, so it needs no new right. Only
+    :func:`_run_read` of the door asks this, so a run with ``run_as`` never sums a list."""
+    if not out.sums or ref.op != "list" or not raw:
+        return False
+    body = _json_object(raw)
+    return body is not None and ("measures" in body or "group_by" in body)
 
 
 def _history_input(raw: bytes) -> tuple[str, int | None, int | None] | None:
@@ -2159,7 +2304,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     J2a: when *member* owns no such package and ``PACKAGE_HOST_ORGS`` holds
     *org*, the member reads the INSTALLED version through
     ``package_host/viewer.py``, and the declarations are those of that
-    version. A viewer runs no class B or C action (``read_only``). A draft, a
+    version. A viewer runs no class B or C action (``read_only``), but for the
+    direct write that a role gives (SHARE-1a, :func:`refusal_for`). A draft, a
     paused, an archived and an expired install raise the same 404, at each run.
 
     J3a: a paused package of *member* refuses each action with
@@ -2237,7 +2383,11 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
-                                  documents=flags.documents_allowed(org))
+                                  documents=flags.documents_allowed(org),
+                                  writes=installed is not None and _viewer.may_save(
+                                      installed, _row_viewer(member, installed, org), str(ref.object)))
+        if _chat_render_open(ref, out, org):
+            out.refusal = None
     elif ref.source == "logic":
         # B4a: the class is fixed by the contract. A dark org gets source_not_open,
         # and a name that no module holds gets not_in_catalog.
@@ -2250,6 +2400,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                                   logic=opened)
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
+    if (out.viewer and out.refusal is None and out.cls in ("B", "C")
+            and reads_core(package.manifest)):
+        # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
+        # CRM records or tasks as the viewer never saves for that viewer. A
+        # saved copy would reach the owner of the app.
+        out.refusal = READ_ONLY
     return package, ref
 
 
@@ -2319,6 +2475,13 @@ def _refused(code: str, message: str, rule: str | None = None,
         "code": code, "message": message, "rule": rule, "fieldErrors": errors}))
 
 
+def _access_changed() -> _Fail:
+    """SHARE-1a. The 409 of a viewer whose installed access is not the access of
+    the newest publish. It names no object and no role."""
+    return _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
+        "code": APP_CHANGED, "message": ACCESS_CHANGED_TEXT}))
+
+
 @dataclasses.dataclass(frozen=True)
 class _Line:
     """One line of a save (C13): its lines field, its place in that list (from
@@ -2349,6 +2512,8 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
     is a subclass too. Its sentence is of the whole save, so it names no line."""
     if isinstance(exc, objects_store.StoreBusy):
         out.fail = _busy()
+    elif isinstance(exc, AccessChanged):
+        out.fail = _access_changed()
     elif isinstance(exc, objects_store.RecordNotFound) and line is None:
         out.missing = True
     elif isinstance(exc, objects_store.RecordNotFound):
@@ -2439,7 +2604,63 @@ def _split_lines(op: str, obj: objects_store.StudioObject,
     return data, lines
 
 
-async def _line_writes(db: Any, package: packages_store.Package,
+def _not_installed(package: _App, object_name: str, data: Any, lines: list[_Line]) -> bool:
+    """SHARE-1a. True when the save of a viewer names a key or a line object that
+    the installed version does not declare. The owner is never refused here,
+    because the owner writes the rows of the newest publish."""
+    if not isinstance(package, _viewer.InstalledApp):
+        return False
+    if not set(data or {}) <= package.field_keys(object_name):
+        return True
+    return any(line.to not in package.object_names
+               or not set(line.data) <= package.field_keys(line.to) for line in lines)
+
+
+def _installed_save(package: _App, op: str, obj: objects_store.StudioObject,
+                    body: dict[str, Any]) -> tuple[Any, list[_Line]] | _Fail:
+    """:func:`_split_lines`, with the check of SHARE-1a on the body before it and
+    on the lines after it. So a refusal of a line names no key of a newer version."""
+    if _not_installed(package, obj.name, body.get("data"), []):
+        return _refused(FIELD_INVALID, NOT_INSTALLED_TEXT)
+    split = _split_lines(op, obj, body)
+    if not isinstance(split, _Fail) and _not_installed(package, obj.name, None, split[1]):
+        return _refused(FIELD_INVALID, NOT_INSTALLED_TEXT)
+    return split
+
+
+async def _newer_names(db: Any, package: _viewer.InstalledApp) -> frozenset[str]:
+    """SHARE-1a. The names of the newest publish that the installed version does
+    not hold: objects, field keys, and rules that are new or that changed."""
+    out: set[str] = set()
+    for obj in await objects_store.list_objects(db, package.id):
+        if obj.name not in package.object_names:
+            out.add(obj.name)
+        out |= {f.key for f in obj.fields} - package.field_keys(obj.name)
+        mine = {r.name: r for r in package.project(obj).constraints}
+        out |= {r.name for r in obj.constraints if mine.get(r.name) != r}
+    return frozenset(out)
+
+
+async def _hide_newer(db: Any, package: _App, out: _Outcome, exc: Exception) -> None:
+    """SHARE-1a. Replace the refusal *exc* of a viewer's write on *out* when it
+    names a part of a newer version. The store checks the newest publish, so its
+    text can name a key or a rule that the installed version never showed."""
+    if not isinstance(package, _viewer.InstalledApp) or out.fail is None \
+            or out.fail.error.status_code != 422:
+        return
+    newer = await _newer_names(db, package)
+    named = {str(n) for n in (getattr(exc, "rule", None), getattr(exc, "field", None),
+                              getattr(exc, "object", None)) if n is not None}
+    named |= set(_TICKED.findall(str(exc)))
+    if named & newer:
+        out.fail = _refused(RECORD_INVALID, NEWER_RULE_TEXT)
+
+
+#: A name that a text of the store puts in backticks.
+_TICKED = re.compile(r"`([^`]+)`")
+
+
+async def _line_writes(db: Any, package: _App,
                        lines: list[_Line]) -> list[objects_store.Write] | None:
     """The writes of *lines*, each linked to the record write at place 0. None
     when the package holds no object that a lines field names."""
@@ -2475,7 +2696,7 @@ RECORD_EVENT_TYPES = {"create": "studio.record.created", "update": "studio.recor
                       "delete": "studio.record.deleted"}
 
 
-def _record_payload(package: packages_store.Package, obj: Any, op: str, record_id: str,
+def _record_payload(package: _App, obj: Any, op: str, record_id: str,
                     member: str, changed: list[str]) -> dict[str, Any]:
     """The payload of a record event (C3). It holds ids, the object name and the
     keys of the changed fields. It holds no field value, so a restricted field
@@ -2510,16 +2731,23 @@ async def _emit_record_event(out: _Outcome, org: str) -> None:
         _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
 
 
-async def _do_object_write(db: Any, member: str, package: packages_store.Package,
+async def _do_object_write(db: Any, member: str, package: _App,
                            ref: UsesRef, raw: bytes, out: _Outcome, *,
-                           via: tuple[str, str] | None = None) -> None:
+                           via: tuple[str, str] | None = None,
+                           org: str | None = None) -> None:
     """Run one create, update or delete as *member*, through ONE
     ``apply_writes`` call. The record is the first write, and each of its
     lines (C13) follows it, so the record and its lines are saved all or none.
     It sets *out* and never raises an ``HTTPException``. The caller writes the
-    audit row. *via* goes to the change history of the store (C4a-1). Two
+    audit row. *via* goes to the change history of the store (C4a-1). Three
     callers set it: :func:`run_workflow_write`, from its own arguments, and
-    :func:`_run_spend`, for the request that it spent."""
+    :func:`_run_spend` and :func:`_render_store` (BRAIN-3), for the request that
+    each one spent.
+
+    SHARE-1a: *package* is an ``InstalledApp`` for a direct write of a viewer
+    whose role writes the object. Only :func:`_run_object_write` passes one,
+    with the *org* of the session. Then the installed version binds the body and
+    the answer (:func:`_not_installed`, ``project_record``)."""
     op = str(ref.op)
     body = _write_input(op, raw)
     if body is None:
@@ -2532,10 +2760,10 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
             db, str(ref.object), package_id=package.id)
     except objects_store.ObjectStoreError:
         obj = None
-    if obj is None:
+    if obj is None or not _installed_object(package, obj.name):
         out.object_missing = True
         return
-    split = _split_lines(op, obj, body)
+    split = _installed_save(package, op, obj, body)
     if isinstance(split, _Fail):
         out.fail = split
         return
@@ -2547,7 +2775,7 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data)
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
-    viewer = _row_viewer(member)
+    viewer = _row_viewer(member, package, org, out.surface)
     # C4a-1: a direct write names no via, so its call stays as it was. A
     # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
@@ -2562,16 +2790,15 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
         out.event_change = change_ids[0] if change_ids else None
         if file_counts.claimed or file_counts.released:
             out.files_claimed, out.files_released = file_counts.claimed, file_counts.released
-    except objects_store.BatchError as exc:
-        # The SAVEPOINT of the batch rolled back, so the session is usable.
-        line = lines[exc.index - 1] if 0 < exc.index <= len(lines) else None
-        if not _set_write_error(out, exc.cause, line):
-            raise
-        return
     except Exception as exc:
-        # A refusal before the batch, such as an id that is not a UUID.
-        if not _set_write_error(out, exc):
+        # A BatchError: its SAVEPOINT rolled back, so the session is usable. Else a
+        # refusal before the batch, such as an id that is not a UUID.
+        batch = exc if isinstance(exc, objects_store.BatchError) else None
+        cause = exc if batch is None else batch.cause
+        line = lines[batch.index - 1] if batch and 0 < batch.index <= len(lines) else None
+        if not _set_write_error(out, cause, line):
             raise
+        await _hide_newer(db, package, out, cause)
         return
     done = answers[0]
     if op == "delete":
@@ -2590,6 +2817,9 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
             # the sum that the batch committed.
             out.record = await objects_store.get_record(
                 db, obj.id, done.id, package_id=package.id, viewer=viewer) or done
+        if isinstance(package, _viewer.InstalledApp):
+            # SHARE-1a: the values of the installed fields only, and no writer.
+            out.record = package.project_record(obj.name, out.record)
 
 
 def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
@@ -2666,7 +2896,8 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
     elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_LOGIC_INPUT)
     else:
-        viewer = _row_viewer(member)
+        # SHARE-2c: a module could write a value that it reads into any field.
+        viewer = _row_viewer(member, surface=SURFACE_LOGIC)
 
         async def audit(row: dict[str, Any]) -> None:
             await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
@@ -2732,8 +2963,10 @@ async def _emit_logic_events(out: _Outcome, org: str) -> None:
 def _submitted(out: _Outcome) -> bool:
     """E3-2a. True when the form submit of *out* ran and committed: a logic run
     that applied and was no replay, or an object write that ran. A refusal, a
-    fault, a preview and a viewer are False."""
-    if out.form_view is None or out.preview or out.viewer:
+    fault and a preview are False. SHARE-1a: a write of a viewer counts, because
+    a role gave it. A read of a viewer is False."""
+    if out.form_view is None or out.preview or (
+            out.viewer and out.cls not in ("B", "C")):
         return False
     if out.refusal is not None or out.fail is not None or out.too_large:
         return False
@@ -2760,8 +2993,9 @@ async def _emit_form_event(out: _Outcome, package_id: str, member: str) -> None:
         _log.warning("studio.invoke.form_event_failed", error=type(exc).__name__)
 
 
-async def _run_object_write(db: Any, member: str, package: packages_store.Package,
-                            ref: UsesRef, raw: bytes, out: _Outcome) -> None:
+async def _run_object_write(db: Any, member: str, package: _App,
+                            ref: UsesRef, raw: bytes, out: _Outcome,
+                            org: str | None = None) -> None:
     """The write and its audit row, in the ONE session *db*. The audit row is
     written for each outcome that leaves the session usable. A failed audit
     raises, so ``tenant_session`` rolls the write back (B2c-1).
@@ -2770,7 +3004,7 @@ async def _run_object_write(db: Any, member: str, package: packages_store.Packag
     nothing, and the audit row names ``set_conflict``."""
     merged = _with_set(str(ref.op), raw, out)
     if merged is not None:
-        await _do_object_write(db, member, package, ref, merged, out)
+        await _do_object_write(db, member, package, ref, merged, out, org=org)
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
@@ -2924,7 +3158,8 @@ def _ask_key(digest: str) -> str:
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
-                        files: _AskFiles | None = None) -> app_requests.Opened:
+                        files: _AskFiles | None = None,
+                        title: str = "", class_line: str = "") -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
     the closed requests of the change.
@@ -2932,7 +3167,8 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
-    no id. Neither part is in the digest."""
+    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
+    a render that replaces a file its own *class_line*."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -2942,11 +3178,12 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         db, org=org, member=member, source="studio", app=REQUEST_APP,
         subject=package.id, op=out.action, cls=str(out.cls), call=call,
         idempotency_key=_ask_key(digest), connection_id=None,
-        via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(
+        via=REQUEST_VIA, title=title or " ".join(filter(None, (_card_title(ref), _files_line(
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
         app_name=package.name,
-        files=files.entries if files else None)
+        files=files.entries if files else None,
+        **({"class_line": class_line} if class_line else {}))
 
 
 def _card_title(ref: UsesRef) -> str:
@@ -3044,7 +3281,7 @@ async def _record_before(db: Any, member: str, package: packages_store.Package, 
         return {}, None
     try:
         rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
-                                             viewer=_row_viewer(member))
+                                             viewer=_row_viewer(member, surface=SURFACE_CHAT))
     except objects_store.StoreBusy:
         return _busy()
     except objects_store.ObjectStoreError:
@@ -3186,6 +3423,27 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
+async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
+                    split: tuple[Any, list[_Line]] | None) -> _Fail | None:
+    """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
+    value, from the check of the store (``objects_store.refuse_mark``). The write
+    would fail after the approval, so no card opens. It reads the object of a line
+    only when that line holds the mark. *split* is the answer of :func:`_split_lines`."""
+    data, lines = split or (None, [])
+    for line in (None, *lines):
+        target, sent = (obj, data) if line is None else (None, line.data)
+        if not holds_mark(sent):
+            continue
+        if line is not None:
+            target = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
+        try:
+            objects_store.refuse_mark(() if target is None else target.fields, sent)
+        except FieldError as exc:
+            return _refused(FIELD_INVALID, _at(line, exc.message),
+                            field=exc.field if line is None else line.key)
+    return None
+
+
 def _ask_refused(exc: HTTPException) -> _Fail:
     """A refusal of ``open_request`` in the shape of the door: ``code`` and
     ``message``. A call over 32 KiB of JSON is 413 ``payload_too_large``."""
@@ -3237,6 +3495,8 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     elif isinstance(split, _Fail):
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
+    elif (marked := await _ask_mark(db, package, obj, split)) is not None:
+        out.fail = marked
     else:
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
@@ -3733,7 +3993,11 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
         # C8a: the row rules and the hidden keys of the run_as member bind the
         # read. The viewer is that member, from the install row, never a caller.
         # REL-R1: the result of a run carries no names, so no names read runs.
-        await run(db, app, ref, raw, out, _row_viewer(member), names=False)
+        # SHARE-1a: the roles come from the map of THIS install, behind the flag.
+        try:
+            await run(db, app, ref, raw, out, _row_viewer(member, app, org), names=False)
+        except AccessChanged:
+            out.fail = _access_changed()
 
 
 def _run_as_detail(out: _Outcome, *, member: str | None, install_id: str,
@@ -3826,13 +4090,15 @@ def _mode(first: UsesRef | None, direct: bool, delegated: bool,
     runs at once for a direct call (B2c-1). Each other write is delegated
     (B2c-2a): with no *request_id* it asks, and with one it spends. A render
     (D13c) is ``render`` for a direct call, and ``preview`` in a preview,
-    which runs nothing and answers a simulated result."""
+    which runs nothing and answers a simulated result. BRAIN-3: a delegated
+    render asks or spends too, after ``_check`` opened it."""
     if first is not None and first.source == "logic":
         # B4a: a direct call or a preview runs. No other call gets here.
         return "preview" if preview else "direct" if direct else "none"
     if first is not None and first.source == "object" and first.op == RENDER_OP:
-        # D13c: a direct call or a preview. No other call gets here.
-        return "preview" if preview else RENDER_MODE if direct else "none"
+        # D13c: a direct call or a preview. BRAIN-3: or a delegated call.
+        asks = "none" if not delegated else "ask" if request_id is None else "spend"
+        return "preview" if preview else RENDER_MODE if direct else asks
     if first is None or (first.source, first.op) not in DIRECT_EXECUTORS:
         return "read"
     if preview:
@@ -3908,7 +4174,7 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
         out.fail = _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
             "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": exc.field}))
         return
-    answer = await door_op.run(request, call, lowered)
+    answer = await door_op.run(request, call, lowered, door_op.size_of(door, call))
     out.door_status = answer.status
     if answer.reply is not None:
         out.door_reply = answer.reply
@@ -3918,6 +4184,8 @@ async def _run_door_op(request: Request, door: DoorOp, raw: bytes, out: _Outcome
             "code": APP_UNAVAILABLE, "message": APP_DOWN}, headers=headers))
     else:
         out.door_result = {"result": answer.result, "truncated": answer.truncated}
+        if answer.page_size_fits is not None:
+            out.door_result["page_size_fits"] = answer.page_size_fits
 
 
 #: I11a. The codes of a live read that failed, with their status and one
@@ -4086,6 +4354,33 @@ async def _run_live(request: Request, user: UserContext, pid: str, action: str,
     await _run_live_read(org, member, ref, raw, out, user.has_permission)
 
 
+async def _run_viewer_write(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
+                            out: _Outcome, org: str, *, open_: bool) -> None:
+    """A write that the second check left to a viewer (SHARE-1a). *open_* is True
+    for a direct write with a writer slot, and the check passed it only when a
+    role of the viewer writes the object. A preview, an ask and a spend of a
+    viewer stop here (J2a), whatever the class says."""
+    if open_:
+        await _run_object_write(db, member, package, ref, raw, out, org)
+    else:
+        out.refusal = READ_ONLY
+
+
+async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
+                    out: _Outcome, org: str) -> None:
+    """One read of an object. SHARE-1a: the grants of the newest publish that
+    differ from the installed ones give a viewer 409 ``app_changed``. The error
+    comes from a check of the store and not from a statement, so the session
+    stays usable. BRAIN-2b: a sum on a declared list runs the aggregate with
+    the SAME viewer, so the roles of the install bind the sum too."""
+    out.summed_list = _wants_sums(ref, raw, out)
+    run = _run_object_aggregate if out.summed_list else _READS[str(ref.op)]
+    try:
+        await run(db, package, ref, raw, out, _row_viewer(member, package, org, out.surface))
+    except AccessChanged:
+        out.fail = _access_changed()
+
+
 async def _run_executor(request: Request, user: UserContext, pid: str, action: str,
                         out: _Outcome, direct: bool, delegated: bool, mode: str,
                         request_id: str | None, preview: bool = False,
@@ -4122,6 +4417,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # task, a person and a project) while the flag holds the org. Their names
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
+    out.sums = mode == "read" and record_sums_on(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
     reads = mode in ("read", DOOR_OP_MODE) and out.viewer
@@ -4145,9 +4441,8 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 return
             elif (ref.source, ref.op) in DIRECT_EXECUTORS:
                 if not isinstance(package, packages_store.Package):
-                    # J2a: a viewer never reaches a write, whatever the class says.
-                    # A preview write of a viewer stops here too.
-                    out.refusal = READ_ONLY
+                    await _run_viewer_write(db, member, package, ref, raw, out, org,
+                                            open_=mode == "direct" and direct and admitted)
                     return
                 if mode == "preview" and admitted:
                     # G4: the write runs and rolls back. It never commits.
@@ -4171,7 +4466,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 out.refusal = SOURCE_NOT_OPEN
                 return
             else:
-                await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member))
+                await _run_read(db, member, package, ref, raw, out, org)
         # B2b-2b: a door op comes here. REL-R4a: a get or a list comes here
         # too. The session of the second check is closed, so the door holds no
         # connection while the app runs or while the core readers read the names.
@@ -4455,7 +4750,7 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     if refused is not None:
         _set_write_error(out, refused)
         return None
-    viewer = _row_viewer(member)
+    viewer = _row_viewer(member, surface=SURFACE_EXPORT)
     rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id, viewer=viewer)
     if rec is None:
         out.missing = True
@@ -4524,6 +4819,18 @@ async def _render_write(db: Any, member: str, package: packages_store.Package, r
     goes through :func:`_do_object_write`, as an update. Each refusal after
     the file rolls the SAVEPOINT back, so no file row stays. The audit row is
     written in this session, so a failed audit rolls the whole write back."""
+    await _render_into(db, member, package, ref, read, title, pdf, out)
+    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
+async def _render_into(db: Any, member: str, package: packages_store.Package, ref: UsesRef,
+                       read: _RenderRead, title: str, pdf: bytes, out: _Outcome, *,
+                       via: tuple[str, str] | None = None) -> None:
+    """The write of session B with no audit row: the object again, its file
+    field, then :func:`_render_store`. The render of the chat (BRAIN-3) runs it
+    in the SAVEPOINT of its spend, and *via* names its request in the history."""
     try:
         obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
     except objects_store.ObjectStoreError:
@@ -4534,15 +4841,13 @@ async def _render_write(db: Any, member: str, package: packages_store.Package, r
         # The field spec of now, from this session's own object read.
         out.fail = bad
     else:
-        await _render_store(db, member, package, obj, read, title, pdf, out)
-    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
-                              detail=_audit_detail(out))
-    out.audited = True
+        await _render_store(db, member, package, obj, read, title, pdf, out, via=via)
 
 
 async def _render_store(db: Any, member: str, package: packages_store.Package,
                         obj: objects_store.StudioObject, read: _RenderRead, title: str,
-                        pdf: bytes, out: _Outcome) -> None:
+                        pdf: bytes, out: _Outcome, *,
+                        via: tuple[str, str] | None = None) -> None:
     """The lock, the compare and the one SAVEPOINT of the file, the field and
     the sweep. D13c-3: after the write of the field, the sweep deletes each
     older file row of the same record and field. So the new row, the field
@@ -4551,8 +4856,8 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     a viewer the file only at that version."""
     try:
         rec = await objects_store.lock_record(
-            db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
-            updated_at=read.record.updated_at)
+            db, obj.id, read.record.id, package_id=package.id,
+            viewer=_row_viewer(member, surface=SURFACE_EXPORT), updated_at=read.record.updated_at)
     except objects_store.RecordChanged:
         out.fail = _record_changed()
         return
@@ -4587,7 +4892,7 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
                 field_key=read.field, name=name, mime="application/pdf", content=pdf,
                 app_version=read.version)
             body = json.dumps({"id": rec.id, "data": {read.field: {"id": fid}}}).encode("utf-8")
-            await _do_object_write(db, member, package, update, body, out)
+            await _do_object_write(db, member, package, update, body, out, via=via)
             if not _wrote(out):
                 # _do_object_write sets out and never raises, so the door
                 # raises here and the file row goes with the SAVEPOINT.
@@ -4623,8 +4928,10 @@ def _render_status(out: _Outcome) -> int:
 
 
 async def _run_render(request: Request, user: UserContext, pid: str, action: str,
-                      out: _Outcome) -> None:
+                      out: _Outcome, request_id: str | None = None) -> None:
     """One direct render of one record into one PDF in its file field (D13c).
+    BRAIN-3: with a *request_id*, the spend of an approved render of the chat
+    (:func:`_render_spend_steps`), with the same one log line.
 
     The order binds (point 5). The first check ran in ``invoke_action``, and
     it read no body. Here: (b) the body, with no session open, then session A
@@ -4640,7 +4947,10 @@ async def _run_render(request: Request, user: UserContext, pid: str, action: str
     first_uses = out.uses
     raised: int | None = None
     try:
-        await _render_steps(request, member, org, pid, action, out, first_uses)
+        if request_id is None:
+            await _render_steps(request, member, org, pid, action, out, first_uses)
+        else:
+            await _render_spend_steps(member, org, pid, action, out, first_uses, request_id)
     except HTTPException as exc:
         # A later ``_check`` raises 404 for a package that went. The log
         # line names that status, not the status of *out*.
@@ -4685,14 +4995,222 @@ async def _render_steps(request: Request, member: str, org: str, pid: str, actio
             await _render_write(db, member, owned, ref, read, title, pdf, out)
 
 
+# ── The render from the chat (BRAIN-3) ────────────────────────────────────
+
+
+@dataclasses.dataclass(frozen=True)
+class _AskedRender:
+    """The approved request of one render: its id, its binding, the digest of
+    its stored call, and the call."""
+
+    request_id: str
+    binding: str
+    digest: str
+    call: Mapping[str, Any]
+
+
+async def _run_render_ask(request: Request, user: UserContext, pid: str, action: str,
+                          out: _Outcome) -> None:
+    """The ask of a render: each check of :func:`_render_read`, then one card.
+    It starts no child process and writes no file. The audit row commits with
+    the request. A refused read opens no card, and ``invoke_action`` audits it."""
+    member, org, first_uses = str(user.email), str(user.organization_id or ""), out.uses
+    raw = await _read_body(request)
+    if raw is None:
+        out.too_large = True
+        return
+    async with _tenant_session() as db:
+        found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+        owned = _held_render(found, ref, out, first_uses)
+        if owned is None or ref is None:
+            return
+        read = await _render_read(db, member, owned, ref, raw, out)
+        if read is None:
+            return
+        await _open_render_card(db, org, member, owned, ref, read, out)
+        await record_app_audit_in(db, app_id=owned.id, user_email=member, kind="action",
+                                  detail=_audit_detail(out))
+        out.audited = True
+
+
+async def _open_render_card(db: Any, org: str, member: str, package: packages_store.Package,
+                            ref: UsesRef, read: _RenderRead, out: _Outcome) -> None:
+    """The card of one render. It names the object and the field in server words,
+    and the file that the PDF replaces as a value (``card.files``). The stored
+    call holds the id, the field and the ``updated_at`` of the record."""
+    old = _canon_file_ids(read.record.data.get(read.field))
+    names = await files_store.held_names(
+        db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id,
+        wanted=[(read.field, fid) for fid in old])
+    title = f"{RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)} {RENDER_CARD_LINES}"
+    call = _door_call(package.id, out.action, out.uses,
+                      {"id": read.record.id, "field": read.field},
+                      if_match=read.record.updated_at.isoformat())
+    try:
+        out.asked = await _open_or_find(
+            db, org=org, member=member, package=package, ref=ref, call=call,
+            binding=store.studio_binding(member, REQUEST_APP, package.id), out=out,
+            files=_AskFiles([], _field_entries(read.field, [], old, {}, names)),
+            title=f"{title} {RENDER_CARD_REPLACES}" if old else title,
+            class_line=RENDER_CARD_CLASS_LINE if old else "")
+    except HTTPException as exc:
+        # Each refusal of the store comes before its first write.
+        out.fail = _ask_refused(exc)
+    else:
+        out.request_id = out.asked.request_id
+
+
+async def _spend_asked(db: Any, org: str, member: str, asked: _AskedRender) -> store.Spent | None:
+    return await store.spend(db, org=org, request_id=asked.request_id, app=REQUEST_APP,
+                             member=member, binding=asked.binding, digest=asked.digest)
+
+
+async def _why_unspent(db: Any, org: str, member: str, asked: _AskedRender) -> _Fail:
+    return _spend_refused(await store.classify_refusal(
+        db, org=org, request_id=asked.request_id, app=REQUEST_APP, member=member,
+        binding=asked.binding, digest=asked.digest))
+
+
+async def _approved_render(db: Any, org: str, member: str, package: packages_store.Package,
+                           request_id: str, out: _Outcome) -> _AskedRender | None:
+    """Session A of a spend. The stored call of *request_id*, when the member
+    can spend it now, else None with the refusal in *out*. The test is the one
+    spend statement in a SAVEPOINT that always rolls back. So no child process
+    starts for a request that waits, was declined, expired or ran, and the
+    request stays approved until session B spends it."""
+    binding = store.studio_binding(member, REQUEST_APP, package.id)
+    stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
+    call = (stored or {}).get("call") or {}
+    asked = _AskedRender(request_id, binding, store.call_digest(
+        _door_call(package.id, out.action, out.uses, call.get("body"),
+                   if_match=call.get("if_match")), binding), call)
+    spent: store.Spent | None = None
+    try:
+        async with db.begin_nested():
+            spent = await _spend_asked(db, org, member, asked)
+            raise _Undo
+    except _Undo:
+        pass
+    if spent is None:
+        out.fail = await _why_unspent(db, org, member, asked)
+        return None
+    return asked
+
+
+def _same_stamp(call: Mapping[str, Any], record: objects_store.Record) -> bool:
+    """True when *record* did not change after the ask. It fails closed: a stored
+    call with no stamp, or with a bad one, is a record that moved. It does not
+    cover the lines of the record: the card says so (``RENDER_CARD_LINES``)."""
+    try:
+        return datetime.fromisoformat(_stamps(call.get("if_match"))[RECORD_STAMP]) \
+            == record.updated_at
+    except (KeyError, ValueError):
+        return False
+
+
+async def _close_render(db: Any, org: str, member: str, package_id: str, asked: _AskedRender,
+                        out: _Outcome) -> None:
+    """Close the request of a render that a second try refuses again (task
+    5937), with its audit row, in the session *db*. A 429 or a 5xx closes
+    nothing. When the close finds no approved request, another resend spent or
+    closed it first, so the answer names that and not the moved record."""
+    if not _closes_request(out):
+        return
+    detail = out.fail.error.detail if out.fail is not None else None
+    code = str(detail.get("code", "")) if isinstance(detail, dict) else ""
+    if not await app_requests.close_unrun(db, org=org, member=member,
+                                          request_id=asked.request_id,
+                                          code=code or "write_refused"):
+        out.missing = out.object_missing = False
+        out.fail = await _why_unspent(db, org, member, asked)
+    await record_app_audit_in(db, app_id=package_id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
+async def _render_spend_steps(member: str, org: str, pid: str, action: str, out: _Outcome,
+                              first_uses: str | None, request_id: str) -> None:
+    """The spend of an approved render. It reads no byte of the body. Session A
+    checks the member, the app, the approval and the stamp. Then the PDF is made
+    with NO session open and NO writer slot held. Session B checks the member and
+    the app again, and :func:`_spend_render` spends and writes. The lock of the
+    record compares its ``updated_at`` with session A, which matched the ask."""
+    out.request_id = _uuid_or_none(request_id)
+    async with _tenant_session() as db:
+        found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+        owned = _held_render(found, ref, out, first_uses)
+        if owned is None or ref is None:
+            return
+        asked = await _approved_render(db, org, member, owned, request_id, out)
+        if asked is None:
+            return
+        read = await _render_read(db, member, owned, ref,
+                                  store.body_bytes(asked.call.get("body")), out)
+        if read is not None and not _same_stamp(asked.call, read.record):
+            read, out.fail = None, _Fail("refused", RECORD_CHANGED, HTTPException(
+                status_code=409, detail={"code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
+        if read is None:
+            await _close_render(db, org, member, owned.id, asked, out)
+            return
+    # No session is open and no writer slot is held from here to the spend.
+    made = await _render_pdf(read, member, org, out)
+    if made is None:
+        if _closes_request(out):
+            async with _tenant_session() as db:
+                await _close_render(db, org, member, owned.id, asked, out)
+        return
+    title, pdf = made
+    with _writer_slot(org, True) as admitted:
+        if not admitted:
+            # No session was opened, so no audit row can be written.
+            out.fail, out.audited = _busy(), True
+            return
+        async with _tenant_session() as db:
+            found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+            owned = _held_render(found, ref, out, first_uses)
+            if owned is None or ref is None:
+                return
+            await _spend_render(db, org, member, owned, ref, asked, read, title, pdf, out)
+
+
+async def _spend_render(db: Any, org: str, member: str, package: packages_store.Package,
+                        ref: UsesRef, asked: _AskedRender, read: _RenderRead, title: str,
+                        pdf: bytes, out: _Outcome) -> None:
+    """Session B of a spend: the spend, the file and the field in ONE SAVEPOINT,
+    then the audit row, in one transaction. The spend comes first, so of two
+    resends one waits on the row and then finds it spent. A write that did not
+    run rolls the spend back. The history names the agent and the request."""
+    spent: store.Spent | None = None
+    try:
+        async with db.begin_nested():
+            spent = await _spend_asked(db, org, member, asked)
+            if spent is None:
+                raise _Undo
+            await _render_into(db, member, package, ref, read, title, pdf, out,
+                               via=(AGENT_VIA, str(out.request_id)))
+            if out.rendered is None:
+                raise _Undo
+    except _Undo:
+        pass
+    if spent is None:
+        out.fail = await _why_unspent(db, org, member, asked)
+    elif out.rendered is None and _closes_request(out):
+        await _close_render(db, org, member, package.id, asked, out)
+        return
+    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
 async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
                     out: _Outcome, ref: UsesRef, direct: bool, delegated: bool, mode: str,
                     request_id: str | None, preview: bool) -> None:
     """Run the object action *ref* by its *mode*. Each action but a render
     runs in :func:`_run_executor`. A render (D13c) does not: its preview only
     simulates, so it reads no body and starts no child process (G4), and a
-    direct call runs :func:`_run_render`. ``refusal_for`` refused each other
-    call of a render, so each other mode fails closed. A click write (STU-L1e)
+    direct call runs :func:`_run_render`. BRAIN-3: a delegated call that
+    ``_check`` opened asks or spends. ``refusal_for`` refused each other call
+    of a render, so each other mode fails closed. A click write (STU-L1e)
     runs :func:`_run_click`."""
     if out.click:
         await _run_click(request, user, pid, action, out, mode)
@@ -4703,6 +5221,10 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
         out.preview = out.simulated = True
     elif mode == RENDER_MODE:
         await _run_render(request, user, pid, action, out)
+    elif mode == "ask":
+        await _run_render_ask(request, user, pid, action, out)
+    elif mode == "spend":
+        await _run_render(request, user, pid, action, out, str(request_id))
     else:
         out.refusal = APPROVAL_REQUIRED
 
@@ -4872,6 +5394,8 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
                               "class": _cap(out.cls), "outcome": outcome}
     if out.preview:
         detail["preview"] = True
+    if out.summed_list:
+        detail["mode"] = "aggregate"  # BRAIN-2b: ``uses`` stays the declared list
     if reason is not None:
         detail["reason"] = reason
     if out.record_id is not None:
@@ -5021,7 +5545,7 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
     if out.page is not None:
         return {**dataclasses.asdict(out.page), **_names_of(out)}
     if out.aggregate is not None:
-        return _aggregate_answer(out.aggregate)
+        return {**_aggregate_answer(out.aggregate), **_names_of(out)}
     if out.tree is not None:
         return _tree_answer(out.tree)
     if out.history is not None:
@@ -5069,7 +5593,8 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
-    """REL-R1. The ``names`` key of a get or a list answer, or nothing."""
+    """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
+    answer, or nothing."""
     return {} if out.names is None else {"names": out.names}
 
 
@@ -5095,6 +5620,10 @@ async def invoke_action(
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
+    # SHARE-2c: the ONE place of the door that gives a surface. With no proof the
+    # answer may go to a model, so the call is a chat: Mira, an outside agent, an
+    # internal bearer, and each call on a box with no key for the proof.
+    out.surface = SURFACE_APP if direct else SURFACE_CHAT
     # E3-2a: the form view that the v2 proof binds, while STUDIO_PRESS_ORGS holds the org.
     out.form_view = _bound_view(request, user) if direct else None
     # B2c-2a: a call that is not direct is delegated only when it asks for a
@@ -5106,6 +5635,7 @@ async def invoke_action(
         user.organization_id)
     request_id = _request_id(request) if allowed else None
     delegated = allowed and (request_id is not None or _asks(request))
+    out.chat_render = delegated
     with preview_scope(preview):
         async with _tenant_session() as db:
             package, ref = await _check(db, user.email, pid, action, out, direct, delegated,

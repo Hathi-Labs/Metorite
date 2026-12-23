@@ -135,6 +135,17 @@ export interface ActionResult {
   ok: boolean;
   message?: string;
   data?: unknown;
+  /**
+   * Task 6499. True when the answer was lost, so the change may be stored. `ok` is false. Read the record again
+   * before a second try: a second create can store the record twice.
+   */
+  unsure?: boolean;
+}
+
+/** Task 6459. What the page can still send. `card` is true while an approval card waits for the member. */
+export interface PageChanges {
+  left: number;
+  card: boolean;
 }
 
 /**
@@ -144,6 +155,15 @@ export interface ActionResult {
  * live card draws its placeholder. `realDoor.test.ts` fails when the real door gets one.
  */
 export type FileAddress = (fileId: string) => string | null;
+
+/** STU-ART. One graphic of an app, as `door.asset` gives it. */
+export interface AssetBytes {
+  mime: string;
+  bytes: ArrayBuffer;
+}
+
+/** STU-ART. The grammar of a graphic name, as in the manifest key `assets`. */
+export const ASSET_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 
 /** The page's side of the seam. */
 export interface StudioDataDoor {
@@ -182,8 +202,15 @@ export interface StudioDataDoor {
    * when the member cancels. No byte goes from the frame to the parent.
    */
   pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** Task 6459. The door of a screen frame only: ask the parent how many changes this page can still send. Read it with `useChangesLeft`. */
+  changes?(): Promise<PageChanges>;
   /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
   download?(ref: FileRef): Promise<boolean>;
+  /**
+   * STU-ART (task 6545). The bytes of a graphic of the app, by its name (`ai_studio.md` §14 Group ART), or null
+   * when the app has none of that name. A live door reads the live map, and the preview door reads the draft.
+   */
+  asset?(name: string): Promise<AssetBytes | null>;
   /**
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did
@@ -419,7 +446,7 @@ export function gridData(
   // A Table of a Studio object names its `fields` (STU-D2a). A column is a
   // field: its label, its cell kind and its words come from the field type.
   const fields = parseFields(data.fields);
-  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names) };
+  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names, data.buffer !== true) };
   let columns = Array.isArray(data.columns) ? data.columns.map((c) => text(c)) : [];
   const clean = rows.filter((r) => r && typeof r === "object");
   if (columns.length === 0 && clean.length > 0) {

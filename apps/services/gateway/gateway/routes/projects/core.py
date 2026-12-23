@@ -1256,6 +1256,8 @@ class GrantModel(BaseModel):
     subject: str
     created_by: str | None = None
     created_at: str | None = None
+    #: WS-64 PJM-1 (D-OP-18). ``member``, ``admin`` or ``None`` (a member).
+    role: str | None = None
 
 
 class ViewModel(BaseModel):
@@ -2129,6 +2131,65 @@ async def require_organization_of(db: Any, email: str) -> str:
     if not organization_id:
         raise HTTPException(status_code=403, detail=NO_ORGANIZATION)
     return organization_id
+
+
+#: Task 3852 (``project_management_app.md`` §14.9 rule 4). The parents in
+#: ``:parent_ids`` that the caller may see, by the ONE predicate
+#: ``Visibility.project_clause``. Not a second visibility rule.
+_VISIBLE_PARENTS_SQL = (
+    "SELECT id FROM pm_projects"
+    " WHERE id = ANY(CAST(:parent_ids AS uuid[])) AND {clause}"
+)
+
+
+async def visible_parent_ids(
+    db: Any, vis: Any, parent_ids: Iterable[Any],
+) -> set[str]:
+    """The ids in *parent_ids* that the caller may see. One read, or none."""
+    wanted = sorted({str(p) for p in parent_ids if p})
+    if not wanted:
+        return set()
+    rows = (await db.execute(
+        text(_VISIBLE_PARENTS_SQL.format(clause=vis.project_clause())),
+        {"parent_ids": wanted, **vis.params},
+    )).fetchall()
+    return {str(r.id) for r in rows}
+
+
+async def hidden_project_ids(
+    db: Any, vis: Any, project_id: str, *ids: str | None,
+) -> set[str]:
+    """The ids in *ids* that the member may not see (task 3885). The node
+    itself was loaded as visible, so it needs no read. One read, or none."""
+    asked = {str(i) for i in ids if i and str(i) != str(project_id)}
+    if not asked:
+        return set()
+    return asked - await visible_parent_ids(db, vis, asked)
+
+
+async def attach_owner_hidden(
+    db: Any, vis: Any, project_id: str, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Stamp ``owner_hidden`` on each type, tag or field row of *project_id*,
+    and null the id of a hidden owner (task 6484, row HP-3a, acceptance A6).
+
+    A root-local row carries the id of the root of the tree. When the caller
+    may not see that root, ``project_id`` goes null and the flag is true. A
+    null id alone means ORG-WIDE (migration 175), so each reader checks the
+    flag first. An org-wide row has the flag false.
+
+    ⚠️ Only a route calls this, on the rows that go out. ``load_definitions``
+    and the registry reads keep the real id, because the clash check of a
+    create reads "``project_id`` is not null" as root-local.
+    """
+    hidden = await hidden_project_ids(
+        db, vis, project_id, *{row.get("project_id") for row in rows},
+    )
+    for row in rows:
+        row["owner_hidden"] = row.get("project_id") in hidden
+        if row["owner_hidden"]:
+            row["project_id"] = None
+    return rows
 
 
 async def load_visible_project(
@@ -3557,7 +3618,8 @@ async def vocabulary_reach(db: Any, vis: Visibility, project_id: str) -> dict:
     node of another organization, is 404 (R5). The root comes from
     :func:`root_project_id`, as ``tags._root_for`` finds it. ``root_name``
     is ``None`` when the caller cannot see the root, so the answer never
-    names a hidden space (``chat_failure_modes.md`` §8, Q5). Nothing here
+    names a hidden space (``chat_failure_modes.md`` §8, Q5). ``root_id`` is
+    ``None`` then too, and ``root_hidden`` is true (task 6484). Nothing here
     takes a tenant or an identity from the request.
     """
     await load_visible_project(db, vis, project_id)
@@ -3582,7 +3644,8 @@ async def vocabulary_reach(db: Any, vis: Visibility, project_id: str) -> dict:
         text(_TREE_PROJECTS_SQL), {"root": root_id, "max_depth": MAX_DEPTH},
     )).scalar()
     return {
-        "root_id": root_id,
+        "root_id": root_id if seen is not None else None,
+        "root_hidden": seen is None,
         "root_name": root.name if seen is not None else None,
         "root_kind": "personal" if getattr(root, "personal_owner", None) else "space",
         "projects": int(below or 0) + (1 if holds_lanes(root) else 0),

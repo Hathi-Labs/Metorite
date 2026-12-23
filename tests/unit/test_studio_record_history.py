@@ -233,8 +233,8 @@ def test_one_function_writes_the_history() -> None:
 
 def test_only_the_spend_and_the_workflow_write_set_via() -> None:
     """A workflow write names its run, from the arguments that its caller binds
-    from the run row. A spend names an agent and the request that it spent. A
-    direct write names no ``via``."""
+    from the run row. A spend names an agent and the request that it spent, also
+    for a PDF (BRAIN-3). A direct write names no ``via``."""
     funcs = _functions(_INVOKE)
 
     def _sets_via(f: ast.AST, callee: str) -> bool:
@@ -242,7 +242,23 @@ def test_only_the_spend_and_the_workflow_write_set_via() -> None:
                    and any(k.arg == "via" for k in x.keywords) for x in ast.walk(f))
 
     assert sorted(n for n, f in funcs.items() if _sets_via(f, "_do_object_write")) == [
-        "_run_spend", "run_workflow_write"]
+        "_render_store", "_run_spend", "run_workflow_write"]
+    # BRAIN-3: the PDF of a chat request. `_render_into` and `_render_store`
+    # only pass their own keyword on, and it defaults to None, so a direct
+    # render names no `via`. Only the spend of the request gives the pair.
+    for name in ("_render_into", "_render_store"):
+        passer = funcs[name]
+        assert isinstance(passer, ast.AsyncFunctionDef)
+        given = [ast.unparse(k.value) for x in ast.walk(passer) if isinstance(x, ast.Call)
+                 for k in x.keywords if k.arg == "via"]
+        assert given == ["via"], name
+        kwonly = {a.arg: ast.unparse(d) for a, d in zip(
+            passer.args.kwonlyargs, passer.args.kw_defaults, strict=True) if d is not None}
+        assert kwonly.get("via") == "None", name
+        assert not [n for n in ast.walk(passer) if isinstance(n, ast.Name) and n.id == "via"
+                    and isinstance(n.ctx, ast.Store)], name
+    assert [n for n, f in funcs.items() if _sets_via(f, "_render_into")] == ["_spend_render"]
+    assert "via=(AGENT_VIA, str(out.request_id))" in ast.unparse(funcs["_spend_render"])
     spend = ast.unparse(funcs["_run_spend"])
     assert "via=(AGENT_VIA, str(out.request_id))" in spend
     do_write = ast.unparse(funcs["_do_object_write"])
@@ -255,7 +271,8 @@ def test_only_the_spend_and_the_workflow_write_set_via() -> None:
     # passes it on. So no `body["via"]` and no `payload.get("via")`.
     fn = funcs["_do_object_write"]
     assert isinstance(fn, ast.AsyncFunctionDef)
-    assert [a.arg for a in fn.args.kwonlyargs] == ["via"]
+    # `org` is the org of the session, for the roles of a viewer (SHARE-1a).
+    assert [a.arg for a in fn.args.kwonlyargs] == ["via", "org"]
     stores = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "via"
               and isinstance(n.ctx, ast.Store)]
     assert stores == []

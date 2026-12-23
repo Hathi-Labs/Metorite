@@ -426,7 +426,8 @@ def test_the_direct_path_is_the_only_door_write() -> None:
     # (B2c-2d) and the render (D13c). The second runs only after the spend.
     # The third runs in a SAVEPOINT that always rolls back. The fourth checks
     # the digest first. The fifth runs after `put_file`, in ONE SAVEPOINT with
-    # it, and only for a direct call (`_render_store`).
+    # it (`_render_store`): for a direct call, or after the spend of an
+    # approved render of the chat (BRAIN-3).
     assert whole.count("await _do_object_write(") == 5
     assert "await _do_object_write(" in inspect.getsource(invoke._run_object_write)
     render = inspect.getsource(invoke._render_store)
@@ -441,7 +442,15 @@ def test_the_direct_path_is_the_only_door_write() -> None:
     wrote = preview.index("await _do_object_write(")
     assert nested < wrote < preview.index("raise _Undo")
     assert whole.count("await _run_preview_write(") == 1
-    assert whole.count("await _run_object_write(") == 1
+    # Two callers: the owner, and the direct write of a viewer (SHARE-1a), which
+    # runs only when the executor passes a proof, the mode and a writer slot.
+    assert whole.count("await _run_object_write(") == 2
+    of_viewer = inspect.getsource(invoke._run_viewer_write)
+    assert of_viewer.index("if open_:") < of_viewer.index("await _run_object_write(") \
+        < of_viewer.index("out.refusal = READ_ONLY")
+    assert whole.count("await _run_viewer_write(") == 1
+    assert 'open_=mode == "direct" and direct and admitted)' in inspect.getsource(
+        invoke._run_executor)
     run = inspect.getsource(invoke._run_executor)
     guard = run.index("if not (direct and admitted):")
     assert guard < run.index("await _run_object_write(")

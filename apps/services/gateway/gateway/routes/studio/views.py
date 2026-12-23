@@ -47,7 +47,14 @@ neither gets 404.
    (``objects_store.query_hidden_keys``), a key of a field that the installed
    version does not declare, and each key of an object that the version does
    not declare. ``dropped`` counts the parts. A dropped value never leaves.
-   The owner reads each view whole.
+   The owner reads each view whole, less the parts of rule 6.
+6. SHARE-2c: a name follows the right, and a VALUE follows the surface. No proof
+   of the BFF reaches these routes, so no answer here is the surface ``app``. Each
+   answer drops each condition on a field that is not ``normal``, for the owner
+   too (:func:`_shown`). A condition on a key that is no field of the object now
+   goes too, because no level tells if its value is sensitive. A save refuses a
+   condition on a ``restricted`` field, and one on a sensitive field that the
+   member has no right to (:func:`_check_conditions`).
 
 The write right of the app is the package owner now. After C8b, a member
 whose role grants ``write: all`` on the object gets it too. That is not
@@ -65,8 +72,8 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import studio_query
-from acb_common.studio_access import Viewer
-from acb_common.studio_fields import NAME_PATTERN, storable_text
+from acb_common.studio_access import AccessChanged
+from acb_common.studio_fields import NAME_PATTERN, NORMAL, RESTRICTED, storable_text
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import viewer as _viewer
@@ -119,6 +126,9 @@ BAD_SPEC = "spec is an object."
 BAD_SPEC_KEYS = "spec takes filter, sort, layout and columns, and no other key."
 BAD_LAYOUT = "layout is table or board."
 NO_OBJECT = "The app holds no object of this name. Send the name of an object of the app."
+#: SHARE-2c. The two refusals of a condition on a sensitive field. No text holds the value.
+RESTRICTED_CONDITION = "Field `{key}` is restricted, so no view can filter on it."
+HIDDEN_CONDITION = "Field `{key}` is hidden from you, so a view of yours cannot filter on it."
 BAD_COLUMNS = (f"columns is a list of at most {MAX_COLUMNS} field keys, each once: "
                "lower-case letters, digits and _.")
 
@@ -254,17 +264,36 @@ def project_spec(spec: Mapping[str, Any], readable: frozenset[str]) -> tuple[dic
     return out, dropped
 
 
+def _shown(view: store.SavedView, spec: Mapping[str, Any] | None = None,
+           dropped: int = 0) -> tuple[dict[str, Any], int]:
+    """SHARE-2c. The *spec* of *view* (else its own) with no condition on a field
+    that is not ``normal``, and *dropped* with their count. Pure. It is the one
+    place of the surface here, and each answer goes through it. Every name stays."""
+    out = dict(view.spec if spec is None else spec)
+    items = out.get("filter")
+    if isinstance(items, list):
+        kept = [c for c in items
+                if isinstance(c, Mapping) and view.levels.get(str(c.get("field"))) == NORMAL]
+        if len(kept) < len(items):
+            out["filter"] = kept
+            dropped += len(items) - len(kept)
+    return out, dropped
+
+
 def _iso(at: datetime | None) -> str | None:
     return None if at is None else at.isoformat()
 
 
-def _out(view: store.SavedView, member: str, spec: Mapping[str, Any] | None = None,
-         dropped: int = 0) -> dict[str, Any]:
-    """A view on the wire. It names no owner: ``mine`` says if it is the
-    member's own."""
+def _out(view: store.SavedView, member: str, readable: frozenset[str] | None = None,
+         ) -> dict[str, Any]:
+    """A view on the wire, less the parts of rules 5 and 6. *readable* is None for
+    the owner, and for the echo of a write. It names no owner: ``mine`` says if it
+    is the member's own."""
+    cut, dropped = (None, 0) if readable is None else project_spec(view.spec, readable)
+    spec, dropped = _shown(view, cut, dropped)
     return {"id": view.id, "object": view.object_name, "name": view.name,
             "shared": view.shared, "mine": view.owner_email == member.strip().lower(),
-            "spec": dict(view.spec if spec is None else spec), "position": view.position,
+            "spec": spec, "position": view.position,
             "dropped": dropped, "created_at": _iso(view.created_at),
             "updated_at": _iso(view.updated_at)}
 
@@ -290,11 +319,33 @@ async def _readable(db: Any, app: _viewer.InstalledApp, user: UserContext, pid: 
     obj = await objects_store.get_object_by_name(db, object_name, package_id=pid)
     if obj is None:
         return frozenset()
-    hidden = await objects_store.query_hidden_keys(
-        db, package_id=pid, object_id=obj.id, viewer=Viewer(user.email))
+    try:
+        hidden = await objects_store.query_hidden_keys(
+            db, package_id=pid, object_id=obj.id,
+            viewer=_viewer.row_viewer(user.email, app, user.organization_id))
+    except AccessChanged:
+        return frozenset()  # SHARE-1a: no key is safe to name, and the door says why
     if hidden is None:
         return frozenset()
     return (app.field_keys(object_name) & {f.key for f in obj.fields}) - hidden
+
+
+async def _check_conditions(db: Any, app: _viewer.InstalledApp | None, user: UserContext,
+                            pid: str, view: store.SavedView) -> None:
+    """SHARE-2c. Refuse the saved *view* (422) when it filters on a ``restricted``
+    field, or on a sensitive field that the member has no right to. It runs after
+    the write, in its session, so a refusal rolls the write back. The levels came
+    with the row, so a view with no such condition costs no statement."""
+    asked = sorted({str(c.get("field")) for c in view.spec.get("filter") or ()
+                    if view.levels.get(str(c.get("field")), NORMAL) != NORMAL})
+    if not asked:
+        return
+    readable = None if app is None else await _readable(db, app, user, pid, view.object_name)
+    for key in asked:
+        if readable is not None and key not in readable:
+            raise _invalid(HIDDEN_CONDITION.format(key=key))
+        if view.levels[key] == RESTRICTED:
+            raise _invalid(RESTRICTED_CONDITION.format(key=key))
 
 
 def _read_only() -> HTTPException:
@@ -347,11 +398,7 @@ async def list_views(
         if app is None:
             return {"views": [_out(v, user.email) for v in views]}
         readable = await _readable(db, app, user, pid, name)
-    out = []
-    for view in views:
-        spec, dropped = project_spec(view.spec, readable)
-        out.append(_out(view, user.email, spec, dropped))
-    return {"views": out}
+    return {"views": [_out(v, user.email, readable) for v in views]}
 
 
 @router.post("/packages/{package_id}/views", status_code=201)
@@ -385,6 +432,7 @@ async def create_view(
                                            position=position)
         except store.ViewStoreError as exc:
             raise _store_refusal(exc) from None
+        await _check_conditions(db, app, user, pid, view)
         await _audit(db, user, pid, "view_create", view.shared)
     return {"view": _out(view, user.email)}
 
@@ -439,6 +487,8 @@ async def update_view(
             raise _store_refusal(exc) from None
         if view is None:
             raise _not_found()
+        if spec is not None:
+            await _check_conditions(db, app, user, pid, view)
         await _audit(db, user, pid, _op(current.shared, view.shared), view.shared)
     return {"view": _out(view, user.email)}
 

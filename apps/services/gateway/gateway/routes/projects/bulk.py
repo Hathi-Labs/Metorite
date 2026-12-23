@@ -34,7 +34,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.projects.authority import TASK_DELETE_REFUSED, led_projects, may_delete_task
+from gateway.routes.projects.authority import may_delete_task, project_reach, task_delete_refusal
 from gateway.routes.projects.automation import (
     PATCHABLE_FIELDS,
     TaskPatchError,
@@ -603,10 +603,10 @@ async def bulk_edit(
 
             patch["due_at"] = await stored_due(db, who.lower(), patch["due_at"])
         vis = await resolve_visibility(db, user)
-        # WS-64 OP-8 (D-OP-12). The lead set is read once for the selection,
+        # WS-64 OP-8 (D-OP-12). The reach is read once for the selection,
         # and not at all for an admin, who may delete each task.
-        led = (
-            await led_projects(db, user)
+        reach = (
+            await project_reach(db, user)
             if action == "delete" and not can_manage_settings(user) else None
         )
         for task_id in ids:
@@ -631,10 +631,10 @@ async def bulk_edit(
                     )
                     continue
 
-            if action == "delete" and not await may_delete_task(db, user, task, led=led):
+            if action == "delete" and not await may_delete_task(db, user, task, reach=reach):
                 # A task the member sees and may not delete is a per-task
                 # failure with the 403's sentence, and the rest go on.
-                failed.append({"task_id": task_id, "reason": TASK_DELETE_REFUSED})
+                failed.append({"task_id": task_id, "reason": task_delete_refusal(user)})
                 continue
 
             if action is not None:

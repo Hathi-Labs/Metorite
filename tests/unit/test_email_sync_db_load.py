@@ -50,8 +50,11 @@ class _Db:
         return _Result([])
 
 
-def _msg(pid: str) -> Any:
-    return SimpleNamespace(provider_message_id=pid, subject="s", received_at=None)
+def _msg(pid: str, **over: Any) -> Any:
+    """An Outlook mail: its categories are authoritative, as the parse says."""
+    return SimpleNamespace(**{"provider_message_id": pid, "subject": "s",
+                              "received_at": None,
+                              "categories_authoritative": True, **over})
 
 
 @pytest.fixture
@@ -81,12 +84,29 @@ async def test_one_categories_read_covers_the_batch(upserts) -> None:
     assert changed == 2  # "b" was current
 
 
+async def test_a_mail_with_no_honest_label_list_never_feeds_the_learner(
+    upserts,
+) -> None:
+    """Task 6635: False (IMAP, Gmail with no label list) and a missing
+    attribute are the same, as in ``persist``. The write itself goes on."""
+    missing = _msg("b")
+    del missing.categories_authoritative
+    db = _Db({"a": ["News"], "b": ["News"], "c": ["News"]})
+    _, changes, _ = await sched._write_messages(
+        db, "acc", [_msg("a", categories_authoritative=False), missing, _msg("c")],
+        FLOOR, learn_labels=True, reclaim=False)
+    assert [m.provider_message_id for m, _ in changes] == ["c"]
+    assert upserts == ["a", "b", "c"]
+
+
 async def test_a_repeated_id_reads_its_row_again(upserts) -> None:
     db = _Db({"a": ["News"]})
     await sched._write_messages(db, "acc", [_msg("a"), _msg("a")], FLOOR,
                                 learn_labels=True, reclaim=False)
     reads = [s for s in db.sql if "categories" in s]
     assert len(reads) == 2 and "ANY(:pids)" not in reads[1]
+    # Task 6640: both reads carry the label set of the provider too.
+    assert all("categories, labels FROM" in s for s in reads)
 
 
 async def test_without_learn_labels_no_categories_read(upserts) -> None:

@@ -1,6 +1,6 @@
 # One Projects app — My Tasks becomes a view, and the phone shows the work
 
-**Status: ACTIVE, 2026-10-23. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
+**Status: ACTIVE, 2026-10-23. §9g (project members and roles, task 6503, D-OP-18) is written 2026-12-23. PJM-1 to PJM-3 are BUILT 2026-12-23 (tasks 6511 to 6513, migrations 811 and 815), dark. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
 Verified against code on 2026-10-23, at `origin/main` `f206f5251`. Board row
 **WS-64**. OP-1 is merged (#1255), dark behind `NEXT_PUBLIC_PROJECTS_COMPACT_CHROME`. OP-7 is merged (#1258), and done-when 4 is met (visual review passed 2026-10-23 at 390 and 1280 px, light, compact, changed accent). OP-6a is merged (#1260). OP-8 is merged (#1261), with fix round 1 (D-OP-14 and the lead write of D-OP-11). OP-6c is merged (#1262): `nudge_task`, `export_tasks` and `attach_to_task`, with eval cases PO-15 to PO-17 and an R8 test (`test_projects_nudge_attach_r8.py`). OP-6b is BUILT 2026-10-24, with fix round 1, in review: `grant_access` and `revoke_access`, with eval cases PO-18 to PO-20 and an R8 test (`test_projects_grant_tools_r8.py`). The OP-3 precondition of task #304 is BUILT 2026-10-24: each node of a private tree carries `personal_owner` (migration 297). OP-6d is BUILT 2026-10-24: `report_recipients`, `add_report_recipient`, `remove_report_recipient` and `set_report_schedule`, with eval cases PO-21 to PO-25 and an R8 test (`test_projects_report_delivery_r8.py`). OP-6 now owes no route, and `PENDING_OP6` is empty. OP-6e is BUILT 2026-10-24 (task #301): `waiting_agent_requests` lists the agent requests that wait for the member, with a card link for each, and answers none. The archive approval is class X (reason: D-OP-13, EA3-40), with eval cases PO-26 and PO-27 and an R8 test (`test_projects_agent_requests_r8.py`). OP-2 is BUILT 2026-10-24, dark, with fix round 2. OP-3 is BUILT 2026-10-24 (task #297), dark behind the OP-2 flag: the server half and the sidebar half. OP-10 is BUILT 2026-10-24, with fix rounds 1 and 2 (D-OP-16): a folder becomes a project through `POST /projects/nodes/{id}/convert`, with the tree menu entry, the chat tool `convert_folder_to_project`, eval case PO-28 and an R8 test (`test_projects_folder_convert.py`). OP-2b is BUILT 2026-10-24 and meets §4.3. OP-5 is not built. OP-4 is BUILT 2026-10-24 (task #298), dark behind the OP-2 flag, with fix round 2: the /tasks redirect keeps the NS-4b `fill.*` keys and opens capture through the `capture` ShellJob, and `chatLink` no longer rewrites /tasks. Post-merge fixes are BUILT 2026-10-25, with no migration. #128 has a stopgap: the board and My work read again on a chat write, and on focus or on a return to the tab (at most once in 15 s). #8 is fixed: the page closes the phone drawer only when it opened it. #11 is fixed: a move refreshes My work and the open panel. The feed names the app My work, and "Show all" opens `/projects?app=my-today`. "New task" falls back to `/tasks?do=capture` for a member with `feature:tasks` and no `feature:projects`. The visible "My Tasks" labels of Email, Notes and the chat cards now say My work. The labels of the two lists are renamed (WS-64, 2026-10-27, labels only): Inbox is now "My task inbox", and "My Next Actions" is now "My tasks". The internal ids `my-inbox`, `my-next`, `INBOX` and `NEXT` stay. The same change keeps archived projects out of the summaries, My work and every picker (§9, OP-11 slice 1). OP-11 "My tasks" is IN PROGRESS. Its server half is BUILT 2026-10-27, with no migration: one "mine" (`core.mine_clause`), `scope=mine` on the list and the calendar, `GET /projects/my/summary`, `subject=me` on Analytics, and the MCP edge fixes of audit P1-3 and P1-4 (§9 OP-11, "The server half"). Its UI half is BUILT 2026-10-27 on branch `ws64-op11-my-tasks-ui`, with fix round 1, behind the My work flag: the My tasks roll-up space with the project tabs, the chips, a board by stage, a project chip on each row, and the old list ids as aliases (§9 OP-11, "The UI half"). The Timeline tab is not built.
 
@@ -413,6 +413,7 @@ list of pending OP-6 routes is empty since OP-6d. A second list names a route wh
 | **D-OP-16** | A folder can become a project, and only in that direction. `POST /projects/nodes/{id}/convert` changes the kind in one transaction. The projects inside become subprojects, because the code derives a level from the kind and the place. The grammar decides through `assert_node_grammar`: a child project with subprojects of its own is too deep, and the 422 names it. The grant authority of D-OP-11 applies, and the owner of a personal tree may convert their own folder. The grants, the lead, the name, the place and `personal_owner` do not change | Owner, 2026-10-24, in chat ("please allow the conversion of a folder into a project"). The shape: supervisor decision, OP-10, 2026-10-24 |
 | **D-OP-8** | The phone tab bar of Projects is Menu, My work, Capture, Search, Ask | Accept |
 | **D-OP-17** | On desktop and tablet, the six canvases and the saved views are one tab row under the title bar. The View popover becomes Display, and it holds only the settings of the canvas on screen. It amends D-OP-7 for the View sheet. The phone keeps the sheet of §5.2, with a vertical list in place of the sideways strip (OP-12 to OP-14) | Proposed by the agent from the owner's report of 2026-10-27. **Proposed, built in OP-12 (2026-11-08), owner preview pending.** The owner's preview decides it, and the owner may overrule it |
+| **D-OP-18** | **A project has members and project admins.** A member is named by an email or a `group:` grant, on the project or above it. A member does all the work in it: any task, with delete and move, and its status columns and templates. A project admin also adds people, sets roles, chooses who can see the project, and archives or deletes it. The creator is the first project admin. The sidebar shows my projects, and an open project shows in "Browse projects" with Join. **It amends D-OP-11** (project admins write grants), **D-OP-12** (any member deletes a task) and **D-OP-14** (the move follows the new delete). It also ends the admin-only status set and the `org` grant of a new space. Dark behind `PROJECT_MEMBERS_ORGS` (§9g) | Owner, 2026-12-23, in chat, on task 6503. Verbatim: "if somebody is added to a particular project, then they should have full permission to be able to make changes to the statuses and tasks of that project". The four answers: "Browse and Join", "All work, incl. delete", "Project admins", "Auto-add, switch at once" |
 
 ---
 
@@ -1542,7 +1543,7 @@ Each fence is advisory until its slice builds.
 
 ### 9b.6 An archived project opens read-only (2026-11-09)
 
-**Status:** ARC-2a BUILT 2026-11-09. ARC-2b BUILT 2026-11-22 (PR pending). ARC-2c is 📋 SPEC. The owner accepted this on 2026-11-09, in chat. Metorite: tasks 2502 (ARC-2a), 2503 (ARC-2b) and 2504 (ARC-2c).
+**Status:** ARC-2a BUILT 2026-11-09. ARC-2b BUILT 2026-11-22 (PR pending). ARC-2c is 📋 SPEC. The hidden case of rule 1 is BUILT 2026-12-23, not merged (task 6484). The owner accepted this on 2026-11-09, in chat. Metorite: tasks 2502 (ARC-2a), 2503 (ARC-2b) and 2504 (ARC-2c).
 
 On 2026-11-08 the owner asked whether the archive design was settled. A review found that an archived project opened from the rail's Archived section gave no sign that it was archived. Its board also kept every edit control. The rail itself drew a filed project twice (ARC-BUG-1, task 2325, merged 69c40d08e).
 
@@ -1554,6 +1555,7 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
    - It says "Archived on <date>. Restore it to change its work."
    - A row that was filed with an ancestor (`archived_root_id` is not its own id) says "Archived with <ancestor name> on <date>."
    - The bar holds one Restore button. Restore runs the unarchive of `archived_root_id`, the same act as Unarchive on the rail menu. The whole filed branch returns.
+   - The hidden case (task 6484, row HP-3a of `project_management_app.md` §14.9). When the member cannot see the row that filed this one, the bar has no Restore button. It says "Archived on <date> together with a space or project that you cannot open. Ask a person who can open it to restore it." The rail menu of that row has no Unarchive.
 2. **Read-only on the server.** A task write into a project with `archived_at` answers 409: "This project is archived. Restore it to change its work."
    - Refused: make a task, edit a field, change the status, assignees, tags, dates or the parent, move a task, set positions, add a subtask, a comment, an attachment or a relation, and unarchive a task. The server also refuses a task delete, an agent delete, a move OUT of an archived project, a Check result and an epic contract save. A bulk act follows the bulk refusal rule that exists. It names each refused task.
    - The overlay exception: NEXT, INBOX or WAITING on a closed task reopens it (D77). The reopen changes the status, so the server refuses it. The bulk overlay act names the task as failed.
@@ -1941,6 +1943,190 @@ The eval is `uv run python scripts/eval_project_guess.py` (new, PF-2). It prints
 
 Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then run `visual-review` at four widths, in light mode, at compact density and under a changed accent.
 
+## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
+
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+
+Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
+
+### 9g.1 The owner's ask and the four answers
+
+```text
+Can you make it such that if somebody is added to a particular project, then
+they should have full permission to be able to make changes to the statuses
+and tasks of that project? Make it such that if somebody is not admin, they do
+not see all the projects and only see the projects that they have been added
+to. There should be a setting somewhere where an admin should be able to see
+all projects or only the project that they have been added to.
+```
+
+| Question | The owner's answer (2026-12-23, task 6503) |
+|---|---|
+| A project that is open to the company | "Browse and Join". The sidebar shows my projects only. An open project shows in "Browse projects", with Join |
+| What a member may do | "All work, incl. delete". Any task in the project, its status columns and its templates. People, visibility and the project itself stay with project admins |
+| Who adds people | "Project admins". The creator is the first one, and can make others. Org admins can do it everywhere |
+| The change of existing projects | "Auto-add, switch at once". The people of the last 90 days become members, and each project becomes members-only in one step for each company |
+
+### 9g.2 What the code does on 2026-12-23
+
+- `pm_project_grants` holds `(project_id, subject)`. The subject is an email, `group:<slug>` or `org`. The row holds no role (`infra/postgres/146_projects.sql`).
+- Three routes in `routes/projects/tree.py` read, add and remove a grant. No screen calls the two writes. The chat tools `grant_access` and `revoke_access` do.
+- `tree.create_node_in` gives each new space an `org` grant. So each team project on production is open to everyone.
+- Four routes in `routes/projects/admin.py` call `assert_can_manage_settings`: `create_status`, `patch_status`, `delete_status` and `set_status_set`. The apply of a template asks the same right in `templates.py` `_apply_statuses`.
+- `authority.py` gives the delete of a task to its creator, to a lead and to an org admin. A move to another project follows the delete.
+- `archive_node` and `unarchive_node` need only a view.
+
+### 9g.3 The design
+
+**1. One seam.** A member of a project is named by an email grant or a `group:` grant. The grant is on the project or on a project above it. No membership table exists. An `org` grant opens a project, and it makes nobody a member.
+
+**2. The role.** `pm_project_grants.role` is `member` or `admin`, nullable, and NULL reads as `member` (R6). A `CHECK` holds the two words. An `org` grant takes no role: the route refuses `admin` on it with 422.
+
+**3. A project admin** is a person with a grant of the role `admin`, on the project or above it. The `lead` of the project, or of a project above it, is one too. A write of `lead` also writes that person a grant of the role `admin`, because the `lead` column alone opens nothing. An org admin (`projects:settings:write`) is one everywhere.
+
+**4. The membership read keeps the lines of `_VISIBLE_PROJECTS_SQL`.** It filters by the tenant, drops a sealed project, and drops a personal node of another person. So a stray grant on a personal tree gives no right (D-OP-15). The visibility SQL itself does not change in any slice.
+
+**5. The rights.** `authority.py` is the one place. Each row adds to what a person may do today, except the row on archive.
+
+| Act | Viewer (`org` grant only) | Member | Project admin | Org admin |
+|---|---|---|---|---|
+| See the project and its tasks | yes | yes | yes | yes |
+| Create and edit a task, move it between statuses | yes, as today | yes | yes | yes |
+| Delete a task, or move it to another project | own tasks | any task | any task | any task |
+| Change the status columns | no | yes, as a member of the project that owns the set | the same | yes |
+| Apply a template with its statuses | no, it maps to the parent's | yes, as a member of the parent | yes | yes |
+| Add or remove people, set a role, choose who can see it | no | no | yes | yes |
+| Set the lead, move the project, turn a folder into a project | no | no | yes | yes |
+| Archive or restore the project | no | no | yes | yes |
+| Delete the project | what they created | what they created | yes | yes |
+| Rename, describe and set the run state of the project | yes, as today | yes | yes | yes |
+| Join an open project, leave a project | join | leave | leave | both |
+
+- **Archive narrows.** Today a view is enough. With the flag on, it follows the delete of the project. The creator of a sub-project keeps both acts, by the owner's words in D-OP-12.
+- **Three rules keep the lead only.** They are the approval of agent work (SW-18a), the own apps of a member (SW-45) and the claim scope. A project admin may set the lead and the agent policies of the project, as a lead may today. The timeline records each such write.
+- **Everything that D-OP-11 gives to the lead goes to a project admin too.** That includes the agent guidance, the project rules, the agent policies and the authority page, because each one asks `may_write_grant`.
+- **An outside agent acts with the rights of its member**, as today (D-OP-12). So the agent of a member may delete a task that its member may delete. The switch `agent-delete` still holds it.
+- **The owner of the status set decides** (the design of the owner, 2026-12-23). A person who is a member of a sub-project, and not of the owner of its set, gets 403 for a change of a lane. That person may still give the sub-project a set of its own, or take the parent's back. Such a switch changes the sub-project only. `GET /nodes/{id}/status-set` says both: `may_edit` for the lanes and `may_switch` for the switch.
+- **A copy reads only a visible set.** `copy_from` must name a project that the caller can see.
+
+**6. The words.** No refusal and no screen shows `projects:settings:write`. A refusal says who can do the act, and `GET /nodes/{id}/grants` gives the names of the project admins. With the flag off, the server keeps its old answers.
+
+**7. The Members panel.** The project header gets a **Share** button with the avatars of the members. It opens a dialog:
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│ Share “Website relaunch”                              ✕  │
+│ Who can see this project   ( Only members ▾ )            │
+│ [ Add people or a group…                ] [Member ▾][Add]│
+│ Asha Rao            asha@…              Project admin ▾  │
+│ Design team         8 people            Member ▾         │
+│ From Marketing (space above)                             │
+│ Ravi Kumar          ravi@…              Project admin    │
+└──────────────────────────────────────────────────────────┘
+```
+
+- "Everyone at <company>" is the `org` grant, and "Only members" is its absence.
+- A person whose access comes from a project above shows under the name of that project, read-only. A hidden project above shows as "a space you cannot see" (§14.9 rule 4 of `project_management_app.md`).
+- A viewer and a member read the same dialog with no controls. One line names the project admins to ask.
+- A personal project has no Share button (D-OP-2).
+- Share is also in the row menu of the sidebar, for a space, a folder and a project. On a phone, the "⋯" menu of the project holds Share.
+- The row of the project lead has no role picker and no Remove. The lead is a project admin by the lead (rule 3).
+- The tree read carries `members_on` while the flag holds the organization. The clients draw Share only then.
+- `GET /nodes/{id}/members` (new in PJM-2) is the one read of the dialog. It gives the people and groups of the project, and of each project above it, with the role. A person's name shows also when their access comes from a hidden space. The name of that space never shows (task 3885).
+- The dialog asks before a write that takes the reader's own access or their own admin role. The read says which write does (`last_sight`, `last_admin`, `open_last_sight`). The removal of another person has an Undo, which gives the old role back.
+- The dialog opens at once and reads the members again each time. A read that fails shows why, with Try again.
+- A stray grant on a personal tree, or above a sealed project, never shows as a member.
+- It writes through `POST` and `DELETE /nodes/{id}/grants`. A `POST` for a subject that has a grant changes its role. A `POST` with no role keeps the stored role.
+
+**8. The last project admin.** A person who is the last project admin cannot leave, and cannot give up the role. The answer is 409: "Make another person a project admin first." An org admin may still do it.
+
+The check runs on a grant write, and it reads the project and each project above it. It counts an active person with the role `admin`, and a group with that role and an active member.
+
+**9. The sidebar.** The tree read carries `my_role` (`admin`, `member` or null) and `open_to_all` on each node, and `members_on` on the answer. The sidebar draws the nodes with a role, and the projects above them that the person can see.
+
+- **Browse projects** lists the open projects with no role, each with Join. It is an entry at the end of the sidebar tree.
+- **Join** writes my own email grant with the role `member`, through `POST /nodes/{id}/grants`. **Leave** removes it, through the `DELETE`. `authority.py` permits a write of one's own `member` grant only where an `org` grant opens the project. It permits the removal of one's own grant always, except for rule 8. A signed agent does neither. The refusals of a personal tree and of a group come first. A Join never lowers a role that exists.
+- **The switch.** A person with `data:org:read` gets "My projects | All projects" at the top of the sidebar. It is stored in `user_settings.projects_scope` (one expand migration, R6), and it starts on My projects. It filters the drawn tree and changes no permission.
+- **The first visit.** A person with no project reads "You are not in a project yet" with a button to Browse projects.
+- A link to a task or a project that I can see opens, also when the sidebar does not draw it.
+
+**10. Assign.** The picker groups the rows as Members, Other people and Agents. A project admin who picks a person from Other people adds them as a member and assigns them, in one transaction. The toast has Undo, which reverses both. A plain member sees Other people greyed, with "Only a project admin can add people".
+
+The server refuses the same act with 403, so a client cannot skip the rule. A person who has a grant already gets no second one.
+
+- **Other people** are the people whom no grant lets into the project. In a project that is open to everyone, each person of the company can open it, so nobody is greyed and nothing is refused. This keeps the rule of today for an open project.
+- **Assign to me** always works for a person who can see the task.
+- **The doors** are the create of a task, the write of its assignees, the bulk act and the move with an assignee. An import, a recurrence and a workflow keep their rule of today.
+- **A signed agent never adds a member.** `tasks._refuse_agent_assignees` stands (MCP-G21).
+- A hand-over of the work of a person who leaves (D63) is not touched.
+
+**11. A new space** starts members-only, and no `org` grant is written. The creator of each new space, project and sub-project gets a grant with the role `admin`. A template does the same. A personal project gets its owner's grant, as today. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
+
+**12. Dark.** `PROJECT_MEMBERS_ORGS` holds the org ids, or `*`. The default is empty. While it does not hold the org, each route gives its answer of today, and a stored role changes nothing.
+
+`flags.project_members_allowed` is the one reader of the flag, and `authority.members_on` asks it for a caller. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
+
+### 9g.4 The switch-over (PJM-5)
+
+`scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
+
+1. `--org <id>` with no other option is the dry run. It writes nothing. For each project with an `org` grant, it lists:
+   - each person that it would add, with the role and the reason
+   - each person who would lose sight of the project, with a mark for a person who changed a task there in the last 90 days
+   - a warning when the project would have no project admin
+2. `--apply` refuses while the flag does not hold the company. It does the work in one transaction:
+   - It adds the active people of the company who worked in the tree of the project in the last 90 days. That means they created a task, were assigned one, or commented.
+   - It adds each person who holds an open task there, at any age.
+   - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
+   - It never lowers a role that exists. It never touches a personal project or a sealed one.
+   - It removes the `org` grant.
+   - It writes an undo record before it commits.
+3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open.
+4. `--undo <run id>` puts each `org` grant back. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
+
+**Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space in most trees. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
+
+This is a supervisor decision of 2026-12-23. The dry run shows it to the owner before each run.
+
+**The undo record** is a table, `pm_member_switch_runs`, tenant-scoped with FORCE RLS (R5). It holds the run id, the org, the time, the person who ran it and the changed rows.
+
+**The order on production.** The dry run and the owner's yes come first. Then flip the flag for the company, and run the job in the same few minutes. Between the two, each open project shows in "Browse projects" and nobody loses access. The job is not dark: it removes access at once. So the Share button and the sidebar must be live before it, and the flag does that.
+
+After the run, "Browse projects" is empty until a project admin opens a project to everyone. Both acts are OWNER-GATE.
+
+### 9g.5 The slices
+
+Rung 1 of this section is "I add a person to my project, and they can do the work there". Rung 2 is "I see only my projects". Rung 3 is "the company moves over".
+
+| Slice | Task | Rung | Scope | Done when | Risk and gate |
+|---|---|---|---|---|---|
+| **PJM-1** | 6511 | 1 | Server only. Rules 1 to 6, and 8, and the grant of a new lead. The `role` column, the flag, `authority.py`, the four status-set routes, the template statuses, the archive, and `role` on the grant routes | With the flag on, R8 proves each row of the rights table for the four people. With the flag off, each answer is the answer of today. A stray grant on a personal tree, a grant on a sealed tree and a grant of another org give no right | HIGH · AGENT-SAFE, dark |
+| **PJM-2** | 6512 | 1 | Rule 7. The Share button, the dialog, and the plain words of `statusSetCopy.ts`, `templates.ts` and `guidance.ts`. The app and the chat read `may_switch` for a switch of a status set, and not `may_edit`. The chat: a role on `grant_access`, and the role in `project_access` | A project admin adds a person, changes the role and removes them, in the app and in the chat. A member reads the names of the project admins. The chat shows a class C card for each write | HIGH UI · AGENT-SAFE, dark |
+| **PJM-3** | 6513 | 2 | Rule 9. `my_role` and `open_to_all` on the tree, the sidebar filter, Browse projects, Join and Leave, the switch and its setting | A person who is not an admin sees only their projects. Join adds one, and Leave removes it. An admin moves the switch, and it holds after a reload and on a second device. The chat joins and leaves | HIGH UI · AGENT-SAFE, dark |
+| **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. At each door of rule 10, the add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act, and assigns a colleague in an open project. A signed agent adds nobody | HIGH UI · AGENT-SAFE, dark |
+| **PJM-5** | 6515 | 3 | Rule 11 and §9g.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
+
+PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only. Its run waits for PJM-2, PJM-3 and the owner's preview of them.
+
+**Out of scope.** A guest from outside the company. A role that can only read. A change of `data:org:read` or of an org role. A change of who sees a task that is assigned to them.
+
+### 9g.6 The answered question of the owner
+
+| # | Question | Answer |
+|---|---|---|
+| Q-PJM-1 | An agent that a member starts on a task reads the project tree only through an `org` grant or a `group:` grant (H-444 gap 4, owner answer 88bdf55e, `core.run_scope`). After the switch-over most grants name a person. The agent then sees its own task and no other task of the project. Must a grant to the person count for the agent? | Yes, for a team project, while the flag holds the org. The personal space stays out, as today. The owner answered yes on 2026-12-23 (task 6503, answer 1c6ee5c2). PJM-5 builds it |
+
+### 9g.7 Fences
+
+- PJM-1: `tests/unit/test_project_members_r8.py` (new), and `tests/unit/test_projects_write_authority.py`, `test_personal_privacy_r8.py` and `test_projects_tenancy.py` stay green. `test_flag_reload.py` holds the flag.
+- PJM-2: a vitest of the dialog rules, `tests/unit/test_chat_parity.py`, and a vitest that no product string holds `projects:settings:write`.
+- PJM-3: a vitest of the filter of the tree, and R8 for `my_role`, Join and Leave.
+- PJM-4: R8 for the one transaction, and a vitest of the groups.
+- PJM-5: `tests/unit/test_project_members_switch_r8.py` (new).
+
+Each fence is advisory until its slice builds (R7).
+
+
 ## 10. Verification
 
 For OP-1, in `workbench/control_plane`: `npx tsc --noEmit`,
@@ -1954,3 +2140,11 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)" && uv run py
 ```
 
 For OP-1 and OP-2, also run the visual-review skill at 390, 768 and 1280 px.
+
+For §9g (PJM-1 to PJM-5), with a scratch database:
+
+```
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_project_members_r8.py tests/unit/test_projects_write_authority.py tests/unit/test_personal_privacy_r8.py tests/unit/test_projects_tenancy.py
+uv run pytest tests/unit/test_project_members_switch_r8.py tests/unit/test_chat_parity.py tests/unit/test_flag_reload.py
+```

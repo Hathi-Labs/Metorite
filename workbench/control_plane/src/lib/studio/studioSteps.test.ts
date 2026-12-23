@@ -133,7 +133,31 @@ describe("the app and the reads", () => {
     expect(done("studio_plan", {}).label).toBe("Showed the plan");
     expect(done("studio_describe", {}).label).toBe("Looked up the Studio parts");
     expect(done("studio_logo", {}).label).toBe("Made the app logo");
+    expect(done("studio_image", {}).label).toBe("Made a graphic of the app");
     expect(done("studio_list_actions", {}).label).toBe("Looked up the Studio parts");
+  });
+});
+
+describe("a render of a record (BRAIN-3)", () => {
+  const REQ = "4b8e2f19-0c6d-4a57-9b3e-71d5c8a6f240";
+  const made = {
+    ok: true, errors: [], diff: [], saved: true, status: 200, request_id: REQ, package_id: PKG, object: "claim",
+    record_id: REQ, file_id: REQ, size_bytes: 9, file_name: "x", note: "n",
+  };
+  const label = (result: unknown, status: "running" | "done" = "done") => describeToolStep({
+    name: "studio_record_update", args: { request_id: REQ }, status,
+    result: typeof result === "string" ? result : JSON.stringify(result),
+  }).label;
+
+  // Mutation: drop the `studio_record_update` case of `describeOne` -> red.
+  it("a resend that made a PDF says so, also when the stream cut the result", () => {
+    expect(label(made)).toBe("Made a PDF");
+    expect(label(JSON.stringify(made).slice(0, -20))).toBe("Made a PDF");
+  });
+  it("each other update keeps its words", () => {
+    expect(label({ ok: true, errors: [], diff: [], saved: true, status: 200, record: "x" })).toBe("Updated a record");
+    expect(label("", "running")).toBe("Updating a record");
+    expect(label({ ...made, ok: false, saved: false })).not.toBe("Made a PDF");
   });
 });
 
@@ -149,7 +173,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
-    "studio_logo",
+    "studio_logo", "studio_image",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {
@@ -315,7 +339,7 @@ describe("a Stop reads Did not, for every tool, and is never failed", () => {
     expect(s.status).toBe("done");
     expect(s.kind).toBe("other");
   });
-  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_draft", "studio_publish"])(
+  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_draft", "studio_publish"])(
     "%s: a stopped card is Did not, and done", (name) => {
       const s = done(name, {}, stopped);
       expect(s.label).toMatch(/^Did not (?!make this change)/);
