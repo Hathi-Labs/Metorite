@@ -212,6 +212,10 @@ def test_a_save_of_a_map_checks_the_people_after_the_org_lock():
     save = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "set_role_map")
     line = {_called(n): n.lineno for n in ast.walk(save) if _called(n)}
     assert line["_lock_org"] < line["_check_map_people"]
+    # A role that bypasses RLS reads every org, so the statement names the org.
+    from gateway.package_host import store
+
+    assert store._BOUND_ORG in store._MEMBERS_SQL and store._BOUND_ORG in store._TAKE_OUT_SQL
 
 
 @pytest.mark.parametrize("statement", [
