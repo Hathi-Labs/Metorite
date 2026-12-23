@@ -748,3 +748,37 @@ describe("mapView: the row actions of a table (STU task 4849)", () => {
     expect(data.editable).toBe(true);
   });
 });
+
+/**
+ * Task 5149. The aggregate read refuses a literal `me`, so a tile of "my" records never loaded.
+ * Mutation: return the chart and stat node before the `me` step, and the first two tests turn red.
+ */
+describe("mapView: a stat or a chart tile with a `me` filter", () => {
+  const owned = {
+    ...visit,
+    fields: [
+      ...(visit.fields as unknown as object[]),
+      { key: "assignee", type: "person", label: "Assignee", required: false, many: false, options: null, to: null, hot: true },
+    ],
+  } as unknown as ObjectRow;
+  const filter = [{ field: "assignee", op: "eq", value: "me" }, { field: "title", op: "eq", value: "me" }];
+  const tile = (block: "stat" | "chart") =>
+    view({ id: "mine", block, source: { action: "count_visits", args: { filter, ...(block === "chart" ? { kind: "bar" } : {}) } } });
+
+  for (const block of ["stat", "chart"] as const) {
+    it(`sends the email of the member for a person field of a ${block} tile`, () => {
+      const m = mapView(tile(block), ctx({ objects: [owned], email: "Asha@Example.com" }));
+      expect(m?.kind).toBe("node");
+      if (m?.kind !== "node") return;
+      // The text field keeps its word: the token means the member on a person field only.
+      expect(m.node.props.source).toEqual({
+        action: "object:visit.aggregate",
+        args: { filter: [{ field: "assignee", op: "eq", value: "asha@example.com" }, { field: "title", op: "eq", value: "me" }] },
+      });
+    });
+  }
+
+  it("waits for the email, and does not read with the token", () => {
+    expect(mapView(tile("stat"), ctx({ objects: [owned], email: null }))).toEqual({ kind: "loading" });
+  });
+});

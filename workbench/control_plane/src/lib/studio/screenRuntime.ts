@@ -38,11 +38,11 @@ import { runViewWalk } from "@/lib/studio/viewWalk";
 import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
 import { installFrameSubmit } from "@/lib/studio/frameSubmit";
-import type { ActionResult, AssetBytes, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import type { ActionResult, AssetBytes, PageChanges, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
-import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
+import { CHANGE_REFUSED_WORDS, UNSURE_SENTENCE, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
 import { useMe } from "@/lib/studio/screenMe";
 import type { MapLane } from "@/lib/studio/kit/maps";
@@ -51,6 +51,8 @@ interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** Task 6459. Old pages have none. */
+    changes?(): Promise<unknown>;
     /** STU-FILE Q6. Old pages have none. */
     pickFile?(req: PickRequest): Promise<unknown>;
     asset?(name: string): Promise<unknown>;
@@ -224,6 +226,18 @@ function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
   };
 }
 
+/** Task 6459. The changes that the page can still send, only when the SDK of the frame can ask for them. */
+function changesMethod(): Pick<StudioDataDoor, "changes"> {
+  const changes = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door?.changes;
+  if (!changes) return {};
+  return {
+    changes: async (): Promise<PageChanges> => {
+      const a = ((await changes()) ?? {}) as Record<string, unknown>;
+      return { left: typeof a.left === "number" ? a.left : 0, card: a.card === true };
+    },
+  };
+}
+
 /** STU-ART. `door.asset`, only when the SDK of the frame holds it (an org on STUDIO_CODE_FIRST_ORGS and STUDIO_ART_ORGS). */
 function assetMethod(): Pick<StudioDataDoor, "asset"> {
   const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
@@ -281,9 +295,12 @@ export function frameDoor(): StudioDataDoor {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
         if (on) logUnknownAction(err);
-        return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
+        const message = on ? refusedWords(err) : mainRefusedWords(err);
+        // Task 6499: a lost answer is its own result, not a refusal.
+        return on && (err as { reason?: unknown } | null)?.reason === UNSURE_SENTENCE ? { ok: false, unsure: true, message } : { ok: false, message };
       }
     },
+    ...(on ? changesMethod() : {}),
     ...files,
     ...assetMethod(),
   };

@@ -2650,6 +2650,7 @@ async def _reconcile_labels_bg(
 async def apply_thread_status_correction(
     account_id: str, thread_id: str, status_key: str, *,
     automated: bool = False, seen: dict[str, Any] | None = None,
+    background: BackgroundTasks | None = None,
 ) -> dict[str, Any]:
     """Force a thread's Reply Zero status to a user-corrected value (the Fix flow).
 
@@ -2687,6 +2688,11 @@ async def apply_thread_status_correction(
     which the learner read before its loop. With it, block A writes no row
     that a member wrote after that read, and the answer is
     ``{ok: False, member: True}``. The Fix of the member passes no map.
+
+    Task 6488: ``background`` is for the Fix route. When the label step ends as
+    ``busy``, this queues :func:`settle_busy_fix`, and the answer adds
+    ``label_later: True``. The stamp of the write goes to that step only,
+    because the answer of this function is the JSON of the route.
     """
     rz_status, label = _THREAD_STATUS_MAP.get(
         _canon_status_key(status_key), ("", ""))
@@ -2734,9 +2740,29 @@ async def apply_thread_status_correction(
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
                      account_id=account_id, error=str(exc)[:160])
+    later = problem == "busy" and background is not None and not automated
+    if later:
+        background.add_task(settle_busy_fix, account_id, thread_id,
+                            rz_status, label, written_at)
     return {"ok": True, "status": rz_status, "label": label,
             **({} if changed else {"label_changed": False}),
-            **({"label_problem": problem} if problem else {})}
+            **({"label_problem": problem} if problem else {}),
+            **({"label_later": True} if later else {})}
+
+
+async def settle_busy_fix(
+    account_id: str, thread_id: str, status: str, label: str, written_at: Any,
+) -> None:
+    """Background, after the answer of a Fix whose label step ended as
+    ``busy``: the label of the corrected status, here and at the provider
+    (task 6488).
+
+    *written_at* is the stamp of the write of THAT Fix. ⚠️ Never read a new
+    one: a newer status must win over this step. A fault writes
+    ``email.fix_labels_skipped`` or ``email.fix_labels_failed``."""
+    await _settle_labels_later(
+        account_id, thread_id, status=status, label=label,
+        written_at=written_at, act="fix")
 
 
 async def settle_closed_task(
@@ -2747,21 +2773,34 @@ async def settle_closed_task(
 
     The status is committed by then (``email_link.propagate_task_done_to_thread``),
     and *written_at* is its stamp. So a rules job that waited for the status row
-    goes on, and a newer status wins over this step. No member waits for it, so
-    it takes the long waits for a busy row. It never raises, because the tick
-    is done. It reads the ambient tenant of the request."""
+    goes on, and a newer status wins over this step. A fault writes
+    ``email.closed_task_labels_skipped`` or ``..._failed``."""
+    await _settle_labels_later(
+        account_id, thread_id, status="DONE", label="Done",
+        written_at=written_at, act="closed_task")
+
+
+async def _settle_labels_later(
+    account_id: str, thread_id: str, *, status: str, label: str,
+    written_at: Any, act: str,
+) -> None:
+    """The one body of the label steps that run after an answer. No member
+    waits for it, so it takes the long waits for a busy row. It never raises,
+    because the act is done. It reads the ambient tenant of the request, and it
+    reads the mailbox again, so it signs in with the newest token. *act* names
+    the log events."""
     try:
         acc = await once_more(lambda: _account_row(account_id))
         if acc is None:
             return
         problem = await _swap_labels(
-            account_id, thread_id, acc, status="DONE", label="Done",
+            account_id, thread_id, acc, status=status, label=label,
             written_at=written_at, automated=False, member_waits=False)
         if problem:
-            _log.warning("email.closed_task_labels_skipped",
+            _log.warning(f"email.{act}_labels_skipped",
                          account_id=account_id, problem=problem)
     except Exception as exc:
-        _log.warning("email.closed_task_labels_failed",
+        _log.warning(f"email.{act}_labels_failed",
                      account_id=account_id, error=str(exc)[:160])
 
 

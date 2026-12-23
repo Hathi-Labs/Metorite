@@ -34,6 +34,7 @@ from typing import Any
 from acb_auth import agent_download_link as links
 from acb_auth import agent_oauth, agent_signing
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
@@ -66,10 +67,10 @@ TEXT_CONNECTION_OFF = (
 TEXT_GONE = (
     "The backup has no such file, or the backup has expired, so call studio_export_data to"
     " make a new backup.")
-TEXT_LOST = (
+TEXT_LOST = branded(
     "Metorite no longer has the bytes of this file, and a new backup does not bring them back,"
     " so go on without this file and tell the member.")
-TEXT_WITHHELD = (
+TEXT_WITHHELD = branded(
     "The app made this PDF from its records and holds a sensitive field, so the file stays in"
     " Metorite, and you go on without it.")
 
