@@ -368,26 +368,47 @@ async def _embed_for_fewshot(
         return None
 
 
+async def _nearest_sent_before(
+    db: Any, account_id: str, qvec: list[float], *,
+    exclude_thread_id: str | None = None, limit: int = 3,
+) -> list[Any]:
+    """The Sent read of before task 6178, with ``MAIL_SENT_VECTOR_ORGS`` off.
+    Its SQL is the SQL of before. It orders by the full vector, and the ivfflat
+    index of migration 73 can take 5 to 12 s cold on a large mailbox."""
+    qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+    return (await db.execute(text(
+        """SELECT em.body_text, em.snippet
+           FROM email_embeddings ee
+           JOIN email_messages em ON em.id = ee.message_id
+           WHERE ee.account_id = :aid
+             AND LOWER(COALESCE(em.folder, '')) = 'sent'
+             AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
+           ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
+           LIMIT :lim"""
+    ), {"aid": account_id, "qv": qlit,
+        "extid": exclude_thread_id or "", "lim": limit})).fetchall()
+
+
 async def _read_sent_fewshot(
     db: Any, account_id: str, qvec: list[float] | None, *,
     exclude_thread_id: str | None = None, limit: int = 3,
 ) -> str:
-    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector."""
+    """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector.
+
+    With ``MAIL_SENT_VECTOR_ORGS`` on for the bound tenant, it is the vector
+    read of company search (``transport.search.nearest_sent``, task 6178)."""
     if qvec is None:
         return ""
+    from acb_common.db import current_tenant  # noqa: PLC0415
+    from gateway.routes.email.transport.search import (  # noqa: PLC0415
+        nearest_sent,
+        sent_vector_allowed,
+    )
+    read = (nearest_sent if sent_vector_allowed(current_tenant())
+            else _nearest_sent_before)
     try:
-        qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
-        rows = (await db.execute(text(
-            """SELECT em.body_text, em.snippet
-               FROM email_embeddings ee
-               JOIN email_messages em ON em.id = ee.message_id
-               WHERE ee.account_id = :aid
-                 AND LOWER(COALESCE(em.folder, '')) = 'sent'
-                 AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)
-               ORDER BY ee.embedding <=> CAST(:qv AS vector) ASC
-               LIMIT :lim"""
-        ), {"aid": account_id, "qv": qlit,
-            "extid": exclude_thread_id or "", "lim": limit})).fetchall()
+        rows = await read(
+            db, account_id, qvec, exclude_thread_id=exclude_thread_id, limit=limit)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.sent_fewshot_failed", error=str(exc)[:160])
         return ""
