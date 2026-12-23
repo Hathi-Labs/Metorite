@@ -334,6 +334,11 @@ describe("the wiring", () => {
     expect(read("ConnectionsView.tsx")).toContain("{open && !(signInOnly && askingConnect && connectCopy) && (");
   });
 
+  it("holds the sign-in of a link until the shell read says if the catalog is on (INT-SHAPE)", () => {
+    expect(read("ConnectionsView.tsx")).toContain('if (shellWaits && searchParams.get("signin") === "1") return;');
+    expect(read("../page.tsx")).toContain("shellWaits={railWaits}");
+  });
+
   it("draws one logo component in both views", () => {
     for (const f of ["CatalogView.tsx", "ApiKeysView.tsx"]) expect(read(f)).toContain('from "./ServiceLogo"');
     expect(read("ApiKeysView.tsx")).not.toContain("logo.clearbit.com");
