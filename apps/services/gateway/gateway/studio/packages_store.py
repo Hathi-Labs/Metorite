@@ -1683,7 +1683,8 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         await objects_store.sync_objects(
             db, actor or owner, package_id=pid,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
-            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)),
+            exports=manifest.get("exports"))
     return SystemPackage(id=pid, owner=owner)
 
 

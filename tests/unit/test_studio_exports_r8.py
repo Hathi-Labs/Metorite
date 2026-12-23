@@ -29,6 +29,13 @@ Without the database every test SKIPS. A skip is not a pass.
 * M5, the published version. ``app_exports.reach``: read the draft of the owner in place
   of ``live_package``.
   ``test_r8_the_owner_of_a_reads_the_published_version_and_not_the_draft`` goes red.
+* M6, the level of now. ``app_exports._normal``: answer *fields*.
+  ``test_r8_a_level_that_comes_later_closes_the_field_for_an_older_install`` goes red.
+* M7, the rules of the installed version. ``app_exports._levels_now``: drop ``was``.
+  ``test_r8_a_rule_that_a_later_version_dropped_still_hides_its_values`` goes red.
+* M8, the stored level at the publish. The publish route: drop ``exports`` of the call of
+  ``sync_objects``. ``test_r8_a_level_that_comes_later_closes_the_field_for_an_older_install``
+  goes red.
 """
 
 from __future__ import annotations
@@ -47,7 +54,7 @@ from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from gateway.package_host import store as host_store
 from gateway.routes.studio import actions, invoke
-from gateway.studio import objects_store
+from gateway.studio import app_exports, objects_store
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -462,6 +469,118 @@ def test_r8_a_member_who_leaves_the_group_reads_nothing_at_the_next_call(apps) -
     before, during, after = _run(w, go)
     assert _titles(before) == ["Bolt", "Nut"]
     assert during == after == MISS
+
+
+SUM = {"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+       "expr": {"fn": "add", "args": [{"ref": "salary"}, {"ref": "qty"}]}}
+
+
+def _staff(mid: str, gives: list[str], *, level: str | None = None,
+           rules: tuple[dict[str, Any], ...] = (SUM,)) -> dict[str, Any]:
+    """App A with a salary and a total that is computed from it. *level* is the level of the
+    salary, and *gives* the fields that the version exports."""
+    salary = {"key": "salary", "type": "number", **({} if level is None else {"sensitivity": level})}
+    return {"studio": 1, "id": mid, "name": "Staff", "purpose": "List the staff.",
+            "objects": [{"name": "item", "rules": list(rules), "fields": [
+                {"key": "title", "type": "text"}, {"key": "qty", "type": "number"}, salary,
+                {"key": "total", "type": "number"}]}],
+            "actions": [{"id": "find", "uses": "object:item.list"}],
+            "exports": [{"object": "item", "fields": gives}] if gives else []}
+
+
+async def _staff_app(w: Any, gives: list[str]) -> tuple[str, str]:
+    """Version 1 with no level, installed for ``ops``, one record, and B reads it."""
+    mid = _mid()
+    pid = await _app(w, OWEN, _staff(mid, gives))
+    w.person = await _item(w, pid, title="Kim", qty=1, salary=7100)
+    _swap(w, w.report, _report(w.report_id, pid))
+    return mid, pid
+
+
+@pytest.fixture
+def levels_on(apps, monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", apps.a)
+
+
+def test_r8_a_level_that_comes_later_closes_the_field_for_an_older_install(apps, levels_on) -> None:
+    """SHARE-2a. Ana reads through the install of version 1, which exports the salary. The
+    level is stored by version 2. The owner reads a live version that exports it too, as a
+    version of before the check. Mutation M6."""
+    w = apps
+    gives = ["title", "salary", "total"]
+
+    async def go() -> dict[str, Any]:
+        mid, pid = await _staff_app(w, gives)
+        out: dict[str, Any] = {"before": await _list(w, ANA)}
+        status, got = await _call("save_draft", w.a, OWEN, pid,
+                                  payload=_staff(mid, gives, level="personal"))
+        out["refused"] = (status, json.dumps(got))
+        status, got = await _publish(w, OWEN, pid, _staff(mid, ["title"], level="personal"))
+        assert status == 200, got
+        # The stored level binds a manifest that leaves it out. Mutation M8.
+        status, got = await _publish(w, OWEN, pid, _staff(mid, gives))
+        out["stored"] = (status, json.dumps(got))
+        _swap(w, pid, _staff(mid, gives))
+        for who in (ANA, OWEN):
+            out[who] = [await _list(w, who), await _door(w.a, who, w.report, "one", {"id": w.person})]
+            for key in ("salary", "total", "nope"):
+                bad = [await _list(w, who, {"filter": [{"field": key, "op": "gt", "value": 1}]}),
+                       await _list(w, who, {"sort": {"field": key, "dir": "asc"}})]
+                out[who, key] = json.dumps(bad).replace(key, "KEY")
+        return out
+
+    got = _run(w, go)
+    data = {"title": "Kim", "salary": 7100, "total": 7101}
+    assert [r["data"] for r in got["before"][1]["records"]] == [data]
+    status, text = got["refused"]
+    assert status == 422 and "is personal, so no export gives it" in text, text
+    status, text = got["stored"]
+    assert status == 409 and "Field `salary` of `item` is personal, so no export" in text, text
+    assert "Field `total` of `item` is personal" in text
+    for who in (ANA, OWEN):
+        page, one = got[who]
+        assert [r["data"] for r in page[1]["records"]] == [{"title": "Kim"}], who
+        assert one[1]["record"]["data"] == {"title": "Kim"}, who
+        assert got[who, "salary"] == got[who, "total"] == got[who, "nope"], who
+        assert "[422, " in got[who, "nope"] and "query_field_unknown" in got[who, "nope"]
+
+
+def test_r8_an_export_with_no_field_left_is_the_one_404(apps, levels_on) -> None:
+    """SHARE-2a. The version 1 exports the salary only. The catalog drops the row too."""
+    w = apps
+
+    async def rows(pid: str) -> list[str]:
+        async with tenant_session(w.a) as db:
+            found = await app_exports.export_rows(db, member=ANA, org=str(w.a))
+        return [r["id"] for r in found if pid in r["id"]]
+
+    async def go() -> list[Any]:
+        mid, pid = await _staff_app(w, ["salary"])
+        out: list[Any] = [await _list(w, ANA), await rows(pid)]
+        status, got = await _publish(w, OWEN, pid, _staff(mid, [], level="personal"))
+        assert status == 200, got
+        return [*out, await _list(w, ANA), await rows(pid),
+                await _door(w.a, ANA, w.report, "one", {"id": w.person}),
+                await _list(w, ANA, {"filter": [{"field": "salary", "op": "gt", "value": 1}]})]
+
+    before, listed, after, gone, one, asked = _run(w, go)
+    assert before[1]["records"][0]["data"] == {"salary": 7100} and len(listed) == 2
+    assert after == one == asked == MISS and gone == []
+
+
+def test_r8_a_rule_that_a_later_version_dropped_still_hides_its_values(apps, levels_on) -> None:
+    """SHARE-2a. Version 2 drops the formula, and version 3 marks the salary. The store then
+    holds no link from the total to the salary, and the version 1 of Ana does. Mutation M7."""
+    w = apps
+
+    async def go() -> tuple[int, Any]:
+        mid, pid = await _staff_app(w, ["title", "total"])
+        for level in (None, "personal"):
+            status, got = await _publish(w, OWEN, pid, _staff(mid, ["title"], level=level, rules=()))
+            assert status == 200, got
+        return await _list(w, ANA)
+
+    assert [r["data"] for r in _run(w, go)[1]["records"]] == [{"title": "Kim"}]
 
 
 def test_r8_an_app_reads_nothing_of_a_through_b(apps) -> None:

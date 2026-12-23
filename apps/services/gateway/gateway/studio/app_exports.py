@@ -17,6 +17,9 @@ action door (``routes/studio/invoke.py``) is its one caller for a record.
   404, and it logs no reason.
 * A filter and a sort take only an exported field that the member may read.
   Each other key gets the refusal of a key that does not exist.
+* A field that is ``personal`` or ``restricted`` NOW is not exported, also when the
+  version of the member exports it (SHARE-2a, :func:`_levels_now`). It holds for the
+  owner of A too, because the app B is the reader.
 * An answer holds the record id and the exported fields. It holds no writer, no
   name of a related record and no time.
 
@@ -33,7 +36,10 @@ from typing import Any
 
 from acb_common import studio_query
 from acb_common.studio_access import AccessChanged, Viewer
+from acb_common.studio_fields import NORMAL, RESTRICTED
 from acb_common.studio_manifest import EXPORT_OPS, exported_fields
+from acb_common.studio_rules import stored_rules
+from acb_common.studio_sensitivity import LevelObject, package_levels
 
 from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
@@ -50,7 +56,8 @@ OTHER_APP = "another app"
 @dataclasses.dataclass(frozen=True)
 class Export:
     """One export that a member reaches now: the app A, its object, the fields
-    that the version of the member exports, and the viewer of A."""
+    that the version of the member exports and that hold no level now, and the
+    viewer of A."""
 
     package_id: str
     #: The version of A that the member reads.
@@ -87,10 +94,36 @@ async def reach(db: Any, *, member: str, org: str, package_id: str,
     fields = exported_fields(manifest, object_name)
     if fields is None:
         return None
+    fields = _normal(fields, await _levels_now(db, package_id, manifest), object_name)
+    if not fields:
+        return None
     # The roles of A only, from the install of A. The app that asks gives none.
     viewer = Viewer(member) if install is None else _viewer.row_viewer(member, install, org)
     return Export(package_id=package_id, version=version, object=object_name, fields=fields,
                   viewer=viewer, manifest=manifest, install=install)
+
+
+async def _levels_now(db: Any, package_id: str,
+                      manifest: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """The level of each stored field of the app *package_id* now. A publish raises a
+    level after a member installed an older version, and that version says nothing of
+    it. The rules of *manifest*, the version of the member, count too: a field that
+    this version computes can still hold values of a rule that a later one dropped."""
+    objects = manifest.get("objects")
+    was = {o["name"]: stored_rules(o.get("rules") or [])
+           for o in (objects if isinstance(objects, list) else ())
+           if isinstance(o, Mapping) and isinstance(o.get("name"), str)}
+    return package_levels([
+        LevelObject(o.name, o.fields, o.constraints, o.access, was=was.get(o.name, ()))
+        for o in await objects_store.list_objects(db, package_id)])
+
+
+def _normal(fields: frozenset[str], levels: Mapping[str, Mapping[str, str]],
+            object_name: str) -> frozenset[str]:
+    """*fields* with no field that holds a level. A field that the store does not hold
+    leaves too (fail closed)."""
+    own = levels.get(object_name, {})
+    return frozenset(k for k in fields if own.get(k, RESTRICTED) == NORMAL)
 
 
 def _shown(export: Export, record: objects_store.Record) -> dict[str, Any]:
@@ -160,19 +193,23 @@ def check_list(body: Mapping[str, Any]) -> None:
     studio_query.page_bounds(body.get("offset"), body.get("limit"))
 
 
-def _rows_of(app: _viewer.InstalledApp, *, owned: bool) -> list[dict[str, Any]]:
-    """The catalog rows of one app: a list and a get of each object that it exports."""
+async def _rows_of(db: Any, app: _viewer.InstalledApp, *, owned: bool) -> list[dict[str, Any]]:
+    """The catalog rows of one app: a list and a get of each object that it exports
+    now, by the rule of :func:`reach`. An app with no export costs no statement."""
     entries = app.manifest.get("exports")
-    names = [e.get("object") for e in entries if isinstance(e, Mapping)] if isinstance(
-        entries, list) else []
-    row = app_index.index_row(app, owned=owned) if names else None
+    names = dict.fromkeys(e["object"] for e in (entries if isinstance(entries, list) else ())
+                          if isinstance(e, Mapping) and isinstance(e.get("object"), str))
+    given = {n: f for n in names if (f := exported_fields(app.manifest, n)) is not None}
+    if not given:
+        return []
+    levels = await _levels_now(db, app.id, app.manifest)
+    row = app_index.index_row(app, owned=owned)
     shown = OTHER_APP if row is None else row.name
     return [{
         "id": f"app:{app.id}.{name}.{op}", "title": f"{op.capitalize()} {name} of {shown}",
         "source": "app_export", "class": "A", "input_schema": None, "output_schema": None,
         "connection": None, "app": app.id, "tool": None,
-    } for name in dict.fromkeys(n for n in names if isinstance(n, str))
-        if exported_fields(app.manifest, name) is not None for op in EXPORT_OPS]
+    } for name, fields in given.items() if _normal(fields, levels, name) for op in EXPORT_OPS]
 
 
 async def export_rows(db: Any, *, member: str, org: str | None) -> list[dict[str, Any]]:
@@ -183,7 +220,7 @@ async def export_rows(db: Any, *, member: str, org: str | None) -> list[dict[str
     own = [_viewer.version_app(str(p.id), p.live_version, p.manifest)
            for p in owned if p.status != "archived"]
     return [r for app, mine in (*((a, True) for a in own), *((a, False) for a in seen))
-            if app is not None for r in _rows_of(app, owned=mine)]
+            if app is not None for r in await _rows_of(db, app, owned=mine)]
 
 
 async def app_names(db: Any, *, member: str, org: str | None,

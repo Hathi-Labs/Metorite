@@ -2221,7 +2221,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=version.manifest.get("objects") or [])
+                db, user.email, package_id=pid, objects=version.manifest.get("objects") or [],
+                exports=version.manifest.get("exports"))
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)

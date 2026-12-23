@@ -54,6 +54,7 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    NORMAL,
     SENSITIVITIES,
     FieldError,
     FieldSpec,
@@ -71,7 +72,12 @@ from acb_common.studio_rules import (
     check_rules_fit,
     parse_rules,
 )
-from acb_common.studio_sensitivity import LevelObject, level_problems
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    export_problems,
+    level_problems,
+    manifest_levels,
+)
 
 STUDIO_VERSION = 1
 
@@ -370,8 +376,9 @@ def exported_fields(manifest: object, object_name: str) -> frozenset[str] | None
     *object_name*, or None when it exports nothing of that object.
 
     Pure, and it fails closed: a key that the object does not declare, or whose
-    type no export gives, leaves the answer. The door and the catalog ask it.
-    SHARE-2a: drop a field by its level here too (:func:`_export_problem`)."""
+    type no export gives, leaves the answer. So does a field that is ``personal`` or
+    ``restricted`` in *manifest*, computed fields included (SHARE-2a). ⚠️ The stored
+    level can be higher, so a reader asks ``studio/app_exports.py`` and not this alone."""
     if not isinstance(manifest, Mapping):
         return None
     entries, objects = manifest.get("exports"), manifest.get("objects")
@@ -386,7 +393,9 @@ def exported_fields(manifest: object, object_name: str) -> frozenset[str] | None
         return None
     open_keys = {f["key"] for f in fields if isinstance(f, Mapping) and isinstance(f.get("key"), str)
                  and f.get("type") not in EXPORT_REFUSED_TYPES and not f.get("lines")}
-    return frozenset(k for k in asked if isinstance(k, str) and k in open_keys) or None
+    levels = manifest_levels(objects).get(object_name, {})
+    return frozenset(k for k in asked if isinstance(k, str) and k in open_keys
+                     and levels.get(k) == NORMAL) or None
 
 
 def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
@@ -1295,15 +1304,10 @@ def _check_own_exports(m: Manifest, package_id: str | None, out: list[ManifestEr
                             "object:<name>.<op>, not through an export." + _got(a.uses)))
 
 
-def _export_problem(o: ObjectDef, f: FieldDef) -> str | None:
-    """BRAIN-9a. Why no export gives the field *f* of the object *o*, or None.
-
-    ⚠️ THE one place for a refusal of a field by what it holds. SHARE-2a (PR 4862)
-    adds the sensitivity of a field. The slice that merges second refuses a
-    ``personal`` and a ``restricted`` field here, and in :func:`exported_fields`.
-    Read the level from ``acb_common.studio_sensitivity.package_levels`` of that PR,
-    and not from the declared level alone. A formula, a roll-up or a lookup over a
-    personal field counts too."""
+def _export_problem(f: FieldDef) -> str | None:
+    """BRAIN-9a. Why no export gives a field of the type of *f*, or None. The refusal
+    of a sensitive field is ``studio_sensitivity.export_problems``, because the level
+    needs the rules of the package (:func:`_check_levels`)."""
     if f.type in EXPORT_REFUSED_TYPES or f.lines is not None:
         return (f"An export cannot give the field `{_short(f.key)}`, because it is a relation, "
                 "lines or a file.")
@@ -1327,7 +1331,7 @@ def _check_exports(m: Manifest, out: list[ManifestError]) -> None:
         for fi, key in enumerate(e.fields):
             f = fields.get(key)
             problem = (f"Field `{_short(key)}` is not a field of object `{_short(e.object)}`."
-                       if f is None else _export_problem(o, f))
+                       if f is None else _export_problem(f))
             if problem is not None:
                 out.append(_err(f"{path}.fields[{fi}]", problem))
 
@@ -2257,6 +2261,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
           for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
     out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
+    # BRAIN-9a: the store checks the exports again, with the stored levels.
+    exports = [e.model_dump() for e in m.exports]
+    gives = {(e.object, key): f"$.exports[{i}].fields[{fi}]"
+             for i, e in enumerate(m.exports) for fi, key in enumerate(e.fields)}
+    out.extend(_err(gives[p.object, p.field], p.message) for p in export_problems(objects, exports))
 
 
 def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:

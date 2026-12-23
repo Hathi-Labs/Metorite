@@ -67,7 +67,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_manifest import (
     CONNECTION_AS,
     OBJECT_OP_CLASSES,
@@ -75,8 +75,7 @@ from acb_common.studio_manifest import (
     manifest_hash,
     parse_uses,
 )
-from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels
+from acb_common.studio_sensitivity import manifest_levels
 
 #: The runtime kinds, from the least to the most reach (``ai_studio.md`` §19.3).
 RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
@@ -434,7 +433,11 @@ def _connections(m: Mapping[str, Any]) -> dict[str, Any]:
 
 def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
     """BRAIN-9a. ``{object, fields}`` of each export. An item of another shape gives
-    its text and the field ``?``, so it still shows and widens (fail closed)."""
+    its text and the field ``?``, so it still shows and widens (fail closed).
+
+    SHARE-2a: a field with a level is not here, because no read of an export gives it
+    (``studio_manifest.exported_fields``)."""
+    levels = manifest_levels(m.get("objects"))
     raw = m.get("exports")
     items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
     out: dict[str, set[str]] = {}
@@ -443,7 +446,10 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
         fields = item.get("fields") if isinstance(item, Mapping) else None
         if (isinstance(name, str) and isinstance(fields, list)
                 and all(isinstance(f, str) for f in fields)):
-            out.setdefault(name, set()).update(fields)
+            own = levels.get(name, {})
+            given = {f for f in fields if own.get(f, NORMAL) == NORMAL}
+            if given or not fields:
+                out.setdefault(name, set()).update(given)
         else:
             out.setdefault(_canon(item), set()).add("?")
     return [{"object": o, "fields": _sorted(f)} for o, f in sorted(out.items())]
@@ -518,20 +524,6 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
     return app_workflows
 
 
-def _levels(objects: list[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
-    """SHARE-2a. The level of each field, computed fields included. A level that
-    this code does not know counts as ``restricted``. A rule that it cannot read
-    raises no level, and A2 refuses that manifest."""
-    def spec(key: str, level: Any) -> FieldSpec:
-        known = level is None or (isinstance(level, str) and level in SENSITIVITIES)
-        return FieldSpec(key=key, type="text", sensitivity=level if known else RESTRICTED)
-
-    return package_levels([LevelObject(
-        o["name"], [spec(f["key"], f.get("sensitivity")) for f in _list(o, "fields")
-                    if isinstance(f, Mapping) and isinstance(f.get("key"), str)],
-        stored_rules(list(_list(o, "rules")))) for o in objects])
-
-
 def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     """The viewers, the links and the sensitive fields of the objects."""
     objects = [o for o in _list(m, "objects")
@@ -542,7 +534,7 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     access: dict[str, str] = {}
     links: set[str] = set()
     sensitive: list[dict[str, str]] = []
-    levels = _levels(objects)
+    levels = manifest_levels(objects)
     for obj in objects:
         name = obj["name"]
         (restricted if obj.get("access") else open_objects).add(name)

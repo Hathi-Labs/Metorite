@@ -38,7 +38,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, "objects": case["objects"]})
+    found = validate_manifest({**HEAD, "objects": case["objects"],
+                               "exports": case.get("exports", [])})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 

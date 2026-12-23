@@ -85,19 +85,21 @@ def w(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"), ids)
 
 
-def _sync(w: Any, *objects: dict[str, Any], org: Any = None) -> Any:
+def _sync(w: Any, *objects: dict[str, Any], org: Any = None, exports: Any = None) -> Any:
     org = org or w.a
 
     async def go() -> Any:
         async with tenant_session(org) as db:
-            return await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=objects)
+            return await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=objects,
+                                            exports=exports)
     return _run(w.p, go)
 
 
-def _refused(w: Any, *objects: dict[str, Any], org: Any = None) -> list[tuple[str, str, Any]]:
+def _refused(w: Any, *objects: dict[str, Any], org: Any = None,
+             exports: Any = None) -> list[tuple[str, str, Any]]:
     before = _specs(w, org)
     with pytest.raises(store.ObjectsOutOfSync) as bad:
-        _sync(w, *objects, org=org)
+        _sync(w, *objects, org=org, exports=exports)
     assert _specs(w, org) == before, "a refused publish wrote a row"
     return [(p.kind, p.object, p.field) for p in bad.value.problems]
 
@@ -303,9 +305,18 @@ def test_r8_a_target_below_its_source_is_refused(w) -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_r8_the_publish_refuses_each_case_of_the_shared_table(w, case) -> None:
-    kinds = {k for k, _, _ in _refused(w, *case["objects"])}
+    kinds = {k for k, _, _ in _refused(w, *case["objects"], exports=case.get("exports"))}
     assert kinds <= {KIND, store.FIELD_REFUSED, store.ACCESS_REFUSED}
     assert _specs(w) == {}
+
+
+def test_r8_a_stored_level_that_the_manifest_leaves_out_refuses_its_export(w) -> None:
+    """BRAIN-9a. Version 2 declares no level and exports ``a`` and the formula over it. The
+    stored level of ``a`` binds both. Mutation: drop ``export_problems`` of ``_plan_levels``."""
+    _sync(w, _pay("personal"))
+    gives = [{"object": "pay", "fields": ["a", "b", "total"]}]
+    assert _refused(w, _pay(rules=SUM), exports=gives) == [(KIND, "pay", "a"), (KIND, "pay", "total")]
+    _sync(w, _pay(rules=SUM), exports=[{"object": "pay", "fields": ["b"]}])
 
 
 def test_r8_the_direct_calls_of_the_store_refuse_too(w) -> None:

@@ -16,7 +16,8 @@ from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.no_person import no_person_scope
-from acb_common.studio_manifest import exported_fields, parse_uses, reads_core
+from acb_common.studio_consent import consent
+from acb_common.studio_manifest import exported_fields, parse_uses, reads_core, validate_manifest
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
 from gateway.studio import app_index, package_search
@@ -207,6 +208,43 @@ def test_exported_fields_fails_closed(exports, want):
     doc = {"objects": [{"name": "item", "fields": FIELDS}], "exports": exports}
     got = exported_fields(doc, "item")
     assert got == (None if want is None else frozenset(want))
+
+
+@pytest.mark.parametrize("level", ["personal", "restricted", "secret", 7])
+def test_no_export_gives_a_field_with_a_level_or_what_it_fills(level):
+    """SHARE-2a. The formula reads the cost, so the total takes the level. A level that this
+    code does not know closes the field too. Mutation: drop the level of ``exported_fields``."""
+    def doc(cost: object) -> dict:
+        rule = {"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+                "expr": {"fn": "add", "args": [{"ref": "cost"}, {"ref": "cost"}]}}
+        return {"objects": [{"name": "item", "rules": [rule], "fields": [
+            {"key": "title", "type": "text"}, {"key": "total", "type": "number"},
+            {"key": "cost", "type": "number", "sensitivity": cost}]}],
+            "exports": [{"object": "item", "fields": ["title", "cost", "total"]}]}
+
+    assert exported_fields(doc("normal"), "item") == {"title", "cost", "total"}
+    assert exported_fields(doc(level), "item") == {"title"}
+    # The install card of A names the same fields (studio_consent.py).
+    assert consent(doc("normal"))["exports"] == [
+        {"object": "item", "fields": ["cost", "title", "total"]}]
+    assert consent(doc(level))["exports"] == [{"object": "item", "fields": ["title"]}]
+    only = {**doc(level), "exports": [{"object": "item", "fields": ["cost", "total"]}]}
+    assert exported_fields(only, "item") is None and "exports" not in consent(only)
+
+
+def test_the_publish_refuses_an_export_of_a_field_that_takes_a_level():
+    """SHARE-2a. The total declares no level, and its formula reads a personal field.
+    Mutation: drop ``export_problems`` of ``_check_levels`` -> red."""
+    doc = {"studio": 1, "id": "staff", "name": "Staff", "purpose": "List the staff.",
+           "objects": [{"name": "item", "rules": [
+               {"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+                "expr": {"fn": "add", "args": [{"ref": "cost"}, {"ref": "cost"}]}}], "fields": [
+               {"key": "title", "type": "text"}, {"key": "total", "type": "number"},
+               {"key": "cost", "type": "number", "sensitivity": "personal"}]}],
+           "exports": [{"object": "item", "fields": ["title", "total"]}]}
+    (bad,) = validate_manifest(doc)
+    assert (bad.path, bad.message) == ("$.exports[0].fields[1]", "Field `total` of `item` is "
+                                       "personal, so no export gives it. Remove it from `exports`.")
 
 
 @pytest.mark.parametrize("bad", [None, [], {}, {"objects": 1, "exports": 2}])
