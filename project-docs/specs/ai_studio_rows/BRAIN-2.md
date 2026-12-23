@@ -25,7 +25,7 @@ Rung: 1 of the group. After BRAIN-1.
 7. **The one-record mode.** A new argument `open_record`. The name is not `record_id`, because no read tool takes that argument of a write. The tool posts `{id}` to the declared `object:<name>.get` and gives one record in the frame.
 8. **One mode in one call.** Two of `open_record`, `history_of`, `runs_of` and the aggregate give a refusal, and nothing is read. Today `history_of` wins with no word. That stays for `history_of` with `runs_of` while the flag is off.
 9. **Relation groups.** The key of a relation group is the bare record id, and the note says so. Names of groups are BRAIN-2b. The list mode and the one-record mode show the `names` that the door gives for the linked records.
-10. **The text.** Group keys are record data, so the groups sit in the frame of the records. A group answer and an opened record hold the chat, as a list does (BRAIN-1 point 11).
+10. **The text.** Group keys are record data, so the groups sit in the frame of the records.
 11. **The flag.** `STUDIO_RECORD_SUMS_ORGS`, empty by default, with one reader in `acb_common/studio_flags.py`. Off, a call with a new argument gets a refusal and reads nothing.
 12. **The fields.** With the flag on, `studio_package_get` also shows `hot`, `to` and the options of a select. Without the options, Mira cannot filter on "open".
 

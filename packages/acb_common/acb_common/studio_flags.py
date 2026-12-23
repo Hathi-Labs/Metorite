@@ -157,20 +157,6 @@ def app_index_on(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
-def app_skills_on(organization_id: str | None) -> bool:
-    """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org, or holds ``*``
-    (F10b-1). Default OFF. The one reader of the setting, and
-    ``gateway.routes.studio.flags.app_skills_allowed`` gives its answer. The
-    caller passes the bound tenant of the run (R5). It fails closed."""
-    if not organization_id:
-        return False
-    try:
-        listed = _parse_orgs(str(getattr(get_settings(), "studio_app_skills_orgs", "") or ""))
-    except Exception:  # no app skill after a fault
-        return False
-    return "*" in listed or str(organization_id).strip().lower() in listed
-
-
 def record_sums_on(organization_id: str | None) -> bool:
     """True when ``STUDIO_RECORD_SUMS_ORGS`` holds the org, or holds ``*``
     (BRAIN-2, task 6534). Default OFF. The one reader of the setting. The
