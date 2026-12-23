@@ -25,6 +25,12 @@ import pytest
 pytest.importorskip("fastapi")
 
 import acb_auth.offboard as offboard
+
+# Task 6491. The sign-up route takes the purge by name at its import. Import it
+# BEFORE a test replaces the purge. Else the first import of the gateway app
+# happens inside the patch, and the route keeps the fake for the whole worker.
+# Then a later test_signup_reconciler.py finds an org that nothing purged.
+import gateway.routes.signup  # noqa: F401
 from fastapi.testclient import TestClient
 
 INTERNAL = "test-internal-token"
@@ -69,6 +75,16 @@ def _delete(client, slug="acme", *, confirm=None, bearer=INTERNAL,
         params={"confirm": slug if confirm is None else confirm},
         headers=headers,
     )
+
+
+def test_the_signup_route_never_holds_the_fake_purge(client):
+    """Task 6491: the route holds the real purge while the fake is in place.
+
+    Mutation: remove the import of the route at the top of this file, and run
+    this file alone. This test then fails."""
+    from gateway.routes import signup
+
+    assert signup.purge_tenant_organization.__module__ == "acb_auth.offboard"
 
 
 class TestTheTwoTokenLadder:
