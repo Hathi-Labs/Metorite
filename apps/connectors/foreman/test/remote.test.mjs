@@ -46,7 +46,7 @@ world('remoteControl on: the job starts in the background, and the watcher repor
   await ended(f);
   const [{ argv, prompt }] = starts(f);
   assert.equal(argv[0], '--bg');
-  assert.ok(argv.includes('--remote-control=6524 · Open the session --yolo'), argv.join(' | '));
+  assert.ok(argv.includes('--remote-control=6524 · Open the session of a job from the card --yolo'), argv.join(' | '));
   assert.ok(!argv.includes('--yolo') && !argv.includes('-p') && argv.includes('--strict-mcp-config'), argv.join(' '));
   assert.ok(prompt.includes(`on task ${r.task_id}.`));
   assert.equal(result(f).status, 'done');
@@ -59,6 +59,8 @@ world('remoteControl on: the job starts in the background, and the watcher repor
   assert.match(call.args.session_id, /^[0-9a-f]{8}$/);
   assert.equal(call.args.url, `https://claude.ai/code/session_01Abcdefgh${call.args.session_id}`);
   assert.equal(call.args.account, 's***@example.invalid');
+  assert.equal(call.args.name, '6524 · Open the session of a job from th', 'the edge refuses a longer name');
+  assert.ok(call.args.name.length <= 40);
   assert.ok(!JSON.stringify(call.args).includes('secret@'), 'the full address stays on the machine');
   assert.equal(asks(f).length, 1);
   // `foreman stop` closes the session that stays open after its turn.

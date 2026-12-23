@@ -13,6 +13,8 @@ import { jobDir, readJson, writeJson } from './store.mjs';
 
 /** After this many refusals, the report of a job stops. */
 const MAX_REPORTS = 6;
+/** The most that the tool takes as `name` (`AGENT_LABEL_MAX` of the edge). A longer one is refused whole. */
+const NAME_MAX = 40;
 const runFile = (id) => path.join(jobDir(id), 'run.json');
 
 /** Which run a background job is for. @param {string} job @param {{run:string,task:string,title:string}} o */
@@ -69,7 +71,7 @@ export async function reportReach(reader) {
     const saved = readJson(runFile(j.id), null);
     if (!saved || !j.link || saved.sent === j.link || saved.tries >= MAX_REPORTS) continue;
     const who = account(j.agent);
-    const body = { session_id: j.bgId, url: j.link, ...(who ? { account: who } : {}), ...(saved.title ? { name: String(saved.title).slice(0, 80) } : {}) };
+    const body = { session_id: j.bgId, url: j.link, ...(who ? { account: who } : {}), ...(saved.title ? { name: String(saved.title).slice(0, NAME_MAX).trim() } : {}) };
     let run = saved.run;
     try {
       await reader.write('report_session_reach', { run_id: run, ...body });
