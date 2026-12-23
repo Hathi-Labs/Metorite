@@ -1272,44 +1272,54 @@ A **place** is where a run starts. It is a view over things that exist, and not 
 
 | Kind | Group on the screen | What it is | Who pays | Metorite starts it by |
 |---|---|---|---|---|
-| `computer` | Your computers | A seat with `host_kind` computer, or an editor sign-in | The person or the company | The queue or the Foreman, as today |
-| `server` | Company machines | A seat with `host_kind` server: a VPS or a remote PC | The person or the company | The Foreman, as today |
+| `computer` | Your computers | An editor sign-in, or a box that reports `computer` | The person or the company | The queue or the Foreman, as today |
+| `server` | Company machines | A box that reports `server`, or a box that reports no kind: a VPS or a remote PC | The person or the company | The Foreman, as today |
 | `codespace` | Cloud | A GitHub codespace that runs a Foreman | The member, or the GitHub organization that owns it | The GitHub API, then the Foreman |
 | `claude_cloud` | Cloud | A cloud session on claude.ai | The member's Claude plan | A hand-off to claude.ai (§19.4) |
 
-A browser cannot tell which computer it runs on. So the first group is "Your computers", and not "This PC". The last used place comes first.
+**Where the kind comes from.** No column of the machine record holds it. `agent_places.py` already reads `host_kind` from the runs of a connection (`RunUse.kind`). The newest one that names a kind decides the group, and a `cloud` claim goes to Cloud.
 
-The `place` of `GET /agent-access/connections` (§11.4) gets four fields: `group`, `kind`, `state` and `price`. `agent_places.py` stays the one maker of a place. Each old client still reads `name`, `detail` and `starts_text`.
+A claim changes only the group. It opens nothing (D140.2). FORGE-19 later decides which seat is a company machine. Until then "Company machines" holds each server seat of the member.
+
+A browser cannot tell which computer it runs on. So the first group is "Your computers", and not "This PC". Inside each group, the order of §11.4 stays.
+
+**A cloud place has no connection.** Its id is the id of its record (§19.5). The list gives it as a row of its own, with `cloud_place_id`. A start then names that id in place of `connection_id`. A `claude_cloud` start opens a queued run with no order, as a start on an editor sign-in does. A codespace start writes an order with an empty seat (§4.4), and the seat fills when the codespace registers.
+
+The `place` of §11.4 gets four fields: `group`, `kind`, `state` and `price`. `agent_places.py` stays the one maker of a place. An old client reads the same fields as before: `name`, `detail`, `starts`, `starts_text`, `offer` and `order`. A cloud place has `starts` `when_open`. So the chat never picks a paid place by itself (§11.5 C5).
 
 | `state` | Words on the row | When |
 |---|---|---|
 | `ready` | "Starts right away" | A Foreman called in the last 3 minutes |
-| `full` | "Full, number 2 in line" | The room check of §5 says so |
+| `full` | "Full, number 2 in line" | The line of FORGE-26 says so. CLD-1 does not draw it |
 | `asleep` | "Asleep", or "Asleep since 21 Dec" | A stopped codespace, or a silent machine |
 | `waits` | "Waits until you open it" | An editor sign-in |
 | `hand_off` | "You press send" | A Claude cloud place |
 
 ### 19.2 One picker
 
-"Where to run" is the choice behind "Change" (UX-2, UX-3). It adds no second start button (UX-1). The dialog, the agent block and the chat card use the same list in the same order. The picker is `PlaceList` of `AgentPlacePick.tsx`, with one heading for each group. With one place, no list shows. "+ Add a place" is the last row.
+"Where to run" is the choice behind "Change" (UX-2, UX-3). It adds no second start button (UX-1). The picker is `PlaceList` of `AgentPlacePick.tsx`, with one heading for each group. The agent block and the "Ask an agent" dialog use it.
+
+The chat card shows one machine and no list (§11.5 C2), and the tool `agent_places` gives the model the groups and states. With one place, no list shows. "+ Add a place" is the last row of the list.
+
+A member with no connected agent sees no change on a task (UX-6). That member, and a member with one place, add a place in Integrations, on the "AI agents" page.
 
 A cloud row shows its size, its price and who pays. The price is a table in the code with the date that somebody read it. The words are "about $0.18 an hour, your GitHub bill". Metorite bills nothing and meters no money.
 
 ### 19.3 Add a place
 
-"+ Add a place" opens one short list. Each row is one guided flow.
+"Add a place" opens one short list. Each row is one guided flow. It is on the "AI agents" page, and it is the last row of the picker.
 
 | Flow | Steps | What Metorite stores |
 |---|---|---|
-| **This computer or a company server** | The "Connect a box" steps of FORGE-8 (`BoxConnect.tsx`): one install line, then the token at a hidden prompt. No SSH and no Tailscale, because the Foreman calls Metorite (D268.2) | The machine record, as today |
-| **GitHub Codespaces** | Connect GitHub. Pick a repository, a branch, a size and an idle stop. The repository needs the Metorite devcontainer Feature, and the flow shows the lines to add. The member signs in to Claude inside the codespace, one time | A member-scope GitHub token in the connection registry (`SCOPE_MEMBER`), and the codespace record of §19.5 |
-| **Claude cloud** | Add the Metorite connector in claude.ai. Pick the repository there | Nothing secret |
+| **This computer or a company server** | The "Run agents on this machine" steps of FORGE-8, which is not built. They give one command that installs the Foreman. The person runs it on that machine. Metorite needs no SSH and no Tailscale, because the Foreman calls Metorite (D268.2) | The machine record, as today |
+| **GitHub Codespaces** | Connect GitHub. Pick a repository, a branch, a size and an idle stop. The repository needs the Metorite devcontainer Feature, and the flow shows the lines to add. In the first session the member signs in to Claude and to the Metorite MCP, one time | A member-scope GitHub token in the connection registry (`SCOPE_MEMBER`), and the place record of §19.5 |
+| **Claude cloud** | Add the Metorite connector in claude.ai. Pick the repository there | The place record of §19.5, with no secret |
 
 ### 19.4 The Claude cloud place
 
 - **No Claude login comes to Metorite.** Metorite collects and stores no `setup-token` and no session token. The vendor forbids it.
 - **The first form is a hand-off.** "Start" copies a short prompt with the task id and opens claude.ai/code. The member sends it there. The session claims the task through the Metorite connector and gives its link as `external_link`. The card then looks like each other run.
-- **The second form is the fire token** of a scheduled task (the API trigger). It starts at once and returns the session link. It is experimental. The vendor does not say whether a product may store such a token. It builds only on a yes of the owner (§19.9 question 2).
+- **The second form is the fire token** of a scheduled task (the API trigger). It starts at once and returns the session link. It is experimental. The vendor does not say whether a product may store such a token. It builds only on a yes of the owner (§19.9 question 2). This place and the chat hand-off DX-8 of `external_agent_dispatch.md` share one job. CLD-3 reuses it when DX-8 builds first.
 - **Metorite cannot read or stop a cloud session**, because no documented API does it. The state comes from the agent's own reports. "Stop" sends the stop to the run, and the card says "Archive it on claude.ai".
 
 ### 19.5 Codespaces
@@ -1318,15 +1328,23 @@ A cloud row shows its size, its price and who pays. The price is a table in the 
 
 One test on a real codespace answers both. When the test fails, the codespace place is not built in this form.
 
-**The record.** A new tenant table, `pm_agent_cloud_places`, with FORCE ROW LEVEL SECURITY (R5). It holds the member, the repository, the branch, the size, the idle minutes, the codespace name and the box connection that registered. It holds no secret. Metorite starts and stops only the codespaces in this table.
+**The place record.** A new tenant table, `pm_agent_cloud_places`, with FORCE ROW LEVEL SECURITY (R5). It is the recipe of a cloud place: the member, the kind, the repository, the branch, the size and the idle minutes. For a codespace it also holds the codespace name and the box connection that registered.
 
-**The start.** `POST /foreman/sync` cannot wake a stopped machine. So the start door calls GitHub first: it starts or creates the codespace, with `idle_timeout_minutes` and `retention_period_minutes` set. It then writes the start order (§4). The Foreman takes the order when the codespace is up. A codespace that does not register in 10 minutes reads "The codespace did not start", and Metorite stops it.
+It holds no secret and no fact of a machine. The facts of a machine stay in `agent_box_health`. Metorite starts and stops only the codespaces in this table.
 
-**The Foreman token.** Metorite writes its own box token as a Codespaces user secret. It writes no Claude credential. `foreman connect` needs a second input for a token, because it reads one only at a terminal today.
+**The start.** A Foreman cannot wake a stopped machine. So the start door calls GitHub first: it starts or creates the codespace, with `idle_timeout_minutes` and `retention_period_minutes` set. It writes the start order in the same step.
+
+The order waits with an empty seat and the reason `offline`. The Foreman takes it when the codespace is up. A codespace that does not register in 10 minutes reads "The codespace did not start", and Metorite stops it.
+
+**The 12 hour limit.** GitHub stops the codespace at 12 hours. The card then says so, and the pushed branch keeps the work. A new start continues it.
+
+**The Foreman token.** A secret of a codespace is an environment variable that the agents can read. So Metorite never puts a box token there. It puts a one-time code there, which lives 10 minutes and works one time.
+
+The Foreman trades the code for its token, keeps the token in its own file and removes the variable before it starts an agent. The agents never get a `box:runner` token (§4.2). `foreman connect` reads a token only at a terminal today, so the code needs a new door. Metorite writes no Claude credential.
 
 ### 19.6 Every run looks the same
 
-The card, the state lines (§11.3), Stop and the steer box are one for all places. **"Open session" is the popover of §11.9 (task 6524), and §19 adds no second popover.** It reads `reach`.
+The card, the state lines (§11.3), Stop and the steer box are one for all places. **"Open session" is the popover of task 6524, and §19 adds no second popover.** That task defines `reach` in its §11.9, which is not on `main` yet.
 
 | Kind | Link in the popover | Command in the popover |
 |---|---|---|
@@ -1346,7 +1364,9 @@ The steer box sends the notice of SW-64. The agent reads it at its next Metorite
 6. **A member who leaves** gets a stop of each codespace in the record, then a revoke of the GitHub connection.
 7. **A paid place needs the yes of the owner before its flag turns on.**
 
-**Conflicts.** D252 says that Metorite holds no key and no login, and D268.2 says that Metorite never calls a machine. A codespace start stores a member's GitHub token and calls GitHub. That widens both rules, so only the owner may approve it (§19.9 question 1). No provider login of an AI account is stored.
+**Conflicts.** `building_blocks.md` §2 says "No second machine table" and "No token, key or login in Metorite". The place record holds no fact of a machine, so the first rule holds. The GitHub token breaks the second one.
+
+D252 says that Metorite holds no key and no login, and D268.2 says that Metorite never calls a machine. A codespace start stores a member's GitHub token and calls GitHub. That widens both rules, so only the owner may approve it (§19.9 question 1). No provider login of an AI account is stored.
 
 ### 19.8 The slices
 
@@ -1354,29 +1374,30 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 
 | Slice (task) | What | Tier | Flag | Depends on |
 |---|---|---|---|---|
-| CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat card. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
-| CLD-2 (6561) | "+ Add a place" with the computer and server flow, through the steps of `BoxConnect.tsx` | STANDARD | `FORGE_PLACES_ORGS` | CLD-1 |
-| CLD-3 (6562) | The Claude cloud hand-off: the place, the prompt, the link on the run | STANDARD | `FORGE_PLACES_ORGS` | CLD-1, FORGE-STEER PR 3 |
+| CLD-1 (6560) | The four fields of a place, the three groups and their states in `PlaceList` and in the chat tool. No new credential | STANDARD | `FORGE_PLACES_ORGS` | FORGE-W3, FORGE-W5 |
+| CLD-2 (6561) | "Add a place" on the "AI agents" page, with the computer and server flow of FORGE-8 | STANDARD | `FORGE_PLACES_ORGS` | CLD-1, FORGE-8 |
+| CLD-3 (6562) | The place record and the Claude cloud hand-off: the prompt, the link on the run | HIGH | `FORGE_PLACES_ORGS` | CLD-1, task 6527 ("Open session") |
 | CLD-S1 (6563) | The test on one real codespace (§19.5). The owner makes it or says yes to it. The result is a comment | LOW | none | The owner's yes |
 | CLD-4 (6564) | The member's GitHub connection for Codespaces | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
-| CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects from a secret | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
-| CLD-6 (6566) | The codespace record, and create, start, stop and delete | HIGH | `FORGE_CODESPACES_ORGS` | CLD-4, CLD-5 |
-| CLD-7 (6567) | The caps of the admin and the two idle stops | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
+| CLD-5 (6565) | The devcontainer Feature, and the Foreman that connects with a one-time code | HIGH | `FORGE_CODESPACES_ORGS` | CLD-S1 |
+| CLD-6 (6566) | Codespaces in the place record, and create, start, stop and delete | HIGH | `FORGE_CODESPACES_ORGS` | CLD-4, CLD-5 |
+| CLD-7 (6567) | The admin's switch and caps, the two idle stops, and the stop for a member who leaves | HIGH | `FORGE_CODESPACES_ORGS` | CLD-6 |
 | CLD-8 (6568) | The flip for HathiLabs, and the demo: a task starts in a codespace from a phone and stops by itself | LOW, OWNER-GATE | all | CLD-7 |
 | CLD-9 (6569) | The fire token of a Claude cloud place. Built only on the owner's yes to question 2 | HIGH | `FORGE_CLAUDE_FIRE_ORGS` | CLD-3 |
 
-**Done when, and the fence of each slice (R7).** Each test file is new.
+**Done when, and the fence of each slice (R7).** Each test is a new file or a new case.
 
 | Slice | Done when | Fence |
 |---|---|---|
 | CLD-1 | Each row of §19.1 has one group and one state. With the flag off, the read and the list are as before | `tests/unit/test_agent_place.py`, extended, and a vitest of the groups |
-| CLD-2 | A member with no place reaches the install steps in two presses | A vitest of the flow |
-| CLD-3 | A hand-off run shows its session link on the card. No request of Metorite holds a Claude credential | A vitest, and `test_agent_box_health_no_secret.py`, extended |
+| CLD-2 | A member reaches the install steps in two presses from the "AI agents" page. A task of a member with no agent shows no change | A vitest of the flow |
+| CLD-3 | A hand-off run shows its session link on the card. The record has no column for a secret. Another member sees no row | `tests/unit/test_cloud_places_r8.py` and a vitest |
 | CLD-S1 | The comment states both facts, with the minutes measured | Advisory |
 | CLD-4 | The token sits in the encrypted blob. Another member cannot use it. A disconnect removes it | `tests/unit/test_codespace_connection_r8.py` |
-| CLD-5 | A new codespace registers as a machine with no typed token. No log holds the token | A test of the Foreman |
-| CLD-6 | One press gives one codespace and one order. Metorite never stops a codespace that it did not record | `tests/unit/test_cloud_places_r8.py` |
-| CLD-7 | A start over a cap gets a closed code. A codespace with no run stops after the idle minutes | `tests/unit/test_cloud_places_r8.py` |
+| CLD-5 | A new codespace registers with no typed token. A code works one time. No agent environment holds a token or a live code. No log holds one | A test of the Foreman |
+| CLD-6 | One press gives one codespace and one order. Metorite never stops a codespace that it did not record. A delete asks first | `tests/unit/test_cloud_places_r8.py` |
+| CLD-7 | A kind that the admin did not turn on gets 404. A start over a cap gets a closed code. A codespace with no run stops after the idle minutes. A member who leaves gets a stop, then a revoke | `tests/unit/test_cloud_places_r8.py` |
+| CLD-8 | On production, one task starts in a codespace from a phone, reports on the card and stops by itself. The owner sees it | Advisory: the walk (D265) |
 | CLD-9 | The token sits in the encrypted blob and in no log. One press gives one fire | `tests/unit/test_claude_fire_r8.py` |
 
 **Not in this design.** A sandbox that Metorite pays for (E2B, Daytona and others). A GitHub Actions place. Codex, Copilot and Jules clouds, which `external_agent_dispatch.md` owns.
