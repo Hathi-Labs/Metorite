@@ -48,6 +48,7 @@ import {
   serverHref,
   serverState,
   serviceLink,
+  serviceOf,
   usesOwnApp,
   waitsForSignin,
   withKeyServices,
@@ -60,7 +61,7 @@ import {
 import type { GuideEntry, GuideKind } from "../lib/connectGuide";
 import { actsAsLine, mcpName, rowLabel, type Connection } from "../lib/connections";
 import { SAVED_NOT_IN_CHAT } from "../lib/honest";
-import { KEY_SERVICES_KEY, getKeyServices } from "../lib/keyServices";
+import { KEY_SERVICES_KEY, getKeyServices, type KeyService } from "../lib/keyServices";
 import { kindHref, viewHref, type KindFilter } from "../lib/views";
 import { ConnectApiModal } from "./ApiConnect";
 import { BOOKS_STATUS_KEY } from "./ApiKeysView";
@@ -100,7 +101,7 @@ export interface CardActions {
   /** Open the key panel of a service. Absent: go to its address. */
   onService?: (service: string) => void;
   /** The services of the key list, or null until it answers. */
-  services?: ReadonlySet<string> | null;
+  services?: ReadonlyMap<string, KeyService> | null;
   /** CONN-10c: Connect on an on-prem card opens the guide of its kind. */
   onGuide?: (kind: GuideKind) => void;
 }
@@ -216,7 +217,7 @@ export function ProviderCard({
   const appWay = card.app && (!numbers || actions.services?.has("whatsapp")) ? appLink(card.app, connected) : null;
   const open = (link: CardLink) => (link.service && actions.onService ? actions.onService(link.service) : actions.onGo(link.href));
   const links = actions.canConnect
-    ? [appWay, card.key_row ? keyLink(card.key_row, state !== null) : null, card.service ? serviceLink(card.service) : null]
+    ? [appWay, card.key_row ? keyLink(card.key_row, state !== null, actions.services?.get(serviceOf(card.key_row) ?? "") ?? null) : null, card.service ? serviceLink(card.service) : null]
     : [numbers ? appWay : null];
   return (
     <li className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4" data-card={card.key}>
@@ -388,7 +389,7 @@ export default function CatalogView({
     onApi: setApiOpen,
     onGo: go,
     onService,
-    services: services.data ? new Set(services.data.map((s) => s.service)) : null,
+    services: services.data ? new Map(services.data.map((s) => [s.service, s])) : null,
     onGuide,
   };
   const names = list.data

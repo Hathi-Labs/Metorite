@@ -937,7 +937,7 @@ contract test pins these names, so an upgrade of `mcp` fails loud.
 
 - **The console** shows "acts as <admin email> at <provider>" on the
   connection row and in its side panel. The admin email is `connected_by`.
-- **The Connect dialog** says, before the consent, that the agents of every
+- **The Connect dialog** says, before the consent, that the assistant of every
   member use this connection as the admin. It also says that each tool runs
   with no card, so every member can read and change what the admin can read
   and change at the provider (MCP-NC1, owner directive 2026-11-16).
@@ -2690,8 +2690,10 @@ and removes the key. It never shows a stored value.
 - The address holds the panel as `?service=<id>`. Back closes it.
 - `?view=keys&service=<id>` still opens it. The gateway sends that address to
   the owner of a WhatsApp number.
-- Browse has one card for each service of `GET /integrations/status`. SMTP,
-  Microsoft OAuth and each API that the company added had no card before.
+- Browse has one card for each service of `GET /integrations/status` that the
+  company can set up. An API that the company added had no card before.
+- A service that only the operator sets shows "Details" and no form. Microsoft
+  OAuth has no card, and its address still opens it.
 - The owner of a WhatsApp number sees "Manage numbers" with no manage right.
 - A stored key reads "Key saved" on each screen. "Connected" needs a proof.
 - The old API keys view stays while `INTEGRATIONS_CATALOG_ORGS` does not hold

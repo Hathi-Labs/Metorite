@@ -35,6 +35,15 @@ export function serverAnswers(api: Pick<KeyService, "is_custom" | "env_vars" | "
   return needsNoKey(api) || (api.is_custom === true && api.storage === "encrypted-db");
 }
 
+/**
+ * True for a service whose every setting belongs to the operator, such as
+ * Google Sheets. The company has no field to fill, so no screen offers "Add a
+ * key" or "Save" for it.
+ */
+export function operatorOnly(api: Pick<KeyService, "is_custom" | "env_vars" | "operator_env_vars">): boolean {
+  return !api.is_custom && (api.env_vars?.length ?? 0) === 0 && (api.operator_env_vars?.length ?? 0) > 0;
+}
+
 /** Every service, with the state of this company. It throws when the list does not load. */
 export async function getKeyServices(): Promise<KeyService[]> {
   // WhatsApp holds many numbers. Its state comes from `wa_accounts`, not from a key.

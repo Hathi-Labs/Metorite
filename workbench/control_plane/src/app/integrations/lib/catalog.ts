@@ -31,7 +31,7 @@ import { guideKindOf, type GuideEntry, type GuideKind } from "./connectGuide";
 import { isLinkRow } from "./connectorLink";
 import { BC_KIND } from "./connectorPairing";
 import { keyRowState, SAVED_NOT_IN_CHAT } from "./honest";
-import type { KeyService } from "./keyServices";
+import { operatorOnly, type KeyService } from "./keyServices";
 import { KINDS, SERVICE_PARAM, viewHref, type CardKind, type KindFilter } from "./views";
 
 // ── The cards ─────────────────────────────────────────────────────────────
@@ -168,7 +168,8 @@ export function serviceOf(row: Connector): string | null {
 export function withKeyServices(cards: readonly CatalogCard[], services: readonly KeyService[]): CatalogCard[] {
   const held = new Set(cards.flatMap((c) => [c.app, c.key_row].flatMap((r) => (r ? (serviceOf(r) ?? []) : []))));
   const extra = services
-    .filter((s) => !held.has(s.service))
+    // A service that only the operator sets has no act here. Its address still opens it.
+    .filter((s) => !held.has(s.service) && !operatorOnly(s))
     .map((s) => {
       const card = emptyCard(`key:${s.service}`, s.label, s.description, s.domain ?? "");
       card.service = s;
@@ -462,8 +463,9 @@ export function appLink(row: Connector, connected = false): CardLink {
 }
 
 /** The key panel of a key row. */
-export function keyLink(row: Connector, connected = false): CardLink {
-  return panelLink(serviceOf(row) ?? row.id, connected ? "Manage key" : "Add a key");
+export function keyLink(row: Connector, connected = false, service: KeyService | null = null): CardLink {
+  const label = service && operatorOnly(service) ? "Details" : connected ? "Manage key" : "Add a key";
+  return panelLink(serviceOf(row) ?? row.id, label);
 }
 
 /** The key panel of a card that only the key list holds. An API with no key has nothing to add. */

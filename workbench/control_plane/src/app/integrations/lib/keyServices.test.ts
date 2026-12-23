@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildCards, cardState, serviceLink, serviceOf, withKeyServices } from "./catalog";
+import { buildCards, cardState, keyLink, serviceLink, serviceOf, withKeyServices } from "./catalog";
 import { STATUS_LABEL, keyPanelService } from "./connections";
-import { getKeyServices, groupLabel, type KeyService } from "./keyServices";
+import { getKeyServices, groupLabel, operatorOnly, type KeyService } from "./keyServices";
 import { row } from "./testRows";
 import { serviceHref } from "./views";
 
@@ -40,6 +40,16 @@ describe("Browse holds each service that Keys held", () => {
       );
       expect(mine, id).toHaveLength(1);
     }
+  });
+
+  it("offers no key form for a service that only the operator sets", () => {
+    const op = service("google-sheets", { env_vars: [], operator_env_vars: [{ key: "P", label: "Path" }] });
+    expect(operatorOnly(op)).toBe(true);
+    expect(operatorOnly(service("smtp", { operator_env_vars: [{ key: "H", label: "Host" }] }))).toBe(false);
+    expect(operatorOnly({ ...op, is_custom: true })).toBe(false);
+    const sheets = buildCards().find((c) => c.key_row && serviceOf(c.key_row) === "google-sheets")!;
+    expect(keyLink(sheets.key_row!, false, op).label).toBe("Details");
+    expect(withKeyServices([], [{ ...op, service: "microsoft-oauth" }])).toEqual([]);
   });
 
   it("gives an API that the company added its own card, with the word of its state", () => {

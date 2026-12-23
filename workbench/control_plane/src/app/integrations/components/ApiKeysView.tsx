@@ -16,7 +16,7 @@ import type { GitHubAccount } from "@/lib/githubConnect";
 import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
-import { getKeyServices, groupLabel, type KeyService } from "../lib/keyServices";
+import { getKeyServices, groupLabel, operatorOnly, type KeyService } from "../lib/keyServices";
 import { productName } from "@/lib/brand";
 import ZohoInCrm, { ZOHO_SERVICE } from "@/components/ZohoInCrm";
 import OperatorEnvVars from "../OperatorEnvVars";
@@ -442,6 +442,8 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
           // WhatsApp is multi-account too (wa_accounts); connecting is a guided
           // wizard in the app, so the panel just lists + disconnects numbers.
           <WhatsAppConnector onChange={onRefresh} />
+        ) : operatorOnly(api) && !api.configured ? (
+          <OperatorEnvVars api={api} />
         ) : mode === "info" ? (
           <div className="space-y-4">
             {api.instructions && (
@@ -458,9 +460,11 @@ export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: 
                 {testing ? <Icon name="Loader2" className="w-3 h-3 animate-spin" /> : <Icon name="RefreshCw" className="w-3 h-3" />}
                 {testing ? "Testing…" : "Test"}
               </button>
-              <Button size="none" layout="" onClick={() => setMode("edit")} className="flex-1 py-2 text-xs">
-                {api.configured ? "Update" : "Configure"}
-              </Button>
+              {operatorOnly(api) ? null : (
+                <Button size="none" layout="" onClick={() => setMode("edit")} className="flex-1 py-2 text-xs">
+                  {api.configured ? "Update" : "Configure"}
+                </Button>
+              )}
             </div>
             {testResult && (
               <div className={`text-xs rounded-lg px-3 py-2 flex items-start gap-2 ${testResult.ok ? "text-success bg-success/10 border border-success/20" : "text-destructive bg-destructive/10 border border-destructive/20"}`}>
@@ -590,7 +594,7 @@ export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSav
       className="max-h-[90vh]"
       title={
         <>
-          {step === "search" && "Add API — AI Discovery"}
+          {step === "search" && "Add another API"}
           {step === "select" && `${results.length} API${results.length !== 1 ? "s" : ""} found — select to add`}
           {step === "configure" && current && (
             <>Configure{configQueue.length > 1 ? ` (${configIdx + 1}/${configQueue.length})` : ""}: {current.label}</>
