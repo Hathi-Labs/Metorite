@@ -19,8 +19,8 @@ key joins too: :func:`_default_objects` picks its objects from the manifest.
 An empty list is still a no. An app with a list comes first, in the caps and in
 the read order. The graph asks :func:`search_objects`, so it opens no such app.
 The choice never reads a ``sensitivity``. A sensitive field takes its place
-among the objects and the fields, and the store then refuses it. So no hit and no
-miss of another field tells a member the level of a field.
+among the objects and the fields, and the store then refuses it. So the hits of
+the other fields are the same with a level and without one.
 
 **One reader.** Each read goes through ``objects_store.query_records`` with a
 ``Viewer`` of the session member. The store joins the row rules (C8a) into its
@@ -45,6 +45,12 @@ object is searched only when the INSTALLED manifest declares a read action on
 it: ``object:<name>.list`` or ``object:<name>.get``. Without one, the door
 refuses the read (``not_declared``), so the search shows no record of it.
 
+**The connections (I1a).** The door refuses each action of an app whose
+connection the member does not have. So the search reads no such app, with a
+list or without one: ``invoke.connected_apps`` asks the one rule of the door,
+behind ``STUDIO_CONNECTION_GATE_ORGS``. C5a did not ask it before BRAIN-6. The
+test runs before the caps, so a closed app takes no place.
+
 **Limits.** At most :data:`PER_PACKAGE` records for each package, at most
 *k* in all, and at most :data:`MAX_PACKAGES` packages. The owner gets at most
 :data:`MAX_PACKAGES` minus :data:`INSTALLED_SHARE` of them when installs
@@ -52,17 +58,15 @@ exist, so an owner of many apps still reaches the installs.
 
 **Time.** One clock of :data:`BUDGET_S` starts BEFORE the packages load.
 It is lower than the 1.5 s that the route gives a source. The route gives a
-source ``min(1.5 s, time left)``. When less than :data:`BUDGET_S` is left,
-the route cancels the source and the source answers nothing. The ``Source``
-contract passes the time left (``budget_s``) only to a source that declares
-vectors, so this module keeps its own clock.
+source ``min(1.5 s, time left)``, and hands that time over (``budget_s``,
+``Source.timed``). The clock takes :data:`BUDGET_SHARE` of it, so the search
+stops before the route cancels it. BRAIN-6: the apps with a list are read
+first, so slow default apps never cost their hits.
 
 **A slow or failed read of one search does not cancel a statement from
-outside.** (One exception: in the second pass of a zero answer, KR-ZERO gives
-each word a share of about 1.2 s and ``Source`` passes no ``budget_s`` to a
-source that has no vectors, so the route's timeout can cancel a slow read from
-outside. ``_stop_if_cancelled`` handles that cancel, and the hits of the
-other apps stay.) Each
+outside.** (One exception: a member who leaves, or a stall of the database
+longer than the spare time, cancels the search. ``_stop_if_cancelled`` handles
+that cancel, and the search stops at once with no hit.) Each
 statement passes the time that is left to ``query_records`` (``budget_s``),
 and the store sets the ``statement_timeout`` of that statement. A timeout
 ends in a SAVEPOINT, so the session stays usable and its commit succeeds.
@@ -104,6 +108,9 @@ MAX_FIELDS = 4
 MAX_TOTAL = 20
 #: Seconds for the whole read. The route gives the source 1.5 s.
 BUDGET_S = 1.2
+#: The part of the time of the route that the search uses: 1.2 s of its 1.5 s.
+#: The rest covers the end of the last read and the commit.
+BUDGET_SHARE = 0.8
 #: The text types that the search asks.
 TEXT_TYPES = frozenset({"text", "email"})
 
@@ -206,9 +213,17 @@ async def _candidates(db: Any, member: str, org: str | None,
     in the door. BRAIN-6: with *default*, an app that says nothing takes only a
     place that no app with a ``shell.search`` list takes, and it comes after them."""
     from gateway.package_host.flags import package_host_allowed
+    from gateway.package_host.viewer import InstalledApp
+
+    # The one gate of the door. Lazy: the route module imports this one.
+    from gateway.routes.studio.invoke import connected_apps
 
     # BRAIN-1: the one merge of the owned apps and the installs.
     packages, apps = await app_index.live_apps(db, member, host=package_host_allowed(org))
+    opened = await connected_apps(db, member, org, [
+        a for a in (*packages, *apps) if _names(a.manifest, default)])
+    packages = [a for a in opened if not isinstance(a, InstalledApp)]
+    apps = [a for a in opened if isinstance(a, InstalledApp)]
     named = _share([p for p in packages if _names(p.manifest)],
                    [a for a in apps if _names(a.manifest)], MAX_PACKAGES)
     if not default:
@@ -295,9 +310,11 @@ def _stop_if_cancelled(exc: BaseException) -> None:
         raise asyncio.CancelledError() from exc
 
 
-async def search_records(user: Any, q: str, k: int) -> list[Found]:
+async def search_records(user: Any, q: str, k: int, *,
+                         budget_s: float | None = None) -> list[Found]:
     """The records that match *q* in the searched objects of the packages that
-    *user* reads. Flag off, no member or no words: no read at all."""
+    *user* reads. Flag off, no member or no words: no read at all. *budget_s* is
+    the time until the caller cancels the search."""
     from gateway.package_host.viewer import row_viewer
     from gateway.routes.studio.flags import (
         search_allowed,
@@ -312,7 +329,8 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
     if not (studio_allowed(org) and search_allowed(org)) or "@" not in member \
             or not words or not total:
         return []
-    deadline = time.monotonic() + BUDGET_S
+    deadline = time.monotonic() + (
+        BUDGET_S if budget_s is None else min(BUDGET_S, budget_s * BUDGET_SHARE))
     default = search_default_allowed(org)
     hits: list[Found] = []
     async with _tenant_session() as db:

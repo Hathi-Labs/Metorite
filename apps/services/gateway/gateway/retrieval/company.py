@@ -643,9 +643,10 @@ async def _ask_one(
             # pool, and the filter runs before the cut to `per_app`.
             source = REGISTRY[key]
             ask = pool(per_app) if since is not None and not source.dated else per_app
+            span = min(SOURCE_TIMEOUT_S, left)
             hits = await asyncio.wait_for(
-                source.find(user, words, ask, hybrid=hybrid, **options),
-                min(SOURCE_TIMEOUT_S, left),
+                source.find(user, words, ask, hybrid=hybrid, budget_s=span, **options),
+                span,
             )
         except HTTPException:
             # The app's own refusal: a query too short for it, an access rule.

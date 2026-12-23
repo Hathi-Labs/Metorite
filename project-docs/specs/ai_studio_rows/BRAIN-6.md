@@ -10,7 +10,7 @@ Task: 6539
 
 ## What
 
-**Search, part 1.** An app joins the `studio` search source (C5a) with no `shell.search` in its manifest. The code is `gateway/studio/search.py`, and `retrieval/sources.py` does not change.
+**Search, part 1.** An app joins the `studio` search source (C5a) with no `shell.search` in its manifest. The code is `gateway/studio/search.py`, and `retrieval/sources.py` only hands it the time of the route.
 
 1. **The flag.** `STUDIO_SEARCH_DEFAULT_ORGS` has one reader, `routes/studio/flags.search_default_allowed`. The org also needs `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and `STUDIO_FIELD_SENSITIVITY_ORGS`. With it off, the search answers as before.
 2. **Who joins.** An app whose manifest has no `shell.search` key. An empty list is the author's no. A value that is not a list gives no hit.
@@ -18,8 +18,12 @@ Task: 6539
 4. **The fields.** The single `text` and `email` fields of the object, at most 4. No `longText`, no `richText` and no file name. The title is the first of these values that is not empty.
 5. **The order.** An app with a list takes its place first, by the caps of C5a. The other apps take only the places that are left, and they answer after it. At most half of the places that are left are kept for installs, and never more than 4.
 6. **The version.** An install reads the objects and the fields of its installed version.
-7. **A sensitive field.** The store refuses the filter and leaves the value out, for the owner too (SHARE-2c-1). The choice of the objects and of the fields never reads the level. So a sensitive field keeps its place, and no hit, miss or count tells its level.
+7. **A sensitive field.** The store refuses the filter and leaves the value out, for the owner too (SHARE-2c-1). The choice of the objects and of the fields never reads the level. So a level changes no hit of the other fields. Known limit: a member who reads the value in the app can search for it. The miss then tells that member that the field is sensitive. It tells no value.
 8. **The graph.** `search_objects` does not change, and BRAIN-7 asks only it. So the graph opens no record of an app that says nothing.
+
+9. **The connections (I1a).** With `STUDIO_CONNECTION_GATE_ORGS` on for the org, the search reads no app whose connection the member does not have. `invoke.connected_apps` asks the one rule of the door, before the caps. **This also repairs C5a:** the search showed such an app with a list, and the door refused each of its actions. All apps share one read of the connections and one read of the approved accounts.
+10. **The time.** The route hands the time of the source over (`Source.timed`, `budget_s`), and the search uses 80 % of it, at most 1.2 s. So the search stops before the route cancels it, and slow default apps cost no hit of an app with a list. The apps with a list are read first. Known limit: a database stall longer than the spare 20 % still loses the answer of the source.
+11. **The worst case.** Ten apps, with 3 objects of 4 fields each and no hit, give 120 page reads. That is 1,020 SQL statements and 1,080 savepoint commands, plus fewer than 15 for the session. The caps give C5a the same worst case. The clock stops the reads before that number on a slow database. A zero answer asks again for each word, each time inside its share.
 
 ## Not in scope
 
@@ -44,4 +48,4 @@ eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest -q tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_kg_studio_records_r8.py tests/unit/test_flag_reload.py
 ```
 
-Fences (R7): `test_studio_search.py`, `test_studio_search_r8.py` (R8, two orgs) and `test_kg_studio_records_r8.py` (R8, the graph).
+Fences (R7): `test_studio_search.py`, `test_studio_search_r8.py` (R8, two orgs, and the count of the statements) and `test_kg_studio_records_r8.py` (R8, the graph).

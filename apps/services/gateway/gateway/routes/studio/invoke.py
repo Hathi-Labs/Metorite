@@ -479,7 +479,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
 from acb_auth import app_requests as store
@@ -2173,9 +2173,41 @@ class _Unmet:
     reason: str = "missing"
 
 
+class _Held(NamedTuple):
+    """BRAIN-6. The reads of :func:`_needs_connection` for many apps at once."""
+
+    met: Any
+    #: The approved org accounts, by ``(app id, version)``.
+    pins: dict[tuple[str, int], Any]
+
+
+async def connected_apps(db: Any, member: str, org: str | None, apps: list[Any]) -> list[Any]:
+    """BRAIN-6. The apps of *apps* whose connections *member* meets, in order.
+
+    Each entry is a live ``Package`` that the member owns, or an
+    ``InstalledApp``. The rule is :func:`_needs_connection`, as at the door. The
+    connections are read once for all apps, and so are the approved accounts.
+    With the gate off, or with no app that names a connection, nothing is read."""
+    if not connection_gate_on(org):
+        return list(apps)
+    held: _Held | None = None
+    if any(_resolve.connection_names(a.manifest) for a in apps):
+        from gateway.studio import account_approvals
+
+        wanted = [(a.id, a.version) for a in apps if isinstance(a, _viewer.InstalledApp)
+                  and _resolve.connection_names(a.manifest)
+                  and _resolve.org_install_approved(a.scope_kind, a.review_status)]
+        held = _Held(await _resolve.met_connections(db, viewer=member),
+                     await account_approvals.pins_of_many(db, wanted) if wanted else {})
+    return [a for a in apps if await _needs_connection(
+        db, member, a.manifest, "", org=org, held=held,
+        install=a if isinstance(a, _viewer.InstalledApp) else None) is None]
+
+
 async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], action: str,
                             preview: bool = False, *, org: str | None,
-                            install: Any = None, may_use: Any = None) -> _Unmet | None:
+                            install: Any = None, may_use: Any = None,
+                            held: _Held | None = None) -> _Unmet | None:
     """The first connection need of *manifest* that *member* does not meet now
     (WS-STU I1a, I9a), or None. A hit is the refusal :data:`NEEDS_CONNECTION`.
 
@@ -2196,7 +2228,8 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     member connects. WS-STU I9c: only for a *preview* with no *install* (the
     owner's own draft), ``resolve.preview_owner_names`` builds the
     ``preview_owner`` set from *may_use*, the ``has_permission`` of the
-    session member. Each other call passes the empty set."""
+    session member. Each other call passes the empty set. *held* is what
+    :func:`connected_apps` read for many apps, so this call reads nothing."""
     if not connection_gate_on(org):
         return None
     names = _resolve.connection_names(manifest)
@@ -2204,9 +2237,13 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
         return None
     if names is None:
         return _Unmet(None, None, "missing")
-    met = await _resolve.met_connections(db, viewer=member)
+    met = held.met if held is not None else await _resolve.met_connections(db, viewer=member)
     approval: Any = False
-    if install is not None:
+    if install is not None and held is not None:
+        approval = _resolve.org_approval(
+            install.scope_kind, install.review_status,
+            held.pins.get((str(install.id), int(install.version)), {}))
+    elif install is not None:
         approval = await _resolve.install_org_approval(
             db, scope_kind=install.scope_kind, review_status=install.review_status,
             app_id=str(install.id), version=install.version)

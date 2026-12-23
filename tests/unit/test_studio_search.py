@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -513,3 +514,105 @@ def test_the_graph_rule_never_learns_the_default(quiet) -> None:
     assert search.search_objects(_doc(_obj("note"))) == []
     assert search._names(_doc(_obj("note"))) == []
     assert search._names(_doc(_obj("note")), True) == ["note"]
+
+
+def test_slow_default_apps_never_cost_the_hits_of_an_app_with_a_list(quiet, monkeypatch) -> None:
+    """The route gives a word a short share, and each read of a default app runs
+    to its deadline, as a ``statement_timeout`` does. An event, not a time: the
+    source answers ``ok``. Mutation: hand no ``budget_s`` to the source, and the
+    route cancels it, so the named hit goes too."""
+    from gateway.retrieval import company
+
+    quiet.packages = [*(_own(f"s{i}", _doc(_obj("note"))) for i in range(9)),
+                      package("n", ["note"])]
+    _hit_row(quiet, "n")
+    real, slow = quiet.query_records, []
+
+    async def query(db: Any, **kw: Any) -> Any:
+        if kw["package_id"] != "n":
+            slow.append(kw["budget_s"])
+            await asyncio.sleep(kw["budget_s"])
+            raise QueryError("query_timeout", "slow")
+        return await real(db, **kw)
+
+    monkeypatch.setattr(objects_store, "query_records", query)
+
+    async def go() -> Any:
+        until = asyncio.get_running_loop().time() + 0.6
+        return await company._ask_one(member(), "studio", "acme", 5, hybrid=False,
+                                      options={}, since=None, deadline=until)
+
+    got = asyncio.run(go())
+    assert got.state == "ok" and [h.id for h in got.hits] == ["n/note/r-n-0"]
+    assert slow and all(left <= 0.6 * search.BUDGET_SHARE for left in slow)
+
+
+@pytest.mark.parametrize("given", [None, 1.5, 0.5])
+def test_the_clock_is_a_part_of_the_time_of_the_route(world, given) -> None:
+    """1.5 s of the route is the 1.2 s of before."""
+    world.packages = [package("p1", ["note"])]
+    asyncio.run(search.search_records(member(), "acme", 5, budget_s=given))
+    top = search.BUDGET_S if given is None else min(search.BUDGET_S, given * 0.8)
+    assert 0 < world.queries[0]["budget_s"] <= top and search.BUDGET_SHARE * 1.5 <= 1.2 + 1e-9
+
+
+def test_a_closed_connection_takes_no_place_and_the_reads_are_shared(quiet, monkeypatch) -> None:
+    """I1a. The rule is the one of the door, with one read of the connections and
+    one of the approved accounts for all apps. Mutations: test after the caps, or
+    call ``_needs_connection`` with no ``held``."""
+    from gateway.package_host import resolve
+    from gateway.routes.studio import invoke
+    from gateway.studio import account_approvals
+
+    pin = resolve.AccountPin("row", "consent")
+    calls: list[str] = []
+
+    async def met(db: Any, *, viewer: str) -> Any:
+        calls.append(viewer)
+        account = SimpleNamespace(id="row", consent_id="consent", scopes=frozenset())
+        return resolve.Met(org={"zoho": (account,)}, member={"github": (frozenset(),)})
+
+    async def pins_of_many(db: Any, versions: Any) -> Any:
+        calls.append(str(sorted(versions)))
+        return {("in0", 1): {"zoho": pin}}
+
+    async def pins_of(db: Any, *, app_id: str, version: int) -> Any:
+        return {"zoho": pin} if app_id == "in0" else {}
+
+    monkeypatch.setattr(resolve, "met_connections", met)
+    monkeypatch.setattr(account_approvals, "pins_of_many", pins_of_many)
+    monkeypatch.setattr(account_approvals, "pins_of", pins_of)
+    lacks = [{"name": "outlook_calendar", "as": "member"}]
+    has = [{"name": "github", "as": "member"}]
+    org = [{"name": "zoho", "as": "org"}]
+    quiet.packages = [
+        *(_own(f"c{i}", _doc(_obj("note"), connections=lacks, shell={"search": ["note"]}))
+          for i in range(10)),
+        _own("bad", _doc(_obj("note"), connections="zoho")),
+        _own("own_org", _doc(_obj("note"), connections=org)),
+        _own("ok", _doc(_obj("note"), connections=has)), _own("plain", _doc(_obj("note")))]
+    rows = [_install(a, _doc(_obj("note"), connections=c)) for a, c in (
+        ("in0", org), ("in1", org), ("in2", lacks))]
+    rows = [r._replace(review_status="approved") if hasattr(r, "_replace")
+            else dataclasses.replace(r, review_status="approved") for r in rows]
+    _installed_world(quiet, monkeypatch, rows)
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", ORG, raising=False)
+
+    async def go() -> Any:
+        return await search._candidates(None, "ana@customer.example", ORG, True)
+
+    got = [str(p.id) for p, _v in asyncio.run(go())]
+    assert got == ["ok", "plain", "in0"]
+    assert calls == ["ana@customer.example", str([("in0", 1), ("in1", 1), ("in2", 1)])]
+
+    async def door(app: Any, install: Any) -> bool:
+        return await invoke._needs_connection(
+            None, "ana@customer.example", app.manifest, "", org=ORG, install=install) is None
+
+    from gateway.package_host import viewer
+    shown = [viewer.installed([r], r.app_id) for r in rows]
+    assert [p.id for p in quiet.packages if asyncio.run(door(p, None))] == ["ok", "plain"]
+    assert [a.id for a in shown if asyncio.run(door(a, a))] == ["in0"]
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
+    calls.clear()
+    assert len(asyncio.run(go())) == 10 and calls == []

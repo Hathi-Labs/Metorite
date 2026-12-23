@@ -598,3 +598,108 @@ def test_r8_an_install_of_a_quiet_app_reads_its_installed_version_only(quiet) ->
     claim, extra, late, owner, viewer = _run(quiet, go)
     assert _ids(owner) == {claim, extra, late} and "NEW-MEMO" in repr(owner)
     assert _ids(viewer) == {claim} and "NEW-MEMO" not in repr(viewer)
+
+
+def _connect(w: Any, org: str, member: str) -> None:
+    """A connected ``github`` row of *member*, as the superuser."""
+    from tests.unit.test_studio_connection_ask_r8 import APP
+
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, member_email, status) "
+            "VALUES (CAST(:o AS uuid), 'github', :a, 'member', :m, 'connected')"),
+            {"o": org, "a": APP, "m": member})
+
+
+@pytest.fixture
+def github(quiet):
+    yield quiet
+    with quiet.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_connections WHERE member_email LIKE :e"),
+                  {"e": _EMAIL_LIKE})
+
+
+def test_r8_an_app_whose_connection_the_member_lacks_gives_no_hit(github, monkeypatch) -> None:
+    """I1a, for an app with a list and for one that says nothing. Mutation: take
+    ``connected_apps`` out of ``_candidates``."""
+    async def go() -> Any:
+        rids = set()
+        for shell in ({"search": ["claim"]}, None):
+            mid = f"c5a{TAG}-app{next(_COUNTER)}"
+            doc = {**_quiet_doc(mid, shell),
+                   "connections": [{"name": "github", "as": "member"}]}
+            status, got = await _call("create_package", github.a, OWEN, payload=doc)
+            assert status == 200, got
+            pid = str(got["package"]["id"])
+            _MIDS[pid] = mid
+            status, got = await _call("publish", github.a, OWEN, pid, payload={})
+            assert status == 200, got
+            await _install_ops(github.a, OWEN, pid)
+            rids.add(await _write(github.a, OWEN, pid, "claim", {"title": f"Roof {WORD}"}))
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
+        off = [_ids(await _search(github.a, m)) for m in (OWEN, ANA)]
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", github.a)
+        without = [await _search(github.a, m) for m in (OWEN, ANA)]
+        _connect(github, github.b, ANA)  # a row of another org never counts
+        other = await _search(github.a, ANA)
+        _connect(github, github.a, ANA)
+        return rids, off, without, other, [_ids(await _search(github.a, m)) for m in (OWEN, ANA)]
+
+    rids, off, without, other, have = _run(github, go)
+    assert len(rids) == 2 and off == [rids, rids]
+    assert without == [[], []] and other == []
+    assert have == [set(), rids]  # the row of Ana opens nothing for Owen
+
+
+def test_r8_the_statements_of_the_default_stay_under_a_limit(quiet) -> None:
+    """The cost of one more app with three objects of four text fields and no hit.
+    The row states the worst case of ten such apps from it."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    seen: list[str] = []
+
+    def on(_c: Any, _cur: Any, sql: str, *_a: Any) -> None:
+        seen.append(sql)
+
+    def mark(*_a: Any) -> None:
+        seen.append("SAVEPOINT")
+
+    async def add() -> None:
+        mid = f"c5a{TAG}-app{next(_COUNTER)}"
+        fields = [{"key": f"f{i}", "type": "text"} for i in range(5)]
+        names = ("one", "two", "three", "four")
+        doc = {"studio": 1, "id": mid, "name": "Wide", "purpose": "Keep.",
+               "objects": [{"name": n, "fields": fields} for n in names],
+               "actions": [{"id": f"l_{n}", "uses": f"object:{n}.list"} for n in names]}
+        status, got = await _call("create_package", quiet.a, OWEN, payload=doc)
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        _MIDS[pid] = mid
+        status, got = await _call("publish", quiet.a, OWEN, pid, payload={})
+        assert status == 200, got
+        await _write(quiet.a, OWEN, pid, "one", {"f0": "other"})
+
+    async def count() -> tuple[int, int]:
+        seen.clear()
+        assert await _search(quiet.a, OWEN) == []
+        return len(seen), sum("SAVEPOINT" not in s for s in seen)
+
+    async def go() -> Any:
+        await add()
+        await _search(quiet.a, OWEN)
+        first = await count()
+        await add()
+        return first, await count()
+
+    hooks = (("before_cursor_execute", on), ("savepoint", mark), ("release_savepoint", mark))
+    for name, fn in hooks:
+        event.listen(Engine, name, fn)
+    try:
+        one, two = _run(quiet, go)
+    finally:
+        for name, fn in hooks:
+            event.remove(Engine, name, fn)
+    # Three objects: two reads each, and eight for each of the four fields.
+    assert two[1] - one[1] <= 3 * (2 + 4 * 8) and two[0] - one[0] <= 210
