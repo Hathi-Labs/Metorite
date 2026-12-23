@@ -22,7 +22,8 @@ these hold:
 **What a record names.** :attr:`OpenRecord.names` holds the core records that
 the record names, in the fields that THIS member reads. A key that the row
 rules hide, and a key that the installed version does not declare, give
-nothing. ``kb_entities/visibility.shown_links`` shows an edge only with this
+nothing. SHARE-2c: a sensitive field gives nothing to any member. The viewer names
+no surface, and ``core_refs`` skips the field. ``kb_entities/visibility.shown_links`` shows an edge only with this
 evidence. So an edge never tells a member the value of a hidden field.
 
 **No answer is an oracle.** A hidden, a missing and a foreign record all give

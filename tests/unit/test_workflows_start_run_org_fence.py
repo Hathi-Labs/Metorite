@@ -26,6 +26,8 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "workflows"
 
+_CONSUMER = _WORKFLOWS.parent / "whatsapp" / "org_handover.py"
+
 #: The functions that start or resume a run.
 _TARGETS = frozenset({"start_run", "resume_run"})
 
@@ -73,6 +75,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "The event door (H-328 part (c)). The org is `current_tenant()`, read "
         "once at entry. Only a member request that emits binds it. No tenant "
         "or an org that is not listed starts nothing. Never the payload.",
+    ("../whatsapp/org_handover.py", "_rule_5a_resume", "resume_run"):
+        "The WhatsApp consumer (WB-46b-2). The org is the org of the PASS, from "
+        "the org list, never from the message. It names the pause that the "
+        "claim read in that org, and it passes four ids and no text.",
     ("runs.py", "run_workflow", "start_run"):
         "The manual door (H-328 part (c)). The org is the org of the WORKFLOW "
         "ROW that the member read in the member's own tenant. A person "
@@ -129,6 +135,10 @@ def _scan_package() -> set[tuple[str, str, str]]:
         rel = path.relative_to(_WORKFLOWS).as_posix()
         for fn, target in _callers(path.read_text(encoding="utf-8")):
             out.add((rel, fn, target))
+    # WB-46b: the WhatsApp hand-over consumer sits outside this package, and it
+    # may resume a conversation. So the fence reads it too.
+    for fn, target in _callers(_CONSUMER.read_text(encoding="utf-8")):
+        out.add(("../whatsapp/org_handover.py", fn, target))
     return out
 
 
