@@ -757,3 +757,48 @@ def test_r8_two_changes_of_one_stock_never_both_land_and_a_long_history_opens(wo
                                                   filter=[{"field": "reason", "op": "eq", "value": "x"}])
 
     _run(world, go)
+
+
+def test_r8_a_part_whose_line_count_is_too_low_takes_the_next_change(world, monkeypatch) -> None:
+    """Task 6678, D. Another door stores `move_count` 1 on a part with 3 lines. The slot after that count is
+    taken, so the store refuses the change. The app counts from the newest line too (`lineCount` of `data.ts`, held by its own
+    `tests/data.test.ts`), and that slot is free."""
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "spare-parts"}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            part = await objects_store.get_object_by_name(db, "part", package_id=pid)
+            move = await objects_store.get_object_by_name(db, "part_move", package_id=pid)
+            who = Viewer(ANA)
+
+            async def use(rid: str, from_lines: bool = True) -> tuple[Any, Any]:
+                record = await objects_store.get_record(db, part.id, rid, package_id=pid, viewer=who)
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=move.id, viewer=who, limit=100, offset=0,
+                    filter=[{"field": "part", "op": "eq", "value": rid}], sort={"field": "position", "dir": "desc"})
+                newest = page.records[0].data["position"] if page.records and from_lines else 0
+                place = max(record.data["move_count"], newest) + 1
+                left = record.data["on_hand"] - 1
+                await objects_store.apply_writes(db, ANA, package_id=pid, viewer=who, writes=(
+                    objects_store.Write(op="update", object_id=part.id, record_id=rid, data={"on_hand": left, "move_count": place}),
+                    objects_store.Write(op="create", object_id=move.id, parent=0, data={
+                        "kind": "out", "quantity": 1, "stock_after": left, "position": place, "slot": f"{rid}:{place}"})))
+                after = await objects_store.get_record(db, part.id, rid, package_id=pid, viewer=who)
+                return after.data["on_hand"], after.data["move_count"]
+
+            made = await objects_store.apply_writes(db, ANA, package_id=pid, viewer=who, writes=(
+                objects_store.Write(op="create", object_id=part.id, data={
+                    "number": "EDGE", "name": "Edge", "unit": "piece", "on_hand": 9, "move_count": 0}),))
+            rid = made[0].id
+            assert [await use(rid) for _ in range(3)] == [(8, 1), (7, 2), (6, 3)]
+            await objects_store.apply_writes(db, ANA, package_id=pid, viewer=who, writes=(
+                objects_store.Write(op="update", object_id=part.id, record_id=rid, data={"move_count": 1}),))
+            with pytest.raises(objects_store.BatchError) as caught:
+                await use(rid, from_lines=False)
+            assert caught.value.cause.rule == "one_change_at_a_time"
+            assert [await use(rid) for _ in range(2)] == [(5, 4), (4, 5)]
+
+    _run(world, go)
