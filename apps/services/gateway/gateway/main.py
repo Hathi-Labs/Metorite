@@ -1429,7 +1429,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/whatsapp/webhook",
 
     # The Go bridge posts inbound messages with X-Bridge-Secret (constant-time
-    # compare in whatsapp/transport/bridge.bridge_secret_ok).
+    # compare in whatsapp/transport/bridge.bridge_refusal).
     "/whatsapp/bridge/ingest",
     "/whatsapp/bridge/reclassify",
     "/whatsapp/bridge/labels",

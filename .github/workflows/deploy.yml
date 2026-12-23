@@ -1071,8 +1071,8 @@ jobs:
   # `publish-release`, so the clock it reads is the clock of the restart,
   # about 5 min later. Outside a window, production stays on its current
   # release, and the next slot ships `green/main` (CIV-30). A skipped slot is a
-  # safe result (spec §4.2). After 30 h, `vps-health.yml` reports it as
-  # "The daily release did not run".
+  # safe result (spec §4.2). `vps-health.yml` then names the slot that
+  # shipped nothing (task 2219).
   #
   # A PLAIN dispatch is never held. It is a person's deliberate act, as with
   # RELEASE_HOLD. A rerun of a nightly run (run_attempt 2 or more) is a
