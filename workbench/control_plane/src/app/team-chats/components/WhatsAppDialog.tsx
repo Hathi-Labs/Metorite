@@ -43,6 +43,7 @@ import {
   POLL_MS,
   RISK_WORDS,
   SCAN_STEPS,
+  allReaders,
   groupSize,
   holeLines,
   lastMessageLine,
@@ -54,20 +55,24 @@ import {
   stateLine,
   stateTitle,
   stateTone,
+  stayingReaders,
   type Screen,
 } from "../lib/connect";
-import { keepDays, type Keep, type Person } from "../lib/words";
+import { joinNames, keepDays, nameOf, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
 import PeoplePicker from "./PeoplePicker";
 
 export default function WhatsAppDialog({
   me,
+  chats,
   first,
   onClose,
   onStatus,
   onLinked,
 }: {
   me: Person;
+  /** The groups of the page. A link again keeps the readers of its group. */
+  chats: readonly TeamChat[];
   /** The answer that showed the entry, so the dialog opens with no wait. */
   first: WaStatus | null;
   onClose: () => void;
@@ -160,6 +165,7 @@ export default function WhatsAppDialog({
           <PickForm
             group={picked}
             me={me}
+            chats={chats}
             onBack={() => setPicked(null)}
             onLinked={(chat) => {
               onLinked(chat, picked.title);
@@ -456,11 +462,13 @@ function Groups({ onPick }: { onPick: (group: WaGroup) => void }) {
 export function PickForm({
   group,
   me,
+  chats,
   onBack,
   onLinked,
 }: {
   group: WaGroup;
   me: Person;
+  chats: readonly TeamChat[];
   onBack: () => void;
   onLinked: (chat: TeamChat) => void;
 }) {
@@ -470,7 +478,9 @@ export function PickForm({
   const [join, setJoin] = useState(group.file_channel_id !== null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const notice = pickNotice(people, me);
+  const stay = stayingReaders(group, join, chats);
+  const notice = people.length > 0 && stay !== null ? pickNotice(allReaders(stay, people), me) : null;
+  const goesOn = Boolean(group.kept_channel_id) || (join && group.file_channel_id !== null);
 
   async function send() {
     if (sending) return;
@@ -491,7 +501,7 @@ export function PickForm({
         readers: people.map((p) => p.email),
         keep_days: keepDays(keep),
         notice_confirmed: true,
-        ...(join && group.file_channel_id ? { join_channel_id: group.file_channel_id } : {}),
+        ...(join && group.file_channel_id && !group.kept_channel_id ? { join_channel_id: group.file_channel_id } : {}),
       });
       onLinked(chat);
     } catch (err) {
@@ -523,9 +533,24 @@ export function PickForm({
           }}
           disabled={sending}
         />
-        {group.file_channel_id ? (
+        {stay && stay.length > 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {joinNames(stay.map(nameOf))} can read it too, because they read this group before.
+          </p>
+        ) : null}
+        {group.kept_channel_id ? (
+          <p className="text-xs text-muted-foreground">
+            This group was linked before. New messages go to the same group, and it keeps its time.
+          </p>
+        ) : group.file_channel_id ? (
           <label className="flex items-start gap-2 text-sm text-foreground">
-            <Checkbox checked={join} onChange={(e) => setJoin(e.target.checked)} className="mt-0.5" />
+            <Checkbox checked={join} 
+              onChange={(e) => {
+                // The join adds the readers of that group, so the notice is a new one.
+                setJoin(e.target.checked);
+                setPosted(false);
+              }}
+              className="mt-0.5" />
             <span className="flex flex-col gap-0.5">
               Join the history from the file
               <span className="text-xs text-muted-foreground">
@@ -535,7 +560,7 @@ export function PickForm({
             </span>
           </label>
         ) : null}
-        {join && group.file_channel_id ? null : (
+        {goesOn ? null : (
           <div className="flex flex-col gap-1.5">
             <label htmlFor="wa-keep" className="text-xs font-medium text-foreground">
               Keep messages for
@@ -543,7 +568,11 @@ export function PickForm({
             <KeepSelect id="wa-keep" value={keep} onChange={setKeep} disabled={sending} />
           </div>
         )}
-        {notice === null ? (
+        {stay === null ? (
+          <p role="alert" className="text-xs text-destructive">
+            The people who read this group did not load. Close this window and open it again.
+          </p>
+        ) : notice === null ? (
           <p className="rounded-lg bg-muted px-3 py-3 text-sm text-muted-foreground">{NO_READER_LINE}</p>
         ) : (
           <>
@@ -564,7 +593,7 @@ export function PickForm({
         <Button type="button" variant="ghost" size="sm" onClick={onBack} disabled={sending}>
           Back
         </Button>
-        <Button type="submit" size="sm" loading={sending} disabled={!mayLink(people, posted, sending)}>
+        <Button type="submit" size="sm" loading={sending} disabled={stay === null || !mayLink(people, posted, sending)}>
           Link group
         </Button>
       </footer>
