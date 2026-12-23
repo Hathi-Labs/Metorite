@@ -19,6 +19,16 @@ export declare function AlertDescription(props: KitDivProps): ReactElement;
 
 export declare function AlertTitle(props: KitDivProps): ReactElement;
 
+export declare function AppImage(raw: AppImageProps): ReactElement | null;
+
+export interface AppImageProps {
+    door: StudioDataDoor;
+    name: string;
+    alt?: string;
+    fallback?: ReactNode;
+    className?: string;
+}
+
 export interface AppNavItem {
     id: string;
     label: string;
@@ -53,6 +63,11 @@ export interface AskAwaiting {
     state: "awaiting";
     requestId: string;
     expiresAt: string | null;
+}
+
+export interface AssetBytes {
+    mime: string;
+    bytes: ArrayBuffer;
 }
 
 export declare function Avatar(props: KitDivProps): ReactElement;
@@ -955,6 +970,7 @@ export interface StudioDataDoor {
     pickFile?(req: PickRequest): Promise<PickedFile | null>;
     changes?(): Promise<PageChanges>;
     download?(ref: FileRef): Promise<boolean>;
+    asset?(name: string): Promise<AssetBytes | null>;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;

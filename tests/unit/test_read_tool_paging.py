@@ -314,6 +314,13 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_tools.py::_delete_rows::tables[:MAX_DELETE_CARD_TABLES]":
         "No row is lost: the delete card names ten tables, counts the other tables in 'and N more "
         "tables', and the totals row counts every table. The delete takes every table (STU-A5c-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_named_cells::list(known.items())[:MAX_NAMED_CELLS]":
+        "No record is lost: each row stays in the answer with the id of its linked record. The cut "
+        "drops names only, and more_names counts them (BRAIN-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_one_record::whole[:MAX_RECORD_CHARS]":
+        "Text, not rows: the JSON of one record, and truncated says that it is cut (BRAIN-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_query_parts::f['options'][:MAX_FIELD_OPTIONS]":
+        "The options of one select field, and more_options counts the rest (BRAIN-2).",
     "packages/acb_skills/acb_skills/studio_tools.py::_describe_pieces::rows[:MAX_PIECE_CANDIDATES]":
         "a ranked top-10 search: the model narrows the need to see other pieces",
     "packages/acb_skills/acb_skills/studio_tools.py::pieces_card_lines::lines[:MAX_PIECE_CARD_LINES]":
@@ -411,7 +418,9 @@ ALLOWED: dict[str, str] = {
 #: counts the rest (111).
 #: CRM-Q34-8 (task 3702) added one: the rules of a field in a CRM answer, with a
 #: line that counts the rest (112).
-ALLOWED_CEILING = 112
+#: BRAIN-2 (task 6534) added three: the names of linked records and the options of
+#: a select, each with a count of the rest, and the text of one record (115).
+ALLOWED_CEILING = 115
 
 
 def _stringy(node: ast.AST) -> bool:

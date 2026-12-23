@@ -245,7 +245,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
   // G16c-2: a failed read after a good one keeps the good one (`keptRead`), so the read each 10 s never flickers.
   const lastRead = useRef<LoadResult | undefined>(undefined);
   const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
-  // STU-RUN-2: the preview door of the draft. It makes no call to the gateway.
+  // STU-RUN-2: the preview door of the draft. Its one call to the gateway reads a graphic of the draft (STU-ART).
   const found = detail.data;
   const hasDraft = found !== undefined;
   const draftHash = found?.draftHash;

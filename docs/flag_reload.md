@@ -1509,6 +1509,24 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
+sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
+For each listed org, such a label teaches the label learner nothing. That holds
+when the sync started before the label push of the act ended. `*` lists every
+org, and the default is empty. Empty keeps the learner as before.
+
+With the flag off, no act reads or writes the two columns of the rule. An act
+from before a flip on has no protection. A flip off and on again is safe: each
+status write between the two ends the older act.
+
+⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+a label again that the mail server refused.
+
+Its one reader is
+`gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
 (`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
 for each mailbox and night writes `email_thread_counterparts`. `*` lists every
@@ -1649,8 +1667,10 @@ as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
-(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
-as before. `*` lists every org. Its one reader is
+(`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
+Claude cloud place (CLD-3a). That record holds no credential and opens no run.
+Off, the default, the read and the picker are as before, and
+`/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
@@ -1730,6 +1750,13 @@ reads no edge, and the answer is the one of FIND-3. It acts only with
 `FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
 `gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
 in the list spends nothing, so the flip is `enforcement-flip`.
+
+`GRAPH_STUDIO_ORGS` puts the Studio records of each listed org into the graph
+(`knowledge_graph.md` §4.1, BRAIN-7). The nightly sweep writes one edge of ids
+for each relation field that names a core record. Company search opens such a
+record as the member. Its one reader is `gateway.kb_entities.graph.studio_allowed`.
+The sweep also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next
+sweep and at the next search. The owner approves the flip.
 
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
@@ -2167,6 +2194,14 @@ one reader is `acb_skills.task_card.task_edit_card_on`. The tool and the card
 gate ask it at each card, so a reload applies to the next card. A flip stays
 OWNER-GATE (`enforcement-flip`, EAC-7).
 
+`PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
+project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
+whom a grant names is a member, and a grant of the role `admin` makes a project
+admin. `*` lists every org, and the default is empty. Empty means that a stored
+role changes nothing. Its one reader is
+`gateway.routes.projects.flags.project_members_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `PROVIDER_ALERT_ORGS` names the org whose admins hear when an AI vendor runs
 out of credit or runs low (`customer_console.md` §6A.17b, AO-2). They get one
 bell row and one phone push. Set it to the operator org id. The default is
@@ -2472,6 +2507,15 @@ Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
+(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
+and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
+lists every org, and the default is empty. Empty means the catalog lists none,
+and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
+change. The owner approves the flip.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -2488,6 +2532,23 @@ org, and the default is empty. Its one reader is
 `gateway.routes.studio.flags.door_ops_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_FIELD_SENSITIVITY_ORGS` lets a publish of a Studio app declare how
+sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
+org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
+org, and the default is empty. Empty means that a publish with a new
+`sensitivity` or `reveal` is refused. Its one reader is
+`acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
+publish, so a reload applies to the next one.
+
+A stored level binds with the flag on or off, and no publish without the flag
+changes it. When you close the flag, each stored level stays. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
+level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
+value may go. Until then a `restricted` field reads as a normal field. Code from
+before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
@@ -2574,6 +2635,23 @@ Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
 `STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
+member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
+`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
+agent. `*` lists every org, and the default is empty. Empty means that the edge
+hides the tool and the route answers 404 to an agent. A person never meets this
+flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
+`gateway.routes.studio.flags.mcp_publish_allowed` calls.
+
+The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
+env, so `flag_flip.py` refuses a flip that opens this flag while the two files
+hold different `STUDIO_FOLDER_ORGS` values. The consent page
+shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
+an org. The switch starts off. A connection from before the flip cannot publish
+until its member signs in again and turns it on. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
+then changes apps that other members use.
+
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
 `GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
@@ -2607,6 +2685,14 @@ The one reader of `STUDIO_PRESS_ORGS` is
 also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
+(`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
+a Studio app, and she opens one record by its id. The door runs each read as the
+member. `*` lists every org, and the default is empty, so a call with a new
+argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
+The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
 (`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft

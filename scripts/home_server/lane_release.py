@@ -63,7 +63,7 @@ from lane_keeper import busy_lanes, read_states  # noqa: E402
 EXIT_FREED, EXIT_SOME_STAY, EXIT_USAGE, EXIT_UNREAD, EXIT_WORKING = 0, 1, 2, 3, 4
 SKIP_PROCS = "skipped: no /proc on this machine"
 LANE_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
-SET_RE = re.compile(r"^metorite-scratch-(console|tenant)-s([1-9]|1[0-9])$")
+SET_RE = re.compile(r"^metorite-scratch-(console|tenant)-s([1-9]|[12][0-9])$")
 DEFAULT_SET_RE = re.compile(r"^metorite-scratch-(console|tenant)$")
 #: The database of each scratch container: (user, database), as dev_db.sh starts them.
 SET_DB = {"console": ("cc", "cc_platform"), "tenant": ("acb", "acb_tenant")}

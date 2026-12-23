@@ -24,13 +24,18 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
 from fastapi import Depends, HTTPException
+from gateway.routes.projects.authority import (
+    assert_may_edit_statuses,
+    may_edit_statuses,
+    members_on,
+    status_edit_refusal,
+)
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     EPIC_TYPE_NAME,
     LAST_DONE_REFUSAL,
     MAX_DEPTH,
-    SETTINGS_REFUSAL,
     STATUS_CATEGORIES,
     TRIAGE_CATEGORY,
     StatusModel,
@@ -39,7 +44,6 @@ from gateway.routes.projects.core import (
     actor,
     assert_can_manage_settings,
     assert_goal_type_has_no_links,
-    can_manage_settings,
     clean_payload,
     clear_goals_of_type,
     count_where,
@@ -231,6 +235,18 @@ async def _clear_other_defaults(
 
 # ── Statuses ────────────────────────────────────────────────────────────────
 
+def _assert_settings_first(user: UserContext) -> None:
+    """The settings check of a status write, before any read. (Flag off.)
+
+    With ``PROJECT_MEMBERS_ORGS`` on, a member of the project may write too
+    (D-OP-18), and only a read can say who is a member. So the check then
+    waits for :func:`authority.assert_may_edit_statuses`, after the project
+    loads through the visibility. A hidden project answers 404 there.
+    """
+    if not members_on(user):
+        assert_can_manage_settings(user)
+
+
 #: Gap between two lanes after a renumber, so a later hand edit has room.
 _SLOT_STEP = 10
 
@@ -416,7 +432,7 @@ async def create_status(
     project_id: str, payload: StatusIn,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     values = hue_values(clean_payload(payload))
     slot, after = values.pop("slot", None), values.pop("after", None)
     name = str(values.get("name") or "").strip()
@@ -429,6 +445,7 @@ async def create_status(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         root = await _status_owner_for(db, vis, project_id)
+        await assert_may_edit_statuses(db, user, root)
         if slot is not None or after:
             values["position"] = await _renumber_stage(
                 db, root, category, None, slot=slot, after=after,
@@ -456,7 +473,7 @@ async def patch_status(
     status_id: str, payload: StatusIn,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     values = hue_values(clean_payload(payload))
     slot, after = values.pop("slot", None), values.pop("after", None)
     validate_choice(values.get("category"), STATUS_CATEGORIES, "status category")
@@ -465,6 +482,7 @@ async def patch_status(
         existing = await require_row(db, "pm_task_statuses", status_id, "Status")
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, str(existing.project_id))
+        await assert_may_edit_statuses(db, user, existing.project_id)
         if slot is not None or after:
             # The lane keeps its stage unless the same body moves it.
             stage = str(values.get("category") or existing.category)
@@ -577,11 +595,12 @@ async def delete_status(
       exactly the kind this refuses rather than warns about. Since D79 it can
       only fire on a set that already had no Done status.
     """
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     async with _tenant_session() as db:
         existing = await require_row(db, "pm_task_statuses", status_id, "Status")
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, str(existing.project_id))
+        await assert_may_edit_statuses(db, user, existing.project_id)
 
         # The rows themselves, counted here rather than by the database. A
         # status set is a handful of lanes — the aggregate saved nothing and
@@ -1013,7 +1032,12 @@ async def describe_status_set(
         dormant = [] if getattr(node, "owns_statuses", False) else await _lanes_of(
             db, project_id,
         )
-        may_edit = can_manage_settings(user)
+        # The write's own rule (`authority.may_edit_statuses`). A lane is
+        # the owner's, and a switch of the set is this node's.
+        may_edit = await may_edit_statuses(db, user, owner)
+        may_switch = may_edit if owner == str(project_id) else (
+            await may_edit_statuses(db, user, project_id)
+        )
         # ⚠️ Asked of the OWNER, not of this node. The question the reader
         # has is "I am about to edit these lanes — who sees the change?",
         # and the answer is the owner's scope. A project that inherits is
@@ -1058,11 +1082,16 @@ async def describe_status_set(
             "guard_on": status_set_guard_allowed(
                 getattr(user, "organization_id", None)
             ),
-            # The write's own predicate (`core.can_manage_settings`), and the
-            # write's own words when it says no. A chat tool reads both before
-            # its card and quotes them (owner directive 2026-10-07).
+            # The write's own predicate, and the write's own words when it
+            # says no. A chat tool reads both before its card and quotes them
+            # (owner directive 2026-10-07). `may_edit` is the right to change
+            # a lane. `may_switch` is the right to give this project a set of
+            # its own, or to take the parent's (PJM-1). With
+            # PROJECT_MEMBERS_ORGS off, the two are one answer, so the read
+            # keeps its shape of before.
             "may_edit": may_edit,
-            "edit_refusal": "" if may_edit else SETTINGS_REFUSAL,
+            "edit_refusal": "" if may_edit else status_edit_refusal(user),
+            **({"may_switch": may_switch} if members_on(user) else {}),
         }
 
 
@@ -1110,10 +1139,11 @@ async def set_status_set(
     already resolves to the new set, so there is no sweep to run afterwards and
     no half-switched state to recover from.
     """
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
+        await assert_may_edit_statuses(db, user, project_id)
         mode = (payload.mode or "").strip().lower()
         source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         if not lanes:
