@@ -23,8 +23,10 @@ from acb_common import get_settings
 from agent_edge import tools
 
 from tests.unit.test_mcp_edge_studio_folder import (  # noqa: F401 - the fixture
+    GOOD,
     PID,
     SHA,
+    STUDIO_SCOPES,
     _listed,
     _structured,
     _text,
@@ -44,6 +46,9 @@ LIVE = {"version": {"version": 3}, "created": True, "unchecked_screens": ["pages
 @pytest.fixture(autouse=True)
 def _publish_on(edge: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "*")
+    scopes = (*STUDIO_SCOPES, "studio:release")
+    edge.tokens["build"] = edge.tokens[GOOD]
+    edge.tokens[GOOD] = w._lookup(scope=" ".join(scopes), scopes=scopes)
     edge.gateway.answers[("POST", VERSIONS)] = (201, LIVE)
 
 
@@ -53,13 +58,17 @@ def _studio_requests(edge: Any) -> list[Any]:  # noqa: F811
 
 @pytest.mark.parametrize("off", ["studio_mcp_publish_orgs", "studio_folder_orgs", "studio_orgs"])
 async def test_the_tool_shows_only_with_the_publish_flag(edge, monkeypatch, off):  # noqa: F811
-    """Done-when 4. The tool needs all three flags and ``studio:write``. The
-    push names it only while the flag is on."""
+    """Done-when 4. The tool needs all three flags and ``studio:release``. The
+    push names it only while the flag is on. A connection with ``studio:write``
+    alone gets the step-up 403."""
     assert "studio_publish" in await _listed()
     org = w._lookup().organization_id
     assert "studio_publish" in tools.STUDIO_PUSH.describe(org)["description"]
     edge.tokens["old"] = w._lookup()
     assert "studio_publish" not in await _listed("old")
+    assert "studio_publish" not in await _listed("build")
+    r = await w._post(w._call("studio_publish", ARGS), "build")
+    assert r.status_code == 403 and "studio:release" in r.headers["www-authenticate"]
     monkeypatch.setattr(get_settings(), off, "")
     assert not agent_oauth.studio_publish_allowed(org)
     assert "studio_publish" not in await _listed()

@@ -21,7 +21,7 @@ import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
-import { SCOPE_COPY, scopeCopy } from "@/app/connect/authorize/consent";
+import { SCOPE_COPY } from "@/app/connect/authorize/consent";
 import {
   TOO_LONG_NOTICE,
   buildProjectTree,
@@ -52,14 +52,12 @@ export interface AgentAccessFormProps {
   row: AgentConnection;
   /** `null` while the list failed to load. */
   tree: ProjectTree | null;
-  /** STU-MCP S1: an agent may publish a Studio app in this organization. */
-  studioPublish?: boolean;
   onSaved: (row: AgentConnection) => void;
   onCancel: () => void;
 }
 
 /** The form, given the project list. The wrapper below reads the list. */
-export function AgentAccessForm({ row, tree, studioPublish, onSaved, onCancel }: AgentAccessFormProps) {
+export function AgentAccessForm({ row, tree, onSaved, onCancel }: AgentAccessFormProps) {
   const [draft, setDraft] = useState<Draft>(() => initialDraft(row, tree, KNOWN));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +88,7 @@ export function AgentAccessForm({ row, tree, studioPublish, onSaved, onCancel }:
         <legend className="text-sm font-semibold text-foreground">What it may do</legend>
         <ul className="flex flex-col gap-3">
           {scopes.map((scope) => {
-            const copy = scopeCopy(scope, studioPublish);
+            const copy = SCOPE_COPY[scope];
             const state = scopeState(row, scope);
             const note = scopeNote(row, scope);
             return (

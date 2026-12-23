@@ -697,7 +697,8 @@ def test_only_the_two_door_tools_leave_rules_3_and_4():
 def test_only_read_playbook_has_no_route():
     """PB-3a. A tool with no gateway route is the playbook tool and nothing
     else. It needs ``projects:read``, it has the hints of a read, and it makes
-    no gateway request. Mutation: give ``get_task`` an empty route, or drop the
+    no gateway request but the read of the member for the Studio step (S0).
+    Mutation: give ``get_task`` an empty route, or drop the
     ``playbook`` flag of ``read_playbook``, and this test fails."""
     from agent_edge.tools import READ_ANNOTATIONS, TOOLS
 
@@ -791,14 +792,15 @@ def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list
     """A write needs ``projects:write``. STU-ONE-5: the three Studio folder
     tools need ``studio:write`` and the Studio flag, and no other tool
     needs ``studio:write``."""
-    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_WRITE
+    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_RELEASE, STUDIO_WRITE
 
     if tool.name in STUDIO_TOOLS:
-        if tool.required_scope != STUDIO_WRITE or not tool.studio:
-            return [f"{tool.name}: a Studio folder tool needs {STUDIO_WRITE}"]
+        need = STUDIO_RELEASE if tool.name == "studio_publish" else STUDIO_WRITE
+        if tool.required_scope != need or not tool.studio:
+            return [f"{tool.name}: a Studio folder tool needs {need}"]
         return []
-    if tool.required_scope == STUDIO_WRITE:
-        return [f"{tool.name}: studio:write, and not a named Studio tool"]
+    if tool.required_scope in (STUDIO_WRITE, STUDIO_RELEASE):
+        return [f"{tool.name}: {tool.required_scope}, and not a named Studio tool"]
     if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
         return [f"{tool.name}: a write needs {PROJECTS_WRITE}"]
     return []

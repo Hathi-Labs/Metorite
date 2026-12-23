@@ -352,7 +352,6 @@ export function AgentRow({
   showMember,
   onRevoke,
   onChanged,
-  studioPublish,
   onRotate,
   rotatingId,
 }: {
@@ -363,7 +362,6 @@ export function AgentRow({
   onRevoke: (row: AgentConnection) => void;
   /** Set only where the member may change the grant (their own agents, flag on). */
   onChanged?: (row: AgentConnection) => void;
-  studioPublish?: boolean;
   /** Own box rows only: the gateway rotates the member's own box and no other. */
   onRotate?: (row: AgentConnection, now: boolean) => void;
 }) {
@@ -469,7 +467,6 @@ export function AgentRow({
       {changing && onChanged ? (
         <AgentAccessPanel
           row={row}
-          studioPublish={studioPublish}
           onCancel={() => setChanging(false)}
           onSaved={(next) => {
             setChanging(false);
@@ -492,7 +489,6 @@ function AgentList({
   empty,
   onRevoke,
   onChanged,
-  studioPublish,
   onRotate,
   rotatingId,
   headerAction,
@@ -507,7 +503,6 @@ function AgentList({
   empty: { message: string; hint: string };
   onRevoke: (row: AgentConnection) => void;
   onChanged?: (row: AgentConnection) => void;
-  studioPublish?: boolean;
   onRotate?: (row: AgentConnection, now: boolean) => void;
   rotatingId?: string | null;
   headerAction?: ReactNode;
@@ -538,7 +533,6 @@ function AgentList({
               showMember={showMember}
               onRevoke={onRevoke}
               onChanged={onChanged}
-              studioPublish={studioPublish}
               onRotate={onRotate}
               rotatingId={rotatingId}
             />
@@ -674,7 +668,6 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         }}
         onRevoke={(row) => setAsking({ row, admin: false })}
         onChanged={changeAccess ? changed : undefined}
-        studioPublish={mine.data?.studioPublish === true}
         onRotate={askRotate}
         rotatingId={rotatingId}
       />

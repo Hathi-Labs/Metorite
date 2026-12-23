@@ -97,13 +97,20 @@ PROJECTS_WRITE = "projects:write"
 #: refuses each pair of :data:`STUDIO_ROUTES` without it. Fence:
 #: ``tests/unit/test_mcp_edge_studio_folder.py``.
 STUDIO_WRITE = "studio:write"
+#: STU-MCP S1 (``ai_studio.md`` §6.9). The scope of ``studio_publish``. A
+#: member who granted :data:`STUDIO_WRITE` read "You publish them yourself", so
+#: that scope never gives this one, and this one never gives it. Branch 0 asks
+#: for it on the publish route (:func:`studio_scope_of`). ⚠️ It is not the
+#: member permission ``studio:publish``, which gates a share and an approval.
+#: The route checks the permissions of the member as it does for the page.
+STUDIO_RELEASE = "studio:release"
 CONTEXT_READ = "context:read"
 OFFLINE_ACCESS = "offline_access"
 
-#: The four fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
-#: beside ``projects:write``.
+#: The five fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
+#: beside ``projects:write``, and STU-MCP S1 puts ``studio:release`` after it.
 FIXED_RESOURCE_SCOPES: tuple[str, ...] = (
-    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, CONTEXT_READ)
+    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, STUDIO_RELEASE, CONTEXT_READ)
 
 #: MCP-P1a (spec §19.6). The scopes of the app door, from the manifests:
 #: ``<app>:read`` for each app with a door op, and ``<app>:write`` for each
@@ -571,14 +578,16 @@ def advertised_resource_scopes() -> tuple[str, ...]:
 
     The fixed scopes, then the scopes of each app that the door flag
     names. ``studio:write`` shows only while ``STUDIO_FOLDER_ORGS`` is not
-    empty (STU-ONE-5). So the scope of an app that ships dark never shows on the
+    empty (STU-ONE-5), and ``studio:release`` only while
+    ``STUDIO_MCP_PUBLISH_ORGS`` is not empty too (STU-MCP S1). So the scope of an app that ships dark never shows on the
     consent page or in ``scopes_supported``. :data:`SUPPORTED_SCOPES` still
     holds every app scope, so a token of a client that asked for one by name
     keeps it.
     """
     served = door_apps()
     fixed = tuple(s for s in FIXED_RESOURCE_SCOPES
-                  if s != STUDIO_WRITE or studio_folder_on())
+                  if (s != STUDIO_WRITE or studio_folder_on())
+                  and (s != STUDIO_RELEASE or studio_publish_on()))
     return (*fixed,
             *(s for a in app_manifests.APPS if a.id in served for s in a.scopes))
 
@@ -587,7 +596,7 @@ def advertised_resource_scopes() -> tuple[str, ...]:
 #: them by name. An authorize request with no ``scope`` never asks for one,
 #: so a first-party client that sends no scope keeps its silent continue.
 #: Fence: ``tests/unit/test_mcp_edge_studio_folder.py``.
-OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE})
+OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE, STUDIO_RELEASE})
 
 
 def default_resource_scopes() -> tuple[str, ...]:
@@ -1009,6 +1018,13 @@ def studio_folder_allowed(organization_id: object) -> bool:
     settings = get_settings()
     return (_studio_listed(getattr(settings, "studio_orgs", ""), organization_id)
             and _studio_listed(getattr(settings, "studio_folder_orgs", ""), organization_id))
+
+
+def studio_publish_on() -> bool:
+    """True when ``STUDIO_MCP_PUBLISH_ORGS`` names any organization, and
+    :func:`studio_folder_on`. The metadata names ``studio:release`` only then."""
+    return studio_folder_on() and bool(
+        str(getattr(get_settings(), "studio_mcp_publish_orgs", "") or "").strip(" ,"))
 
 
 def studio_publish_allowed(organization_id: object) -> bool:
@@ -1994,6 +2010,20 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
 #: ``tests/unit/test_mcp_edge_studio_folder.py``.
 STUDIO_ROUTES: frozenset[tuple[str, str]] = STUDIO_READ_PAIRS | STUDIO_WRITE_PAIRS
 
+#: STU-MCP S1. The pairs of :data:`STUDIO_ROUTES` that change the live version.
+STUDIO_PUBLISH_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/studio/packages/{package_id}/versions"),
+})
+
+
+def studio_scope_of(pair: tuple[str, str | None]) -> str | None:
+    """The scope that branch 0 asks for on *pair*: :data:`STUDIO_RELEASE` for
+    :data:`STUDIO_PUBLISH_PAIRS`, :data:`STUDIO_WRITE` for each other pair of
+    :data:`STUDIO_ROUTES`, and ``None`` for a pair of no Studio tool."""
+    if pair in STUDIO_PUBLISH_PAIRS:
+        return STUDIO_RELEASE
+    return STUDIO_WRITE if pair in STUDIO_ROUTES else None
+
 
 #: The write pairs of the MCP edge (EA-6a, EA3-29). A subset of
 #: :data:`MCP_ROUTES`, and no pair here is a GET. Branch 0 admits a method
@@ -2925,6 +2955,8 @@ __all__ = [
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
     "STUDIO_READ_PAIRS",
+    "STUDIO_PUBLISH_PAIRS",
+    "STUDIO_RELEASE",
     "STUDIO_ROUTES",
     "STUDIO_WRITE",
     "STUDIO_WRITE_PAIRS",
@@ -3007,6 +3039,8 @@ __all__ = [
     "studio_folder_allowed",
     "studio_folder_on",
     "studio_publish_allowed",
+    "studio_publish_on",
+    "studio_scope_of",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",

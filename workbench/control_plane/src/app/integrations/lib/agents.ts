@@ -267,8 +267,6 @@ export interface MyAgents {
   connections: AgentConnection[];
   changeAccess: boolean;
   quickStart: boolean;
-  /** STU-MCP S1: an agent may publish a Studio app. Change access then says so. */
-  studioPublish: boolean;
 }
 
 async function readBody(res: Response): Promise<MyAgents | null> {
@@ -279,13 +277,11 @@ async function readBody(res: Response): Promise<MyAgents | null> {
     connections?: AgentConnection[];
     change_access?: unknown;
     quick_start?: unknown;
-    studio_publish?: unknown;
   };
   return {
     connections: Array.isArray(body.connections) ? body.connections : [],
     changeAccess: body.change_access === true,
     quickStart: body.quick_start === true,
-    studioPublish: body.studio_publish === true,
   };
 }
 

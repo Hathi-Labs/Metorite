@@ -437,7 +437,7 @@ class TestTheMembersList:
         # B's answer also when the request names A.
         async def said(email: str, path: str = MEMBER_LIST) -> bool:
             body = (await _as(live, email, "GET", path)).json()
-            assert set(body) == {"connections", "change_access", "quick_start", "studio_publish"}
+            assert set(body) == {"connections", "change_access", "quick_start"}
             return body["quick_start"]
 
         settings = get_settings()

@@ -63,7 +63,7 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _agent(key: str, org: str) -> Any:
     return dataclasses.replace(_user(key, org), agent=AgentScope(
-        connection_id="c1", scopes=("studio:write",), actor_via=VIA))
+        connection_id="c1", scopes=("studio:write", "studio:release"), actor_via=VIA))
 
 
 async def _publish(user: Any, pid: str, body: dict[str, Any]) -> Any:

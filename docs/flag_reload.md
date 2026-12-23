@@ -2480,9 +2480,10 @@ flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
 
 The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
 env, so `flag_flip.py` refuses a flip that opens this flag while the two files
-hold different `STUDIO_FOLDER_ORGS` values. The words of the consent page change
-with the flag. A connection that holds `studio:write` can publish from the flip
-on, and its member read the older words. A reload applies a change. The flip stays
+hold different `STUDIO_FOLDER_ORGS` values. The consent page
+shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
+an org. The switch starts off. A connection from before the flip cannot publish
+until its member signs in again and turns it on. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
 then changes apps that other members use.
 

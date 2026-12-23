@@ -61,7 +61,7 @@ NORMAL = "/mcp"
 #: A token and a connection that hold every write scope of the walk.
 FULL = "full-token"
 #: STU-ONE-5: ``studio:write``, the scope of the three Studio folder tools.
-FULL_SCOPES = ("projects:write", "studio:write", "context:read", "knowledge:write")
+FULL_SCOPES = ("projects:write", "studio:write", "studio:release", "context:read", "knowledge:write")
 
 #: The same reach with the read scopes only.
 READ = "read-token"
