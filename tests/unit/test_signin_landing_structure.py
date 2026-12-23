@@ -1,0 +1,66 @@
+"""SGN-1 (task 6614): the checks of the landing that only read source files.
+
+The database half is ``test_signin_landing_r8.py``. These checks walk the tree,
+so ``scripts/affected_tests.py`` calls this file a scanner. Keep them out of the
+R8 suites: a scanner runs for each Python change, and an R8 suite is slow. Fence:
+``test_affected_tests.py``.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import acb_auth.landing as landing_mod
+from acb_auth.landing import LandingCase
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+# ── The words of the two sides ──────────────────────────────────────────────
+
+
+def test_both_sides_agree_on_the_words() -> None:
+    ts = (ROOT / "workbench/control_plane/src/lib/signinClaims.ts").read_text(encoding="utf-8")
+    assert f'LANDING_OFF = "{landing_mod.LANDING_OFF}"' in ts
+    assert 'SIGNIN_LANDING_FLAG = "SIGNIN_LANDING_ENABLED"' in ts
+    otp = (ROOT / "workbench/control_plane/src/lib/emailOtp.ts").read_text(encoding="utf-8")
+    assert 'EMAIL_OTP_PROVIDER_ID = "resend"' in otp
+    copy = (ROOT / "workbench/control_plane/src/app/signin/errorCopy.ts").read_text(encoding="utf-8")
+    for code in ("EmailUnverified", "EntraDomainUnverified", "ConsoleUnavailable"):
+        assert f'case "{code}":' in copy
+    assert landing_mod.LANDING_OFF not in {c.value for c in LandingCase}
+
+
+def test_no_env_template_turns_the_flag_on() -> None:
+    """Reading A6. The flip is an owner act."""
+    for path in [ROOT / ".env.example", *(ROOT / "deploy").rglob("*")]:
+        if path.is_file():
+            body = path.read_text(encoding="utf-8", errors="ignore")
+            assert "SIGNIN_LANDING_ENABLED=true" not in body, path
+
+
+# ── The report and the alias ─────────────────────────────────────────────────
+
+
+def test_the_report_calls_no_console_route() -> None:
+    src = (ROOT / "scripts" / "signin_landing_report.py").read_text(encoding="utf-8")
+    code = src.split('"""', 2)[2]
+    for word in ("httpx", "requests", "/registry/", "_deployment(", "INSERT", "UPDATE ", "DELETE"):
+        assert word not in code, word
+    assert code.count("engine.begin()") == 1 and "SET TRANSACTION READ ONLY" in code
+
+
+def test_the_landing_the_sweep_and_the_doors_read_one_map() -> None:
+    """SGN-1: one function parses the setting, and no other file reads it."""
+    from acb_auth import console_resolve, org_aliases
+    from gateway.routes import operator as op
+
+    assert op._operator_org_aliases is org_aliases.console_org_aliases
+    assert console_resolve.console_org_aliases is org_aliases.console_org_aliases
+    readers = sorted(
+        str(p.relative_to(ROOT)) for base in ("apps", "packages", "scripts")
+        for p in (ROOT / base).rglob("*.py")
+        if "node_modules" not in p.parts and ".venv" not in p.parts
+        and re.search(r'environ[^\n]*GATEWAY_OPERATOR_ORG_ALIASES', p.read_text(encoding="utf-8"))
+    )
+    assert readers == ["packages/acb_auth/acb_auth/org_aliases.py"]

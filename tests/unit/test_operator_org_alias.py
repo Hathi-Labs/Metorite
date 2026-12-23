@@ -149,22 +149,6 @@ def test_only_the_member_doors_read_the_alias() -> None:
         assert "_member_door_org_id" not in body, door
 
 
-def test_the_landing_the_sweep_and_the_doors_read_one_map() -> None:
-    """SGN-1: one function parses the setting, and no other file reads it."""
-    from acb_auth import console_resolve, org_aliases
-    from gateway.routes import operator as op
-
-    assert op._operator_org_aliases is org_aliases.console_org_aliases
-    assert console_resolve.console_org_aliases is org_aliases.console_org_aliases
-    readers = sorted(
-        str(p.relative_to(ROOT)) for base in ("apps", "packages", "scripts")
-        for p in (ROOT / base).rglob("*.py")
-        if "node_modules" not in p.parts and ".venv" not in p.parts
-        and re.search(r'environ[^\n]*GATEWAY_OPERATOR_ORG_ALIASES', _read(p))
-    )
-    assert readers == ["packages/acb_auth/acb_auth/org_aliases.py"]
-
-
 # ── The member doors on a real Postgres (R8) ────────────────────────────────
 
 

@@ -45,7 +45,7 @@ pytest.importorskip("httpx")
 import acb_auth.access as access_mod
 import acb_auth.landing as landing_mod
 from acb_auth import console_resolve
-from acb_auth.landing import LandingCase, SignInClaims, proof_refusal
+from acb_auth.landing import SignInClaims, proof_refusal
 from acb_auth.roles import UserContext, UserRole
 from acb_common.settings import get_settings
 from gateway.routes import signin as route
@@ -574,29 +574,6 @@ async def test_the_sweep_treats_an_alias_as_local(world, monkeypatch) -> None:
     assert (summary.placed, summary.already_local, summary.skipped_bad_alias) == (2, 1, 1)
 
 
-# ── The words of the two sides ──────────────────────────────────────────────
-
-
-def test_both_sides_agree_on_the_words() -> None:
-    ts = (ROOT / "workbench/control_plane/src/lib/signinClaims.ts").read_text(encoding="utf-8")
-    assert f'LANDING_OFF = "{landing_mod.LANDING_OFF}"' in ts
-    assert 'SIGNIN_LANDING_FLAG = "SIGNIN_LANDING_ENABLED"' in ts
-    otp = (ROOT / "workbench/control_plane/src/lib/emailOtp.ts").read_text(encoding="utf-8")
-    assert 'EMAIL_OTP_PROVIDER_ID = "resend"' in otp
-    copy = (ROOT / "workbench/control_plane/src/app/signin/errorCopy.ts").read_text(encoding="utf-8")
-    for code in ("EmailUnverified", "EntraDomainUnverified", "ConsoleUnavailable"):
-        assert f'case "{code}":' in copy
-    assert landing_mod.LANDING_OFF not in {c.value for c in LandingCase}
-
-
-def test_no_env_template_turns_the_flag_on() -> None:
-    """Reading A6. The flip is an owner act."""
-    for path in [ROOT / ".env.example", *(ROOT / "deploy").rglob("*")]:
-        if path.is_file():
-            body = path.read_text(encoding="utf-8", errors="ignore")
-            assert "SIGNIN_LANDING_ENABLED=true" not in body, path
-
-
 # ── The report of §4.8 ──────────────────────────────────────────────────────
 
 _CC_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
@@ -765,11 +742,3 @@ def test_the_report_stops_on_an_app_box_and_on_an_unknown_box(world, box, consol
     out = io.StringIO()
     assert _tool().report(console_db, world.ns.admin_engine,
                           deployment_label="no-such-box", out=out) == -1
-
-
-def test_the_report_calls_no_console_route() -> None:
-    src = (ROOT / "scripts" / "signin_landing_report.py").read_text(encoding="utf-8")
-    code = src.split('"""', 2)[2]
-    for word in ("httpx", "requests", "/registry/", "_deployment(", "INSERT", "UPDATE ", "DELETE"):
-        assert word not in code, word
-    assert code.count("engine.begin()") == 1 and "SET TRANSACTION READ ONLY" in code
