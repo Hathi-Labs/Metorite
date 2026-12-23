@@ -1541,12 +1541,17 @@ class TestTheStoredText:
         assert (await self._run(w)).read == 0
 
     async def test_a_new_version_gives_the_key_to_the_fact_that_stays(self, w, monkeypatch):
-        """A second read with a newer extractor. The body no longer gives the
-        fact, so its old row goes BEFORE the scan writes the same key."""
+        """A mail that the job read with the flag off, so the body has the key.
+        A newer extractor reads it again, and the body no longer gives the
+        fact. Its old row goes BEFORE the scan writes the same key."""
+        self._flag(monkeypatch, "")
+        w.live = pdf(["", ""])
         self._reads_each_line(monkeypatch, Model(monkeypatch))
         mid, fid = self._mail(w, body=_INVOICE, name="scan.pdf", ocr=True,
                               text="Invoice INV-204 Total INR 5,000")
         await self._run(w)
+        assert [f["attachment_id"] for f in _facts(w.p.admin_engine, w.box.aid)] == [None]
+        self._flag(monkeypatch, w.p.org_a)
         with w.p.admin_engine.begin() as c:
             c.execute(text("UPDATE email_messages SET insights_at = NULL, body_text = :b "
                            "WHERE id = CAST(:m AS uuid)"), {"m": mid, "b": _SEE})
