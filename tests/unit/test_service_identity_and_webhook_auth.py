@@ -692,35 +692,44 @@ _TOKEN_NAMES = frozenset({"GATEWAY_INTERNAL_TOKEN", "gateway_internal_token"})
 _COPY_NAMES = frozenset({"_internal_token", "internal_token", "internal_service_token"})
 
 
-#: The end of one string literal and the start of the next. Python joins them.
-#: No one pattern reads each form, so there are three: with each empty literal in
-#: the middle, with a middle literal of one prefix letter (``"R"``), and with a
-#: ``#`` that stands in a string and starts no comment.
-_JOINS = tuple(re.compile(p) for p in (
-    r"""["']+(?:(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+)+""",
-    r"""["']+(?:\s|\\\n|#[^\n]*\n|[()])*[rRuUbBfF]{0,2}["']+""",
-    r"""["']+(?:\s|\\\n|[()])*[rRuUbBfF]{0,2}["']+""",
-))
 #: An escape that can stand for a letter, a digit, ``_`` or ``-``.
 _LETTER_ESCAPE = re.compile(r"\\(?:x[2-7]|u00[2-7]|U0{6}[2-7]|N\{|[0-7]{2,3})")
+
+
+def _in_parts(text: str, word: str) -> bool:
+    """True when string literals of *text* can give *word* together.
+
+    Python joins literals that stand side by side. Each part of the word then
+    touches a quote: the first part before one, the last part after one, and a
+    middle part on both sides. This looks for the parts alone, and not for what
+    stands between them. So no comment, prefix or bracket can hide a split. It can
+    say True for parts that are far apart, and then the caller parses the file.
+    *text* has one kind of quote.
+    """
+    ends = [i for i in range(1, len(word)) if f'{word[:i]}"' in text]
+    seen = set(ends)
+    while ends:
+        i = ends.pop()
+        if f'"{word[i:]}' in text:
+            return True
+        more = [j for j in range(i + 1, len(word)) if j not in seen and f'"{word[i:j]}"' in text]
+        seen.update(more)
+        ends += more
+    return False
 
 
 def _may_hold(text: str, words: Iterable[str]) -> bool:
     """False when no name and no string of the Python *text* holds a word.
 
-    A parse of each file took a minute (task 4037). Python joins two literals
-    that stand side by side, so the second look drops the quotes between them. It
-    reads the letters as Python does, so a full-width letter hides nothing.
-    An escape can hide a letter, so a text with one always gives True.
+    A parse of each file took a minute (task 4037). The second look finds a word
+    in two or more literals (``_in_parts``). It reads the letters as Python does,
+    so a full-width letter hides nothing. An escape can hide a letter, so a text
+    with one always gives True.
     """
-    if any(word in text for word in words):
+    if any(word in text for word in words) or _LETTER_ESCAPE.search(text):
         return True
-    plain = unicodedata.normalize("NFKC", text)
-    for join in _JOINS:
-        joined = join.sub("", plain).replace("\\\n", "")
-        if any(word in joined for word in words):
-            return True
-    return bool(_LETTER_ESCAPE.search(text))
+    plain = unicodedata.normalize("NFKC", text).replace("\\\n", "").replace("'", '"')
+    return any(word in plain or _in_parts(plain, word) for word in words)
 
 
 #: A word of each name that ``token_hits`` looks for.
@@ -791,6 +800,8 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = "GATEWAY_INTER" "" f"" "NAL_TOKEN"',
     'x = "GATEWAY_INTE" "R" "NAL_TOKEN"',
     'f("#fff", "GATEWAY_INTER" "NAL_TOKEN")',
+    'log("#", "GATEWAY_INTERNAL"  # the name\n    "_TOKEN")',
+    "x = ('GATEWAY_INTE'\"R\" R'NAL_'\n\"TOKEN\")",
     "x = internal_service_token()",
     "x = s.gateway_internal_token",
     "x = s.gateway_i\uff4eternal_token",
@@ -799,8 +810,7 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = "GATEWAY\\N{LOW LINE}INTERNAL_TOKEN"',
 ])
 def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
-    """Task 4037. ``_may_hold`` skips the parse, so it must see each form that a
-    person writes by accident. Two odd mixes of these forms still pass it."""
+    """Task 4037. ``_may_hold`` skips the parse, so it must miss no form."""
     import ast
 
     assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"
