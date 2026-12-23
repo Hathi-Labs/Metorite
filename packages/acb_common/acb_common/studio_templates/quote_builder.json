@@ -29,7 +29,7 @@
       "name": "quote_line",
       "label": "Line item",
       "fields": [
-        {"key": "quote", "type": "relation", "label": "Quote", "to": "quote"},
+        {"key": "quote", "type": "relation", "label": "Quote", "to": "quote", "hot": true},
         {"key": "item", "type": "text", "label": "Item", "required": true},
         {"key": "detail", "type": "text", "label": "Description"},
         {"key": "quantity", "type": "number", "label": "Quantity"},
