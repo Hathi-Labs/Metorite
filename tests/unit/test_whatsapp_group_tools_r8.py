@@ -164,6 +164,7 @@ async def test_a_link_again_names_the_readers_of_before(wa, gateway, cards) -> N
     assert "Messages are kept for 90 days." in cards[0], "the period of before stays"
     assert out["open"] == f"/team-chats/{first['id']}"
     assert _count(wa, "team_channel_readers") == 2
+    assert _rows(wa.p, wa.a, "SELECT keep_days FROM team_channels")[0][0] == 90, "the store too"
 
 
 @_DB_GATE

@@ -44,6 +44,7 @@ Fences: ``tests/unit/test_whatsapp_group_tools.py`` and
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -185,6 +186,20 @@ class _Group:
 _Person = tuple[str, str]
 
 
+def _person_name(name: Any, address: str) -> str:
+    """The name of a person, as the page shows it (``personDisplayName``). A person
+    with no real name gets the part of the address before the @, because the
+    notice goes to a WhatsApp group, and it must not show an address."""
+    text = str(name or "").strip()
+    return _cr._name(address.split("@")[0] if not text or re.search(r"\S@\S", text) else text)
+
+
+def _title(group: _Group) -> str:
+    """The whole name of a group, as one line with no hidden character. The store
+    takes no longer one, so a card never cuts it."""
+    return _ct._line(group.title, _MAX_TITLE).replace("«", "").replace("»", "").strip()
+
+
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
@@ -232,7 +247,7 @@ async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int
     if row is None or not isinstance(row.get("readers"), list) or "keep_days" not in row:
         raise _Stop(_NO_ANSWER)
     people = tuple(sorted(
-        (str(r.get("email") or "").strip().lower(), _cr._name(r.get("name") or r.get("email")))
+        (str(r.get("email") or "").strip().lower(), _person_name(r.get("name"), str(r.get("email") or "")))
         for r in row["readers"] if isinstance(r, dict) and r.get("active") is True))
     return people, row["keep_days"]
 
@@ -249,6 +264,7 @@ def _fits(groups: list[_Group], asked: Any) -> list[_Group]:
     names = [(g, _tc.plain_words(g.title)) for g in groups]
     return ([g for g in groups if text and g.handle == text]
             or [g for g in groups if text and g.title.strip() == text]
+            or [g for g in groups if text and g.title.strip().casefold() == text.casefold()]
             or [g for g, name in names if want and name == want]
             or [g for g, name in names if want and f" {want} " in f" {name} "])
 
@@ -295,7 +311,7 @@ async def _person(member: str, asked: str) -> _Person:
         raise _Stop("The directory of the organization holds no active person with the name or "
                     f"the address {_cr._shown(asked)}. {_NOTHING}")
     address = str(found[0].get("subject")).strip().lower()
-    return address, _cr._name(found[0].get("displayName") or address)
+    return address, _person_name(found[0].get("displayName"), address)
 
 
 # ── The card ────────────────────────────────────────────────────────────────
@@ -421,7 +437,8 @@ async def link_whatsapp_group(
             raise _Stop(_BAD_KEEP)
         picked = _pick(await _groups(member), group, linked=False)
         # The store refuses it after Approve, and the notice is in the group by then.
-        if not 0 < len(picked.title.strip()) <= _MAX_TITLE:
+        # A name of hidden characters only would give a card that names no group.
+        if not _title(picked) or len(picked.title.strip()) > _MAX_TITLE:
             raise _Stop(_NO_TITLE)
         before = await _channel(member, picked)
         named: dict[str, str] = {}
@@ -430,7 +447,7 @@ async def link_whatsapp_group(
             named[address] = name
         admin = (await _person(member, "me"))[1]
         everyone = {**dict(before[0]), **named}
-        rows = [("group", f"Group: {_oa._fence(picked.title)}, {_people_count(picked.size)}")]
+        rows = [("group", f"Group: «{_title(picked)}», {_people_count(picked.size)}")]
         rows += [(f"reader {i}", f"Can read it: {name} ({address})"
                   + (" - can read it already" if address in dict(before[0]) else ""))
                  for i, (address, name) in enumerate(everyone.items(), 1)]
@@ -442,7 +459,7 @@ async def link_whatsapp_group(
                      ("keep", f"{_keep_words(before[1])} That is the period it has now.")]
         rows.append(("notice", f"The notice: {notice(list(everyone.values()), admin)}"))
         await _approved(
-            "Link this WhatsApp group?", _oa._name(picked.title),
+            "Link this WhatsApp group?", _title(picked),
             "Post the notice below in the WhatsApp group first. Approve says that you posted it. "
             f"Then the new messages of the group come in to {product_name()}. Only the people "
             "below can read them.", rows)
@@ -482,9 +499,9 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
         member = await _start()
         picked = _pick(await _groups(member), group, linked=True)
         await _approved(
-            "Unlink this WhatsApp group?", _oa._name(picked.title) or "A group with no name",
+            "Unlink this WhatsApp group?", _title(picked) or "A group with no name",
             "Approve to stop the new messages of this group. Reject to leave it as now.",
-            [("group", f"Group: {_oa._fence(picked.title)}, {_people_count(picked.size)}"),
+            [("group", f"Group: «{_title(picked)}», {_people_count(picked.size)}"),
              ("history", "The messages that are here stay. The same people can still read them."),
              ("again", "An admin can link the group again. The messages of the time between do "
                        "not come in.")])

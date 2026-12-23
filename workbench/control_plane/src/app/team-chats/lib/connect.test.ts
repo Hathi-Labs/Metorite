@@ -16,6 +16,7 @@ import {
   readWhatsApp,
   readWhatsAppGroups,
   unlinkWhatsAppGroup,
+  type TeamChat,
   type WaStatus,
 } from "./api";
 import {
@@ -37,6 +38,8 @@ import {
   stateLine,
   stateTitle,
   stateTone,
+  allReaders,
+  stayingReaders,
 } from "./connect";
 import { ERROR_CODES, errorWords } from "./words";
 
@@ -244,6 +247,19 @@ describe("the pick form", () => {
     expect(two).toContain("Neha Iyer");
     expect(two).toContain("Ask Asha Rao");
     expect(two).not.toMatch(/: \./);
+  });
+
+  it("names the readers who stay, each person once", () => {
+    const chats = [{ id: "c1", readers: [{ email: "Neha@x.test", name: "Neha Iyer", active: true }] }] as unknown as TeamChat[];
+    const group = { id: "g", title: "t", size: 2, linked: false, file_channel_id: null, kept_channel_id: "c1" };
+    const stay = stayingReaders(group, false, chats) ?? [];
+    const all = allReaders(stay, [{ ...rohan }, { email: "neha@x.test", name: "Neha Iyer" }]);
+    expect(pickNotice(all, admin)).toContain("These people can look it up: Neha Iyer and Rohan Mehta.");
+    // A group from a file adds its readers only while the join is on.
+    const file = { ...group, kept_channel_id: null, file_channel_id: "c1" };
+    expect(stayingReaders(file, true, chats)).toHaveLength(1);
+    expect(stayingReaders(file, false, chats)).toEqual([]);
+    expect(stayingReaders(group, false, [])).toBeNull();
   });
 
   it("keeps Link group off with no reader", () => {

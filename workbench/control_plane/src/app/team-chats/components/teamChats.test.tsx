@@ -9,7 +9,7 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Insight } from "../lib/api";
+import type { Insight, TeamChat } from "../lib/api";
 import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
 import { CREDITS_LINE } from "../lib/words";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
@@ -198,6 +198,7 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
       <PickForm
         group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null }}
         me={{ email: "asha@x.test", name: "Asha Rao" }}
+        chats={[]}
         onBack={() => {}}
         onLinked={() => {}}
       />,
@@ -207,5 +208,36 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
     expect(html).not.toContain("I posted this notice");
     const link = html.slice(html.lastIndexOf("<button", html.indexOf("Link group")), html.indexOf("Link group"));
     expect(link).toContain('disabled=""');
+  });
+
+  const again = (chats: TeamChat[]) =>
+    renderToStaticMarkup(
+      <PickForm
+        group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null, kept_channel_id: "c1" }}
+        me={{ email: "asha@x.test", name: "Asha Rao" }}
+        chats={chats}
+        onBack={() => {}}
+        onLinked={() => {}}
+      />,
+    );
+
+  it("names the readers of an earlier link, and asks for no period", () => {
+    const html = again([
+      {
+        id: "c1", title: "Dispatch team", kind: "whatsapp_group", message_count: 3, first_at: null,
+        last_at: null, can_read: true, live: false, keep_days: 90,
+        readers: [{ email: "ravi@x.test", name: "", active: true }, { email: "gone@x.test", name: "Gone", active: false }],
+      },
+    ]);
+    expect(html).toContain("ravi can read it too, because they read this group before.");
+    expect(html).toContain("This group was linked before.");
+    expect(html).not.toContain("Gone");
+    expect(html).not.toContain("Keep messages for");
+  });
+
+  it("links nothing while the readers of the earlier link are not known", () => {
+    const html = again([]);
+    expect(html).toContain("did not load");
+    expect(html).not.toContain("Pick at least one reader first");
   });
 });

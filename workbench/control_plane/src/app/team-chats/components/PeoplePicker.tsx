@@ -15,13 +15,17 @@ import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { personDisplayName } from "@/lib/personName";
 import { fetchDirectory } from "@/lib/rooms";
 
-import { nameOf, type Person } from "../lib/words";
+import { joinNames, nameOf, type Person } from "../lib/words";
 
 /** The words under each list of people (`team_chats.md` §7.5). */
 export const ONLY_THESE = "Only these people can read it, not even other admins.";
 
 /** The words in their place when an admin takes the last person off a group. */
 const NOBODY = "Nobody can read this group until you add a person.";
+
+function alsoReads(already: readonly Person[]): string {
+  return `${joinNames(already.map(nameOf))} can read it too, because they read this group before. Nobody else can, not even other admins.`;
+}
 
 /** Keep Enter from the form around a field. */
 export function keepEnter(e: { key: string; preventDefault: () => void }): void {
@@ -35,6 +39,7 @@ export default function PeoplePicker({
   error,
   disabled,
   titled = false,
+  already = [],
 }: {
   people: readonly Person[];
   onChange: (next: Person[]) => void;
@@ -44,6 +49,8 @@ export default function PeoplePicker({
   disabled?: boolean;
   /** The title of the dialog asks already, so the label is for a screen reader. */
   titled?: boolean;
+  /** The people who read the group before, and still can. They have no chip. */
+  already?: readonly Person[];
 }) {
   const id = useId();
   const errorId = `${id}-error`;
@@ -118,7 +125,7 @@ export default function PeoplePicker({
         </p>
       ) : null}
       <p className="text-xs text-muted-foreground">
-        {titled && people.length === 0 ? NOBODY : ONLY_THESE}
+        {already.length > 0 ? alsoReads(already) : titled && people.length === 0 ? NOBODY : ONLY_THESE}
       </p>
     </div>
   );

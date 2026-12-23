@@ -322,6 +322,7 @@ export default function TeamChats() {
       {dialog?.act === "whatsapp" ? (
         <WhatsAppDialog
           me={me}
+          chats={chats}
           first={whatsapp.status}
           onClose={close}
           onStatus={whatsapp.setStatus}
