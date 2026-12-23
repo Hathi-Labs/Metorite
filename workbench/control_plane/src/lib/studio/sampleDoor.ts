@@ -22,7 +22,7 @@ import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
-import { sampleAggregate, sampleRowsFor } from "./sampleRows";
+import { sampleRowsFor } from "./sampleRows";
 import { SAMPLE_ME } from "./screenMe";
 
 /** One object with a field of each of the 22 types. */
@@ -138,8 +138,39 @@ export function sampleAssetRows(count: number): Row[] {
   });
 }
 
-// The aggregate of sample rows moved to sampleRows.ts, so the draft doors answer it too (task 6607).
-export { sampleAggregate } from "./sampleRows";
+type Measure = { op: "count" | "sum" | "average"; field?: string };
+
+/**
+ * The aggregate of the sample rows, in the wire shape of C2b (`objects_store.AggregateResult`).
+ * The preview calls no live door, so this plays the server for `object:visit.aggregate`: a group
+ * by one field (a date by day or by month), and a count, a sum or an average of each group.
+ */
+export function sampleAggregate(rows: readonly Row[], args: Record<string, unknown> | undefined): Row {
+  const g = args?.group_by as { field?: string; bucket?: string } | undefined;
+  const ms = (Array.isArray(args?.measures) && args.measures.length ? args.measures : [{ op: "count" }]) as Measure[];
+  const keyOf = (r: Row): unknown => {
+    const v = g?.field ? r[g.field] : null;
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) && g?.bucket === "month") return v.slice(0, 7);
+    return v === undefined || v === "" ? null : v;
+  };
+  const cell = (rs: readonly Row[], m: Measure): number | null => {
+    if (m.op === "count" || !m.field) return rs.length;
+    const xs = rs.map((r) => r[m.field as string]).map((v) => (v && typeof v === "object" ? (v as { minor?: number }).minor : v))
+      .filter((v): v is number => typeof v === "number");
+    if (m.op === "sum") return xs.reduce((a, b) => a + b, 0);
+    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  };
+  const make = (key: unknown, rs: readonly Row[]) => ({ key, count: rs.length, values: ms.map((m) => cell(rs, m)) });
+  const by = new Map<unknown, Row[]>();
+  if (g?.field) for (const r of rows) by.set(keyOf(r), [...(by.get(keyOf(r)) ?? []), r]);
+  const money = ms.map((m) => (m.field ? rows.map((r) => r[m.field as string]).find((v) => v && typeof v === "object") : undefined));
+  return {
+    measures: ms.map((m) => (m.field ? { op: m.op, field: m.field } : { op: m.op })),
+    currencies: money.map((v) => ((v as { currency?: string } | undefined)?.currency ?? null)),
+    groups: [...by.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([k, rs]) => make(k, rs)),
+    other: null, folded: 0, total: make(null, rows),
+  };
+}
 
 const TAKEN = "Duplicate";
 const OVER_LIMIT = "Over limit";

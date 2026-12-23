@@ -1835,19 +1835,15 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   question card with a recommended option. Group open choices on one card. Never
   ask what the member already answered.
 - DATA. The screen is export default function Screen({ door }). Read rows only
-  with door.read({action: "object:<o>.list"}), "object:<o>.get" with {id}, or
-  the aggregate below.
+  with door.read({action: "object:<o>.list"}) or "object:<o>.get" with {id}.
   Never invent an action name. Create with door.run("object:<o>.create",
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok. A list gives 25 rows, and 100 at most (args {limit, offset}): show a
-  page, and a More button when the page is full. A total or a count never adds
-  up a page. Read it from object:<o>.aggregate, declared in the manifest as
-  {"id": "<o>_aggregate", "uses": "object:<o>.aggregate"}, with args {measures:
-  [{op: "count"}, {op: "sum", field: "amount"}]}. It gives one row:
-  rows[0].total.count, and rows[0].total.values[i] for measure i. A money sum
-  is in minor units: formatMoney({minor, currency: rows[0].currencies[i]}).
+  not ok. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
+  shows a page, and a More button when the page is full. A total or a count
+  covers every row, never one page: read pages of 100 with offset until a page
+  is short or the offset passes 10000, then filter and add up.
 - FORMS. The save button of a form is <Button type="submit"> inside the <form>,
   and onSubmit calls e.preventDefault() first. A save button outside the form
   (AppShell actions, a footer) takes form="<id of the form>". Every other button

@@ -511,7 +511,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1520, "the rules keep to 1520 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1500, "the rules keep to 1500 words (1320 before the round 5 rules of task 6607: list pages, forms, who may act, StudioBlockState and Badge; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2111,11 +2111,11 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
     # DATA: the page of a list, and where a total comes from.
     assert "A list gives 25 rows, and 100 at most" in rules and "a More button" in rules
-    assert "read the next page" not in rules  # a big object refuses an offset past 10,000 (review of PR 4868)
-    # A total never adds up a page. The aggregate is declared (else a 403), and the answer shape is named.
-    assert "A total or a count never adds up a page" in rules
-    assert '{"id": "<o>_aggregate", "uses": "object:<o>.aggregate"}' in rules
-    assert "rows[0].total.count" in rules and "rows[0].total.values[i]" in rules and "minor units" in rules
+    # A total covers every row: the screen reads pages, and the check and the live door agree on that form. The
+    # aggregate stays out until the draft doors play it as the live door does (declared, hot fields, filter).
+    assert "A total or a count covers every row, never one page" in rules
+    assert "read pages of 100 with offset until a page is short" in rules
+    assert "object:<o>.aggregate" not in rules
     # FORMS: the frame sends a submit only for an explicit submit button inside its form (task 6604).
     assert '<Button type="submit"> inside the <form>' in rules and 'form="<id of the form>"' in rules
     assert 'type="button"' in rules
