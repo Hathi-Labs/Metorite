@@ -71,8 +71,9 @@ leaves:
   ``set_labels``, ``get_message_body``, model call and ``create_draft`` sees
   zero open blocks, with mark-done on and off, and no two blocks are open at
   once. A companion plants a call inside a block.
-* ``email-follow-up-scan-stops-at-a-full-gate``. A ``BackgroundSlotTimeout``
-  ends the scan, and the next scan takes the other threads.
+* ``email-follow-up-scan-stops-with-no-connection``. A block that gets no
+  connection, from the background gate or from the pool, ends the scan, and
+  the next scan takes the other threads. A provider timeout does not end it.
 * ``email-follow-up-scan-one-nudge``. The stamp is the claim on the draft. A
   stamp that fails twice saves no draft, and the next scan saves one. R8: two
   scans at once save one draft, and a thread that changed gets none.
@@ -101,6 +102,7 @@ pytest.importorskip("sqlalchemy")
 
 import acb_llm
 import acb_llm.context as llm_context
+import httpx
 import structlog
 from acb_common import db as common_db
 from acb_common import get_settings
@@ -118,6 +120,7 @@ from gateway.routes.email.automation import rules as rules_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as senders_mod
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_decide_questions import THREAD, FakeDecide
@@ -3571,7 +3574,8 @@ class _FuProvider(_FakeProvider):
 def _fu_env(monkeypatch, *, held_on: bool = True, db: _FuDb | None = None,
             fail=None):
     """The scan with its real steps. ``fail(n)`` is true for each block, by
-    number, that must raise at its open, as a busy background gate does."""
+    number, that must raise at its open, as a busy background gate does. It
+    can also give the error to raise."""
     db = db or _FuDb()
     state = {"open": 0, "opens": 0, "most": 0}
     provider = _FuProvider(db, state)
@@ -3580,9 +3584,11 @@ def _fu_env(monkeypatch, *, held_on: bool = True, db: _FuDb | None = None,
     counted = _open_count_session(state, db)
 
     def _double():
-        if fail is not None and fail(state["opens"] + 1):
+        bad = fail(state["opens"] + 1) if fail is not None else False
+        if bad:
             state["opens"] += 1
-            raise common_db.BackgroundSlotTimeout(1, 30)
+            raise bad if isinstance(bad, Exception) \
+                else common_db.BackgroundSlotTimeout(1, 30)
         return counted()
 
     _watch_sessions(monkeypatch, state, db, double=_double)
@@ -3745,12 +3751,16 @@ async def test_a_thread_that_fails_leaves_the_others(
 
 
 @pytest.mark.parametrize("held_on", [False, True])
+@pytest.mark.parametrize("error", [
+    common_db.BackgroundSlotTimeout(4, 30), PoolTimeout("QueuePool limit")],
+    ids=["gate", "pool"])
 @pytest.mark.parametrize(("where", "waits"), [
-    ("look", 1), ("body", 1), ("stamp", 2), ("creds", 4)])
-async def test_a_gate_that_stays_full_ends_the_scan(
-        where, waits, held_on, monkeypatch, decide_env):
-    """The gate stays full from thread 3 of 10. The scan ends there and does
-    not wait once for each thread. Threads 1 and 2 keep their stamps, and the
+    ("look", 1), ("body", 1), ("body_store", 2), ("stamp", 2), ("creds", 4)])
+async def test_no_connection_ends_the_scan(
+        where, waits, error, held_on, monkeypatch, decide_env):
+    """The gate or the pool stays full from thread 3 of 10. The scan ends there
+    and does not wait once for each thread. ``body_store`` fills it after the
+    body load and before the store, so the drafter must not run for t03. Threads 1 and 2 keep their stamps, and the
     next healthy scan gives each other thread one stamp and one draft."""
     tids = [f"t{i:02d}" for i in range(1, 11)]
     full, refused, armed = [False], [], [True]
@@ -3762,15 +3772,23 @@ async def test_a_gate_that_stays_full_ends_the_scan(
         return False
 
     def _fail(_n: int) -> bool:
-        if full[0]:
-            refused.append(1)
-        return full[0]
+        if not full[0]:
+            return False
+        refused.append(1)
+        return error
 
     env = _fu_env(monkeypatch, held_on=held_on, db=_FuDb(tids), fail=_fail)
     heal = AsyncMock()
     monkeypatch.setattr(followups_mod.mark_done, "heal_held", heal)
     real_look = followups_mod._look_and_mirror
     real_draft = followups_mod._agent_draft_reply
+    real_fetch = env.provider.get_message_body
+
+    async def _fetch(pmid):
+        _fill("body_store", pmid.removeprefix("p-"))
+        return await real_fetch(pmid)
+
+    monkeypatch.setattr(env.provider, "get_message_body", _fetch)
 
     async def _look(scan, r):
         _fill("look", r.thread_id)
@@ -3793,13 +3811,15 @@ async def test_a_gate_that_stays_full_ends_the_scan(
     monkeypatch.setattr(followups_mod, "_agent_draft_reply", _draft)
     with structlog.testing.capture_logs() as caps:
         first = await _fu_scan()
-    assert len(refused) == waits, "the scan waited at the full gate again"
+    assert len(refused) == waits, "the scan waited for a connection again"
+    assert ("model", "t03") not in env.db.log or where in ("stamp", "creds")
     labeled = 2 if where == "look" else 3
     assert first == {"configured": True, "scanned": 3, "labeled": labeled,
                      "drafted": 2}
     assert env.db.stamped == {"t01", "t02"}
-    lines = [c for c in caps if c["event"] == "email.follow_up_gate_full"]
-    assert [(c["left"], c["total"]) for c in lines] == [(8, 10)]
+    lines = [c for c in caps if c["event"] == "email.follow_up_no_connection"]
+    assert [(c["left"], c["total"], c["error_type"]) for c in lines] == [
+        (8, 10, type(error).__name__)]
     heal.assert_not_awaited()
 
     full[0] = False
@@ -3808,6 +3828,16 @@ async def test_a_gate_that_stays_full_ends_the_scan(
     for name in ("stamp", "create_draft"):
         assert sorted(t for n, t in env.db.log if n == name) == tids
     heal.assert_awaited_once()
+
+
+async def test_a_lost_token_write_after_the_sign_in_ends_the_scan(
+        monkeypatch, decide_env):
+    """The pool fills after the read block. The token write after the sign-in
+    waits twice, and the scan starts no thread, so it does not wait again."""
+    env = _fu_env(monkeypatch, fail=lambda n: PoolTimeout("full") if n > 1 else False)
+    result = await _fu_scan()
+    assert env.state["opens"] == 3
+    assert (result["configured"], result["scanned"]) == (True, 0)
 
 
 async def test_a_full_gate_still_keeps_a_rotated_token(monkeypatch, decide_env):
@@ -3835,13 +3865,49 @@ async def test_a_full_gate_still_keeps_a_rotated_token(monkeypatch, decide_env):
     assert env.db.creds[-1] == 'enc:{"access_token": "rotated-again"}'
 
 
-async def test_a_gate_that_is_full_at_the_start_waits_once(
-        monkeypatch, decide_env):
-    env = _fu_env(monkeypatch, fail=lambda _n: True)
+@pytest.mark.parametrize("error", [
+    common_db.BackgroundSlotTimeout(4, 30), PoolTimeout("QueuePool limit")],
+    ids=["gate", "pool"])
+async def test_no_connection_at_the_start_waits_once(
+        error, monkeypatch, decide_env):
+    env = _fu_env(monkeypatch, fail=lambda _n: error)
     result = await _fu_scan()
     assert env.state["opens"] == 1
     assert result == {"configured": False, "scanned": 0, "labeled": 0,
                       "drafted": 0}
+
+
+@pytest.mark.parametrize("error", [
+    TimeoutError("slow"), httpx.ReadTimeout("slow")], ids=["builtin", "httpx"])
+@pytest.mark.parametrize("where", ["set_labels", "get_message_body", "model",
+                                   "create_draft", "thread"])
+async def test_a_slow_provider_does_not_end_the_scan(
+        where, error, monkeypatch, decide_env):
+    """The provider or the model times out on thread 3 of 10. The scan still
+    reaches each other thread."""
+    tids = [f"t{i:02d}" for i in range(1, 11)]
+    env = _fu_env(monkeypatch, db=_FuDb(tids))
+    owner, name = {
+        "model": (followups_mod, "_agent_draft_reply"),
+        "thread": (followups_mod, "_look_and_mirror"),
+    }.get(where, (env.provider, where))
+    real = getattr(owner, name)
+
+    async def _slow(*a, **kw):
+        # The scan object names each thread, so read the row alone.
+        if "t03" in (a[1].thread_id if where == "thread" else f"{a}{kw}"):
+            raise error
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(owner, name, _slow)
+    with structlog.testing.capture_logs() as caps:
+        result = await _fu_scan()
+    assert result["scanned"] == 10
+    assert env.db.stamped >= set(tids) - {"t03"}
+    drafts = {t for n, t in env.db.log if n == "create_draft"}
+    assert drafts >= set(tids) - {"t03"}
+    assert not [c for c in caps
+                if c["event"] == "email.follow_up_no_connection"]
 
 
 async def test_a_busy_gate_at_each_block_never_drafts_twice(
@@ -4140,6 +4206,50 @@ class TestTheFollowUpScanOnPostgres:
         assert len(inside) == 2, "the two scans did not overlap"
         assert world.drafts == [threads[0][0]]
         assert sorted(r["drafted"] for r in results) == [0, 1]
+
+    async def test_a_real_full_pool_ends_the_scan(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The pool of one connection is held during the first model call. The
+        stamp meets the real error of SQLAlchemy twice, and the scan ends. The
+        next scan drafts both threads."""
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        _assert_non_priv(app_engine)
+        p = promoted
+        monkeypatch.setattr(get_settings(), "email_mark_done_orgs", "",
+                            raising=False)
+        acc, threads = self._seed(p)
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        engine = create_async_engine(
+            app_dsn.replace("+psycopg", "+asyncpg"), pool_size=1,
+            max_overflow=0, pool_timeout=0.2)
+        held: list = []
+
+        async def _hold(_tid: str) -> None:
+            if not held:
+                held.append(await engine.connect())
+
+        world = self._world(monkeypatch, p, on_model=_hold)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(common_db, "get_session_factory", lambda: factory)
+        try:
+            with _bound(p.org_b):
+                with structlog.testing.capture_logs() as caps:
+                    first = await followups_mod._maybe_send_follow_up_reminders(acc)
+                assert (first["scanned"], first["drafted"]) == (1, 0)
+                assert [(c["left"], c["error_type"]) for c in caps
+                        if c["event"] == "email.follow_up_no_connection"] == [
+                    (2, "TimeoutError")]
+                assert self._stamped(p, acc) == set()
+                await held[0].close()
+                await followups_mod._maybe_send_follow_up_reminders(acc)
+        finally:
+            for conn in held:
+                await conn.close()
+            await engine.dispose()
+        assert world.drafts == [t for t, _m in threads]
+        assert self._stamped(p, acc) == {t for t, _m in threads}
 
     async def test_a_scan_that_dies_keeps_the_stamps_before_it(
         self, promoted, app_engine, monkeypatch,  # noqa: F811

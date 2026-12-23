@@ -44,6 +44,7 @@ from gateway.routes.email.core import (
 )
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 
 class FollowUpScanRequest(BaseModel):
@@ -76,6 +77,14 @@ async def scan_follow_ups(
 _FOLLOW_UP_MAX_AGE_DAYS = 30
 
 
+#: A block got no database connection: the background gate stayed full (30 s,
+#: task 5528), or the pool did (``db_pool_timeout``, 10 s). That is about the
+#: box and not about a thread, so the scan ends, and the next one takes the
+#: rest. The builtin ``TimeoutError`` is not here on purpose: a provider or a
+#: model that is slow is about one thread. Each handler below uses this tuple.
+_NO_CONNECTION = (BackgroundSlotTimeout, PoolTimeout)
+
+
 @dataclass(frozen=True)
 class _Reminders:
     """The reminder settings of the mailbox, as one read saw them."""
@@ -106,9 +115,8 @@ class _Scan:
     store: Any = None
     #: The credentials that the scan wrote last. See :func:`_keep_creds`.
     creds_written: str | None = None
-    #: The background gate stayed full. That is about the box and not about a
-    #: thread, so the scan ends, and the next one takes the rest.
-    gate_full: bool = False
+    #: The name of the error of :data:`_NO_CONNECTION` that ended the scan.
+    no_connection: str = ""
 
 
 #: The thread is still the one that the scan read (EM-T4a-3 item 4). Each ask
@@ -159,23 +167,26 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
     request.
 
     A thread that fails leaves the stamps of the others alone, and the scan
-    goes on. The next scan reads the failed thread again. One error ends the
-    scan: ``BackgroundSlotTimeout``, because the next thread would wait at the
-    same full gate. ``scanned`` counts the threads that the scan started.
+    goes on. The next scan reads the failed thread again. One cause ends the
+    scan: a block that gets no connection (:data:`_NO_CONNECTION`), because
+    the next thread would wait for the same full gate or pool. ``scanned``
+    counts the threads that the scan started.
 
-    Each wait at the gate ends after 30 s (task 5528). From the time that the
-    gate stays full, a scan waits 120 s at most: two tries of the block after
-    an act, and two tries of the write of a rotated token.
+    A block waits 40 s at most: 30 s at the gate, then 10 s for the pool. From
+    the time that they stay full, the blocks of a scan wait 160 s at most: two
+    tries of the block after an act, and two tries of the write of a rotated
+    token. This covers the blocks of the scan only. The drafter can consult two
+    specialist agents at most, and each consult has its own limit of 90 s.
 
     After the last thread, ``mark_done.heal_held`` sweeps the held threads of
     the mailbox (task 3995). With ``EMAIL_MARK_DONE_ORGS`` off it reads nothing.
-    A scan that a full gate ended leaves the sweep to the next cycle.
+    A scan that got no connection leaves the sweep to the next cycle.
     """
     result: dict[str, int | bool] = {
         "configured": False, "scanned": 0, "labeled": 0, "drafted": 0,
     }
     scan: _Scan | None = None
-    gate_full = False
+    no_connection = False
     try:
         async with _tenant_session() as db:
             scan = await _read_scan(db, account_id, result)
@@ -183,14 +194,14 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
             return result
         left = len(scan.rows)
         for r in scan.rows:
-            if scan.gate_full:
+            if scan.no_connection:
                 break
             result["scanned"] += 1
             try:
                 await _remind(scan, r, result)
                 left -= 1
-            except BackgroundSlotTimeout:
-                scan.gate_full = True
+            except _NO_CONNECTION as exc:
+                scan.no_connection = type(exc).__name__
             except Exception as exc:
                 left -= 1
                 _log.warning("email.follow_up_thread_failed",
@@ -198,18 +209,19 @@ async def _maybe_send_follow_up_reminders(account_id: str) -> dict[str, int | bo
             finally:
                 await _keep_creds(scan)
         if left:
-            _log.warning("email.follow_up_gate_full", account_id=account_id,
+            _log.warning("email.follow_up_no_connection", account_id=account_id,
+                         error_type=scan.no_connection,
                          left=left, total=len(scan.rows))
         _log.info("email.follow_ups_processed", account_id=account_id,
                   count=len(scan.rows) - left)
     except Exception as exc:
-        gate_full = isinstance(exc, BackgroundSlotTimeout)
+        no_connection = isinstance(exc, _NO_CONNECTION)
         _log.warning("email.follow_up_failed", account_id=account_id,
                      error=str(exc)[:200])
     finally:
         # Each other exit of the scan, an early return too, runs the sweep. No
         # block of the scan is open here, so the sweep reads each commit.
-        if not (gate_full or (scan is not None and scan.gate_full)):
+        if not (no_connection or (scan is not None and scan.no_connection)):
             await mark_done.heal_held(account_id)
     return result
 
@@ -342,11 +354,9 @@ async def _keep_creds(scan: _Scan) -> None:
 
         await _once_more(_write)
         scan.creds_written = now
-    except BackgroundSlotTimeout:
-        scan.gate_full = True
-        _log.error("email.follow_up_creds_lost", account_id=scan.account_id,
-                   error_type="BackgroundSlotTimeout")
     except Exception as exc:
+        if isinstance(exc, _NO_CONNECTION):
+            scan.no_connection = type(exc).__name__
         # The type only: the text can hold a token.
         _log.error("email.follow_up_creds_lost", account_id=scan.account_id,
                    error_type=type(exc).__name__)
@@ -355,9 +365,8 @@ async def _keep_creds(scan: _Scan) -> None:
 async def _once_more[T](step: Callable[[], Awaitable[T]]) -> T:
     """Run a block that comes after an act, and try it once more when it fails.
 
-    Each block asks for a background slot, and it raises
-    ``BackgroundSlotTimeout`` after 30 seconds (task 5528). The act is done by
-    then, so one busy moment must not lose its record. A block before the first
+    Each block can fail to get a connection (:data:`_NO_CONNECTION`). The act is
+    done by then, so one busy moment must not lose its record. A block before the first
     act of a thread gets one try, because nothing is lost."""
     try:
         return await step()
@@ -450,8 +459,6 @@ async def _look_and_mirror(scan: _Scan, r: Any) -> tuple[_Reminders | None, bool
             # No stamp: another scan stamped it, or the thread is a new wait
             # with a reminder of its own.
             return None, False
-        if not r.last_message_id:
-            return want, False
         try:
             # A savepoint, because the failure is swallowed (EM-T1b-2).
             async with _savepoint(db):
@@ -533,7 +540,7 @@ async def _nudge(scan: _Scan, r: Any) -> tuple[str, str]:
         # Signature-in-body: the nudge draft shows the signature upstream too
         # (idempotent).
         return to, append_signature_text(scan.signature, body)
-    except BackgroundSlotTimeout:
+    except _NO_CONNECTION:
         raise  # the scan ends, and the next one drafts this nudge
     except Exception as exc:
         _log.warning("email.follow_up_draft_failed",
@@ -547,7 +554,7 @@ async def _full_body(scan: _Scan, r: Any) -> str:
 
     ``core.BodyFetch`` reads in a block, fetches with none and stores in a
     later one. Best effort: "" lets the caller use what the row holds."""
-    if not r.last_message_id or (r.body_text or "").strip():
+    if (r.body_text or "").strip():
         return ""
     try:
         async with _tenant_session() as db:
@@ -564,15 +571,15 @@ async def _full_body(scan: _Scan, r: Any) -> str:
                     await fetch.store(db)
             try:
                 await _once_more(_store)
-            except BackgroundSlotTimeout:
-                raise
+            except _NO_CONNECTION:
+                raise  # else the drafter runs, and the stamp waits again
             except Exception as exc:
                 # The next reader fetches the body again.
                 _log.warning("email.follow_up_body_store_failed",
                              account_id=scan.account_id,
                              error_type=type(exc).__name__)
         return fetch.body_text or ""
-    except BackgroundSlotTimeout:
+    except _NO_CONNECTION:
         raise
     except Exception as exc:  # a refused mail or a failed read
         _log.info("email.follow_up_body_failed", account_id=scan.account_id,

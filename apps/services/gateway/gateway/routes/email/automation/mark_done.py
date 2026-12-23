@@ -734,9 +734,10 @@ async def heal_held(account_id: str) -> int:
 
     A label can reach a held thread with no delta for the learner to see: an
     import, a folder load, or a writer that asked the hold before its I/O.
-    Each sync cycle runs this, after the follow-up scan. It reads one statement
-    when nothing is wrong. Returns the count of threads. No read with the flag
-    off.
+    Each sync cycle runs this, after the follow-up scan. One exception: a scan
+    that got no database connection (a full background gate or a full pool)
+    leaves the sweep to the next cycle. It reads one statement when nothing is
+    wrong. Returns the count of threads. No read with the flag off.
     """
     if not mark_done_on():
         return 0

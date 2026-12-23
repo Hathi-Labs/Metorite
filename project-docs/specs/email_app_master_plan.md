@@ -592,7 +592,9 @@ A commit ends the `SET LOCAL` tenant of a block. So each short block is a new
    at the provider, with one provider for the sweep (N4). An import or a folder
    load gives the learner no delta, so only the sweep heals its label (D9). The
    sweep tries the provider once. When the provider refuses or fails, the sweep
-   still repairs the local labels of each thread (F1).
+   still repairs the local labels of each thread (F1). One exception: a follow-up
+   scan that got no database connection leaves the sweep to the next cycle
+   (§10.4.6).
 3. **The provider shows the committed rows.** A label job reads the committed
    local labels, sends each message that is not a draft its whole set, and reads
    them again. While the read differs from what it sent, it sends again
@@ -683,7 +685,7 @@ of another surface alone (D10).
 - Known limits: the task-close path (`tasks/email_link.py`) still holds the status
   row across provider I/O, as before this feature. Mark done on a long thread makes
   one provider call for each message.
-- With the flag on, the follow-up scan uses two database connections for each job.
+- The follow-up scan uses one database connection at a time since EM-T4a-3 PR 1 (§10.4.6). Before that, it used two with the flag on.
 - The learner guard compares with the rows of its one ask. A reopen or a Fix of the
   member between the read of the sync and that ask can still lose to the learner.
 
@@ -2509,12 +2511,14 @@ This is the same class of race as the known limit of PR-B1, over the same window
 - Each block after an act gets one more try. When the stamp fails twice, the scan saves no draft. The next scan puts the same label and drafts once.
 - When the process stops between the stamp and `create_draft`, the member gets no nudge for that message. One missed nudge does less harm than a second one.
 - A thread that fails does not stop the others, and it does not lose their stamps.
-- A full background gate ends the scan, because it is about the box and not about the thread. Each wait ends after 30 s. A block before the first act of a thread gets one try. The scan logs `email.follow_up_gate_full` with the count of the threads that are left, and the next scan takes them.
-- From the time that the gate stays full, one scan waits 120 s at most. That is two tries of a block after an act, and two tries of the write of a rotated token. A gate that is only slow has no such limit, because each block can get its slot just before 30 s.
+- A block that gets no database connection ends the scan. The cause is a full background gate (30 s) or a full pool (10 s), and it is about the box and not about the thread. A timeout of the provider or the model does not end the scan. A block before the first act of a thread gets one try. The scan logs `email.follow_up_no_connection` with the count of the threads that are left, and the next scan takes them.
+- A block waits 40 s at most: 30 s at the gate, then 10 s for the pool. From the time that they stay full, the blocks of one scan wait 160 s at most. That is two tries of a block after an act, and two tries of the write of a rotated token.
+- That limit covers the blocks of the scan only. The drafter can consult two specialist agents at most, and each consult has its own limit of 90 s.
+- A gate or a pool that is only slow has no such limit, because each block can get its connection just before the limit.
 - A rotated token is written after the sign-in, and again after a thread that rotated it.
 - No lock covers two scans, before or after PR 1. The sync loop and the "Find follow-ups" button can overlap. The webhook does not run this scan.
 
-**Fences of PR 1 (R7).** `email-follow-up-scan-no-session-across-io`, `email-follow-up-scan-one-nudge` and `email-follow-up-scan-stops-at-a-full-gate`, all in `tests/unit/test_email_automation_tenancy.py`. The R8 class is `TestTheFollowUpScanOnPostgres`.
+**Fences of PR 1 (R7).** `email-follow-up-scan-no-session-across-io`, `email-follow-up-scan-one-nudge` and `email-follow-up-scan-stops-with-no-connection`, all in `tests/unit/test_email_automation_tenancy.py`. The R8 class is `TestTheFollowUpScanOnPostgres`.
 
 **OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
 
@@ -2529,7 +2533,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 1. `_apply_rule_actions` (`actions.py:446`) plans, then pushes, then records. The provider calls, the template call and the draft run with no session.
 2. One block then writes the mirrors, the new ids and the audit row.
 3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first.
-4. `_maybe_send_follow_up_reminders` (`followups.py:139`) reads in one block (`_read_scan`, `:231`). It labels, fetches and drafts with no session (`_remind`, `:375`). It stamps each thread in its own block (`_stamp`, `:489`). 🔨 BUILT in PR 1.
+4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). 🔨 BUILT in PR 1.
 5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
