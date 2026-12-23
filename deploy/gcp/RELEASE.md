@@ -167,6 +167,10 @@ leaves becomes the last release, so a second rollback goes forward again.
 release rotated the deployment key, render the env files again after the
 rollback.
 
+⚠️ For the same reason, a rollback brings back the old
+`TEAM_CHATS_OFF_ORGS`. A company that support closed since then opens again.
+Check it with `infra.sh flags` (`docs/team_chats_runbook.md` §4).
+
 ## 7. What is proven, and where
 
 | Claim | Proof | Where |

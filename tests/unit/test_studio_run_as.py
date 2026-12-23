@@ -409,6 +409,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(host_store, "set_run_as", set_run_as)
     monkeypatch.setattr(resolve, "install_seen_by", install_seen_by)
     monkeypatch.setattr(packages, "resolve_organization_id", org_of)
+
+    async def holds(db: Any, member: str) -> bool:
+        return True
+
+    # SHARE-4: the right again, under the lock. The R8 half is
+    # ``test_studio_run_as_access_r8.py``.
+    monkeypatch.setattr(packages, "holds_studio", holds)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
     return w
