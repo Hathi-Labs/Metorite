@@ -30,6 +30,13 @@ Run it with Python 3.12, because LiteLLM has no wheels for 3.14 yet::
     uv run --no-project --python 3.12 --with "litellm[proxy]==1.103.0" \\
         python scripts/dev_up/run_model_router.py
 
+**The spend log (task 6522).** When ``DEV_MODEL_SPEND_LOG`` names a file, the
+router appends one JSON line to it for each model call: the time, the model,
+the tier, the tokens, the price that LiteLLM gave and whether the call worked.
+It writes no key, no prompt and no answer. ``dev_up.sh`` names
+``.dev_up/model-spend.jsonl`` of the stack. ``evals/studio_builds/spend.py``
+reads it, so an eval that spends YOUR key counts every call of the stack.
+
 ``--dry-run`` prints the plan (the provider, the config, the argv) and starts
 nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
 """
@@ -38,6 +45,7 @@ from __future__ import annotations
 
 import atexit
 import importlib.util
+import json
 import os
 import signal
 import stat
@@ -46,6 +54,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
@@ -173,6 +182,77 @@ def delete_when_up(path: Path, port: str, limit: float = 600.0) -> None:
     threading.Thread(target=watch, name="dev-model-config-cleanup", daemon=True).start()
 
 
+def _number(value: object) -> int:
+    try:
+        return max(0, int(value or 0))  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def spend_row(kwargs: dict, response: object, ok: bool) -> dict:
+    """One line of the spend log for one model call. It holds names, numbers and
+    the time only: never the key, the prompt or the answer."""
+    slo = kwargs.get("standard_logging_object") or {}
+    usage = getattr(response, "usage", None)
+    if usage is None and isinstance(response, dict):
+        usage = response.get("usage")
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is None and isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details")
+    cached = getattr(details, "cached_tokens", None)
+    if cached is None and isinstance(details, dict):
+        cached = details.get("cached_tokens")
+
+    def from_usage(name: str) -> object:
+        return getattr(usage, name, None) if not isinstance(usage, dict) else usage.get(name)
+
+    cost = slo.get("response_cost", kwargs.get("response_cost"))
+    return {
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "model": str(slo.get("model") or kwargs.get("model") or ""),
+        "group": str(slo.get("model_group") or ""),
+        "prompt_tokens": _number(slo.get("prompt_tokens") or from_usage("prompt_tokens")),
+        "completion_tokens": _number(slo.get("completion_tokens") or from_usage("completion_tokens")),
+        "cached_tokens": _number(cached),
+        "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
+        "ok": ok,
+    }
+
+
+def append_spend(path: Path, row: dict) -> None:
+    """Append one line. A write that fails never fails the model call."""
+    try:
+        with path.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row, separators=(",", ":")) + "\n")
+    except OSError as exc:
+        print(f"run_model_router: the spend log {path} took no line: {exc}", file=sys.stderr, flush=True)
+
+
+def install_spend_log(path: Path) -> None:
+    """Add a LiteLLM callback that writes each call to *path*. The file is made
+    at the start, so a reader knows that the log is on before the first call."""
+    import litellm
+    from litellm.integrations.custom_logger import CustomLogger
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+    class SpendLog(CustomLogger):
+        def log_success_event(self, kwargs, response_obj, start_time, end_time):
+            append_spend(path, spend_row(kwargs, response_obj, True))
+
+        def log_failure_event(self, kwargs, response_obj, start_time, end_time):
+            append_spend(path, spend_row(kwargs, response_obj, False))
+
+        async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+            append_spend(path, spend_row(kwargs, response_obj, True))
+
+        async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
+            append_spend(path, spend_row(kwargs, response_obj, False))
+
+    litellm.callbacks.append(SpendLog())
+
+
 def router_argv(config: Path, port: str) -> list[str]:
     """The argv for LiteLLM. It holds no key, by construction."""
     return ["litellm", "--config", str(config), "--host", "127.0.0.1", "--port", port]
@@ -214,6 +294,10 @@ def main(argv: list[str]) -> int:
     keyed = keyed_config(config, key)
     delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
+    spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
+    if spend_log:
+        install_spend_log(Path(spend_log))
+        print(f"run_model_router: the spend log: {spend_log}", flush=True)
     # The import comes after the patch, so LiteLLM loads the widened check.
     from litellm.proxy.proxy_cli import run_server
 

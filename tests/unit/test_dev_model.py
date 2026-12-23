@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -276,6 +277,101 @@ class TestKeyFile:
 
 
 @needs_bash
+class TestSpendLog:
+    """Task 6522: the router writes one JSON line for each model call, so an eval
+    on the developer's key counts every call of the stack. The line holds names,
+    numbers and the time, and never the key, the prompt or the answer."""
+
+    def _fake_litellm_with_callbacks(self, tmp_path: Path) -> Path:
+        fake = tmp_path / "fake"
+        for pkg in ("litellm", "litellm/proxy", "litellm/integrations"):
+            (fake / pkg).mkdir(parents=True, exist_ok=True)
+        (fake / "litellm" / "__init__.py").write_text("callbacks = []\n", encoding="utf-8")
+        (fake / "litellm" / "proxy" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "litellm" / "integrations" / "custom_logger.py").write_text(
+            "class CustomLogger:\n    pass\n", encoding="utf-8")
+        # run_server plays two calls through each callback: one that worked and one that failed.
+        (fake / "litellm" / "proxy" / "proxy_cli.py").write_text(
+            "import asyncio, os, sys, yaml\n"
+            "import litellm\n"
+            "class Usage:\n"
+            "    prompt_tokens = 1200\n"
+            "    completion_tokens = 300\n"
+            "    class prompt_tokens_details:\n"
+            "        cached_tokens = 1000\n"
+            "class Resp:\n"
+            "    usage = Usage()\n"
+            "def run_server():\n"
+            "    cfg = sys.argv[sys.argv.index('--config') + 1]\n"
+            "    key = yaml.safe_load(open(cfg, encoding='utf-8'))['model_list'][0]['litellm_params']['api_key']\n"
+            "    kw = {'model': 'gemini/gemini-4-hydrogen', 'litellm_params': {'api_key': key},\n"
+            "          'messages': [{'role': 'user', 'content': 'the secret prompt'}],\n"
+            "          'standard_logging_object': {'model': 'gemini-4-hydrogen', 'model_group': 'tier-balanced',\n"
+            "                                      'response_cost': 0, 'messages': 'the secret prompt'}}\n"
+            "    for cb in litellm.callbacks:\n"
+            "        asyncio.run(cb.async_log_success_event(kw, Resp(), 0, 1))\n"
+            "        cb.log_failure_event(kw, None, 0, 1)\n",
+            encoding="utf-8")
+        return fake
+
+    def test_a_start_with_the_log_writes_each_call_and_no_key(self, tmp_path):
+        """Mutation: skip install_spend_log in main, or write kwargs as they are → red."""
+        fake = self._fake_litellm_with_callbacks(tmp_path)
+        log = tmp_path / "state" / "model-spend.jsonl"
+        tmp = tmp_path / "tmp"
+        tmp.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": fake.as_posix(),
+               "DEV_MODEL_KEY_FILE": _key_file(tmp_path).as_posix(), "DEV_MODEL_PORT": "8472",
+               "DEV_MODEL_SPEND_LOG": log.as_posix(),
+               "HOME": tmp_path.as_posix(), "PYTHONUTF8": "1", "TMPDIR": tmp.as_posix(),
+               # Windows: Path.home() reads USERPROFILE, and Python needs SYSTEMROOT.
+               "USERPROFILE": tmp_path.as_posix(), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res = subprocess.run([sys.executable, RUNNER.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60, env=env)
+        assert res.returncode == 0, res.stderr
+        text = log.read_text(encoding="utf-8")
+        assert KEY not in text and "secret prompt" not in text
+        rows = [json.loads(line) for line in text.splitlines()]
+        assert [r["ok"] for r in rows] == [True, False]
+        ok = rows[0]
+        assert ok["model"] == "gemini-4-hydrogen" and ok["group"] == "tier-balanced"
+        assert (ok["prompt_tokens"], ok["completion_tokens"], ok["cached_tokens"]) == (1200, 300, 1000)
+        assert ok["cost_usd"] == 0.0 and ok["at"].endswith("Z")
+        assert set(ok) == {"at", "model", "group", "prompt_tokens", "completion_tokens", "cached_tokens",
+                           "cost_usd", "ok"}
+        assert KEY not in res.stdout + res.stderr
+
+    def test_no_log_name_installs_no_callback(self, tmp_path):
+        """Mutation: install the log with no path → a file lands in the cwd."""
+        runner = _runner()
+        body = RUNNER.read_text(encoding="utf-8")
+        assert 'os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()' in body
+        assert runner.spend_row({}, None, True)["prompt_tokens"] == 0
+
+    def test_a_row_reads_usage_when_litellm_gives_no_standard_object(self):
+        runner = _runner()
+        usage = {"prompt_tokens": 10, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 3}}
+        row = runner.spend_row({"model": "gemini/gemini-3.5-flash", "response_cost": 0.002},
+                               {"usage": usage}, True)
+        assert (row["model"], row["prompt_tokens"], row["completion_tokens"], row["cached_tokens"]) == (
+            "gemini/gemini-3.5-flash", 10, 4, 3)
+        assert row["cost_usd"] == 0.002 and row["group"] == ""
+
+    def test_a_log_that_cannot_be_written_never_fails_the_call(self, tmp_path, capsys):
+        runner = _runner()
+        runner.append_spend(tmp_path, {"ok": True})  # a folder, not a file
+        assert "took no line" in capsys.readouterr().err
+
+    @needs_bash
+    def test_dev_up_names_the_log_of_the_stack(self, tmp_path):
+        """Mutation: drop DEV_MODEL_SPEND_LOG from model_env → the router writes no log."""
+        res = _run(tmp_path / "repo", "--print-env", "--model")
+        assert res.returncode == 0, res.stderr
+        spend = _sections(res.stdout)["model"]["DEV_MODEL_SPEND_LOG"]
+        assert spend.replace("\\", "/").endswith(".dev_up/model-spend.jsonl")
+
+
 class TestDevUpModel:
     def test_print_env_names_the_key_file_and_never_the_key(self, tmp_path):
         f = _key_file(tmp_path)
