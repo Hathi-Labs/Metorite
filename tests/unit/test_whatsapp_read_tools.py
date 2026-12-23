@@ -1,4 +1,4 @@
-"""P-4a (task 3960): the 12 WhatsApp read tools of the chat.
+"""P-4a (task 3960): the 9 WhatsApp read tools of the chat.
 
 Each tool reads one gateway route and sends nothing. The gateway is faked at
 ``_get``. The routes check the account owner, and their SQL has its own tests.
@@ -87,8 +87,7 @@ def test_categories_use_the_first_account(monkeypatch, wa) -> None:
 def test_no_account_says_so(monkeypatch, wa) -> None:
     _gw(monkeypatch, wa, {"/whatsapp/accounts": []})
     for call in (wa.list_whatsapp_categories, wa.list_whatsapp_templates,
-                 wa.list_whatsapp_saved_replies, wa.whatsapp_rules_preview,
-                 wa.list_whatsapp_calls, wa.whatsapp_call_diagnostics):
+                 wa.list_whatsapp_saved_replies, wa.whatsapp_rules_preview):
         assert "No WhatsApp Business number" in _run(call())
 
 
@@ -118,32 +117,6 @@ def test_rules_preview_sends_nothing(monkeypatch, wa) -> None:
     assert "nothing sent" in out and "needs approval" in out and "chat_id=c1" in out
 
 
-def test_calls_and_bridge_down(monkeypatch, wa) -> None:
-    _gw(monkeypatch, wa, {"/whatsapp/calls": {"bridge_reachable": True, "calls": [
-        {"call_id": "x1", "direction": "in", "kind": "voice", "peer": "+91",
-         "phase": "ended", "started_at": "t"}]}})
-    assert "call_id=x1" in _run(wa.list_whatsapp_calls("a1"))
-    _gw(monkeypatch, wa, {"/whatsapp/calls": {"bridge_reachable": False, "calls": []}})
-    assert "does not answer" in _run(wa.list_whatsapp_calls("a1"))
-
-
-def test_call_events(monkeypatch, wa) -> None:
-    seen = _gw(monkeypatch, wa, {"/whatsapp/calls/x1/events": {
-        "bridge_reachable": True, "call": {"phase": "ended", "end_reason": "timeout"},
-        "events": [{"at": "t1", "kind": "offer", "detail": "sent"}]}})
-    out = _run(wa.whatsapp_call_events("x1", "a1"))
-    assert "ended timeout" in out and "offer: sent" in out
-    assert seen[0] == ("/whatsapp/calls/x1/events", {"account_id": "a1"})
-
-
-def test_call_diagnostics(monkeypatch, wa) -> None:
-    _gw(monkeypatch, wa, {"/whatsapp/calls/diagnostics": {
-        "bridge_reachable": True, "verdict": "Ready to call", "session_exists": True,
-        "logged_in": True, "connected": True, "caller_ready": True, "active_calls": 0}})
-    out = _run(wa.whatsapp_call_diagnostics("a1"))
-    assert "Ready to call" in out and "caller_ready=True" in out
-
-
 def test_connection_info_hides_the_verify_token(monkeypatch, wa) -> None:
     _gw(monkeypatch, wa, {"/whatsapp/connection/info": {
         "webhook_url": "https://x.io/whatsapp/webhook", "verify_token": "SECRET-TOKEN",
@@ -171,7 +144,5 @@ def test_the_pack_holds_the_twelve_tools(wa) -> None:
     new = {"whatsapp_streams", "whatsapp_pulse", "list_whatsapp_labels",
            "list_whatsapp_categories", "list_whatsapp_templates",
            "list_whatsapp_saved_replies", "whatsapp_rules_preview",
-           "list_whatsapp_calls", "whatsapp_call_events",
-           "whatsapp_call_diagnostics", "whatsapp_connection_info",
-           "whatsapp_link_status"}
+           "whatsapp_connection_info", "whatsapp_link_status"}
     assert new <= names and new <= set(cfg["own_tool_scope"])

@@ -918,7 +918,6 @@ describe("selects and file pickers go through the primitives", () => {
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
     "app/calendar/components/PlanDayPanel.tsx": 1,
-    "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,
     "app/workflows/components/NodeInspector.tsx": 5, // WFC-2 took the agent select
     // OB-1c (task 1343): the invite role select moved here from OrganizationAdmin.tsx. Net debt does not grow.
