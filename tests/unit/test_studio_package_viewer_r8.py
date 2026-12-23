@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -1363,3 +1364,73 @@ def test_r8_the_bell_reads_each_app_with_the_roles_of_its_own_install(world, mon
 
     rid, (none, mapped, changed) = _run(w, go)
     assert (none, mapped, changed) == ([], [rid], [])
+
+
+# ── BRAIN-3: the render of the chat, for a viewer with a role that writes ──
+
+
+@pytest.fixture
+def docworld(request, monkeypatch):
+    """:func:`rworld`, with a file field on ``slip`` and its render, and each flag of
+    the chat render on."""
+    plain = _roles_manifest
+
+    def with_render(mid: str) -> dict[str, Any]:
+        doc = plain(mid)
+        slip = next(o for o in doc["objects"] if o["name"] == "slip")
+        slip["fields"].append({"key": "doc", "type": "file"})
+        doc["actions"].append({"id": "slip_pdf", "uses": "object:slip.render"})
+        return doc
+
+    monkeypatch.setattr(sys.modules[__name__], "_roles_manifest", with_render)
+    for flag in ("app_requests_orgs", "studio_chat_render_orgs", "studio_documents_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+    w = request.getfixturevalue("rworld")
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e"),
+                  {"e": OWEN})
+
+
+def test_r8_a_viewer_with_a_writing_role_makes_no_pdf_from_the_chat(
+        docworld, monkeypatch) -> None:
+    """BRAIN-3 beside SHARE-1a. Ana's role ``clerk`` writes ``slip``, and a render stays
+    ``read_only`` on the ask, on the spend and on a direct call, until SHARE-1c. Two guards
+    hold it. Mutation: read ``viewer and not writes`` in the render branch of
+    ``refusal_for``, and drop the type guard of ``_held_render`` -> red."""
+    from gateway import app_requests, pdf_render
+    from gateway.routes.studio import invoke as door
+
+    w = docworld
+    renders: list[int] = []
+
+    async def fake(*_a: Any, **_k: Any) -> bytes:
+        renders.append(1)
+        return b"%PDF-1.7\n%%EOF"
+
+    monkeypatch.setattr(pdf_render, "render_pdf", fake)
+    body = {"id": w.slip, "field": "doc"}
+
+    async def go() -> Any:
+        await _map(w, w.app, {"clerk": [OPS]})
+        wrote = await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "by Ana"}})
+        _status, got = await _write_door(w.a, OWEN, w.app, "slip_pdf", body,
+                                         query={"ask": "1"}, direct=False)
+        rid = json.loads(got.body)["request_id"]
+        async with tenant_session(w.a) as db:
+            await app_requests.decide(db, org=w.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        ana = [await _write_door(w.a, ANA, w.app, "slip_pdf", body, query={"ask": "1"}, direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", body)]
+        made = len(renders)
+        owen = await _write_door(w.a, OWEN, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False)
+        return wrote, ana, made, owen
+
+    wrote, ana, made, owen = _run(w, go)
+    assert wrote[0] == 200, wrote
+    assert _codes(ana) == [(403, door.READ_ONLY)] * 3 and made == 0
+    assert owen[0] == 200, owen

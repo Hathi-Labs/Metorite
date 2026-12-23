@@ -910,6 +910,11 @@ CARD_TITLES: dict[str, str] = {
 #: goes in ``card.files`` and never in the title.
 RENDER_CARD_TITLE = "Make the PDF of a record of {object} in its field {field}."
 RENDER_CARD_REPLACES = "It replaces 1 file, and the old file is deleted."
+#: The stamp of the ask covers the record and not its lines, so the card says it.
+RENDER_CARD_LINES = "The PDF shows the record and its lines at the time it is made."
+#: The class line of a render that replaces a file. The class stays B, but the
+#: store deletes the old file, so "You can undo this" is false.
+RENDER_CARD_CLASS_LINE = "You cannot undo this: the old file is deleted."
 
 #: The 503 of a catalog that fails, and the 404 of an object that the package
 #: does not hold. Each is one sentence that a model can act on.
@@ -3116,7 +3121,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
                         files: _AskFiles | None = None,
-                        title: str = "") -> app_requests.Opened:
+                        title: str = "", class_line: str = "") -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
     the closed requests of the change.
@@ -3124,7 +3129,8 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
-    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*."""
+    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
+    a render that replaces a file its own *class_line*."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -3138,7 +3144,8 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
         app_name=package.name,
-        files=files.entries if files else None)
+        files=files.entries if files else None,
+        **({"class_line": class_line} if class_line else {}))
 
 
 def _card_title(ref: UsesRef) -> str:
@@ -4972,7 +4979,7 @@ async def _open_render_card(db: Any, org: str, member: str, package: packages_st
     names = await files_store.held_names(
         db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id,
         wanted=[(read.field, fid) for fid in old])
-    title = RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)
+    title = f"{RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)} {RENDER_CARD_LINES}"
     call = _door_call(package.id, out.action, out.uses,
                       {"id": read.record.id, "field": read.field},
                       if_match=read.record.updated_at.isoformat())
@@ -4981,7 +4988,8 @@ async def _open_render_card(db: Any, org: str, member: str, package: packages_st
             db, org=org, member=member, package=package, ref=ref, call=call,
             binding=store.studio_binding(member, REQUEST_APP, package.id), out=out,
             files=_AskFiles([], _field_entries(read.field, [], old, {}, names)),
-            title=f"{title} {RENDER_CARD_REPLACES}" if old else title)
+            title=f"{title} {RENDER_CARD_REPLACES}" if old else title,
+            class_line=RENDER_CARD_CLASS_LINE if old else "")
     except HTTPException as exc:
         # Each refusal of the store comes before its first write.
         out.fail = _ask_refused(exc)
@@ -5028,7 +5036,8 @@ async def _approved_render(db: Any, org: str, member: str, package: packages_sto
 
 def _same_stamp(call: Mapping[str, Any], record: objects_store.Record) -> bool:
     """True when *record* did not change after the ask. It fails closed: a stored
-    call with no stamp, or with a bad one, is a record that moved."""
+    call with no stamp, or with a bad one, is a record that moved. It does not
+    cover the lines of the record: the card says so (``RENDER_CARD_LINES``)."""
     try:
         return datetime.fromisoformat(_stamps(call.get("if_match"))[RECORD_STAMP]) \
             == record.updated_at

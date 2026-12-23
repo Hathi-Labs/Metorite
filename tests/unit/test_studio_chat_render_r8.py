@@ -122,7 +122,8 @@ def _code(got: tuple[int, Any]) -> tuple[int, str]:
 
 def test_r8_1_an_ask_opens_one_card_and_makes_no_pdf(chat) -> None:
     """Mutation: call ``_render_pdf`` in ``_run_render_ask`` -> red. Mutation: drop the
-    ``files`` or the ``title`` of ``_open_render_card`` -> red."""
+    ``files``, the ``title`` or the ``class_line`` of ``_open_render_card`` -> red.
+    Mutation: send the class line with no old file -> red."""
     w = chat
 
     async def go() -> Any:
@@ -139,7 +140,13 @@ def test_r8_1_an_ask_opens_one_card_and_makes_no_pdf(chat) -> None:
     assert first[0] == 202 and first[1]["state"] == "awaiting", first
     assert again[1]["request_id"] == first[1]["request_id"], "a second ask finds the first"
     assert plain["class"] == "B" and plain["op"] == "slip"
-    assert plain["card"]["title"] == "Make the PDF of a record of invoice in its field pdf."
+    assert plain["card"]["title"] == (
+        "Make the PDF of a record of invoice in its field pdf. "
+        "The PDF shows the record and its lines at the time it is made.")
+    # The class line of each other class B card stays as it is, byte for byte.
+    assert plain["card"]["class_line"] == f"You can undo this in {plain['card']['app_name']}."
+    assert full["card"]["class_line"] == "You cannot undo this: the old file is deleted."
+    assert full["class"] == "B"
     assert "files" not in plain["card"]
     assert plain["call"]["body"] == {"id": w.r1, "field": "pdf"} and plain["call"]["if_match"]
     assert full["card"]["title"].endswith("It replaces 1 file, and the old file is deleted.")

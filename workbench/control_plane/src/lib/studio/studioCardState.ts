@@ -45,6 +45,7 @@ import type { AskOutcome } from "@/lib/shell/assistant";
 import { withoutBidi } from "@/lib/bidi";
 import { formatBytes } from "@/lib/orgBranding";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
+import { renderedResult } from "@/lib/studio/studioSteps";
 import { bareToolName } from "@/lib/toolSteps";
 
 /** The record write tools of B2c-2b. Each asks the member first. */
@@ -129,16 +130,8 @@ export interface MadePdf {
 export const PDF_CARD_TOOL = "studio_record_update";
 /** An object name: the grammar of the manifest. */
 const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
-/** The head of a saved result, for a result that the stream cut (`studio_tools._rendered`). */
-const SAVED_HEAD =
-  /^\{\s*["']ok["']:\s*(?:true|True),\s*["']errors["']:\s*\[\],\s*["']diff["']:\s*\[\],\s*["']saved["']:\s*(?:true|True),/;
 /** The frame of untrusted text (`UntrustedFrame.wrap`), with the text in group 2. */
 const FRAMED = /^<<<[^\n]* (\S+)>>>\n([\s\S]*)\n<<<END [^\n]* \1>>>$/;
-
-/** The value of one key of a cut result: the first match, so before any text that a person wrote. */
-function cutValue(text: string, key: string): string | undefined {
-  return new RegExp(`["']${key}["']:\\s*["']?([a-z0-9_-]+)`).exec(text)?.[1];
-}
 
 /**
  * The PDF of one tool result, or null (BRAIN-3). Only a finished call of the update tool that
@@ -146,16 +139,8 @@ function cutValue(text: string, key: string): string | undefined {
  */
 export function madePdf(e: ToolEventLike): MadePdf | null {
   if (e.status !== "done" || !e.result || bareToolName(e.name) !== PDF_CARD_TOOL) return null;
-  const text = e.result.trim();
-  let v: Record<string, unknown> | null;
-  try {
-    v = JSON.parse(text) as Record<string, unknown> | null;
-    if (!v || typeof v !== "object" || v.ok !== true || v.saved !== true) return null;
-  } catch {
-    if (!SAVED_HEAD.test(text)) return null;
-    v = Object.fromEntries(["package_id", "object", "record_id", "file_id"].map((k) => [k, cutValue(text, k)]));
-    v.size_bytes = Number(cutValue(text, "size_bytes") ?? Number.NaN);
-  }
+  const v = renderedResult(e.result);
+  if (!v) return null;
   const { package_id: pkg, object, record_id: record, file_id: file, size_bytes: bytes, file_name: framed } = v;
   if (!isRequestId(pkg) || !isRequestId(record) || !isRequestId(file)) return null;
   if (typeof object !== "string" || !OBJECT_NAME.test(object)) return null;

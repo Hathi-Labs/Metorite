@@ -111,6 +111,7 @@ def test_an_ask_runs_the_checks_and_starts_no_child(chat) -> None:
     assert kw["files"] == [{"field": "pdf", "change": "remove", "name": "old.pdf"}]
     assert w.renders == [] and w.puts == [] and "spend" not in w.log
     assert [a["detail"]["outcome"] for a in w.audits_in] == ["asked"]
+    assert kw["class_line"] == "You cannot undo this: the old file is deleted."
     # A bad ask opens no card.
     for body in ({"id": w.rid, "field": "title"}, {"id": w.rid}, {"id": "x", "field": "pdf"}):
         assert _ask(w, body).status_code == 422
