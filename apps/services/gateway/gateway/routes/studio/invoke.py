@@ -2384,8 +2384,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
                                   documents=flags.documents_allowed(org),
-                                  writes=installed is not None and _viewer.may_write(
-                                      _row_viewer(member, installed, org), str(ref.object)))
+                                  writes=installed is not None and _viewer.may_save(
+                                      installed, _row_viewer(member, installed, org), str(ref.object)))
         if _chat_render_open(ref, out, org):
             out.refusal = None
     elif ref.source == "logic":

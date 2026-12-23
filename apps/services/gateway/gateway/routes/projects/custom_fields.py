@@ -31,19 +31,19 @@ from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     _tenant_session,
     actor,
+    attach_owner_hidden,
     clean_payload,
-    load_visible_project,
-    org_wide_exists,
     governed_tasks_scope,
     is_org_wide,
+    load_visible_project,
+    org_wide_exists,
     refuse_org_wide_rescope,
     refuse_org_wide_write,
     require_known_tenant,
-    require_same_tenant,
     require_org_vocabulary_edit,
-    require_known_tenant,
     require_org_vocabulary_write,
     require_row,
+    require_same_tenant,
     resolve_visibility,
     root_project_id,
     router,
@@ -389,7 +389,10 @@ async def list_fields(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         root = await _root_for(db, vis, project_id)
-        rows = await load_definitions(db, root)
+        # Task 6484: a hidden root is never named, also as the owner of a field.
+        rows = await attach_owner_hidden(
+            db, vis, project_id, await load_definitions(db, root),
+        )
         return {"rows": rows, "total": len(rows)}
 
 
@@ -476,7 +479,9 @@ async def create_field(
                 "by": actor(user),
             },
         )).fetchone()
-        return _definition_row(row)
+        return (await attach_owner_hidden(
+            db, vis, project_id, [_definition_row(row)],
+        ))[0]
 
 
 @router.patch("/fields/{field_id}")
@@ -730,13 +735,13 @@ def _definition_row(row: Any) -> dict[str, Any]:
 
 __all__ = [
     "CHOICE_TYPES",
-    "assert_required_fields_present",
     "FIELD_TYPES",
     "MAX_FIELDS",
     "MAX_OPTIONS",
     "MAX_SELECTED",
     "MAX_TEXT",
     "apply_values",
+    "assert_required_fields_present",
     "clean_options",
     "coerce_value",
     "load_definitions",

@@ -11,6 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import BackgroundTasks
 from gateway.routes import email as m
 from tests.unit._email_fakes import bind_db
 
@@ -43,7 +44,7 @@ async def _run_feedback(req, *, rules, status_result=None):
         # None would (correctly) produce created=False.
         return True
 
-    async def fake_status(aid, tid, key):
+    async def fake_status(aid, tid, key, **_kw):
         status_calls.append((aid, tid, key))
         return status_result or {"ok": True, "status": "NEEDS_REPLY",
                                  "label": "Reply"}
@@ -56,7 +57,8 @@ async def _run_feedback(req, *, rules, status_result=None):
                          AsyncMock(side_effect=fake_upsert)), \
             patch.object(_rz, "apply_thread_status_correction",
                          AsyncMock(side_effect=fake_status)):
-        resp = await m.rule_feedback(req, user=user)
+        resp = await m.rule_feedback(
+            req, background=BackgroundTasks(), user=user)
     return resp, upserts, status_calls
 
 
@@ -154,7 +156,8 @@ async def test_refused_pattern_is_not_reported_as_learned() -> None:
             patch.object(_rules, "_load_rules", AsyncMock(return_value=rules)), \
             patch.object(_rules, "_upsert_rule_pattern",
                          AsyncMock(side_effect=refuse)):
-        resp = await m.rule_feedback(req, user=user)
+        resp = await m.rule_feedback(
+            req, background=BackgroundTasks(), user=user)
 
     assert resp["learned"] == []
     assert resp["created"] is False
