@@ -384,6 +384,7 @@ _READERS = {
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_APP_INDEX_ORGS": ("acb_common.studio_flags", "app_index_on"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_CHAT_RENDER_ORGS": ("acb_common.studio_flags", "chat_render_on"),
     "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),

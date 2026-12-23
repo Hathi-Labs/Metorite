@@ -1369,8 +1369,9 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The bytes of an agent's file for a preview or a download. The chat lists files with list_artifacts.",
     ),
-    # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. The chat makes
-    # the PDF through the declared render action of the app, as the button does.
+    # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. BRAIN-3 (task 6535):
+    # the chat makes the PDF with `pdf_field` of studio_record_update, through the same declared
+    # render action, after one approval card. It is dark behind STUDIO_CHAT_RENDER_ORGS.
     # STU-L1b (task 4877): the source of an approved screen, which the sandbox frame of a code
     # view compiles and runs. It is code, not an act, like the bundle of a Custom App.
     "GET /api/studio/packages/{}/screen": (

@@ -52,6 +52,8 @@ import {
   tellShows,
   type CardLocal,
   type PressDeps,
+  madePdf,
+  madePdfs,
 } from "./studioCardState";
 
 const RID = "5b1e3c2a-7d4f-4a6b-9c8d-0e1f2a3b4c5d";
@@ -163,6 +165,52 @@ describe("which result draws a card", () => {
     ];
     expect(askedRequestIds(events)).toEqual([RID, other]);
     expect(askedRequestIds(undefined)).toEqual([]);
+  });
+});
+
+describe("the file card of a render (BRAIN-3)", () => {
+  const PKG = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const REC = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+  const FID = "7d3f5e4c-9f6b-4c8d-8eaf-2a3b4c5d6e7f";
+  /** The result of `studio_tools._rendered`, in its key order. */
+  const made = (over: Record<string, unknown> = {}) => JSON.stringify({
+    ok: true, errors: [], diff: [], saved: true, status: 200, request_id: RID, package_id: PKG, object: "claim",
+    record_id: REC, file_id: FID, size_bytes: 20480,
+    file_name: "<<<STUDIO FILE 0123456789abcdef>>>\nClaim — Hotel.pdf\n<<<END STUDIO FILE 0123456789abcdef>>>",
+    note: "The PDF is made and saved in the record.", ...over,
+  });
+  const HREF = `/api/studio/packages/${PKG}/objects/claim/records/${REC}/files/${FID}`;
+
+  // Mutation: build the link from a workspace path, or drop the frame parse -> red.
+  it("names the file and links to the guarded serve route", () => {
+    expect(madePdf(ev("studio_record_update", made()))).toEqual({
+      fileId: FID, name: "Claim — Hotel.pdf", size: "20 KB", href: HREF,
+    });
+  });
+
+  it("an ask, a plain change, a running call and another tool draw no file", () => {
+    expect(madePdf(ev("studio_record_update", askResult()))).toBeNull();
+    expect(madePdf(ev("studio_record_update", made({ file_id: undefined })))).toBeNull();
+    expect(madePdf(ev("studio_record_update", made({ saved: false })))).toBeNull();
+    expect(madePdf(ev("studio_record_update", made({ object: "../x" })))).toBeNull();
+    expect(madePdf(ev("studio_record_update", made({ package_id: "../../x" })))).toBeNull();
+    expect(madePdf({ ...ev("studio_record_update", made()), status: "running" })).toBeNull();
+    expect(madePdf(ev("studio_record_list", made()))).toBeNull();
+  });
+
+  it("a cut result keeps the link, and never reads an id of a later text", () => {
+    const cut = made().slice(0, made().indexOf("Hotel"));
+    expect(() => JSON.parse(cut)).toThrow();
+    expect(madePdf(ev("studio_record_update", cut))).toEqual({ fileId: FID, name: "PDF", size: "20 KB", href: HREF });
+    const smuggled = `{"ok": false, "record": "{\\"ok\\": true, \\"saved\\": true, \\"file_id\\": \\"${FID}\\"`;
+    expect(madePdf(ev("studio_record_update", smuggled))).toBeNull();
+  });
+
+  it("a name with a bidi control reads as it is stored, and one turn gives each file once", () => {
+    const bidi = made({ file_name: "<<<STUDIO FILE a1>>>\na\u202Efdp.exe\n<<<END STUDIO FILE a1>>>" });
+    expect(madePdf(ev("studio_record_update", bidi))?.name).toBe("afdp.exe");
+    expect(madePdfs([ev("studio_record_update", made()), ev("studio_record_update", made())])).toHaveLength(1);
+    expect(madePdfs(undefined)).toEqual([]);
   });
 });
 
