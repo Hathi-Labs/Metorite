@@ -1187,7 +1187,7 @@ def test_the_real_install_writes_the_files_the_unit_and_the_dropin(tmp_path: Pat
     assert _read(binary) == "binary-1\n" and _mode(binary) == 0o755
     tree = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD:apps/services/wa_group_trial"],
                           capture_output=True, text=True, check=True).stdout  # fmt: skip
-    image = re.search(r'^go_image="([^"]+)"$', _read(SHARED), re.M)
+    image = _DEFAULT_IMAGE.search(_read(SHARED))
     assert image and _read(binary.parent / "source.tree") == f"{tree.strip()} {image.group(1)}\n"
     assert not (binary.parent / "wa_group_trial.new").exists()
     assert not (binary.parent / "source.tree.new").exists()
