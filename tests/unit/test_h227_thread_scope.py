@@ -58,7 +58,6 @@ from typing import Any
 import pytest
 from orchestrator import sandbox_broker as sb
 
-from tests.unit._own_files import all_below
 from tests.unit._sandbox_broker_fakes import bound_run, configure_env, mounts_of
 from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     ORG_A,
@@ -212,7 +211,7 @@ async def test_a_document_with_no_thread_folder_writes_nothing(runs) -> None:
     assert "no thread folder" in out.get("error", ""), out
     assert "no thread folder" in batch.get("error", ""), batch
     assert "names no file" in bare.get("error", ""), bare
-    assert not [p for p in all_below(ws) if p.is_file() and p.name != ".cc-instance"]
+    assert not [p for p in ws.rglob("*") if p.is_file() and p.name != ".cc-instance"]
     assert runs["cards"] == [] and runs["mirrored"] == []
 
 

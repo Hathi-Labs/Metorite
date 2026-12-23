@@ -799,7 +799,8 @@ def token_hits(rel: str, mod) -> list[str]:
     'x = "GATEWAY\\N{LOW LINE}INTERNAL_TOKEN"',
 ])
 def test_the_word_check_sees_each_string_that_python_sees(source: str) -> None:
-    """Task 4037. ``_may_hold`` skips the parse, so it must miss no form."""
+    """Task 4037. ``_may_hold`` skips the parse, so it must see each form that a
+    person writes by accident. Two odd mixes of these forms still pass it."""
     import ast
 
     assert token_hits("apps/x.py", ast.parse(source)), "the sample is no hit"

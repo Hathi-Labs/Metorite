@@ -81,7 +81,7 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_no_person_present.py": "task 3074, every test is a scan",
     "tests/unit/test_flag_reload.py": "task 3074, every test is a scan",
     "tests/unit/test_email_self_reader_tenant_fence.py": "task 3074, every test is a scan",
-    # Over the budget in the refresh of 2026-11-19 (CIV-33b). Each runs a chain of scripts, so it stays a scanner.
+    # Over the budget in the refresh of 2026-11-19 (CIV-33b). Each needs its scan fence in a small file.
     "tests/unit/test_auto_revert.py": "task 3074, dated 2026-11-19, 61 s",
     "tests/unit/test_merge_bot.py": "task 3074, dated 2026-11-19, 36 s",
     # Over the budget in the refresh of 2026-11-26 (CIV-33b).
@@ -107,8 +107,10 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_r8_owner_parity_static.py": "task 4495, new in the refresh of 2026-12-17, 62 s",
     "tests/unit/test_sandbox_capability.py": "task 4495, new in the refresh of 2026-12-17, 67 s",
     # Over the budget in the refresh of 2026-12-21 (CIV-4e-1).
+    "tests/unit/test_make_spreadsheet_r8.py": "task 4495, new in the refresh of 2026-12-21, 63 s",
     "tests/unit/test_studio_package_routes.py": "task 4495, new in the refresh of 2026-12-21, 67 s",
     # Over the budget in the refresh of 2026-12-22 (CIV-4e-1).
+    "tests/unit/test_box_connect_served.py": "task 4495, new in the refresh of 2026-12-22, 56 s",
     "tests/unit/test_studio_live_preview.py": "task 4495, new in the refresh of 2026-12-22, 62 s",
     # Over the budget in the refresh of 2026-12-23 (CIV-4e-1).
     "tests/unit/test_attachment_ocr_allow_list.py": "task 4495, new in the refresh of 2026-12-23, 58 s",

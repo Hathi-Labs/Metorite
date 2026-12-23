@@ -45,7 +45,6 @@ from fastapi import Request
 from openpyxl import load_workbook
 from sqlalchemy import text
 
-from tests.unit._own_files import all_below
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_crm_modules_routes_r8 import (
     _field_def,
@@ -187,7 +186,7 @@ class _Chat:
         finally:
             release_tenant(scope)
             _unbind_memory_user_id(identity)
-        files = all_below(folder, "*.xlsx")
+        files = list(folder.rglob("*.xlsx"))
         assert len(files) == (1 if out["ok"] else 0), out
         return out, load_workbook(io.BytesIO(files[0].read_bytes())) if files else None
 
@@ -448,7 +447,7 @@ async def _data_file(ns: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *,
                 out = await documents.make_document(spec)
             finally:
                 data_tools._RUN_BINDINGS.reset(token)
-    return out, all_below(folder, "*.*")
+    return out, sorted(folder.rglob("*.*"))
 
 
 def _yes(_perm: str) -> bool:
