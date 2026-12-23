@@ -642,6 +642,22 @@ class TestTheBoxBuildRunsOneNodeProcess:
             step["working-directory"] == "workbench/control_plane"
         )
 
+    def test_each_type_check_has_the_same_heap(self) -> None:
+        """Task 6683: tsc of the workbench used 4,760 MB on 2026-12-23, over the
+        4096 MB cap. One place with a lower cap passes a PR and stops the release."""
+        import re
+
+        places = (
+            ".github/workflows/pr-check.yml", ".github/workflows/deploy.yml",
+            "scripts/premerge.sh", "scripts/home_server/dev_verify.sh",
+        )
+        caps = {
+            p: [int(n) for n in re.findall(
+                r"--max-old-space-size=(\d+)", (_ROOT / p).read_text(encoding="utf-8"))]
+            for p in places
+        }
+        assert set(map(tuple, caps.values())) == {(6144,)}, caps
+
     def test_pr_check_types_the_console_routes_before_tsc(self) -> None:
         """The operator console Typecheck also runs `next typegen` first (task 6308).
 

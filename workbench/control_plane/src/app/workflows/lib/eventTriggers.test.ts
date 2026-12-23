@@ -18,6 +18,8 @@ import {
   setEventType,
   setFilterKey,
   setSource,
+  idleTimeout,
+  setIdleTimeout,
 } from "./eventTriggers";
 import type { TriggerSpec } from "./types";
 
@@ -298,5 +300,28 @@ describe("WhatsApp channel source (task 5515)", () => {
     expect(catalogOffersWhatsapp([{ source: "projects", event_type: "pm.task.created" }, topic])).toBe(true);
     expect(catalogOffersWhatsapp([{ source: "projects", event_type: "pm.task.created" }])).toBe(false);
     expect(catalogOffersWhatsapp(undefined)).toBe(false);
+  });
+});
+
+describe("the idle time of a WhatsApp conversation (WB-46b-1)", () => {
+  const row = {
+    kind: "event" as const,
+    enabled: true,
+    config: { source: "whatsapp", event_type: "channel.message" },
+  };
+
+  it("writes a number, and a blank text removes it", () => {
+    const set = setIdleTimeout([row], 0, "45");
+    expect(set[0].config.idle_timeout_minutes).toBe(45);
+    expect(idleTimeout(set[0])).toBe("45");
+    const cleared = setIdleTimeout(set, 0, "");
+    expect("idle_timeout_minutes" in cleared[0].config).toBe(false);
+    expect(idleTimeout(cleared[0])).toBe("");
+  });
+
+  it("leaves with the WhatsApp source, because the gateway refuses it elsewhere", () => {
+    const set = setIdleTimeout([row], 0, "45");
+    expect("idle_timeout_minutes" in setSource(set, 0, "zoho")[0].config).toBe(false);
+    expect(setSource(set, 0, "whatsapp")[0].config.idle_timeout_minutes).toBe(45);
   });
 });
