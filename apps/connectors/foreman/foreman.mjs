@@ -92,7 +92,7 @@ export async function main(argv) {
     case 'update': return updateCommand(values, out);
     case 'agents': {
       const r = agentsReport();
-      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
+      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}${a.found ? `\n             install: ${a.install}, program date: ${a.date || 'unknown'}${a.live ? `, running: ${Object.entries(a.live).map(([v, n]) => `${v} x${n}`).join(', ') || 'none'}` : ''}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
       return 0;
     }
     case 'allow': case 'disallow': {

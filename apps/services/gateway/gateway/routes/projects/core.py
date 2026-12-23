@@ -1256,6 +1256,8 @@ class GrantModel(BaseModel):
     subject: str
     created_by: str | None = None
     created_at: str | None = None
+    #: WS-64 PJM-1 (D-OP-18). ``member``, ``admin`` or ``None`` (a member).
+    role: str | None = None
 
 
 class ViewModel(BaseModel):
