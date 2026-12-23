@@ -25,6 +25,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_auth.roles import AgentScope
 from acb_common import get_settings
+from acb_common.studio_manifest import manifest_hash
 from fastapi import HTTPException
 from gateway.routes.studio import packages
 from gateway.studio import packages_store as store
@@ -254,7 +255,9 @@ def _seed(w: Any, pid: str) -> None:
                   {"f": encoded, "s": sha, "l": json.dumps({"logo": LOGO}), "p": pid})
 
 
-def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(world) -> None:  # noqa: F811
+def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(
+        world, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "studio_revisions_orgs", "*")
     ana = _agent("ana", world.a)
 
     async def go() -> Any:
@@ -273,7 +276,8 @@ def test_r8_an_overwrite_keeps_the_id_the_logo_and_the_logic(world) -> None:  # 
         changed = await _replace(ana, pid, now["tree_sha"], {
             **_other_app(), "logic/count/main.py": "print(2)\n"})
         back = await _call(ana, packages.revert_draft_revision, package_id=pid,
-                           seq=str(before[-1][0]))
+                           seq=str(before[-1][0]),
+                           based_on=manifest_hash(_manifest_of(world, pid)))
         return pid, old, was, before, checked, saved, now, revisions, stale, changed, back
 
     (pid, _old, was, before, checked, saved, now, revisions, stale, changed,
