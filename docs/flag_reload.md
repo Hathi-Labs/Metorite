@@ -2524,23 +2524,6 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
 
-`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
-member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
-`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
-agent. `*` lists every org, and the default is empty. Empty means that the edge
-hides the tool and the route answers 404 to an agent. A person never meets this
-flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
-`gateway.routes.studio.flags.mcp_publish_allowed` calls.
-
-The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
-env, so `flag_flip.py` refuses a flip that opens this flag while the two files
-hold different `STUDIO_FOLDER_ORGS` values. The consent page
-shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
-an org. The switch starts off. A connection from before the flip cannot publish
-until its member signs in again and turns it on. A reload applies a change. The flip stays
-OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
-then changes apps that other members use.
-
 `STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
 a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
 app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
@@ -2590,6 +2573,23 @@ so the bar of the Studio IDE shows no logo menu.
 Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
 `STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
+member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
+`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
+agent. `*` lists every org, and the default is empty. Empty means that the edge
+hides the tool and the route answers 404 to an agent. A person never meets this
+flag. Its one reader is `acb_auth.agent_oauth.studio_publish_allowed`, which
+`gateway.routes.studio.flags.mcp_publish_allowed` calls.
+
+The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
+env, so `flag_flip.py` refuses a flip that opens this flag while the two files
+hold different `STUDIO_FOLDER_ORGS` values. The consent page
+shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
+an org. The switch starts off. A connection from before the flip cannot publish
+until its member signs in again and turns it on. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
+then changes apps that other members use.
 
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
