@@ -1543,7 +1543,7 @@ Each fence is advisory until its slice builds.
 
 ### 9b.6 An archived project opens read-only (2026-11-09)
 
-**Status:** ARC-2a BUILT 2026-11-09. ARC-2b BUILT 2026-11-22 (PR pending). ARC-2c is 📋 SPEC. The owner accepted this on 2026-11-09, in chat. Metorite: tasks 2502 (ARC-2a), 2503 (ARC-2b) and 2504 (ARC-2c).
+**Status:** ARC-2a BUILT 2026-11-09. ARC-2b BUILT 2026-11-22 (PR pending). ARC-2c is 📋 SPEC. The hidden case of rule 1 is BUILT 2026-12-23, not merged (task 6484). The owner accepted this on 2026-11-09, in chat. Metorite: tasks 2502 (ARC-2a), 2503 (ARC-2b) and 2504 (ARC-2c).
 
 On 2026-11-08 the owner asked whether the archive design was settled. A review found that an archived project opened from the rail's Archived section gave no sign that it was archived. Its board also kept every edit control. The rail itself drew a filed project twice (ARC-BUG-1, task 2325, merged 69c40d08e).
 
@@ -1555,6 +1555,7 @@ On 2026-11-08 the owner asked whether the archive design was settled. A review f
    - It says "Archived on <date>. Restore it to change its work."
    - A row that was filed with an ancestor (`archived_root_id` is not its own id) says "Archived with <ancestor name> on <date>."
    - The bar holds one Restore button. Restore runs the unarchive of `archived_root_id`, the same act as Unarchive on the rail menu. The whole filed branch returns.
+   - The hidden case (task 6484, row HP-3a of `project_management_app.md` §14.9). When the member cannot see the row that filed this one, the bar has no Restore button. It says "Archived on <date> together with a space or project that you cannot open. Ask a person who can open it to restore it." The rail menu of that row has no Unarchive.
 2. **Read-only on the server.** A task write into a project with `archived_at` answers 409: "This project is archived. Restore it to change its work."
    - Refused: make a task, edit a field, change the status, assignees, tags, dates or the parent, move a task, set positions, add a subtask, a comment, an attachment or a relation, and unarchive a task. The server also refuses a task delete, an agent delete, a move OUT of an archived project, a Check result and an epic contract save. A bulk act follows the bulk refusal rule that exists. It names each refused task.
    - The overlay exception: NEXT, INBOX or WAITING on a closed task reopens it (D77). The reopen changes the status, so the server refuses it. The bulk overlay act names the task as failed.
@@ -2082,7 +2083,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
 - The two deletes run in each organization, with the flag on or off.
 - **The record.** The timeline of each project gets the line "Revoked" with the subject, as for a normal revoke. The purge also counts the grants.
-- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A revoke and a delete of a project use the same order, so they cannot deadlock.
+- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A revoke and a delete of one project use the same order, so they cannot deadlock. A delete of a project with sub-projects locks the parent first, so it can still meet one. Then the database stops one act, that act changes nothing, and a retry works.
 - **Old rows.** This rule cleans nothing that ended before it shipped. The switch-over (§9g.4) clears a lead or a grant of a removed person, and a grant of a group that is gone.
 
 ### 9g.4 The switch-over (PJM-5)

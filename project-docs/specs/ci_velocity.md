@@ -230,11 +230,12 @@ under `infra/postgres/` adds only `test_migration_prefixes.py`. The CLI has
   `reasons`.
 - The current list output and `--run` work as today.
 
-**Files:** `scripts/affected_tests.py`, `tests/unit/test_affected_tests.py`.
+**Files:** `scripts/affected_tests.py`, `tests/unit/test_affected_tests.py`,
+`tests/unit/test_affected_tests_real_tree.py` (the cases that read the real tree).
 **Fence:** `tests/unit/test_affected_tests.py`. Add one case for each FULL
 trigger, the R8 rule, the name match and the error rule. Prove each case red
 first.
-**Verify:** `uv run pytest tests/unit/test_affected_tests.py -q`.
+**Verify:** `uv run pytest tests/unit/test_affected_tests.py tests/unit/test_affected_tests_real_tree.py -q`.
 AGENT-SAFE. STANDARD tier.
 
 ### CIV-3 · pr-check runs the selection (BUILT 2026-11-05, merges only after CIV-4b)
@@ -300,7 +301,7 @@ Python, migration), with each run's job list and wall time, in the PR body.
 
 **Files:** `.github/workflows/pr-check.yml`, `scripts/ci_unit_guard.py`,
 `tests/unit/test_ci_unit_guard.py`, `tests/unit/test_fence_lists.py`.
-**Verify:** `uv run pytest tests/unit/test_ci_unit_guard.py tests/unit/test_fence_lists.py tests/unit/test_affected_tests.py tests/unit/test_pr_check_triggers.py -q`,
+**Verify:** `uv run pytest tests/unit/test_ci_unit_guard.py tests/unit/test_fence_lists.py tests/unit/test_affected_tests.py tests/unit/test_affected_tests_real_tree.py tests/unit/test_pr_check_triggers.py -q`,
 then the four draft PRs above.
 AGENT-SAFE. STANDARD tier, with an adversarial review (it changes the merge gate).
 
@@ -437,7 +438,7 @@ steps, the split and the guard lists. `tests/unit/test_affected_tests.py`
 covers the R8 rule.
 **Files:** `.github/workflows/deploy.yml`, `scripts/affected_tests.py`,
 `tests/unit/test_deploy_pipeline.py`, `tests/unit/test_affected_tests.py`.
-**Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_ci_unit_guard.py tests/unit/test_affected_tests.py -q`.
+**Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_ci_unit_guard.py tests/unit/test_affected_tests.py tests/unit/test_affected_tests_real_tree.py -q`.
 
 After the merge, the live evidence is the first 21:30 UTC run: six green R8
 shards, a green `r8-gate`, and a moved `release` ref.

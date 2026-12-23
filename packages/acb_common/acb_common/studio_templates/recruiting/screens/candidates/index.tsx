@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, KanbanBoard, Skeleton, StatTile, useMe,
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, KanbanBoard, Skeleton, StatTile, useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
@@ -12,6 +12,7 @@ import {
   type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
   type Plan,
 } from "./data";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { CandidateEditor, OpeningEditor, plural } from "./editor";
 import {
   OPENING_STATUSES, STAGES, dayText, daysInStage, daysText, isActive, isDay, isStuck, isoDay, longestFirst, moveKind, openingStatusOf,
@@ -84,13 +85,6 @@ const nameOf = (s: Shown): string => (s.kind === "candidate" ? s.form.name : s.f
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a change that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   if (/declined/i.test(message ?? "")) {
@@ -135,8 +129,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   // True only while one write waits for its card. `busy` is also true while the page reads before and after it.
   const [waiting, setWaiting] = useState(false);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
   // A file that the page picks or uploads now. The save waits for it, so a record never goes without its file.
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -144,13 +136,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pickRun = useRef(0);
   // The number of the last open. A record that loads after the member went on has an older number, and it does not open.
   const openRun = useRef(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = async (plan: Plan) => {
-    if (!door.sample) setChanges((n) => n + 1);
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, waiting);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lostSave = useRef<LostWrites>(new Map());
+  const run = async (plan: Plan, at: number) => {
+    const candidate = plan.action.startsWith("object:candidate.");
     setWaiting(true);
     try {
-      return await door.run(plan.action, plan.args);
+      return await sendOnce(door, lostSave.current, String(plan.args.id ?? `new-${at}`), plan,
+        candidate ? ["name", "email", "opening", "added_by_email"] : ["title", "team", "location"],
+        ((candidate ? records?.candidates : records?.openings) ?? []).map((r) => String(r.id)));
     } finally {
       setWaiting(false);
     }
@@ -194,16 +190,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
-  useEffect(() => {
-    if (!waiting || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [waiting, door]);
-
   const real = useMemo(() => (records?.candidates ?? []).map(candidateRowOf), [records]);
   const realOpenings = useMemo(() => (records?.openings ?? []).map(openingRowOf), [records]);
   // The samples show only while the app holds no candidate and no opening.
@@ -282,6 +268,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       const form = await readCandidate(door, record);
       if (at !== openRun.current) return;
+      if (!failed) lostSave.current.delete(row.id);
       setOpen(viewOf({ kind: "candidate", form }));
       setPanel(then);
     } catch {
@@ -292,6 +279,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const openOpening = (id: string) => {
     turn();
+    if (!failed) lostSave.current.delete(id);
     const record = realOpenings.length ? records?.openings.find((r) => String(r.id) === id) : undefined;
     const form = record ? openingFormOf(record) : sampleForms.openings.find((f) => f.id === id);
     if (form) setOpen(viewOf({ kind: "opening", form }));
@@ -394,7 +382,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     try {
       current = await readShown(what, before.form.id);
     } catch {
-      setNotice({ tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
+      setNotice(lostSave.current.has(before.form.id)
+        ? { tone: "error", title: ["The change to", nameOf(before), "may be saved"].join(" "), text: READ_FAILED }
+        : { tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
     }
     if (changedSince<CandidateForm | OpeningForm>(before.form, current?.form ?? null)) {
@@ -403,6 +393,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const lost = !own ? "" : edited || notKept(partsOf(drafts).filter((p) => p !== "owner" || !current));
       if (own) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
+      if (current && lostSave.current.has(before.form.id)) {
+        lostSave.current.delete(before.form.id);
+        setNotice({ tone: "error", title: ["Check", nameOf(before)].join(" "), text: STORED_NOW });
+        void load();
+        return false;
+      }
       // The member can have another record open by now, so the title names this one.
       setNotice({ tone: "error", title: [nameOf(before), current ? "changed. Check it, then try again." : "is not in the app any more"].join(" "),
         text: [current ? ["Another member changed this", what, "after you opened it."].join(" ") : ["The store does not hold this", what, "now."].join(" "),
@@ -425,7 +421,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       if (!(await checkFresh(w.before, w.edited ?? "", at, w.opened))) return;
-      const res = await run(w.plan);
+      const res = await run(w.plan, at);
+      if (res.unsure) {
+        if (await checkFresh(w.before, "", at, w.opened)) setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, w.what));
         return;
@@ -438,7 +439,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (w.part === "note" && own) setBoxVersion((n) => n + 1);
       showAfter(next, w.kind, id, at, w.opened, w.part === "note");
       setTried(false);
-      setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
+      setNotice(res.edited ? { tone: "error", title: "Check the record", text: FIRST_SAVE_TEXT } : next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
         own ? notKept(partsOf(drafts).filter((p) => p !== w.part)) : ""].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
@@ -600,14 +601,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !waiting) ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any text and any file that is not saved, so copy the text first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next one, reload the page to go on."}
+            : "After the next one, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>
@@ -629,7 +631,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <Alert key={what} icon="Info">
       <div className="min-w-0">
         <AlertTitle>{["Only the first 2,000", what, "show"].join(" ")}</AlertTitle>
-        <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only."].join(" ")}</AlertDescription>
+        <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only. A new record can be outside them, so it can be missing from the lists."].join(" ")}</AlertDescription>
       </div>
     </Alert>
   ));

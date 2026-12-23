@@ -699,7 +699,8 @@ RETURNING id
 
 #: Each project that :func:`end_person_roles` writes. A revoke and a delete of
 #: the project hold the project row before the grant row, so a removal does too,
-#: with the flag on or off. The other order is a deadlock.
+#: with the flag on or off. The other order is a deadlock. A delete of a whole
+#: subtree locks the parent first, so it can still meet one, and one act rolls back.
 LOCK_PERSON_PROJECTS_SQL = f"""
 SELECT id FROM pm_projects
 WHERE organization_id = CAST(:org AS uuid) AND id NOT IN ({PERSONAL_TREE_SQL})

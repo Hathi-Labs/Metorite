@@ -3092,6 +3092,60 @@ async def get_record(db: Any, object_id: str, record_id: str, *,
 ANY_READER = Viewer("any-reader@studio.invalid", surface=SURFACE_EXPORT)
 
 
+def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
+    """SHARE-1f. The scope of *viewer*, who does not own the app, on the STORED
+    object row *obj*, as the store builds it for a read and a write. Raises
+    ``AccessChanged`` when the stored grants differ from the installed ones.
+    It runs no statement. ``viewer.can_do`` and the upload ask it."""
+    return scope_for(obj.access, viewer, owner=False, rules=obj.constraints, name=obj.name,
+                     sensitive={f.key for f in obj.fields if f.level != NORMAL})
+
+
+def source_scopes(viewer: Viewer, rows: Sequence[StudioObject]) -> dict[str, Scope]:
+    """SHARE-1f. The scope of *viewer* on each object of *rows* that a roll-up or a
+    lookup of the package reads, as :func:`_tainted` builds it. It runs no
+    statement. Build it once for :func:`create_never_saves` of each object."""
+    read = {str(r.source) for o in rows for r in o.constraints if r.kind in (ROLLUP, LOOKUP)}
+    return {o.name: source_scope(o.access, viewer, name=o.name, rules=o.constraints,
+                                 sensitive={f.key for f in o.fields if f.level != NORMAL})
+            for o in rows if o.name in read}
+
+
+def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
+                       sources: Mapping[str, Scope], known: frozenset[str]) -> bool:
+    """SHARE-1f. True when the store refuses EACH create of a viewer on *obj*,
+    whatever the body holds. *scope* is :func:`object_scope`, *rows* are the
+    stored objects of the package, and *sources* is :func:`source_scopes`. *known*
+    holds the keys of the installed version. It runs no statement, and it asks the
+    helpers of :func:`_apply_write`. Three cases:
+
+    * A required field that no write of the viewer sets, that a rule over unread
+      data blocks, or that is not in *known*, and that the store does not fill. The
+      store fills an initial state, an autonumber, a filled and a computed field.
+    * No write grant reads the new record, because the viewer cannot set the
+      person field of any ``where``.
+    * A tainted rule reads a value that the store fills (:func:`_sent` and
+      :func:`_lookup_pins`).
+
+    ⚠️ Not covered: a key that is blocked through a roll-up of a parent object
+    (:func:`_block_children`)."""
+    rules = tuple(obj.constraints)
+    hidden = with_formulas(scope.maybe_hidden() | rollup_hidden(rules, sources), rules)
+    readers = [r for o in rows for r in o.constraints if r.kind == ROLLUP and r.source == obj.name]
+    held = _Held(obj.name, list(obj.fields), rules, scope=scope,
+                 blocked=blocked_keys(scope, rules, hidden, readers),
+                 taint=tainted_rules(scope, rules, hidden))
+    filled = {**with_initial(rules, {}), **{
+        f.key: True for f in (*autonumber_fields(obj.fields), *filled_fields(obj.fields))}}
+    if (_sent(held, {}) | _lookup_pins(held, filled)) & held.blocked:
+        return True
+    stops = scope.closed_keys() | held.blocked
+    if not scope.write_all and stops.issuperset(scope.write_keys):
+        return True
+    return any(f.required and f.lines is None and (f.key in stops or f.key not in known)
+               and f.key not in held.computed and f.key not in filled for f in obj.fields)
+
+
 async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
     """D13c. Each key of the object *object_id* that SOME reader may not see
     on SOME record, or None when the package holds no such object.
