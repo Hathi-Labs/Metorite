@@ -166,6 +166,15 @@ class TestTheRead:
                for r in read["rows"] if r["subject"] == m.LEAD]
         assert got == [("member", False, None), ("admin", True, t.top)]
 
+    async def test_a_lead_above_with_a_plain_grant_shows_once(self, on):
+        t = m._tree(on)
+        m._grant(on, t.top, m.LEAD)
+        for project, source in ((t.top, None), (t.sub, t.top)):
+            read = await self._read(on, m.PADMIN, project)
+            got = [(r["role"], r["lead"], r["source"] and r["source"]["id"])
+                   for r in read["rows"] if r["subject"] == m.LEAD]
+            assert got == [("admin", True, source)]
+
     async def test_the_read_says_what_the_reader_loses(self, on):
         """The dialog asks before a write that takes the reader's own access."""
         t = m._tree(on)

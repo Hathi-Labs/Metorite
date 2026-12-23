@@ -39,7 +39,11 @@ export function useProjectMembers(projectId: string | null, version = ""): Proje
     (id: string, read: MembersRead) => setHeld({ id, read, error: null }),
     [],
   );
-  const reload = useCallback(() => setAgain((n) => n + 1), []);
+  const reload = useCallback(() => {
+    // The error goes at once, so Try again shows the wait.
+    setHeld((old) => (old?.error ? { ...old, error: null } : old));
+    setAgain((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     if (!projectId) return;
@@ -50,11 +54,12 @@ export function useProjectMembers(projectId: string | null, version = ""): Proje
       .catch(
         (e: unknown) =>
           live &&
-          setHeld({
+          // A good answer stays: a dialog in use must not go blank.
+          setHeld((old) => ({
             id: projectId,
-            read: null,
+            read: old?.id === projectId ? old.read : null,
             error: e instanceof Error ? e.message : String(e),
-          }),
+          })),
       );
     return () => {
       live = false;

@@ -71,7 +71,7 @@ describe("the Share button", () => {
   });
   it("counts people and groups in its name", () => {
     expect(shareLabel(read())).toBe("Share: 1 person");
-    expect(shareLabel(read({ rows: [row(), row({ kind: "group" }), row()] }))).toBe(
+    expect(shareLabel(read({ rows: [row(), row({ kind: "group", subject: "group:crew" }), row({ subject: "sam@acme.test" })] }))).toBe(
       "Share: 2 people and 1 group",
     );
     expect(shareLabel(read({ rows: [] }))).toBe("Share: no members yet");
@@ -143,6 +143,16 @@ describe("the product words (§9f.7)", () => {
       }
     }
     expect(found).toEqual([]);
+  });
+});
+
+describe("a person with two rows", () => {
+  it("has one face and counts once", () => {
+    const above = { id: "s", name: "Marketing", hidden: false };
+    const rows = [row(), row({ role: "admin", grant_id: null, source: above })];
+    expect(shareFaces(rows)).toHaveLength(1);
+    expect(shareFaces(rows)[0].role).toBe("admin");
+    expect(shareLabel(read({ rows }))).toBe("Share: 1 person");
   });
 });
 
