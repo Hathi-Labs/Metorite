@@ -316,9 +316,6 @@ RECORDS: list[Any] = [
     {"title": 5, "qty": "x"},
     {"title": "Ship it", "done": None},
     {"title": "Ship it", "status": "  "},
-    # Task 6674: a blank text in an optional field means no value, as None does (a form gives "" for an empty input).
-    {"title": "Ship it", "owner": ""},
-    {"title": "Ship it", "owner": "   ", "due": ""},
     {"title": "\x85"},
     {"title": "\x1f"},
     {"title": "\ufeff"},

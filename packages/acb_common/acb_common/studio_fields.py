@@ -1364,12 +1364,28 @@ def check_value(field: FieldSpec, value: Any) -> Any:
     return check(field, value)
 
 
+def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
+    """The data of a CREATE with each blank text of an optional field left out (task 6674).
+
+    A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
+    three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
+    text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
+    keeps its "" and refuses it as before. An update does not use this: its changes merge over the stored record,
+    and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    optional = {f.key for f in fields if not f.required and f.lines is None}
+    return {k: v for k, v in data.items()
+            if not (k in optional and isinstance(v, str) and not v.strip())}
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
     A key that is not a field is refused. A required field must hold a value
-    that is not empty. A ``None`` value and a text of only spaces mean "no
-    value", and the answer drops them. A lines relation (C13) holds no value, so its key is refused.
+    that is not empty. A ``None`` value means "no value", and the answer
+    drops it. A lines relation (C13) holds no value, so its key is refused.
     Raises :class:`FieldError` or :class:`RecordError`.
     """
     if not isinstance(data, Mapping):
@@ -1389,10 +1405,7 @@ def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
         if is_blank(value):
             if f.required:
                 raise FieldError(f.key, f"Field `{f.key}` is required.")
-            # Task 6674: a blank text means no value, as None does. A form gives "" for each empty input, and a
-            # phone or an email refused "" (round 5: three apps could not save a customer with no phone). An
-            # update checks the merge of its changes over the stored record, so "" clears the field, as None does.
-            if value is None or isinstance(value, str):
+            if value is None:
                 continue
         out[f.key] = check_value(f, value)
     return out
