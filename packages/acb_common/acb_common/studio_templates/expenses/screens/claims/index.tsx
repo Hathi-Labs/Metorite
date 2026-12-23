@@ -422,7 +422,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !busy) ? (
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>

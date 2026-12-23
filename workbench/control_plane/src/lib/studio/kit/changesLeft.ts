@@ -42,6 +42,10 @@ export function watchChanges(door: StudioDataDoor, busy: boolean, tell: (now: Pa
  */
 export function useChangesLeft(door: StudioDataDoor, busy: boolean): PageChanges {
   const [now, setNow] = useState<PageChanges>(NO_LIMIT);
-  useEffect(() => watchChanges(door, busy, setNow), [door, busy]);
+  useEffect(() => {
+    // A card of the write before is never the card of this one, also when the last look failed.
+    if (busy) setNow((last) => (last.card ? { ...last, card: false } : last));
+    return watchChanges(door, busy, setNow);
+  }, [door, busy]);
   return door.changes ? { left: now.left, card: busy && now.card } : NO_LIMIT;
 }

@@ -255,8 +255,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <>
       {slow ? (
         <p role="status" className="text-sm text-muted-foreground">Approve the change in the card under the app. Nothing is saved until you do.</p>
+      ) : busy ? (
+        <p role="status" className="text-sm text-muted-foreground">Saving the change</p>
       ) : null}
-      {left <= 1 ? (
+      {left === 1 || (left <= 0 && !busy) ? (
         <Alert icon="Info">
           <div className="min-w-0">
             <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
@@ -550,7 +552,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
                       <span className="truncate text-foreground">{row.name}</span>
                     ) : (
                       // The keyboard way into the row: the click of a table row reaches no key.
-                      <button type="button" className="rounded-sm text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Edit ${row.name}`}
+                      <button type="button" className="rounded-sm text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" disabled={busy} aria-label={`Edit ${row.name}`}
                         onClick={(e) => { e.stopPropagation(); const p = allPeople.find((x) => x.id === row.id); if (p) setEditing(p); }}>
                         {row.name}
                       </button>

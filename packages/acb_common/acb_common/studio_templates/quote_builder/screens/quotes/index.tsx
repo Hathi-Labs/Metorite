@@ -115,7 +115,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openQuote = async (row: QuoteRow, mode: Open["mode"] = "edit") => {
     // The end of a save shows its own record, so no other one opens until then.
     if (saving) {
-      setNotice({ tone: "error", title: "A change is still on its way", text: "Open the quote when the change ends." });
+      setNotice({ tone: "error", title: "A change is still on its way", text: slow ? "Approve the change in the card under the app first." : "Open the quote when the change ends." });
       return;
     }
     setTried(false);
@@ -262,7 +262,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </>
   ) : (
     <>
-      <Button variant={open.form.status === "draft" && !sample && open.form.id && !dirty ? "secondary" : "primary"} size="sm" icon="Pencil"
+      <Button variant={open.form.status === "draft" && !sample && open.form.id && !dirty ? "secondary" : "primary"} size="sm" icon="Pencil" disabled={saving}
         onClick={() => setOpen({ ...open, mode: "edit" })}>
         Edit
       </Button>
@@ -276,7 +276,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   );
 
   // ── the pages ──────────────────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !saving) ? (
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
@@ -287,6 +288,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </AlertDescription>
       </div>
     </Alert>
+  ) : null;
+
+  // New is off while a write runs, so each list says why.
+  const busyView = saving ? (
+    <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
   ) : null;
 
   const noticeView = notice ? (
@@ -329,6 +335,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       {budgetView}
       {noticeView}
+      {busyView}
       {failed ? (
         <Alert variant="destructive" icon="TriangleAlert">
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
@@ -470,6 +477,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const customersPage = (
     <div className="flex flex-col gap-4">
+      {busyView}
       {sampleBanner}
       {customers.length === 0 ? (
         <EmptyState icon="Users" title="No customers yet" description="A customer shows here with the total of their quotes, after their first quote."
@@ -557,7 +565,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <QuoteEditor form={open.form} sample={sample} problems={problems} onChange={(form) => setOpen({ ...open, form })} />
+        <QuoteEditor form={open.form} busy={saving} sample={sample} problems={problems} onChange={(form) => setOpen({ ...open, form })} />
       ) : (
         <QuoteDocument form={open.form} preparedBy={me?.name || me?.email || ""} />
       )}

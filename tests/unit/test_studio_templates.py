@@ -426,6 +426,21 @@ def test_no_reference_app_counts_the_changes_of_its_page(tid: str) -> None:
     assert all("useChangesLeft(door, " in t for t in screens), tid
 
 
+def test_no_form_opens_while_a_change_is_on_its_way() -> None:
+    """Task 6459. The end of a save closes or replaces the open form, so a form that opens then loses its text."""
+    quotes = reg.get_template_files("quote-builder")
+    buys = reg.get_template_files("purchasing")
+    leave = reg.get_template_files("leave-planner")["screens/leave/index.tsx"]
+    for text in (quotes["screens/quotes/editor.tsx"], buys["screens/purchases/editor.tsx"]):
+        assert "<fieldset disabled={busy}" in text
+    assert re.search(r'icon="Pencil" disabled=\{saving\}', quotes["screens/quotes/index.tsx"])
+    assert re.search(r'icon="Pencil" disabled=\{busy\}', buys["screens/purchases/index.tsx"])
+    opens = [line for line in leave.splitlines() if "setEditing(p)" in line]
+    assert len(opens) == 3, opens
+    assert "disabled={busy} aria-label={`Edit ${row.name}`}" in leave and "p && !busy &&" in leave
+    assert "disabled={busy || isSample(row.id)}" in leave
+
+
 def test_the_back_field_of_each_lines_relation_is_hot() -> None:
     """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
     seen = set()

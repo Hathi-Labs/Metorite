@@ -136,7 +136,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRequest = async (row: RequestRow) => {
     // The end of a save shows its own record, so no other one opens until then.
     if (busy) {
-      setNotice({ tone: "error", title: "A change is still on its way", text: "Open the request when the change ends." });
+      setNotice({ tone: "error", title: "A change is still on its way", text: slow ? "Approve the change in the card under the app first." : "Open the request when the change ends." });
       return;
     }
     formRun.current += 1;
@@ -362,11 +362,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       )}
     </>
   ) : editable ? (
-    <Button variant="secondary" size="sm" icon="Pencil" onClick={() => { setTried(null); setOpen({ ...open, mode: "edit" }); }}>Edit</Button>
+    <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => { setTried(null); setOpen({ ...open, mode: "edit" }); }}>Edit</Button>
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !busy) ? (
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
@@ -377,6 +378,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </AlertDescription>
       </div>
     </Alert>
+  ) : null;
+
+  // New is off while a write runs, so each list says why.
+  const busyView = busy ? (
+    <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
   ) : null;
 
   const noticeView = notice ? (
@@ -522,6 +528,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       {budgetView}
       {noticeView}
+      {busyView}
       {failedView}
       {sampleBanner}
       {rows.length === 0 ? (
@@ -568,6 +575,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       {budgetView}
       {noticeView}
+      {busyView}
       {failedView}
       {sampleBanner}
       {waiting.length === 0 ? (
@@ -615,6 +623,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const vendorsPage = records === null ? loading : (
     <div className="flex flex-col gap-4">
+      {busyView}
       {failedView}
       {sampleBanner}
       {vendors.length === 0 ? (
@@ -696,7 +705,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <RequestEditor form={open.form} sample={sample} problems={problems} today={today} onChange={(form) => setOpen({ ...open, form })} />
+        <RequestEditor form={open.form} busy={busy} sample={sample} problems={problems} today={today} onChange={(form) => setOpen({ ...open, form })} />
       ) : (
         <RequestView form={open.form} sample={sample} today={today} choice={choice} onChoose={setChoice}
           nextPo={sample ? samplePo() : po} mine={isMine(open.form)} busy={busy} canWrite={sample || left > 0}
