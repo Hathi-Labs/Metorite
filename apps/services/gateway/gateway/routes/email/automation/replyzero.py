@@ -2602,13 +2602,14 @@ async def _reconcile_labels_bg(
     Best-effort.
 
     EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the resolve route starts
-    this as a BackgroundTask, and the task-close hop of
-    ``routes/tasks/email_link.py`` awaits it inside its own request. Both run
-    inside the tenant scope of a request, so this opens one
-    ``_tenant_session()`` block with that ambient tenant, and the seam commits
-    it. With no tenant bound the block raises ``TenantUnbound``, and the
-    handler below logs it. The provider calls stay inside the block, as they
-    did before, and EM-T4a-4 owns that I/O."""
+    this as a BackgroundTask, inside the tenant scope of its request. So this
+    opens one ``_tenant_session()`` block with that ambient tenant, and the
+    seam commits it. ⚠️ Never await it inside an open transaction. The close of
+    a task did that until task 6520, and the two connections could wait for
+    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
+    the block raises ``TenantUnbound``, and the handler below logs it. The
+    provider calls stay inside the block, as they did before, and EM-T4a-4
+    owns that I/O."""
     if not thread_id:
         return
     try:
@@ -2708,11 +2709,7 @@ async def apply_thread_status_correction(
     # Best-effort: swap the provider/local labels to the corrected status.
     changed, problem = False, None
     try:
-        async with _tenant_session() as db:
-            acc = (await db.execute(text(
-                "SELECT provider, credentials_encrypted FROM email_accounts "
-                "WHERE id = :id"
-            ), {"id": account_id})).fetchone()
+        acc = await _account_row(account_id)
         if acc:
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
@@ -2726,11 +2723,47 @@ async def apply_thread_status_correction(
             **({"label_problem": problem} if problem else {})}
 
 
+async def settle_closed_task(
+    account_id: str, thread_id: str, written_at: Any,
+) -> None:
+    """Background, after the tick of a task that came from an email: the label
+    "Done" on its thread, here and at the provider (task 6520).
+
+    The status is committed by then (``email_link.propagate_task_done_to_thread``),
+    and *written_at* is its stamp. So a rules job that waited for the status row
+    goes on, and a newer status wins over this step. No member waits for it, so
+    it takes the long waits for a busy row. It never raises, because the tick
+    is done. It reads the ambient tenant of the request."""
+    try:
+        acc = await once_more(lambda: _account_row(account_id))
+        if acc is None:
+            return
+        problem = await _swap_labels(
+            account_id, thread_id, acc, status="DONE", label="Done",
+            written_at=written_at, automated=False, member_waits=False)
+        if problem:
+            _log.warning("email.closed_task_labels_skipped",
+                         account_id=account_id, problem=problem)
+    except Exception as exc:
+        _log.warning("email.closed_task_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+
+
+async def _account_row(account_id: str) -> Any:
+    """The provider and the credentials of the mailbox, in a block of its own."""
+    async with _tenant_session() as db:
+        return (await db.execute(text(
+            "SELECT provider, credentials_encrypted FROM email_accounts "
+            "WHERE id = :id"
+        ), {"id": account_id})).fetchone()
+
+
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
-    written_at: Any, automated: bool,
+    written_at: Any, automated: bool, member_waits: bool | None = None,
 ) -> str | None:
-    """The labels of a status correction. It opens no block across I/O. When
+    """The labels of a status correction, and of a closed task. It opens no
+    block across I/O. *member_waits* defaults to "not automated". When
     the provider refuses the sign-in, no label changes, as before. Returns None
     when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
     that did not answer the sign-in raises, and that names no cause."""
@@ -2744,7 +2777,7 @@ async def _swap_labels(
         return "sign_in"
     changed = await settle_thread(
         mailbox, thread_id, status=status, label=label, written_at=written_at,
-        member_waits=not automated)
+        member_waits=not automated if member_waits is None else member_waits)
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(

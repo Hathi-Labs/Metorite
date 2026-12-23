@@ -410,7 +410,13 @@ async def update_member(
 
         if patch.status is not None:
             # SHARE-4: the org lock and an old consent, before the write.
-            await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
+            # SHARE-1d: a removal also takes the app roles. A suspension keeps them.
+            if patch.status == "removed":
+                await _run_as.end_removed_member(
+                    db, member=member["email"], actor_email=admin.email)
+            else:
+                await _run_as.end_lost_run_as(
+                    db, member=member["email"], actor_email=admin.email)
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -574,8 +580,9 @@ async def remove_member_rows(
     """
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
-    # SHARE-4: the org lock and an old consent, before the write.
-    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
+    # SHARE-4 and SHARE-1d: the org lock, then the consents and the app roles of
+    # the leaver, before the write.
+    await _run_as.end_removed_member(db, member=member["email"], actor_email=actor_email)
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -1393,9 +1400,10 @@ def run_as_purger(actor_email: str | None) -> str:
 
 async def purge_package_run_as(db: Any, email: str, actor_email: str | None) -> int:
     """The Studio half of a purge (WS-STU B6b). Each install of the bound org
-    whose ``run_as`` names *email* is cleared through the one writer
-    (``package_host/store.clear_run_as_of``, which calls ``set_run_as``).
-    Each clear writes one ``app_audit`` row (op ``package.run_as``) with the
+    whose ``run_as`` or ``role_map`` names *email* is cleared in one update
+    (``package_host/store.clear_run_as_of``). A map that changed writes one
+    ``package.roles`` row, with counts only (SHARE-1d).
+    Each clear of the name writes one ``app_audit`` row (op ``package.run_as``) with the
     shape of the route ``PUT /studio/packages/{id}/install/run-as``. The row
     names the install, the old member (``was``) and the actor. The SQL runs in
     the caller's transaction, so a refused purge clears nothing. Answers the
@@ -1410,7 +1418,10 @@ async def purge_package_run_as(db: Any, email: str, actor_email: str | None) -> 
     by = run_as_purger(actor_email)
     cleared = await host_store.clear_run_as_of(db, member=email, set_by=by)
     for one in cleared:
-        # The audit row commits with the clear, or neither does.
+        # The audit rows commit with the clear, or neither does.
+        await _run_as.record_roles_cleared(db, one, by)
+        if one.was is None:
+            continue
         await record_app_audit_in(
             db, app_id=one.app_id, user_email=by, kind="action", app_version=one.version,
             detail={"op": "package.run_as", "scope_kind": one.scope_kind,
@@ -1469,7 +1480,8 @@ async def purge_member_rows(
     WS-STU B6b: after invariant 1, each install of the org whose ``run_as``
     names the member is cleared (:func:`purge_package_run_as`). Its org lock
     of ``package_install`` comes AFTER the lock of the first statement, so
-    the order of the two locks is the same in each purge.
+    the order of the two locks is the same in each purge. WS-STU SHARE-1d: the
+    same update takes the member out of each ``role_map``.
     """
     from gateway.routes.admin.integration_access import scrub_member_rules
 
@@ -1478,7 +1490,8 @@ async def purge_member_rows(
 
     await scrub_member_rules(db, org_id, addr)
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
-    # WS-STU B6b: no install of this org runs as the leaver any more. It comes
+    # WS-STU B6b: no install of this org runs as the leaver any more, and
+    # SHARE-1d: no role map names them. It comes
     # after the scrub, so the org rule lock stays the first lock.
     await purge_package_run_as(db, addr, actor_email)
 

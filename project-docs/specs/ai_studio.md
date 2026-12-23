@@ -1835,7 +1835,7 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 
 **STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
 
-- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. The same migration adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **The bounds of a generate** (PR 4187 review).
@@ -1850,6 +1850,37 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 - **Screens.** The IDE bar logo opens a menu to generate, regenerate or upload. Regenerate, and an upload over a logo, ask first in `ConfirmDialog`, because the old logo cannot come back. Regenerate also names its cost. While a write runs, a spinner and its verb show beside the logo. The package card shows the logo, the name on two lines and the purpose on two lines. `PackageLogo` is the one component that draws a logo.
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
+
+### Group ART — Graphics of an app (task 6523)
+
+The owner (2026-12-23): "We should also have the ability to create app icons, graphics, etc., using the image tier." STU-ART builds on the STU-LOGO seam: the same Router call, the same daily cap, the same audit and one image path. Each rung ends in a demo. Rung 1 is ART-1 to ART-3: Mira gives a new app its own icons. Rung 2 is ART-4: the member changes them in the IDE. Rung 3 is ART-5 and ART-6.
+
+**The model.** A graphic is a named asset of one app. The bytes are immutable, and the manifest holds the names.
+
+| Part | Rule |
+|---|---|
+| Store | `studio_app_assets`, one row for each distinct image of a package: package, `stamp` (64 hex, the SHA-256 of the stored bytes), `kind`, `mime` (`image/webp`), the bytes, width, height, `source`, maker, time. FORCE RLS, composite foreign key to `apps`. A row is never updated. |
+| Names | The optional manifest key `assets`: `{ "<name>": { "stamp": "<64 hex>", "kind": "<kind>" } }`. A name matches `[a-z][a-z0-9_]{0,39}`. At most 40 names. It never holds a URL. Only the graphics routes, a revert and a rollback change the map. A save of the manifest or of the folder keeps the stored map and ignores its own, because the `based_on` hash cannot see a graphic made after the read. |
+| Checks | A new package names no picture. A release to the app store and a template install refuse the key, because neither carries the bytes. |
+| Kinds | `icon` 256x256, `illustration` 768x768, `banner` 1024x341, `cover` 1024x1024. Each one is a centre crop of the one 1024 px picture that the model returns, so nothing is scaled up. Each stored image is at most 600 KB. |
+| Caps | At most 40 names and 120 stored images for each package. At the cap, the route first deletes the images that the draft, no version and none of the newest 10 draft revisions names. If none is free, it refuses. Both caps are checked BEFORE the billed call. An upload checks the cap again under the row lock, and it is refused while a picture of the app is being made. |
+| Versions | `manifest_hash` leaves `assets` out, as it leaves `logo` out, so a picture voids no plan card. The three places that compare by hash to decide "did anything change" (the revision writer, revert and the folder save) also compare `assets`. A revert and a rollback copy the map of the old version, so the old pictures come back. A name whose picture was deleted leaves the map. An old version with no map keeps the current map. |
+| Who reads which map | The owner reads the draft map. An installed viewer reads the map of the LIVE version. |
+| Consent | `assets` asks for no new consent, because a picture opens no access. |
+| Money | One picture is one generate of the logo seam: the same `app_audit` op, so the cap of 20 each day counts logos and graphics together. One generate of a package runs at a time, and the lock is shared with the logo. The 15 s cooldown is for each package and name. |
+| Prompt | The image call takes text only. So the prompt names the main colours of the app logo, read from the stored 256 px PNG, and the house style of the kind. |
+| Flag | `STUDIO_ART_ORGS`, empty by default. It also needs `STUDIO_ORGS`. Off, each asset route answers 404, a save that changes the key is refused, and the run drops the pack `studio-art`. |
+
+**Not in this group.** A price in words or numbers: the price of a picture is Console data, and the tenant plane does not read it. So each act says that it uses one picture of AI credits.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
+| **ART-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
+| **ART-3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
+| **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
+| **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
+| **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
 
 ### Group CF-EX — The reference apps (task 5554)
 
