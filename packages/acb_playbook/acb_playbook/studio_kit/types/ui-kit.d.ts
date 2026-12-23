@@ -18,6 +18,13 @@ export declare function AlertDescription(props: KitDivProps): ReactElement;
 
 export declare function AlertTitle(props: KitDivProps): ReactElement;
 
+export type AppCheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
+    size?: CheckboxSize;
+    indeterminate?: boolean;
+    className?: string;
+    ref?: React.Ref<HTMLInputElement>;
+};
+
 export declare function AppImage(raw: AppImageProps): ReactElement | null;
 
 export interface AppImageProps {
@@ -256,13 +263,10 @@ export interface ChartTheme {
     format: (value: number) => string;
 }
 
-export declare function Checkbox(props: CheckboxProps): React.ReactElement | null;
+export declare function Checkbox(props: KitCheckboxProps): ReactElement;
 
-export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
-    size?: CheckboxSize;
-    indeterminate?: boolean;
-    className?: string;
-    ref?: React.Ref<HTMLInputElement>;
+export type CheckboxProps = AppCheckboxProps & {
+    onCheckedChange?: (checked: boolean) => void;
 };
 
 export type CheckboxSize = "sm" | "md";
@@ -653,6 +657,10 @@ export type KitCaptionProps = HTMLAttributes<HTMLTableCaptionElement>;
 
 export type KitCellProps = TdHTMLAttributes<HTMLTableCellElement> & {
     truncate?: boolean;
+};
+
+export type KitCheckboxProps = AppCheckboxProps & {
+    onCheckedChange?: (checked: boolean) => void;
 };
 
 export type KitDivProps = HTMLAttributes<HTMLDivElement>;

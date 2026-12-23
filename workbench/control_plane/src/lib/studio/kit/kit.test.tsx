@@ -939,3 +939,26 @@ describe("FileField and FileView (STU-FILE Q10)", () => {
     expect([viewKind("image/jpeg"), viewKind("image/png"), viewKind("application/pdf"), viewKind("image/svg+xml")]).toEqual(["image", "image", "document", "document"]);
   });
 });
+
+describe("task 6673: the kit Checkbox takes onCheckedChange, as the kit Switch does", () => {
+  // Round 5: site-survey passed onCheckedChange to the app's checkbox, which reads only onChange, so no checklist box
+  // could be ticked. Mutation: export the app's Checkbox from @cc/ui/blocks again -> red.
+  type Handler = (e: { currentTarget: { checked: boolean } }) => void;
+  const handlerOf = (el: unknown): Handler | undefined => (el as { props: { onChange?: Handler } }).props.onChange;
+  it("calls onCheckedChange with the new value, and still calls onChange", () => {
+    const seen: boolean[] = [];
+    const onChange = vi.fn();
+    const el = blocks.Checkbox({ checked: false, onCheckedChange: (v: boolean) => seen.push(v), onChange });
+    handlerOf(el)?.({ currentTarget: { checked: true } });
+    expect(seen).toEqual([true]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+  it("passes no handler when the screen gives none, so a read-only box stays one", () => {
+    expect(handlerOf(blocks.Checkbox({ checked: true, readOnly: true }))).toBeUndefined();
+  });
+  it("draws the app's checkbox", () => {
+    const html = renderToStaticMarkup(<blocks.Checkbox aria-label="Done" checked onCheckedChange={() => undefined} />);
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain("cc-checkbox");
+  });
+});
