@@ -63,14 +63,13 @@ def test_the_route_refusals_become_sentences(sent: list[Any]) -> None:
     sent[0]["r"] = st._Reply(402, {"detail": {"code": "art_refused", "message": "Out of credits."}})
     out = _run(package_id=PID, name="hero")
     assert out["status"] == 402 and out["errors"][0]["message"] == "Out of credits."
-    # The route refuses a full app with a plain sentence, not an object.
-    sent[0]["r"] = st._Reply(422, {"detail": "An app holds at most 40 graphics. Delete one first."})
+    sent[0]["r"] = st._Reply(422, {"detail": {"message": "An app holds at most 40 graphics. Delete one first."}})
     assert "at most 40" in _run(package_id=PID, name="hero")["errors"][0]["message"]
 
 
 def test_a_network_failure_says_the_picture_may_exist(sent: list[Any]) -> None:
     sent[0]["r"] = st._Refused(st._ART_MAYBE)
-    assert "may have been made" in _run(package_id=PID, name="hero")["errors"][0]["message"]
+    assert "may still be in the making" in _run(package_id=PID, name="hero")["errors"][0]["message"]
 
 
 def test_the_tool_is_a_write_in_the_dark_studio_art_pack_only() -> None:
@@ -119,3 +118,10 @@ def test_a_run_with_no_org_drops_the_graphics(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(get_settings(), "studio_art_orgs", "*")
     monkeypatch.setattr(ti, "_run_org_or_none", lambda: None)
     assert "studio-art" not in ti._without_closed_art(frozenset({"studio-art"}))
+
+
+def test_the_read_of_an_app_lists_its_graphics_with_their_stamps() -> None:
+    package = {"manifest": {"assets": {"hero": {"stamp": "a" * 64, "kind": "banner"},
+                                       "../x": {"stamp": "b" * 64, "kind": "icon"}}}}
+    assert st._graphics(package) == [{"name": "hero", "kind": "banner", "stamp": "a" * 12}]
+    assert st._graphics({"manifest": {}}) == [] and st._graphics({}) == []

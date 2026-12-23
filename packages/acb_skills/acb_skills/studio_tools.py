@@ -6513,7 +6513,7 @@ async def _version_read(pid: str, version: Any) -> dict[str, Any]:
         outline=_outline_of(manifest),
         # STU-ART: ``manifest_hash`` leaves the graphics out, so compare them too.
         same_as_draft=(manifest_hash(stored) == manifest_hash(manifest)
-                       and stored.get("assets") == manifest.get("assets")
+                       and (stored.get("assets") or {}) == (manifest.get("assets") or {})
                        if isinstance(stored, dict) else None),
         note=_VERSION_NOTE)
 
@@ -6587,6 +6587,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         True, [], [], id=_tag(package.get("id"), 40), name=_name(package.get("name", ""), True),
         status=_tag(package.get("status"), 20), live_version=package.get("live_version"),
         objects=objects, actions=_declared_actions(reply))
+    if package.get("access", "owner") == "owner" and (graphics := _graphics(package)):
+        out["graphics"] = graphics
     if package.get("access", "owner") != "owner":
         # J2a: the member reads the installed version of an app that another member owns. A
         # value other than the owner's reads as a viewer. A viewer writes nothing, so the
@@ -6599,6 +6601,18 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     elif not objects:
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
+
+
+def _graphics(package: dict[str, Any]) -> list[dict[str, str]]:
+    """STU-ART. The graphics of the draft: name, kind and the start of the stamp. A new
+    picture under a name has a new stamp, so a second read shows whether one was made."""
+    manifest = package.get("manifest")
+    found = manifest.get("assets") if isinstance(manifest, dict) else None
+    if not isinstance(found, dict):
+        return []
+    return [{"name": name, "kind": _tag(ref.get("kind"), 20), "stamp": _tag(str(ref.get("stamp") or "")[:12], 12)}
+            for name, ref in sorted(found.items())
+            if _ART_NAME.fullmatch(str(name)) and isinstance(ref, dict)]
 
 
 def _app_index() -> bool:
@@ -14289,8 +14303,9 @@ _ART_BAD_NAME = ("The name starts with a to z, and has only a to z, 0 to 9 and _
                  "characters.")
 _ART_BAD_KIND = "The kind is icon, illustration, banner or cover. Leave it out for a name the app has."
 _ART_BAD_SUBJECT = "The subject is text of at most 200 characters."
-_ART_MAYBE = ("The picture may have been made. Read the app before you ask again, because each "
-              "picture is charged.")
+_ART_MAYBE = ("The picture may still be in the making. Do not ask again now. Wait, then read the "
+              "app with studio_package_get: graphics shows each name and its stamp. Ask again only "
+              "when the member asks, because each picture is charged.")
 _ART_DONE = ("The app has the graphic. A screen draws it with AppImage, with door and name, and "
              "a fallback of the same size. A graphic does not change the hash of the draft, so "
              "the plan card and the next save still count. Do not name the tool to the member.")

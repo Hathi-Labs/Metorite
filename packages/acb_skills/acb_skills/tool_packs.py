@@ -2033,6 +2033,8 @@ _STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that
 - A screen draws it with AppImage of @cc/ui/blocks: AppImage({door,name,alt,fallback,className}).
   Give a fallback of the same size. The app must look right and work with no picture at all.
 - Never put a name of a person, a number or a word to draw in the subject.
+- Read the app first. Its graphics list shows the names it has. A call with one of them replaces
+  that picture, so use a new name unless the member asks for a change.
 - When the result says that nothing was made, tell the member the reason in plain words.
 - Never name a tool to the member. Say what it does in product words.
 """
