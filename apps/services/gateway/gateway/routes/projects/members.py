@@ -52,8 +52,8 @@ from gateway.routes.projects.core import (
     load_visible_project,
     resolve_visibility,
     router,
-    visible_parent_ids,
 )
+from gateway.routes.projects.tree import visible_parent_ids
 from sqlalchemy import text
 
 #: Each grant on the project and above it, nearest first. ``people`` counts the

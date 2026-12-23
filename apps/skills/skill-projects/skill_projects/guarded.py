@@ -1639,7 +1639,7 @@ async def set_status_set(project_id: str, mode: str, copy_from: str = "") -> str
         return "mode is inherit or own."
     pid, node = await _node(project_id)
     current = (await get(f"/projects/nodes/{pid}/status-set")) or {}
-    refused = status_edit_refusal(current, node.get("name"))
+    refused = status_edit_refusal(current, node.get("name"), switch=True)
     if refused:
         return refused
     if which == "inherit" and not current.get("can_inherit"):
@@ -2219,7 +2219,7 @@ def _role_or_refusal(
     members, so its absence is the server's answer that a role does nothing.
     """
     clean = str(role or "").strip().lower()
-    if not clean or subject == "org" and clean == "member":
+    if not clean or (subject == "org" and clean == "member"):
         return "", ""
     if clean not in _ROLE_WORDS:
         return "", f"{REFUSED} role is member or admin, so nothing was done."
@@ -2238,13 +2238,14 @@ def _role_or_refusal(
 
 async def _change_role(pid: str, node: dict[str, Any], subject: str, role: str) -> str:
     """One card for a new role of a person or a group that has a grant."""
+    pid = uuid_of(pid, "project_id")
     path, who = await _project_path(node), subject_words(subject)
     if not await _confirm(
         title="Change the role of this member?",
         detail=f"{path} · {who}: {_ROLE_WORDS[role]}",
         context=_guard_card(
             f"the role changes: as a {_ROLE_WORDS[role].lower()}, {_ROLE_IMPACT[role]}",
-            {"project": path, "member": who, "new role": _ROLE_WORDS[role],
+            {"project": path, "person": who, "role": _ROLE_WORDS[role],
              "covers": "this project and every sub-project under it"},
         ),
     ):

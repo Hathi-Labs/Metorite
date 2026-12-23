@@ -11,6 +11,8 @@ Each write is one class C card. The route decides.
   ``test_a_role_with_members_off_makes_no_card``.
 * C3. ``guarded.py`` ``grant_access``: no ``_change_role`` call.
   ``test_a_held_grant_changes_its_role_behind_a_card``.
+* C4. ``writes.py`` ``status_edit_refusal``: ignores ``switch``.
+  ``test_a_switch_of_the_status_set_reads_may_switch``.
 """
 
 from __future__ import annotations
@@ -109,3 +111,14 @@ async def test_project_access_says_the_roles_and_who_to_ask(monkeypatch) -> None
     calls = _gateway(monkeypatch, on=False)
     assert "Access to «Launch» (1 grants):" in await skill_projects.project_access(PID)
     assert not [c for c in calls if c["path"].endswith("/members")]
+
+
+def test_a_switch_of_the_status_set_reads_may_switch() -> None:
+    from skill_projects.writes import status_edit_refusal
+
+    above = {"may_edit": False, "may_switch": True, "edit_refusal": "Ask a member."}
+    assert status_edit_refusal(above, "Launch", switch=True) == ""
+    assert "Ask a member." in status_edit_refusal(above, "Launch")
+    # With members off there is no `may_switch`, and `may_edit` decides.
+    dark = {"may_edit": False, "edit_refusal": "No."}
+    assert status_edit_refusal(dark, "Launch", switch=True).startswith("Refused:")

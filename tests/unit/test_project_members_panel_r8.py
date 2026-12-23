@@ -57,7 +57,8 @@ class TestTheRead:
         t = m._tree(on)
         read = await self._read(on, m.PADMIN, t.top)
         rows = {r["subject"]: r for r in read["rows"]}
-        assert set(rows) == {m.PADMIN, m.MEMBER, "group:crew", m.LEAD}
+        # `Seeder.project` gives its own member a grant on each project.
+        assert set(rows) == {m.PADMIN, m.MEMBER, "group:crew", m.LEAD, m.w.MEMBER}
         assert rows[m.PADMIN]["role"] == "admin" and rows[m.PADMIN]["you"] is True
         assert rows[m.PADMIN]["grant_id"] == t.grants[m.PADMIN]
         assert rows[m.MEMBER]["role"] == "member" and rows[m.MEMBER]["source"] is None

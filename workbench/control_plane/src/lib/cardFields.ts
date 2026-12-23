@@ -267,6 +267,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "schedule": { label: "Schedule" },
   "scheduled_end": { label: "Ends", kind: "date" },
   "scheduled_start": { label: "Starts", kind: "date" },
+  // WS-64 PJM-2: what a person may do in a project, on the access cards.
+  "role": { label: "Role" },
   "scope": { label: "Scope" },
   "seen by": { label: "Seen by" },
   "sent as": { label: "Sent as" },

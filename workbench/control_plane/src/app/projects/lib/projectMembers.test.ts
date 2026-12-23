@@ -2,6 +2,10 @@
  * WS-64 PJM-2 (D-OP-18) — the words and the rules of the Members dialog.
  * Spec: project-docs/specs/one_projects_app.md §9f.3 rules 6 and 7.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -91,6 +95,7 @@ describe("the rows", () => {
     expect(canChange(read(), row())).toBe(true);
     expect(canChange(read(), row({ grant_id: null }))).toBe(false);
     expect(canChange(read({ may_write: false }), row())).toBe(false);
+    expect(canChange(read(), row({ lead: true }))).toBe(false);
   });
   it("names a person with no directory name by the address", () => {
     expect(memberName(row({ name: null }))).toBe("riya@acme.test");
@@ -117,5 +122,23 @@ describe("the words", () => {
     expect(askLine(read({ admins: admins.slice(0, 1) }))).toBe("Ask Asha.");
     expect(askLine(read())).toBe("Ask an organization admin.");
     expect(readOnlyNote(read({ admins }))).not.toMatch(/\w+:\w+/);
+  });
+});
+
+describe("the product words (§9f.6)", () => {
+  // A comment may name the permission. A sentence for a person may not.
+  const code = (text: string) =>
+    text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  it("names no permission in Projects, or in the guidance settings", () => {
+    const src = fileURLToPath(new URL("../../..", import.meta.url));
+    const found: string[] = [];
+    for (const dir of ["app/projects", "app/settings/agents"]) {
+      for (const rel of readdirSync(join(src, dir), { recursive: true }) as string[]) {
+        if (!/\.tsx?$/.test(rel) || /\.test\.tsx?$/.test(rel)) continue;
+        const text = code(readFileSync(join(src, dir, rel), "utf8"));
+        if (text.includes("projects:settings:write")) found.push(`${dir}/${rel}`);
+      }
+    }
+    expect(found).toEqual([]);
   });
 });

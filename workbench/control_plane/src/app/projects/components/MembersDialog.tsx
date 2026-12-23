@@ -157,8 +157,8 @@ export function MembersView({
   return (
     <div className="space-y-4 p-3">
       <div className="space-y-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">Who can see this project</span>
+        <div className="space-y-1">
+          <span className="block text-xs text-muted-foreground">Who can see this project</span>
           {read.may_write && !above ? (
             <SelectButton
               label="Who can see this project"
@@ -168,8 +168,7 @@ export function MembersView({
                 { value: "members", label: "Only members" },
                 { value: "company", label: everyoneLabel(read) },
               ]}
-              widthClass="w-[13rem]"
-              align="end"
+              widthClass="w-full"
               disabled={busy}
               onChange={(next) => {
                 if (next !== audience) onAudience(next as "members" | "company");

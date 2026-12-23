@@ -119,6 +119,7 @@ async def _project_members(
     Only an organization with project members reads this. The gateway says who
     is a member and who may change it, and this only writes it down.
     """
+    pid = uuid_of(pid, "project_id")
     got = (await get(f"/projects/nodes/{pid}/members")) or {}
     rows = got.get("rows") or []
     out = [legend(), f"Members of {data(node.get('name'))} ({len(rows)}):"]

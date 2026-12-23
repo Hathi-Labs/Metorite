@@ -68,9 +68,12 @@ export function memberHint(m: ProjectMember): string {
   return m.active ? m.subject : `${m.subject} · cannot sign in`;
 }
 
-/** Can the role of this row change here? The lead is an admin by the lead. */
+/**
+ * Can this row change here? The lead is an admin by the lead, so a new role or
+ * a Remove changes nothing for them. Another lead is chosen in the project.
+ */
 export const canChange = (read: MembersRead, m: ProjectMember): boolean =>
-  Boolean(read.may_write) && m.grant_id !== null;
+  Boolean(read.may_write) && m.grant_id !== null && !m.lead;
 
 export interface MemberSection {
   key: string;
