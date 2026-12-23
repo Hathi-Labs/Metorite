@@ -125,7 +125,7 @@ export const STATUS_LABEL: Record<ConnectionStatus, string> = {
   needs_reconnect: "Needs reconnect",
   disconnected: "Disconnected",
   error: "Error",
-  configured: "Configured",
+  configured: "Key saved",
 };
 
 /** The colour NAME of each status. `statusAccent` turns it into classes. */
@@ -338,6 +338,15 @@ export function statusPills(rows: readonly Connection[], app: AppFilter): PillIt
   return pills;
 }
 
+/**
+ * INT-SHAPE rung 2: the service whose key panel a row of Connected opens, or
+ * null. The old Zoho key row keeps its own sheet, because its service is now
+ * the CRM's own connection.
+ */
+export function keyPanelService(row: Pick<Connection, "id" | "kind" | "provider">): string | null {
+  return row.kind === "api_key" && row.id === `key:${row.provider}` && row.provider !== "zoho-crm" ? row.provider : null;
+}
+
 /** Rows that need an admin: the shell's "needs" signal (spec §5). */
 export function needsAttention(rows: readonly Connection[]): number {
   return rows.filter((r) => r.status === "needs_reconnect" || r.status === "error").length;
@@ -365,10 +374,10 @@ export function consoleAccess(access: Access): ConsoleAccess {
 /**
  * The words of the button that opens a row's `setup_href`. No page sends a
  * member into the WhatsApp app (D241.18, QW-4). The gateway sends the owner of
- * a number to the API keys view, so the button names that act.
+ * a number to the panel of the numbers, so the button names that act.
  */
 export function openAppLabel(app: OwningApp): string {
-  return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
+  return app === "whatsapp" ? "Manage this number" : `Open in ${APP_LABEL[app]}`;
 }
 
 /**
@@ -822,7 +831,7 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
     const names = (row.detail?.key_names ?? "").trim();
     return {
       title: "Remove this key?",
-      body: names ? `These settings go: ${names}.` : "Agents lose this key.",
+      body: names ? `These settings go: ${names}.` : "The assistant loses this key.",
       confirmLabel: "Remove",
     };
   }

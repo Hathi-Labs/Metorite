@@ -2654,7 +2654,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 ### 3.12 The shape of the app (INT-SHAPE, task 6557)
 
-> **Status: BUILT, waits for the owner's Approve** (2026-12-23). The owner asked
+> **Status: MERGED** (PR 4831, 2026-12-23). **Rung 2** (task 6591, Keys) is built. The owner asked
 > for the final shape and delegated the design. This section changes the views
 > of §3.10.1. The cards, the connect flows and the rights of §3.10 stay.
 
@@ -2665,7 +2665,6 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
 |---|---|
 | Browse | Find a tool and connect it. Pills: All, Apps, MCP servers, APIs, On-prem |
 | Connected | See what is connected, and repair or remove it |
-| Keys | Service keys. Rung 2 moves its panel into Browse and Connected |
 | AI agents | Let an outside AI agent act as the member |
 | On-prem | See the office computers (§3.8.17). It shows only while its gate is on |
 
@@ -2681,8 +2680,22 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
   it holds no company data.
 
 **The old addresses still work.** `?view=mcp` and `?view=apis` open Browse on that
-filter. `?view=plugins` opens Browse. `?view=keys`, `?view=agents` and
-`?view=skills` keep their place. The filter is in the address as `?kind=`.
+filter. `?view=plugins` opens Browse. `?view=agents` and `?view=skills`
+keep their place. `?view=keys` opens Browse on APIs. The filter is in the address as `?kind=`.
+
+**The key panel (rung 2, task 6591).** Keys left the rail. A card of Browse and
+a key row of Connected open one side panel, `KeyDrawer`. The panel sets, tests
+and removes the key. It never shows a stored value.
+
+- The address holds the panel as `?service=<id>`. Back closes it.
+- `?view=keys&service=<id>` still opens it. The gateway sends that address to
+  the owner of a WhatsApp number.
+- Browse has one card for each service of `GET /integrations/status`. SMTP,
+  Microsoft OAuth and each API that the company added had no card before.
+- The owner of a WhatsApp number sees "Manage numbers" with no manage right.
+- A stored key reads "Key saved" on each screen. "Connected" needs a proof.
+- The old API keys view stays while `INTEGRATIONS_CATALOG_ORGS` does not hold
+  the organization.
 
 **The rail waits.** The page draws no rail before the shell read answers. Before
 this slice it drew the old rail first, and then the entries moved. On-prem is the
@@ -2699,7 +2712,7 @@ older, narrow scope still shows it in its panel, as "Limited to".
 never "Connect". A row that needs a new sign-in shows Reconnect on the row.
 
 **Fences:** `WhoCanUse.test.tsx`, `catalog.test.ts`, `catalogViews.test.tsx`, `console.test.ts`,
-`assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
+`keyServices.test.ts`, `assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
 
 ### 3.11 The connection lifecycle
 

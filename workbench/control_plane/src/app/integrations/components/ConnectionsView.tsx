@@ -54,6 +54,7 @@ import {
   disconnectFailure,
   filterConnections,
   heldSwitches,
+  keyPanelService,
   mcpConnect,
   mcpName,
   serverToOpen,
@@ -123,8 +124,14 @@ export default function ConnectionsView({
   guideOn = false,
   onLinkReconnect,
   onAddOffice,
+  onOpenKey,
+  onAddApi,
 }: {
   canManage: boolean;
+  /** INT-SHAPE rung 2: a key row opens the key panel of its service. The page passes it with the catalog on. */
+  onOpenKey?: (service: string) => void;
+  /** Open the form of an API that the catalog does not hold. */
+  onAddApi?: () => void;
   /** LCJ-6: the page opens the pairing dialog for another office, while the link flag is on. */
   onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
@@ -587,7 +594,12 @@ export default function ConnectionsView({
           setOpenId(row.id);
           void askConnect(name, usesOwnApp(name));
         }}
-        onOpen={setOpenId}
+        onOpen={(id) => {
+          const row = all.find((r) => r.id === id);
+          const service = row && onOpenKey ? keyPanelService(row) : null;
+          if (service && onOpenKey) onOpenKey(service);
+          else setOpenId(id);
+        }}
         onClearFilters={() => {
           setApp("all");
           setStatus("all");
@@ -690,7 +702,8 @@ export default function ConnectionsView({
           }}
           onCustom={() => {
             setApiAgain(null);
-            router.push(viewHref("keys", {}, catalog), { scroll: false });
+            if (onAddApi) onAddApi();
+            else router.push(viewHref("keys", {}, catalog), { scroll: false });
           }}
         />
       ) : null}

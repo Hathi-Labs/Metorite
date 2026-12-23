@@ -47,15 +47,20 @@ import {
   searchCards,
   serverHref,
   serverState,
+  serviceLink,
   usesOwnApp,
   waitsForSignin,
+  withKeyServices,
   withTest,
   type ApiWay,
+  type CardLink,
   type CardState,
   type CatalogCard,
 } from "../lib/catalog";
 import type { GuideEntry, GuideKind } from "../lib/connectGuide";
 import { actsAsLine, mcpName, rowLabel, type Connection } from "../lib/connections";
+import { SAVED_NOT_IN_CHAT } from "../lib/honest";
+import { KEY_SERVICES_KEY, getKeyServices } from "../lib/keyServices";
 import { kindHref, viewHref, type KindFilter } from "../lib/views";
 import { ConnectApiModal } from "./ApiConnect";
 import { BOOKS_STATUS_KEY } from "./ApiKeysView";
@@ -79,6 +84,8 @@ export const ONLY_A_MANAGER_CONNECTS = "Only an admin who manages integrations c
 function StateChip({ state }: { state: CardState | "disconnected" | null }) {
   if (state === null) return null;
   if (state === "added") return <Badge size="md">{ADDED_LABEL}</Badge>;
+  if (state === "saved") return <Badge size="md">{SAVED_NOT_IN_CHAT}</Badge>;
+  if (state === "untested" || state === "failed") return <ConnectionState status="connected" test={state} />;
   return <ConnectionState status={state} />;
 }
 
@@ -90,6 +97,10 @@ export interface CardActions {
   onMcp: (entry: McpCatalogEntry) => void;
   onApi: (provider: "salesforce" | "zoho_books") => void;
   onGo: (href: string) => void;
+  /** Open the key panel of a service. Absent: go to its address. */
+  onService?: (service: string) => void;
+  /** The services of the key list, or null until it answers. */
+  services?: ReadonlySet<string> | null;
   /** CONN-10c: Connect on an on-prem card opens the guide of its kind. */
   onGuide?: (kind: GuideKind) => void;
 }
@@ -198,11 +209,19 @@ export function ProviderCard({
   waiting?: boolean;
 }) {
   const state = cardState(card, rows, tested);
-  const connected = state === "connected";
+  const connected = state === "connected" || state === "configured";
+  // WhatsApp stays for each owner of a number, also with no right to manage (D241.18).
+  // With no number there is nothing to manage, so its panel has no button.
+  const numbers = card.app?.id === "whatsapp";
+  const appWay = card.app && (!numbers || actions.services?.has("whatsapp")) ? appLink(card.app, connected) : null;
+  const open = (link: CardLink) => (link.service && actions.onService ? actions.onService(link.service) : actions.onGo(link.href));
+  const links = actions.canConnect
+    ? [appWay, card.key_row ? keyLink(card.key_row, state !== null) : null, card.service ? serviceLink(card.service) : null]
+    : [numbers ? appWay : null];
   return (
     <li className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4" data-card={card.key}>
       <div className="flex items-start gap-3">
-        <ServiceLogo label={card.label} domain={card.domain} fallbackIcon={card.app?.id === "mailbox" ? "Mail" : "Plug"} />
+        <ServiceLogo service={card.service?.service} label={card.label} domain={card.domain} fallbackIcon={card.app?.id === "mailbox" ? "Mail" : "Plug"} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="break-words text-sm font-medium text-foreground">{card.label}</h3>
@@ -216,20 +235,20 @@ export function ProviderCard({
           <Skeleton className="h-7 w-24 rounded-full" />
         </div>
       ) : null}
-      {actions.canConnect ? (
+      {actions.canConnect || links.some(Boolean) ? (
         <div className="mt-auto flex flex-col gap-2">
-          {card.mcp ? <McpWay card={card} rows={rows} tested={tested} actions={actions} /> : null}
-          {card.api ? <ApiWayBlock card={card} rows={rows} actions={actions} /> : null}
-          {[card.app ? appLink(card.app, connected) : null, card.key_row ? keyLink(card.key_row, state !== null) : null].map((link) =>
+          {actions.canConnect && card.mcp ? <McpWay card={card} rows={rows} tested={tested} actions={actions} /> : null}
+          {actions.canConnect && card.api ? <ApiWayBlock card={card} rows={rows} actions={actions} /> : null}
+          {links.map((link) =>
             link ? (
               <div key={link.href}>
-                <Button variant="secondary" size="sm" icon="ArrowRight" onClick={() => actions.onGo(link.href)}>
+                <Button variant="secondary" size="sm" icon={link.service ? "KeyRound" : "ArrowRight"} onClick={() => open(link)}>
                   {link.label}
                 </Button>
               </div>
             ) : null,
           )}
-          {card.guide && actions.onGuide ? (
+          {actions.canConnect && card.guide && actions.onGuide ? (
             <div data-way="onprem">
               <Button variant="secondary" size="sm" icon="Plug" onClick={() => actions.onGuide?.(card.guide!)}>
                 {ON_PREM_BUTTON}
@@ -314,6 +333,8 @@ export default function CatalogView({
   canRead,
   canManage,
   onAddCustom,
+  onAddApi,
+  onService,
   guideReads = "done",
   guides = [],
   onGuide,
@@ -324,6 +345,10 @@ export default function CatalogView({
   canManage: boolean;
   /** Open the "Custom MCP server" form. */
   onAddCustom: () => void;
+  /** Open the form of an API that the catalog does not hold. */
+  onAddApi: () => void;
+  /** Open the key panel of a service, over this view. */
+  onService: (service: string) => void;
   /** The reads that decide the on-prem cards. */
   guideReads?: "waiting" | "failed" | "done";
   /** CONN-10c: the guide entries that the page offers. Each gives an on-prem card in Browse. */
@@ -343,7 +368,13 @@ export default function CatalogView({
   const books = useCachedResource<BooksStatus | null>(canConnect ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
   const salesforce = useCachedResource(canConnect ? SALESFORCE_STATUS_KEY : null, api.getSalesforceStatus);
 
-  const found = useMemo(() => searchCards(buildCards(undefined, undefined, guides), query), [guides, query]);
+  const services = useCachedResource(KEY_SERVICES_KEY, getKeyServices);
+  const cards = useMemo(() => {
+    const built = buildCards(undefined, undefined, guides);
+    // Only a manager sets up a key, so a member gets no card for it.
+    return canManage && services.data ? withKeyServices(built, services.data) : built;
+  }, [guides, canManage, services.data]);
+  const found = useMemo(() => searchCards(cards, query), [cards, query]);
   const shown = useMemo(() => filterKind(found, kind).map((c) => narrowCard(c, kind)), [found, kind]);
   const customServer = kind === "all" || kind === "mcp";
   const otherApi = kind === "all" || kind === "apis";
@@ -356,6 +387,8 @@ export default function CatalogView({
     onMcp: setMcpEntry,
     onApi: setApiOpen,
     onGo: go,
+    onService,
+    services: services.data ? new Set(services.data.map((s) => s.service)) : null,
     onGuide,
   };
   const names = list.data
@@ -376,7 +409,10 @@ export default function CatalogView({
         />
       </div>
       <FilterPills
-        items={kindPills(found, kind)}
+        items={kindPills(found, kind).map((p) =>
+          // A 0 while the gate still reads would say "none".
+          p.id === "onprem" && guideReads === "waiting" ? { id: p.id, label: p.label } : p,
+        )}
         activeId={kind}
         onChange={(id) => router.replace(kindHref(id as KindFilter), { scroll: false })}
       />
@@ -453,9 +489,9 @@ export default function CatalogView({
                 {otherApi ? (
                   <OtherCard
                     title="Another API"
-                    line="Any other system with an API. You add it in Keys."
+                    line="Any other system with an API. You give its name, then its key."
                     label="Add another API"
-                    onClick={canConnect ? () => go(viewHref("keys", {}, true)) : null}
+                    onClick={canConnect ? onAddApi : null}
                   />
                 ) : null}
               </ul>
@@ -489,7 +525,7 @@ export default function CatalogView({
           }}
           onCustom={() => {
             setApiOpen(null);
-            go(viewHref("keys", {}, true));
+            onAddApi();
           }}
         />
       ) : null}
