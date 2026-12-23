@@ -1770,6 +1770,22 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 - **The page.** The Workflows pill, the Workflows section and the Module Studio tab of `/studio` keep reading `workflows` (`lib/studio/library.ts`). The page gate of `/studio` needs `feature:studio`, so each viewer of the pill holds it already. The editor `/studio/workflows/:id` has the same page gate. So J1-3 changes no page, and a write needs only the `workflows` that the pill checks.
 - **Finding, kept as it is: the hook token on a read.** `GET /workflows/{id}` (`crud.get_workflow`) returns `hook_token`, `hook_url` and `hook_path` to each holder of `feature:workflows`. The token starts the published workflow from outside, with no session. By rule 1 that is use, not authoring. But a reader who cannot write still holds a credential. A later slice can show the token only to a writer or a publisher. J1-3 records the finding and changes nothing.
 
+### Group SHARE — Team use of a shared app (epic task 6530)
+
+Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c build C8b. SHARE-2 is the reach half of C9. SHARE-3 is the Studio half of epic 5694. This is Rung 2 (demo task 2893). The demo: two members add and edit records in one shared app, and each sees only what their role allows.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
+| **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
+| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
+| **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
+
 ### Groups K, L and M — Templates, code, pinned answers
 
 | Id | Status | Tier | Gate | Row |
@@ -2351,7 +2367,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. C8b adds the role map of an install. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 

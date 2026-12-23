@@ -147,6 +147,10 @@ class InstallRow:
     #: WS-STU I9a. The owner of the app. The door runs the DRAFT for the owner,
     #: so an `org` need never counts an install for them (:func:`owns`).
     owner_email: str | None = None
+    #: SHARE-1a. The roles that ``package_install.role_map`` of THIS install
+    #: gives the viewer of the read (:func:`member_roles`). The row never holds
+    #: the map, because the map holds the addresses of other members.
+    roles: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -718,7 +722,8 @@ ORG_INSTALLS_SQL = (
     " package_install.scope_kind, package_install.scope_subject,"
     " package_install.created_at,"
     " CASE WHEN package_install.version IS NULL THEN a.manifest ELSE v.manifest END,"
-    " package_install.version, v.review_status, lower(a.owner_email)"
+    " package_install.version, v.review_status, lower(a.owner_email),"
+    " package_install.role_map"
     + INSTALL_LIVE_FROM_SQL
 )
 
@@ -779,13 +784,38 @@ def system_contributions() -> dict[str, tuple[SystemContribution, ...]]:
     return load_contributes()
 
 
-def _install_row(r: Any) -> InstallRow:
-    """One row of :data:`INSTALLS_SQL` as an :class:`InstallRow`."""
+def member_roles(raw: Any, viewer: str, groups: Iterable[str]) -> frozenset[str]:
+    """SHARE-1a. The roles that the stored role map *raw* gives *viewer*: each
+    role that names the address, a ``group:<slug>`` subject of *groups*, or
+    ``org``. The caller sees the install already, so ``org`` holds it.
+
+    Pure. *groups* are the groups that the read of the installs used, so this
+    runs no second group query. *raw* is ``{role: [subject, ...]}`` as
+    ``store.set_role_map`` wrote it. A map or a list of another shape gives no
+    role (fail closed). ``InstalledApp.roles`` keeps only the names that the
+    installed version knows."""
+    if isinstance(raw, str | bytes):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return frozenset()
+    if not isinstance(raw, Mapping) or "@" not in viewer:
+        return frozenset()
+    mine = {viewer, "org", *groups}
+    return frozenset(str(role) for role, subjects in raw.items()
+                     if isinstance(subjects, list)
+                     and any(isinstance(s, str) and s in mine for s in subjects))
+
+
+def _install_row(r: Any, viewer: str = "", groups: Iterable[str] = ()) -> InstallRow:
+    """One row of :data:`INSTALLS_SQL` as an :class:`InstallRow`. SHARE-1a: the
+    role map ends here, as the roles of *viewer*."""
     return InstallRow(id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
                       scope_subject=str(r[3]), created_at=r[4], manifest=r[5],
                       version=None if r[6] is None else int(r[6]),
                       review_status=None if r[7] is None else str(r[7]),
-                      owner_email=None if r[8] is None else str(r[8]))
+                      owner_email=None if r[8] is None else str(r[8]),
+                      roles=member_roles(r[9], viewer, groups) if len(r) > 9 else frozenset())
 
 
 async def org_installs(db: Any) -> list[InstallRow]:
@@ -798,7 +828,7 @@ async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[Ins
     """The installs that *viewer* sees, in the bound org (step 2)."""
     rows = (await db.execute(text(INSTALLS_SQL), {
         "viewer": viewer, "groups": list(groups)})).all()
-    return [_install_row(r) for r in rows]
+    return [_install_row(r, viewer, groups) for r in rows]
 
 
 #: WS-STU D13c. The live version of one Studio package of the bound org: its
@@ -915,7 +945,7 @@ async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> InstallRo
     groups = sorted(await my_groups(db, member))
     row = (await db.execute(text(INSTALL_SEEN_SQL), {
         "viewer": member, "groups": groups, "install": install})).first()
-    return None if row is None else _install_row(row)
+    return None if row is None else _install_row(row, member, groups)
 
 
 async def named_in_org(db: Any, provider: str) -> bool:
