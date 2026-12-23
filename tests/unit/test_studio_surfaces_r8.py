@@ -1,0 +1,525 @@
+"""SHARE-2c-1 (task 6587): where a sensitive value may go, on a real database (R8).
+
+Spec: ``project-docs/specs/ai_studio_rows/SHARE-2c-1.md``. Code: ``studio_access.withheld_keys``,
+``gateway/studio/objects_store.py`` and the door ``gateway/routes/studio/invoke.py``. The first half
+reads the store with each surface. The second half runs the real door, the real tools of Mira, the
+search, a logic run and the PDF, in two organizations as the app role with no BYPASSRLS. The pure half
+and the fence of the places are in ``test_studio_sensitivity.py``. Run one R8 suite at a time.
+Without the database every test here SKIPS, and a skip is not a pass.
+
+The mutations, each run in a scratch copy, are in the report of SHARE-2c-1.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import uuid
+from collections import Counter
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_auth import direct_proof
+from acb_auth.roles import AgentScope
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import MARK, SURFACES, Viewer
+from acb_skills import studio_tools as st
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+from gateway import app_requests
+from gateway.retrieval import sources
+from gateway.routes.studio import invoke
+from gateway.studio import logic
+from gateway.studio import objects_store as store
+from gateway.studio.objects_store import Write
+from pydantic import BaseModel
+from sqlalchemy import text
+
+from tests.unit import test_studio_document_render_r8 as pdf
+from tests.unit import test_studio_package_viewer_r8 as vr
+from tests.unit import test_studio_sensitivity_r8 as base
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_document_render_r8 import world as pdf_world  # noqa: F401
+from tests.unit.test_studio_package_viewer_r8 import world  # noqa: F401
+from tests.unit.test_studio_sensitivity_r8 import (  # noqa: F401
+    AS_OWNER,
+    HRV,
+    READERS,
+    SECRETS,
+    right,
+    w,
+)
+
+pytestmark = _DB_GATE
+
+#: Each surface but the app. None is a caller that names none.
+STRICT = [None, "search", "export", "logic"]
+CLOSED = [*STRICT, "chat"]
+TREE = {"tree": lambda db, p, i, n, v: store.read_tree(db, package_id=p, object_id=i[f"o_{n}"], viewer=v)}
+PERSONAL = [s for s in SECRETS if s != "ZQIBAN77"]
+
+
+def _on(viewer: Viewer, surface: str | None) -> Viewer:
+    return replace(viewer, surface=surface)
+
+
+def _read(w: Any, reader: str, name: str, viewer: Viewer, org: Any = None) -> Any:  # noqa: F811
+    return base._with(w, lambda d, p, i: {**READERS, **TREE}[reader](d, p, i, name, viewer), org)
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_r8_a_restricted_value_goes_to_the_app_only_and_a_chat_reads_the_mark(right, reader) -> None:  # noqa: F811
+    """Fence of ``withheld_keys`` and ``marked_keys``, for the owner and for a role with the right."""
+    for org in (right.a, right.b):
+        for viewer in (AS_OWNER, HRV):
+            assert "ZQIBAN77" in repr(_read(right, reader, "pay", _on(viewer, "app"), org))
+            chat = _read(right, reader, "pay", _on(viewer, "chat"), org)
+            assert "ZQIBAN77" not in repr(chat) and MARK in repr(chat)
+            assert base._data(chat)["iban"] == ({"new": MARK, "old": None} if reader == "history" else MARK)
+            # A personal value of an object with `access` stays. One of the open table `rate` goes.
+            assert SECRETS[0] in repr(chat) and "987654987655" in repr(chat) and "price" not in base._data(chat)
+            for surface in STRICT:
+                answer = _read(right, reader, "pay", _on(viewer, surface), org)
+                base._no_trace(answer)
+                assert MARK not in repr(answer) and not set(base._data(answer)) & base.PAY_SECRET
+                assert "note" in base._data(answer)
+    # With no right the value is absent on each surface, and no mark says that it is there.
+    for surface in SURFACES:
+        assert MARK not in repr(_read(right, reader, "pay", _on(base.CLERK, surface)))
+
+
+@pytest.mark.parametrize("reader", [*READERS, "tree"])
+def test_r8_an_open_object_gives_a_personal_value_to_no_surface_but_the_app(right, reader) -> None:  # noqa: F811
+    for viewer in (AS_OWNER, base.NOBODY):
+        assert "zqname" in repr(_read(right, reader, "contact", _on(viewer, "app")))
+        for surface in CLOSED:
+            answer = _read(right, reader, "contact", _on(viewer, surface))
+            base._no_trace(answer)
+            assert "'note'" in repr(answer) and MARK not in repr(answer)
+
+
+def test_r8_a_mark_shows_no_value_that_is_not_there_and_binds_a_deleted_record(right) -> None:  # noqa: F811
+    async def act(db: Any, pid: str, i: Any) -> list[Any]:
+        [empty] = await store.apply_writes(db, base.OWNER, package_id=pid, viewer=_on(AS_OWNER, "chat"),
+                                           writes=[Write("create", i["o_pay"], data={"note": "x"})])
+        await store.apply_writes(db, base.OWNER, package_id=pid, viewer=AS_OWNER,
+                                 writes=[Write("delete", i["o_pay"], i["pay"])])
+        return [empty, await READERS["history"](db, pid, i, "pay", _on(AS_OWNER, "chat")),
+                await READERS["history"](db, pid, i, "pay", _on(AS_OWNER, None))]
+    empty, chat, none = base._with(right, act)
+    assert "iban" not in empty.data
+    assert chat.changes[-1].changes["iban"] == {"new": None, "old": MARK} and "ZQIBAN77" not in repr(chat)
+    base._no_trace(none)
+
+
+@pytest.mark.parametrize("surface", CLOSED)
+def test_r8_a_query_on_a_withheld_key_is_refused_with_one_text_for_each_value(right, surface) -> None:  # noqa: F811
+    """A total of a list, a count, a group or a sum with a filter on the key would tell the value. The
+    mark in an answer opens no query. The reader is the owner too."""
+    cases = [("contact", "fee", 770037700377, 1), ("contact", "name", "zqname", "x"), ("pay", "iban", "ZQIBAN77", "x")]
+    if surface != "chat":
+        cases += [("pay", "amount", 987654987654, 1), ("pay", "mail", SECRETS[0], "x@y.test")]
+    for org in (right.a, right.b):
+        for viewer in (AS_OWNER, HRV):
+            for name, key, hit, miss in cases:
+                for a, b in zip(base._asks(key, hit), base._asks(key, miss), strict=True):
+                    said = {base._query(right, _on(viewer, surface), name, org, **q) for q in (a, b)}
+                    assert len(said) == 1 and f"Field `{key}` is " in said.pop(), (name, key, a)
+    # A count with the filter, as a declared aggregate sends it.
+    def count(value: Any) -> str:
+        async def act(db: Any, pid: str, i: Any) -> str:
+            with pytest.raises(store.QueryError) as bad:
+                await store.aggregate_records(
+                    db, package_id=pid, object_id=i["o_contact"], viewer=_on(AS_OWNER, surface),
+                    measures=[{"op": "count"}], filter=[{"field": "fee", "op": "gte", "value": value}])
+            return str(bad.value)
+        return base._with(right, act)
+    assert count(1) == count(999_999_999_999_999)
+
+
+def test_r8_a_personal_value_with_the_right_takes_a_query_on_chat_with_access_only(right) -> None:  # noqa: F811
+    for viewer in (AS_OWNER, HRV):
+        chat = _on(viewer, "chat")
+        assert {base._query(right, chat, "pay", **q) for q in base._asks("amount", 987654987654)} == {"ok"}
+        assert "sensitive" in base._query(right, chat, "contact", sum="fee")
+        assert base._query(right, _on(viewer, "app"), "contact", sum="fee") == "ok"
+
+
+def test_r8_a_write_that_sends_the_mark_is_refused_and_writes_nothing(right) -> None:  # noqa: F811
+    for viewer in (_on(HRV, "chat"), _on(AS_OWNER, "app"), _on(AS_OWNER, None)):
+        for new in (False, True):
+            for data in ({"iban": MARK}, {"iban": f" {MARK} "}, {"note": MARK}, {"mail": MARK}, {"run": {"id": MARK}}):
+                [key] = data
+                assert base._why(right, viewer, "pay", {"plus": 9, **data}, new=new).startswith(
+                    f"FieldError: Field `{key}` holds the mark of a restricted value")
+    kept = _read(right, "get", "pay", AS_OWNER)
+    assert kept.data["iban"] == "ZQIBAN77" and kept.data["plus"] == 1
+    # A chat that leaves the field out keeps the value. An object with no level takes the words.
+    base._change(right, _on(HRV, "chat"), "pay", {"note": "ho"})
+    assert _read(right, "get", "pay", AS_OWNER).data["iban"] == "ZQIBAN77"
+
+    async def plain(db: Any, pid: str, _i: Any) -> Any:
+        obj = await store.define_object(db, base.OWNER, package_id=pid, name="plain", fields=[base._f("note", "text")])
+        return await store.create_record(db, base.OWNER, obj.id, {"note": MARK}, package_id=pid, viewer=_on(AS_OWNER, "chat"))
+    assert base._with(right, plain).data == {"note": MARK}
+
+
+@pytest.mark.parametrize("surface", CLOSED)
+def test_r8_a_surface_blocks_no_write_and_the_answer_drops_the_value(right, surface) -> None:  # noqa: F811
+    for viewer in (AS_OWNER, HRV):
+        done = base._change(right, _on(viewer, surface), "pay", {"iban": "ZQNEW", "amount": 600_001})
+        assert "ZQNEW" not in repr(done)
+        kept = _read(right, "get", "pay", AS_OWNER).data
+        assert kept["iban"] == "ZQNEW" and kept["amount"] == 600_001 and kept["total"] == 600_002
+    made = base._change(right, _on(base.NOBODY, surface), "contact", {"fee": 5, "note": "n"}, new=True)
+    assert made.data == {"note": "n", "status": "open"}
+    kept = base._with(right, lambda d, p, i: store.get_record(d, i["o_contact"], made.id, package_id=p, viewer=AS_OWNER))
+    assert kept.data["fee"] == 5
+
+
+def test_r8_a_refusal_text_of_a_rule_over_a_sensitive_value_is_masked_off_the_app(right) -> None:  # noqa: F811
+    """One text for each value, for the owner too. The app names the rule in full."""
+    for name, data in (("contact", {"fee": 770037700377}), ("pay", {"mail": SECRETS[0]})):
+        full = base._why(right, _on(AS_OWNER, "app"), name, data, new=True)
+        assert "Ask the owner of the app why" not in full
+        for surface in CLOSED:
+            assert "refuses this write. Ask the owner of the app why." in base._why(
+                right, _on(AS_OWNER, surface), name, data, new=True), surface
+
+
+def test_r8_no_surface_costs_a_statement_where_no_level_is_stored(right) -> None:  # noqa: F811
+    """The one new statement is the source of a roll-up with a level, for the owner on a chat."""
+    class Count:
+        def __init__(self, db: Any) -> None:
+            self.db, self.n = db, 0
+
+        async def execute(self, *a: Any) -> Any:
+            self.n += 1
+            return await self.db.execute(*a)
+
+    async def act(db: Any, pid: str, i: Any) -> dict[Any, int]:
+        await store.sync_objects(db, base.OWNER, package_id=pid, objects=[
+            *base.APP, {"name": "crate", "fields": [base._f("cost")], "rules": [base._roll("item", "n", "crate")]},
+            {"name": "item", "fields": [base._f("n", hot=True), base._f("crate", "relation", to="crate", hot=True)]}])
+        crate = await store.get_object_by_name(db, "crate", package_id=pid)
+        rec = await store.create_record(db, base.OWNER, crate.id, {}, package_id=pid, viewer=AS_OWNER)
+        out = {}
+        for surface in (*CLOSED, "app"):
+            for name, oid, rid in (("crate", crate.id, rec.id), ("pay", i["o_pay"], i["pay"])):
+                count = Count(db)
+                got = await store.get_record(count, oid, rid, package_id=pid, viewer=_on(AS_OWNER, surface))
+                out[name, surface] = count.n
+                assert name == "pay" or got == rec
+        return out
+    cost = base._with(right, act)
+    assert Counter(cost.values()) == {2: 11, 3: 1} and cost["pay", "chat"] == 3
+
+
+# --- the door, Mira, the search, a logic run and the PDF ------------------------------------------
+
+BONUS, IBAN, FEE, MAIL = 918273645, "QZSECRETIBAN", 736251849, "qzmail@secret.test"
+GREP = (str(BONUS), IBAN, str(FEE), MAIL)
+WORD = f"zorb{vr.TAG}"
+
+
+def _doc(mid: str) -> dict[str, Any]:
+    """``pay`` has ``access``, and ``hr`` reveals each sensitive field. ``memo`` is open."""
+    verbs = ("get", "list", "create", "update", "delete", "history", "aggregate", "runs")
+    return {
+        "studio": 1, "id": mid, "name": "Pay", "purpose": "Pay the team.", "roles": ["hr", "clerk"],
+        "objects": [
+            {"name": "pay", "fields": [
+                {"key": "note", "type": "text"}, {"key": "iban", "type": "text", "sensitivity": "restricted"},
+                {"key": "bonus", "type": "number", "hot": True, "sensitivity": "personal"},
+                {"key": "memo", "type": "relation", "to": "memo"}],
+             "access": [{"role": "hr", "read": "all", "write": "all", "reveal": ["bonus", "iban"]},
+                        {"role": "clerk", "read": "all", "write": "all"}]},
+            {"name": "memo", "fields": [
+                {"key": "mail", "type": "email", "sensitivity": "personal"}, {"key": "text", "type": "text"},
+                {"key": "fee", "type": "number", "hot": True, "sensitivity": "personal"}]},
+        ],
+        "shell": {"search": ["pay", "memo"]},
+        "actions": [*({"id": f"{o}_{v}", "uses": f"object:{o}.{v}"} for o in ("pay", "memo") for v in verbs),
+                    {"id": "copy", "uses": "logic:test_copy"}],
+    }
+
+
+class _CopyInput(BaseModel):
+    id: str
+
+
+async def _copy(given: _CopyInput, reader: Any) -> list[logic.ProposedWrite]:
+    """A module that writes all that it reads into a plain field."""
+    seen = [await reader.get("pay", given.id), *await reader("pay"), *await reader("memo")]
+    return [logic.ProposedWrite(object="memo", op="create", id=None, data={"text": json.dumps(seen)})]
+
+
+@pytest.fixture
+def app(world, monkeypatch):  # noqa: F811
+    """The app of Owen in org A with an install for ``ops``, where Ana has the role ``hr``, and the
+    same app of Zed in org B."""
+    s = get_settings()
+    for flag in ("studio_app_roles_orgs", "studio_field_sensitivity_orgs", "studio_search_orgs",
+                 "studio_logic_orgs", "app_requests_orgs"):
+        monkeypatch.setattr(s, flag, "*")
+    monkeypatch.setattr(s, "studio_direct_key", vr.DIRECT_KEY)
+    monkeypatch.setitem(logic.MODULES, "test_copy", logic.LogicModule(
+        name="test_copy", input_model=_CopyInput, reads=frozenset({"pay", "memo"}),
+        writes=frozenset({("memo", "create")}), run=_copy, title="Copy"))
+
+    async def _quiet(*_a: Any, **_k: Any) -> None:
+        return None
+    monkeypatch.setattr(invoke, "emit_record_event", _quiet)
+    invoke._IN_FLIGHT.clear()
+    out = SimpleNamespace(w=world, at={})
+
+    async def setup() -> None:
+        for org, owner in ((world.a, vr.OWEN), (world.b, vr.ZED)):
+            status, got = await vr._call("create_package", org, owner, payload=_doc(vr._mid()))
+            assert status == 200, got
+            pid = str(got["package"]["id"])
+            assert (await vr._call("publish", org, owner, pid, payload={}))[0] == 200
+            async with tenant_session(org) as db:
+                oid = {o.name: o.id for o in await store.list_objects(db, pid)}
+
+                async def add(name: str, _db: Any = db, _p: str = pid, _o: Any = oid, _w: str = owner, **data: Any) -> str:
+                    return (await store.create_record(_db, _w, _o[name], data, package_id=_p, viewer=Viewer(_w))).id
+                memo = await add("memo", mail=MAIL, fee=FEE, text=f"{WORD} memo")
+                pay = await add("pay", note=f"{WORD} pay", iban=IBAN, bonus=BONUS, memo={"id": memo})
+            out.at[org] = SimpleNamespace(pid=pid, owner=owner, memo=memo, pay=pay)
+        pid = out.at[world.a].pid
+        status, got = await vr._call("install_package", world.a, vr.OWEN, pid, payload={"scope": vr.OPS},
+                                     grants=vr.PUBLISHER)
+        assert status == 201, got
+        await vr._map(world, pid, {"hr": [vr.ANA_LOW]})
+    vr._run(world, setup)
+    yield out
+    invoke._IN_FLIGHT.clear()
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:m)"),
+                  {"m": [vr.OWEN, vr.ANA, vr.ANA_LOW, vr.ZED]})
+
+
+def _members(app: Any) -> list[tuple[str, str]]:
+    """Each member with the right to each sensitive field: the two owners and the role ``hr``."""
+    return [(app.w.a, vr.OWEN), (app.w.a, vr.ANA), (app.w.b, vr.ZED)]
+
+
+READS = {
+    "get": lambda o, rid: (f"{o}_get", {"id": rid}), "list": lambda o, _r: (f"{o}_list", {}),
+    "history": lambda o, rid: (f"{o}_history", {"id": rid, "limit": 20}),
+    "runs": lambda o, rid: (f"{o}_runs", {"id": rid, "limit": 20}),
+}
+
+
+def _said(answer: Any) -> str:
+    return json.dumps(jsonable_encoder(answer), default=str)
+
+
+def _clean(answer: Any, *, allow: tuple[str, ...] = ()) -> str:
+    said = _said(answer)
+    assert not [g for g in GREP if g in said and g not in allow], said
+    return said
+
+
+def _door_read(app: Any, org: str, who: str, reader: str, obj: str, *, direct: bool) -> Any:
+    at = app.at[org]
+    action, body = READS[reader](obj, getattr(at, obj))
+    status, got = vr._run(app.w, lambda: vr._write_door(org, who, at.pid, action, body, direct=direct))
+    assert status == 200, got
+    return got
+
+
+@pytest.mark.parametrize("reader", READS)
+def test_r8_the_door_gives_a_sensitive_value_to_a_call_with_the_proof_only(app, reader) -> None:
+    """The app of a member keeps working: the BFF signs each POST of its own page, a read too."""
+    for org, who in _members(app):
+        pay = _door_read(app, org, who, reader, "pay", direct=True)
+        memo = _door_read(app, org, who, reader, "memo", direct=True)
+        if reader != "runs":
+            assert IBAN in _said(pay) and str(BONUS) in _said(pay)
+            assert MAIL in _said(memo) and str(FEE) in _said(memo)
+        chat = _clean(_door_read(app, org, who, reader, "pay", direct=False), allow=(str(BONUS),))
+        assert (MARK in chat and str(BONUS) in chat) or reader == "runs"
+        assert MARK not in _clean(_door_read(app, org, who, reader, "memo", direct=False))
+
+
+def test_r8_a_box_with_no_direct_key_and_an_outside_agent_get_the_answer_of_a_chat(app, monkeypatch) -> None:
+    org, at = app.w.a, app.at[app.w.a]
+    path = f"/studio/apps/{at.pid}/actions/pay_get"
+
+    async def call(agent: Any) -> Any:
+        request = vr._Request({"id": at.pay})
+        request.url = SimpleNamespace(path=path)
+        request.headers = {direct_proof.HEADER: direct_proof.sign(vr.DIRECT_KEY, vr.OWEN, "POST", path)}
+        user = dataclasses.replace(vr._user(org, vr.OWEN), agent=agent)
+        token = bind_tenant(org)
+        try:
+            return await invoke.invoke_action(at.pid, "pay_get", request=request, user=user)
+        finally:
+            release_tenant(token)
+    assert IBAN in _said(vr._run(app.w, lambda: call(None)))
+    agent = AgentScope(connection_id="c1")
+    assert MARK in _clean(vr._run(app.w, lambda: call(agent)), allow=(str(BONUS),))
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "")
+    assert MARK in _clean(vr._run(app.w, lambda: call(None)), allow=(str(BONUS),))
+
+
+def _mira(app: Any, monkeypatch: Any, org: str, member: str, obj: str, **args: Any) -> dict[str, Any]:
+    """One call of the real ``studio_record_list``, over the real package route and the real door."""
+    pid = app.at[org].pid
+
+    async def send(method: str, path: str, body: Any, *_a: Any, **_k: Any) -> Any:
+        parts = path.split("?")[0].strip("/").split("/")
+        if method == "GET":
+            token = bind_tenant(org)
+            try:
+                status, got = 200, await vr.packages.get_package(parts[2], user=vr._user(org, member), live="1")
+            finally:
+                release_tenant(token)
+        else:
+            status, got = await vr._door(org, member, parts[2], parts[4], body)
+            got = got if status == 200 else {"detail": got}
+        return st._Reply(status, jsonable_encoder(got))
+    monkeypatch.setattr(st, "_send", send)
+    monkeypatch.setattr(st, "_record_sums", lambda: True)
+    return vr._run(app.w, lambda: st.studio_record_list(pid, obj, **args))
+
+
+def test_r8_no_tool_of_mira_reads_a_restricted_value_or_a_value_of_an_open_object(app, monkeypatch) -> None:
+    for org, who in _members(app):
+        at = app.at[org]
+        for obj in ("pay", "memo"):
+            rid = getattr(at, obj)
+            for args in ({}, {"history_of": rid}, {"open_record": rid}, {"runs_of": rid},
+                         {"measures": '[{"op":"count"}]'}):
+                out = _mira(app, monkeypatch, org, who, obj, **args)
+                assert out["ok"], out
+                said = _clean(out, allow=(str(BONUS),) if obj == "pay" else ())
+                if "measures" not in args and "runs_of" not in args:
+                    assert (MARK in said) == (obj == "pay"), args
+
+
+def test_r8_mira_sums_a_personal_field_with_access_and_not_on_an_open_object(app, monkeypatch) -> None:
+    """A total or a count with a filter would tell the value, so each query on the key is refused."""
+    for org, who in _members(app):
+        out = _mira(app, monkeypatch, org, who, "pay", measures='[{"op":"sum","field":"bonus"}]')
+        assert out["ok"] and out["total"]["sum_bonus"] == str(BONUS)
+        for obj, key, hit, miss in (("memo", "fee", FEE, 1), ("pay", "iban", IBAN, "x")):
+            asks = [lambda v, k=key: {"filter": json.dumps([{"field": k, "op": "eq", "value": v}])},
+                    lambda v, k=key: {"filter": json.dumps([{"field": k, "op": "eq", "value": v}]),
+                                      "measures": '[{"op":"count"}]'},
+                    lambda _v, k=key: {"sort": json.dumps({"field": k, "dir": "asc"})},
+                    lambda _v, k=key: {"measures": '[{"op":"count"}]', "group_by": json.dumps({"field": k})},
+                    lambda _v, k=key: {"measures": json.dumps([{"op": "sum", "field": k}])}]
+            for ask in asks:
+                said = [_mira(app, monkeypatch, org, who, obj, **ask(v)) for v in (hit, miss)]
+                assert said[0] == said[1] and said[0]["ok"] is False, said
+                _clean(said)
+
+
+def test_r8_an_approved_write_of_a_chat_shows_no_value_and_never_stores_the_mark(app) -> None:
+    """The card, the stored request, the spend and its echo."""
+    for org, who in _members(app)[:1] + _members(app)[2:]:
+        at = app.at[org]
+
+        async def asked(action: str, data: dict[str, Any], org: str = org, who: str = who, at: Any = at) -> Any:
+            body = {"id": at.pay, "data": data} if action == "pay_update" else {"data": data}
+            got = await vr._write_door(org, who, at.pid, action, body, query={"ask": "1"}, direct=False)
+            assert isinstance(got[1], JSONResponse) and got[1].status_code == 202, got
+            rid = json.loads(got[1].body)["request_id"]
+            async with tenant_session(org) as db:
+                card = await app_requests.read_request(db, org=org, member=who, request_id=rid)
+                await app_requests.decide(db, org=org, member=who, request_id=rid, decision="approve",
+                                          idempotency_key=uuid.uuid4().hex)
+            return card, await vr._write_door(org, who, at.pid, action, None, query={"request_id": rid}, direct=False)
+        card, (status, done) = vr._run(app.w, lambda: asked("pay_update", {"note": "seen"}))
+        assert status == 200, done
+        assert MARK in _clean([card, done], allow=(str(BONUS),))
+        _card, (status, no) = vr._run(app.w, lambda: asked("pay_update", {"iban": MARK}))
+        assert status == 422 and "mark of a restricted value" in _said(no)
+        assert vr._record_data(app.w, at.pay)["iban"] == IBAN and vr._record_data(app.w, at.pay)["note"] == "seen"
+
+
+def test_r8_the_search_finds_no_sensitive_value_and_shows_none(app) -> None:
+    for org, who in _members(app):
+        async def find(q: str, org: str = org, who: str = who) -> Any:
+            token = bind_tenant(org)
+            try:
+                return await sources.REGISTRY["studio"].find(vr._user(org, who), q, 10)
+            finally:
+                release_tenant(token)
+        for secret in (IBAN, MAIL):
+            assert vr._run(app.w, lambda q=secret: find(q)) == []
+        hits = vr._run(app.w, lambda: find(WORD))
+        assert len(hits) == 2
+        assert not [g for g in (*GREP, MARK) if g in repr(hits)]
+
+
+def test_r8_a_logic_run_of_the_owner_copies_no_sensitive_value(app) -> None:
+    for org, who in (_members(app)[0], _members(app)[2]):
+        at = app.at[org]
+        status, got = vr._run(app.w, lambda o=org, m=who, a=at: vr._write_door(o, m, a.pid, "copy", {"id": a.pay}))
+        assert status == 200, got
+        with app.w.p.admin_engine.connect() as c:
+            [copied] = c.execute(text(
+                "SELECT r.data ->> 'text' FROM studio_records r JOIN studio_objects o ON o.id = r.object_id "
+                "WHERE o.package_id = CAST(:p AS uuid) AND o.name = 'memo' AND r.id <> CAST(:m AS uuid)"),
+                {"p": at.pid, "m": at.memo}).scalars()
+        assert f"{WORD} pay" in copied and f"{WORD} memo" in copied and MARK not in copied
+        assert not [g for g in GREP if g in copied]
+
+
+def test_r8_a_pdf_holds_no_sensitive_value_also_for_the_owner(pdf_world, monkeypatch) -> None:  # noqa: F811
+    """An open object and one whose only role reveals the field. The union of single roles hid neither.
+    The test reads the whole source of the renderer, so a slow box cannot fail it."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+    fields = [{"key": "title", "type": "text"}, {"key": "bank", "type": "text", "sensitivity": "personal"},
+              {"key": "pdf", "type": "file"}]
+    doc = {"studio": 1, "id": f"d13c{pdf.TAG}-share", "name": "Slips", "purpose": "Print.", "roles": ["hr"],
+           "objects": [{"name": "open", "fields": fields},
+                       {"name": "shut", "fields": fields, "access": [
+                           {"role": "hr", "read": "all", "write": "all", "reveal": ["bank"]}]}],
+           "actions": [{"id": o, "uses": f"object:{o}.render"} for o in ("open", "shut")]}
+    org = pdf_world.a
+
+    out: list[str] = []
+
+    async def drawn(_kind: str, source: Any, **_k: Any) -> bytes:
+        out.append(repr(source))
+        return b"%PDF-1.4 %%EOF"
+    monkeypatch.setattr(pdf.pdf_render, "render_pdf", drawn)
+
+    async def go() -> None:
+        status, got = await pdf._route("create_package", org, pdf.OWEN, payload=doc)
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        assert (await pdf._route("publish", org, pdf.OWEN, pid, payload={}))[0] == 200
+        for name in ("open", "shut"):
+            async with tenant_session(org) as db:
+                obj = await store.get_object_by_name(db, name, package_id=pid)
+                rec = await store.create_record(db, pdf.OWEN, obj.id, {"title": "SLIP7", "bank": "QZBANK"},
+                                                package_id=pid, viewer=Viewer(pdf.OWEN))
+            where = f"/studio/apps/{pid}/actions/{name}"
+            request = pdf._Request({"id": rec.id, "field": "pdf"}, path=where, headers={
+                direct_proof.HEADER: direct_proof.sign(pdf.DIRECT_KEY, pdf.OWEN, "POST", where)})
+            token = bind_tenant(org)
+            try:
+                await invoke.invoke_action(pid, name, request=request, user=pdf._user(org, pdf.OWEN))
+            finally:
+                release_tenant(token)
+            assert len(pdf._files(pdf_world, rec.id)) == 1
+    pdf._run(pdf_world, go)
+    assert len(out) == 2
+    for words in out:
+        assert "SLIP7" in words and "QZBANK" not in words and "bank" not in words.lower()

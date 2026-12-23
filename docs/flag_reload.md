@@ -2508,11 +2508,18 @@ A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
-⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
-level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
-value may go. Until SHARE-2c, the chat, the search and the export give a value to
-each viewer with the right. Code from
-before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
+⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
+decides who may read a value, and SHARE-2c-1 decides where the value may go.
+Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
+from before SHARE-2c-2 can title a card with a value. Code from before SHARE-2a
+ignores the level, and it drops a grant that has `reveal`.
+
+⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
+direct proof. The app then reads `[restricted]`, and an open object shows no
+`personal` value.
+
+⚠️ A PDF from before a raise keeps the old value. The owner still opens it. Make the
+PDF again after the raise, and the new file replaces the old one.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who

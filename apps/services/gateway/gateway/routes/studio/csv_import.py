@@ -31,7 +31,7 @@ different digest, or none, answers 409 ``approval_required`` with the digest
 and writes nothing.
 
 **Row rules.** Each row is a create write through ``batch_store.run_chunk``,
-which passes ``Viewer(member)`` to ``apply_writes``. So the row rules and the
+which passes the ``Viewer`` of the member, on the surface ``app``, to ``apply_writes``. So the row rules and the
 caps bind a row as they bind a write of the door. A refused row fails ONE item
 and the import goes on. A chunk is :data:`~gateway.studio.batch_store.CHUNK_WRITES`
 writes, and each chunk is its own transaction, so the org lock is free

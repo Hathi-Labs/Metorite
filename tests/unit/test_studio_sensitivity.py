@@ -113,12 +113,150 @@ def test_a_grant_hides_each_sensitive_key_that_it_does_not_reveal() -> None:
     assert sa.scope_for(grants, viewer, owner=True, sensitive=keys).open
 
 
-def test_only_an_open_object_withholds_a_value_and_never_from_its_owner() -> None:
-    """The one seam of SHARE-2c."""
-    levels = {"iban": "restricted", "mail": "personal"}
-    assert sa.withheld_keys(levels, owner=False, is_open=True) == set(levels)
-    assert not sa.withheld_keys(levels, owner=True, is_open=True)
-    assert not sa.withheld_keys(levels, owner=False, is_open=False)
+OPEN_LEVELS = {"iban": "restricted", "mail": "personal"}
+
+
+@pytest.mark.parametrize(("surface", "is_open", "absent", "marked"), [
+    ("app", False, set(), set()), ("app", True, set(), set()),
+    ("chat", False, set(), {"iban"}), ("chat", True, {"iban", "mail"}, set()),
+    *((s, o, {"iban", "mail"}, set()) for s in ("search", "export", "logic", None) for o in (True, False))])
+def test_the_surface_table(surface: Any, is_open: bool, absent: set[str], marked: set[str]) -> None:
+    """SHARE-2c. The table of the spec, for a viewer who has the right, the owner too."""
+    for owner in (True, False):
+        left = sa.withheld_keys(OPEN_LEVELS, surface, owner=owner, is_open=is_open)
+        marks = sa.marked_keys(OPEN_LEVELS, surface, is_open=is_open)
+        assert marks == marked and marks <= left
+        # An open object holds no restricted field. A level that this code does not know fails closed.
+        assert left - marks == ({"iban"} if surface == "app" and is_open and not owner else absent)
+        assert not sa.withheld_keys({}, surface, owner=owner, is_open=is_open)
+    assert sa.quiet_keys(OPEN_LEVELS, surface) == (set() if surface == "app" else set(OPEN_LEVELS))
+
+
+def test_a_viewer_has_no_surface_until_a_caller_names_one() -> None:
+    assert sa.Viewer("m@pay.test").surface is None
+    for bad in ("App", "", "web"):
+        with pytest.raises(ValueError, match="surface"):
+            sa.Viewer("m@pay.test", surface=bad)
+
+
+def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
+    for sent in (sa.MARK, f" {sa.MARK} ", ["a", sa.MARK], {"id": sa.MARK}, [{"minor": 1, "x": [sa.MARK]}]):
+        assert sa.holds_mark(sent), sent
+    for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
+        assert not sa.holds_mark(sent), sent
+
+
+#: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
+#: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
+GATEWAY = "apps/services/gateway/gateway"
+VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
+    ("routes/crm/form_module.py", ""): ["none"],
+    ("routes/crm/own_modules.py", "_viewer"): ["none"],
+    ("routes/crm/products.py", "_viewer"): ["none"],
+    ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
+    ("routes/studio/files.py", "_read"): ["none"],
+    ("routes/studio/invoke.py", "_check"): ["none"],
+    ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
+    ("routes/studio/invoke.py", "_plan_title"): ["none"],
+    ("routes/studio/invoke.py", "_record_before"): ["SURFACE_CHAT"],
+    ("routes/studio/invoke.py", "_record_unmoved"): ["none", "none"],
+    ("routes/studio/invoke.py", "_render_read"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_render_store"): ["SURFACE_EXPORT"],
+    ("routes/studio/invoke.py", "_row_viewer"): ["surface", "surface"],
+    ("routes/studio/invoke.py", "_run_as_session"): ["none"],
+    ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
+    ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
+    ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/graph_records.py", "open_records"): ["none"],
+    ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
+    ("studio/objects_store.py", "_check_cross_relations"): ["none"],
+    ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
+    **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
+    ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
+    ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
+}
+#: The places that may name the surface `app`.
+APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+#: A call that builds a viewer, and the place of its positional surface.
+_BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
+
+
+def _surface_sites(words: str) -> tuple[dict[str, list[str]], set[str]]:
+    """The surfaces that each top-level function of *words* names, and the functions that name `app`."""
+    tree, sites, app = ast.parse(words), {}, set()
+    for top in tree.body:
+        name = getattr(top, "name", "")
+        for n in ast.walk(top):
+            if isinstance(n, ast.ImportFrom) and any(a.name in _BUILDERS and a.asname for a in n.names):
+                sites.setdefault(name, []).append("an alias of a builder")
+            if isinstance(n, (ast.Name, ast.Attribute)) and ast.unparse(n).endswith("SURFACE_APP"):
+                app.add(name)
+            if isinstance(n, ast.Attribute) and n.attr == "surface" and isinstance(n.ctx, ast.Store):
+                sites.setdefault(f"{name} sets", []).append(ast.unparse(n))
+            if not isinstance(n, ast.Call):
+                continue
+            call = ast.unparse(n.func).rpartition(".")[2]
+            named = [ast.unparse(k.value) for k in n.keywords if k.arg in ("surface", None)]
+            if call in _BUILDERS:
+                at = _BUILDERS[call]
+                place = [ast.unparse(n.args[at])] if at is not None and len(n.args) > at else []
+                sites.setdefault(name, []).append((named or place or ["none"])[0])
+                if "'app'" in (named or place):
+                    app.add(name)
+            elif call == "replace" and any(k.arg == "surface" for k in n.keywords):
+                sites.setdefault(name, []).append(f"replace {named}")
+    return sites, app
+
+
+def _all_sites() -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
+    root, sites, app = Path(__file__).resolve().parents[2], {}, set()
+    for part in ("apps", "packages", "scripts"):
+        for path in (root / part).rglob("*.py"):
+            if "node_modules" in path.parts or path.name == "studio_access.py" or ".venv" in path.parts:
+                continue
+            words = path.read_text(encoding="utf-8")
+            if not any(b in words for b in ("Viewer(", "row_viewer", "SURFACE_APP", "surface=")):
+                continue
+            rel = path.relative_to(root).as_posix().removeprefix(f"{GATEWAY}/")
+            found, places = _surface_sites(words)
+            sites.update({(rel, k): sorted(v) for k, v in found.items()})
+            app |= {(rel, k) for k in places}
+    return sites, app
+
+
+def test_each_place_that_builds_a_viewer_names_its_surface_here() -> None:
+    """R7. A new reader of values fails here until this table names its surface."""
+    sites, _ = _all_sites()
+    assert sites.pop(("routes/studio/invoke.py", "invoke_action sets")) == ["out.surface"]
+    assert sites == {k: sorted(v) for k, v in VIEWERS.items()}
+
+
+def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof() -> None:
+    """R7. `app` shows each sensitive value, so the direct proof of the BFF decides it."""
+    assert _all_sites()[1] == APP_PLACES
+    routes = Path(store.__file__).parents[1] / "routes/studio"
+    door = next(n for n in ast.parse((routes / "invoke.py").read_text(encoding="utf-8")).body
+                if getattr(n, "name", "") == "invoke_action")
+    said = {ast.unparse(t): ast.unparse(n.value) for n in ast.walk(door) if isinstance(n, ast.Assign)
+            for t in n.targets}
+    assert said["direct"] == "_is_direct(request, user)"
+    assert said["out.surface"] == "SURFACE_APP if direct else SURFACE_CHAT"
+    csv = ast.parse((routes / "csv_import.py").read_text(encoding="utf-8"))
+    callers = {n.name: ast.unparse(n) for n in csv.body if isinstance(n, ast.AsyncFunctionDef)
+               and "_run_chunk(" in ast.unparse(n) and n.name != "_run_chunk"}
+    assert set(callers) == {"run_import"}
+    proof = callers["run_import"].index("if not _is_direct(request, user):\n        raise HTTPException(")
+    assert proof < callers["run_import"].index("_run_chunk(")
+
+
+@pytest.mark.parametrize("bad", [
+    "async def peek(db): return Viewer('a@b.c')", "x = _viewer.row_viewer(m, p, o, surface='app')",
+    "def f(m): return Viewer(m, frozenset(), None, 'app')", "def f(v): return replace(v, surface='app')",
+    "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V"])
+def test_the_scan_sees_a_new_place(bad: str) -> None:
+    sites, app = _surface_sites(bad)
+    assert sites and ("app" not in bad.lower() or app or "replace" in bad)
 
 
 @pytest.mark.parametrize("call", ["scope_for", "source_scope", "_View", "withheld_keys", "stored_level"])
