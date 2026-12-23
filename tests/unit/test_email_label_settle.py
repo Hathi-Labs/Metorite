@@ -576,6 +576,14 @@ async def test_the_label_step_of_a_tick_holds_no_session_and_waits_long(
     assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:busy + 1]]
 
 
+async def test_the_label_step_of_a_tick_tries_the_account_read_once_more(env):
+    """One full pool at the first block must not lose the labels."""
+    env.db.write("DONE", mark_done.TASK_DONE_REASON)
+    env.fail = lambda n: n == 1
+    await replyzero_mod.settle_closed_task(_DC_ACC, "t1", None)
+    assert env.db.labels()["p3"] == ["Done"]
+
+
 async def test_the_label_step_of_a_tick_waits_as_long_as_the_reply_job(env):
     env.db.write("DONE", mark_done.TASK_DONE_REASON)
     env.db.busy = 999
