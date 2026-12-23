@@ -92,15 +92,16 @@ async def _learn_from_label_changes(
     a FROM include/exclude classification pattern for the matching rule —
     inbox-zero's LABEL_ADDED / LABEL_REMOVED learning. Best-effort.
 
-    The caller proves the delta first, because a label can go missing with no act
-    of the user on this mail. The scheduler sends no mail whose label list is not
-    honest (task 6635). It sends no mail that lost a label which the mailbox no
-    longer lists, because the user deleted or renamed it (task 6640).
+    A label can go missing, or come back, with no act of the user on this mail.
+    So the scheduler sends no mail whose label list is not honest (task 6635),
+    and it writes ``msg.label_moves``: the labels that the PROVIDER added and took
+    since its last read. Only those teach (task 6640). A label that Metorite wrote
+    and the provider does not have is not among them, and neither is a label that
+    the user deleted or renamed for the whole mailbox.
 
-    ⚠️ One case is still open: a label that Metorite wrote itself. Our write
-    lands in the local categories first and at the provider later. A sync that
-    read the mail before the push, or after a failed push, sees no label. This
-    learner then takes it as a removal (task 6640, point 2).
+    ⚠️ One case is still open. A sync that read the mail before our push erases
+    our label here. The next sync brings it back, and that looks like an add of
+    the user.
 
     Conversation-status rules (Reply / Awaiting / FYI / Done) are NEVER
     sender-pinned: a person's mail flows between those states per-thread, so a
@@ -119,6 +120,9 @@ async def _learn_from_label_changes(
     old_s = {str(c).strip().lower() for c in (old_categories or [])}
     new_s = {str(c).strip().lower() for c in (new_categories or [])}
     added, removed = new_s - old_s, old_s - new_s
+    moves = getattr(msg, "label_moves", None)
+    if moves is not None:
+        added, removed = added & moves[0], removed & moves[1]
     if not added and not removed:
         return
     try:

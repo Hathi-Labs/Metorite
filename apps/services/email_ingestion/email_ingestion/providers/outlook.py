@@ -2034,19 +2034,20 @@ class OutlookProvider(BaseEmailProvider):
             out.append({"name": name, "color": color if is_preset(color) else None})
         return sorted(out, key=lambda x: (x["name"] or "").lower())
 
-    async def label_names_now(self) -> set[str] | None:
-        """See the base. The names of the master categories. None when Graph
-        refused the list (403 on some personal accounts) or did not answer."""
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """See the base, over the master categories. ``{}`` when Graph refused
+        the list (403 on some personal accounts) or did not answer."""
         try:
             client = await self._get_client()
             resp = await client.get("/me/outlook/masterCategories")
             resp.raise_for_status()
-            listed = resp.json()["value"]
-            return {c["displayName"] for c in listed if c.get("displayName")}
+            listed = {(c.get("displayName") or "").lower()
+                      for c in resp.json()["value"]}
+            return {name: name for name in label_ids if name.lower() in listed}
         except Exception as exc:
             logger.warning("outlook.category_list_failed error=%s",
                            type(exc).__name__)
-            return None
+            return {}
 
     async def _ensure_categories(self, names: list[str]) -> None:
         """Create any missing Outlook master categories so an applied category is

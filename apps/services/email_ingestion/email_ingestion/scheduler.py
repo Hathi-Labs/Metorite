@@ -70,7 +70,7 @@ from email_ingestion.auth_failure import (
     SIGN_IN_FAILED_ERROR,
     auth_wait_left,
 )
-from email_ingestion.persist import _canon_categories, refusal_class, upsert_message
+from email_ingestion.persist import refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
     run_hook,
@@ -619,14 +619,14 @@ _DELETE_DELETED_DRAFT = text(
 )
 
 _STORED_CATEGORIES = text(
-    "SELECT categories FROM email_messages "
+    "SELECT categories, labels FROM email_messages "
     "WHERE account_id = :aid AND provider_message_id = :pid"
 )
 
 #: The stored categories of a whole batch in ONE read. Production ran the
 #: per-message read above 32 million times in nine days.
 _STORED_CATEGORIES_MANY = text(
-    "SELECT provider_message_id, categories FROM email_messages "
+    "SELECT provider_message_id, categories, labels FROM email_messages "
     "WHERE account_id = :aid AND provider_message_id = ANY(:pids)"
 )
 
@@ -988,8 +988,7 @@ async def _write_messages(
         if pids:
             rows = (await db.execute(_STORED_CATEGORIES_MANY, {
                 "aid": account_id, "pids": pids})).fetchall()
-            stored_categories = {r.provider_message_id: list(r.categories or [])
-                                 for r in rows}
+            stored_categories = {r.provider_message_id: _Stored(r) for r in rows}
     write = functools.partial(
         _write_kept, db, account_id, kept, stored_categories,
         learn_labels=learn_labels, reclaim=reclaim, mark_invites=mark_invites)
@@ -1069,7 +1068,7 @@ async def _write_kept(
         if learn_labels and repeat:
             stored = (await db.execute(_STORED_CATEGORIES, {
                 "aid": account_id, "pid": pid})).fetchone()
-            old_categories = list(stored.categories or []) if stored else None
+            old_categories = _Stored(stored) if stored else None
         elif learn_labels:
             # Existing rows only — a brand-new message has no prior
             # categories to diff against.
@@ -1094,32 +1093,64 @@ async def _write_kept(
     return label_changes, changed
 
 
-async def _teaching_changes(
-    provider: Any, changes: list[tuple[Any, list[Any]]],
-) -> list[tuple[Any, list[Any]]]:
-    """The label *changes* of a sync that may teach the label learner.
+class _Stored(list):
+    """The stored categories of a mail, before this sync wrote it.
 
-    A label leaves each of its mails when the member deletes or renames it
-    in the mail client. That judges no sender (task 6640, point 3). So a
-    mail that lost a label teaches only when the mailbox still lists that
-    label. When it does not, the whole mail teaches nothing, because an added
-    label beside it can be the new name of the old one.
+    ``provider_labels`` holds the ``labels`` column: the label set that the
+    PROVIDER gave at the last honest read (Gmail ids, Outlook names). Only
+    ``persist`` writes that column, so a label that Metorite wrote is not in
+    it until the provider gave it back (task 6640). None is a row with no
+    such set."""
+
+    def __init__(self, row: Any) -> None:
+        super().__init__(row.categories or [])
+        got = getattr(row, "labels", None)
+        self.provider_labels = None if got is None else set(got)
+
+
+def _label_names(raw: Any) -> set[str]:
+    """The names *raw* as the label learner compares them."""
+    return {str(c).strip().lower() for c in raw if c}
+
+
+async def _judge_label_moves(
+    provider: Any, changes: list[tuple[Any, _Stored]],
+) -> None:
+    """Write on each changed mail the labels that the PROVIDER added and took
+    since its last read (``EmailMessage.label_moves``, task 6640). The label
+    learner learns from no other label.
+
+    A label can be missing with no act of the member on this mail:
+
+    * Metorite wrote it, and the provider does not have it yet, or never got
+      it. The provider set did not move, so nothing is judged.
+    * The member deleted or renamed the label. So a label that went must still
+      be in the label list. When it is not, the mail teaches nothing, because
+      an added Outlook name can be the new name of the old one.
 
     The list is read AFTER the mail, with no session open, so a label that
     went during the sync is not in it. It is ONE read for the sync, and only
-    when a mail lost a label. No list means no proof, so no such mail
-    teaches. The names compare as ``persist`` stores them."""
-    def _names(raw: Any) -> set[str]:
-        return {str(c).strip().lower() for c in _canon_categories(raw)}
-
-    lost = [_names(old) - _names(getattr(msg, "categories", None))
-            for msg, old in changes]
-    if not any(lost):
-        return changes
-    ask = getattr(provider, "label_names_now", None)
-    listed = _names(await ask() or ()) if ask is not None else set()
-    return [change for change, gone in zip(changes, lost, strict=True)
-            if gone <= listed]
+    when the provider took a label that we still store."""
+    took: list[tuple[Any, set[str]]] = []
+    for msg, old in changes:
+        before, now = old.provider_labels, set(msg.labels or [])
+        msg.label_moves = (set(), set())
+        if before is None:
+            continue
+        missing = _label_names(old) - _label_names(msg.categories or [])
+        gone = {i for i in before - now
+                if _label_names([provider.label_name(i)]) & missing}
+        msg.label_moves = (
+            _label_names(provider.label_name(i) for i in now - before), set())
+        if gone:
+            took.append((msg, gone))
+    if not took:
+        return
+    listed = await provider.labels_listed_now(set().union(*(g for _, g in took)))
+    for msg, gone in took:
+        msg.label_moves = (
+            (msg.label_moves[0], _label_names(listed[i] for i in gone))
+            if gone <= listed.keys() else (set(), set()))
 
 
 def _catch_up_watermark(row: Any) -> datetime | None:
@@ -2467,9 +2498,9 @@ async def _sync_cycle(
         # the manual label changes captured above. Best-effort — a learning
         # failure never fails the sync. The hook opens its own session.
         try:
+            await _judge_label_moves(provider, label_changes)
             await run_label_learn_hook(
-                hooks.learn_label_changes, account_id,
-                await _teaching_changes(provider, label_changes))
+                hooks.learn_label_changes, account_id, label_changes)
         except Exception as exc:  # noqa: BLE001
             logger.warning("sync.label_learn_failed account=%s err=%s",
                            account_id, str(exc)[:160])

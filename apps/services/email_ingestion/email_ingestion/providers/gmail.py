@@ -2443,18 +2443,22 @@ class GmailProvider(BaseEmailProvider):
         }
         return self._label_ids_by_name
 
-    async def label_names_now(self) -> set[str] | None:
-        """See the base. The user labels, or None when Gmail gave no list."""
+    def label_name(self, label_id: str) -> str | None:
+        """See the base. None for a system label and for an unlisted id."""
+        return self._label_names_by_id.get(label_id)
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """See the base. A renamed label keeps its id and has its new name."""
         try:
             client = await self._get_client()
             resp = await client.get("/users/me/labels")
             resp.raise_for_status()
-            labels = resp.json().get("labels") or []
+            return {lbl["id"]: lbl["name"]
+                    for lbl in resp.json().get("labels") or []
+                    if lbl["id"] in label_ids and lbl.get("name")}
         except Exception as exc:
             logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
-            return None
-        # An empty list is no answer, because Gmail always lists INBOX.
-        return {lbl["name"] for lbl in labels if lbl.get("name")} or None
+            return {}
 
     async def _ensure_label_id(
         self, name: str, color: str | None = None

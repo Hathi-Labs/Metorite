@@ -411,6 +411,31 @@ def test_only_two_modules_insert_a_mail_row():
     assert found == _WRITERS, found
 
 
+def test_only_persist_writes_the_label_set_of_the_provider():
+    """Task 6640: ``email_messages.labels`` holds what the PROVIDER gave. The
+    label learner compares each read with it, so a label write of Metorite
+    there would teach a removal or an add that nobody made."""
+    sql = re.compile(
+        r"(?:UPDATE|INTO)\s+email_messages\b(.*?)(?:\bWHERE\b|\bVALUES\b|\Z)",
+        re.DOTALL)
+    found, seen = set(), 0
+    for root in ("apps", "packages"):
+        for path in (_ROOT / root).rglob("*.py"):
+            rel = path.relative_to(_ROOT).as_posix()
+            if "/tests/" in rel or ".venv" in rel or path.name.startswith("test_"):
+                continue
+            src = path.read_text(encoding="utf-8", errors="replace")
+            if "email_messages" not in src:
+                continue
+            # Join the parts of a split string, so one statement is one text.
+            for hit in sql.finditer(re.sub(r'"\s*\n\s*f?"', "", src)):
+                seen += 1
+                if re.search(r"(?<![:\w])labels\b", hit.group(1)):
+                    found.add(rel)
+    assert seen > 40, "the scan reads no statement"
+    assert found == {"apps/services/email_ingestion/email_ingestion/persist.py"}
+
+
 # ── (d) R8: a real database ─────────────────────────────────────────────────
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")

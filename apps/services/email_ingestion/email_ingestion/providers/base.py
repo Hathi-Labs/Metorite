@@ -811,6 +811,10 @@ class EmailMessage:
     # not list, when the list answer was empty, and when an Outlook item has no
     # ``categories`` key.
     categories_authoritative: bool = False
+    # The label names that the PROVIDER added and took since its last read, as
+    # ``(added, taken)``. The scheduler writes it on a stored mail before the
+    # label learner runs. None means that nobody judged this mail.
+    label_moves: tuple[set[str], set[str]] | None = None
     # Best unsubscribe target parsed from the List-Unsubscribe header (https
     # one-click preferred, else mailto:). Powers bulk unsubscribe.
     unsubscribe_link: str | None = None
@@ -1307,14 +1311,20 @@ class BaseEmailProvider(ABC):
         """
         return []
 
-    async def label_names_now(self) -> set[str] | None:
-        """The label names of the mailbox, from ONE read of its list now.
+    def label_name(self, label_id: str) -> str | None:
+        """The name of one entry of ``EmailMessage.labels``, with no call. The
+        entry is the name itself, except for Gmail."""
+        return label_id
 
-        None when the provider has no list or gave no honest answer. The
-        scheduler asks after a sync that saw a label go (task 6640), so an
-        answer from a cache would be wrong here. It never raises.
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """``{label id: name}`` of those *label_ids* that the mailbox still
+        lists, from ONE read of its list now (task 6640).
+
+        ``{}`` when the provider has no list or gave no honest answer. The
+        scheduler asks after a sync in which a label went, so an answer from a
+        cache would be wrong here. It never raises.
         """
-        return None
+        return {}
 
     async def set_labels(
         self,
