@@ -1272,11 +1272,10 @@ class TestTheStoredText:
         monkeypatch.setattr(get_settings(), "email_attachment_text_orgs", value, raising=False)
 
     @staticmethod
-    def _mail(w, *, box: Any = None, name: str = "inv.txt", **row: Any) -> tuple[str, str]:
-        """One mail with one file. *row* gives the file its stored row."""
+    def _add_file(w, mid: str, *, box: Any = None, name: str = "inv.txt", **row: Any) -> str:
+        """One file of a mail. *row* gives the file its stored row."""
         box = box or w.box
         org = w.p.org_a
-        mid = _message(w.p.admin_engine, org=org, aid=box.aid, body=_SEE)
         fid = TestTheFiles()._file(w.p.admin_engine, org=org, mid=mid, name=name)
         if row:
             cols = {"status": "done", "text": None, "ocr": False, "truncated": False,
@@ -1289,7 +1288,25 @@ class TestTheStoredText:
                     "CAST(:m AS uuid), CAST(:f AS uuid), :status, :text, :ocr, :truncated, "
                     ":reason, :error_class, :tries)"),
                     {"o": org, "a": box.aid, "m": mid, "f": fid, **cols})
-        return mid, fid
+        return fid
+
+    def _mail(self, w, *, box: Any = None, body: str = _SEE, **kw: Any) -> tuple[str, str]:
+        """One mail with one file."""
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=(box or w.box).aid, body=body)
+        return mid, self._add_file(w, mid, box=box, **kw)
+
+    @staticmethod
+    def _reads_each_line(monkeypatch, model: Model) -> None:
+        """A model that gives one invoice for the one "Invoice" line of a text."""
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            line = re.search(r"^Invoice (INV-\d+) .*?(INR [\d,]+)(?: is due on (.+)\.)?$",
+                             messages[-1]["content"], re.M)
+            facts = [] if line is None else [{
+                "type": "invoice", "quote": line[0], "ref": line[1], "amount": line[2],
+                "due_on": line[3], "direction": "payable"}]
+            return {"facts": facts}, "", name
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
 
     @staticmethod
     async def _run(w, box: Any = None) -> Any:
@@ -1462,3 +1479,79 @@ class TestTheStoredText:
         await self._run(w)
         assert [str(f["attachment_id"]) for f in _facts(w.p.admin_engine, w.box.aid)] == [fid]
         assert _row(w.p.admin_engine, mid).insights_at is not None
+
+    @pytest.mark.parametrize("scan", [
+        "Invoice INV-204 Total INR 5,000",
+        "Invoice INV-204 for INR 5,000 is due on 15 Jan 2021.",
+    ], ids=["no-date", "wrong-date"])
+    async def test_the_body_wins_over_an_equal_fact_of_a_scan(self, w, monkeypatch, scan):
+        """Review of 40e6179058, P1: the first write of a key keeps it."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        self._mail(w, body=_INVOICE, name="scan.pdf", text=scan, ocr=True)
+        stats = await self._run(w)
+        facts = _facts(w.p.admin_engine, w.box.aid)
+        assert [(f["attachment_id"], str(f["due_on"]), round(float(f["confidence"]), 2))
+                for f in facts] == [(None, "2027-01-15", 0.9)]
+        assert stats.stored_files == 1 and stats.kept == 1
+
+    async def test_a_scan_with_no_equal_body_fact_gives_its_own(self, w, monkeypatch):
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        _mid, fid = self._mail(w, body=_INVOICE, name="scan.pdf", ocr=True,
+                               text="Invoice INV-300 for INR 700 is due on 3 Feb 2027.")
+        await self._run(w)
+        got = {f["ref"]: (f["attachment_id"] and str(f["attachment_id"]), str(f["due_on"]),
+                          round(float(f["confidence"]), 2))
+               for f in _facts(w.p.admin_engine, w.box.aid)}
+        assert got == {"INV-204": (None, "2027-01-15", 0.9), "INV-300": (fid, "2027-02-03", 0.3)}
+
+    async def test_the_order_of_the_writes(self, w, monkeypatch):
+        """The files with real words, the body, then the scans. A text that the
+        reader cut has real words. Every model call ends before the first write."""
+        model = Model(monkeypatch)
+        mid, scan = self._mail(w, name="scan.pdf", text=_INVOICE, ocr=True)
+        words = self._add_file(w, mid, name="a.txt", text=_INVOICE, truncated=True)
+        live = self._add_file(w, mid, name="b.txt")
+        order: list[tuple[str | None, int]] = []
+        real = job.write_facts
+
+        async def _spy(db, aid, m, att, version, facts):
+            order.append((att, len(model.calls)))
+            return await real(db, aid, m, att, version, facts)
+        monkeypatch.setattr(job, "write_facts", _spy)
+        await self._run(w)
+        assert order == [(words, 4), (live, 4), (None, 4), (scan, 4)]
+
+    async def test_a_failed_write_of_a_scan_loses_that_scan_only(self, w, monkeypatch):
+        """The mail is read after the first write, so nothing reads the scan
+        again. The fact of the body stays."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, fid = self._mail(w, body=_INVOICE, name="scan.pdf", ocr=True,
+                              text="Invoice INV-300 for INR 700 is due on 3 Feb 2027.")
+        real = job.write_facts
+
+        async def _fails(db, aid, m, att, version, facts):
+            if att == fid:
+                await db.execute(text("SELECT 1/0"))
+            return await real(db, aid, m, att, version, facts)
+        monkeypatch.setattr(job, "write_facts", _fails)
+        stats = await self._run(w)
+        assert [f["ref"] for f in _facts(w.p.admin_engine, w.box.aid)] == ["INV-204"]
+        row = _row(w.p.admin_engine, mid)
+        assert row.insights_at is not None and row.insights_tries == 1 and stats.failed == 1
+        assert (await self._run(w)).read == 0
+
+    async def test_a_new_version_gives_the_key_to_the_fact_that_stays(self, w, monkeypatch):
+        """A second read with a newer extractor. The body no longer gives the
+        fact, so its old row goes BEFORE the scan writes the same key."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, fid = self._mail(w, body=_INVOICE, name="scan.pdf", ocr=True,
+                              text="Invoice INV-204 Total INR 5,000")
+        await self._run(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_at = NULL, body_text = :b "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": mid, "b": _SEE})
+        monkeypatch.setattr(job, "VERSION", "fin-99")
+        await self._run(w)
+        assert [(str(f["attachment_id"]), f["extractor_version"])
+                for f in _facts(w.p.admin_engine, w.box.aid)] == [(fid, "fin-99")]
+        assert _row(w.p.admin_engine, mid).insights_tries == 0

@@ -1418,8 +1418,10 @@ and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
 While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
-(MIQ-9f, task 6481). A stored scan then costs at most one more model call, and
-it can give facts. Each of those facts says "check this".
+(MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
+says "check this". It costs up to 2 more model calls for a mail with one scan,
+and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark, so the
+flip waits for task 6595 (`mail_intelligence.md` §5.1).
 
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync

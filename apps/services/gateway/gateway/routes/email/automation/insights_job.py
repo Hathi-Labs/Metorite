@@ -29,8 +29,9 @@ while the screen is off.
 3. For each other message: fetch and parse up to
    ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
    parse with no session), then the screen (stage 1), then one extraction
-   for each file and the body LAST (stage 2), each written in its own
-   session through ``write_facts``, the ONE writer of ``email_insights``.
+   for each file and the body (stage 2). Then the writes, each in its own
+   session through ``write_facts``, the ONE writer of ``email_insights``:
+   the files with real words, the body, and the files that OCR read.
 
 **The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
 For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
@@ -57,7 +58,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_common import get_settings
 from acb_common.email_attachment_text_flag import email_attachment_text_on
@@ -505,11 +506,21 @@ async def _add_try(account_id: str, message_id: str) -> int:
     return int(row.insights_tries) if row is not None else 0
 
 
-async def _stored_file(att: Any) -> tuple[str, str, str, bool] | None:
+class _FileText(NamedTuple):
+    """The text of one file. ``cut``: the reader stopped before the end.
+    ``ocr``: OCR read the text from a picture, and it can hold a wrong digit."""
+
+    id: str
+    name: str
+    text: str
+    cut: bool
+    ocr: bool = False
+
+
+async def _stored_file(att: Any) -> _FileText | None:
     """The stored text of one file (MIQ-9f), or None: read it from the provider.
 
-    With ``EMAIL_ATTACHMENT_TEXT_ORGS`` off it opens no session. ``cut`` is
-    true for a text that OCR read too, because OCR can read a wrong digit.
+    With ``EMAIL_ATTACHMENT_TEXT_ORGS`` off it opens no session.
 
     ⚠️ ``read_stored`` checks no owner. ``att`` must come from
     :data:`_FILES_SQL`, which reads the files of the bound mailbox only."""
@@ -521,13 +532,14 @@ async def _stored_file(att: Any) -> tuple[str, str, str, bool] | None:
         got = await read_stored(db, str(att.id))
     if got is None:
         return None
-    return str(att.id), str(att.filename or ""), got.text, bool(got.truncated or got.ocr)
+    return _FileText(str(att.id), str(att.filename or ""), got.text,
+                     cut=bool(got.truncated), ocr=bool(got.ocr))
 
 
 async def _read_file(
     account_id: str, att: Any, stats: BatchStats | None = None,
-) -> tuple[str, str, str, bool] | None:
-    """``(id, name, text, cut)`` of one file, or None when it gives no text.
+) -> _FileText | None:
+    """The text of one file, or None when it gives no text.
 
     The stored text answers first (:func:`_stored_file`). The fetch runs in
     its own session. The parse runs with no session. Raises :class:`_Busy`
@@ -572,7 +584,8 @@ async def _read_file(
         raise _Busy(counted=isinstance(parsed, ReaderStopped))
     if isinstance(parsed, str) or text_state(parsed) != "words":
         return None
-    return str(att.id), str(att.filename or ""), parsed.text, bool(parsed.stopped)
+    return _FileText(str(att.id), str(att.filename or ""), parsed.text,
+                     cut=bool(parsed.stopped))
 
 
 async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) -> list[Any]:
@@ -631,7 +644,7 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
                        owner: str | None, stats: BatchStats) -> None:
     """Stage 1 and stage 2 of one message. Raises on a failure."""
     mid = str(row.id)
-    read = []
+    read: list[_FileText] = []
     for att in files:
         got = await _read_file(account_id, att, stats)
         if got is not None:
@@ -639,7 +652,7 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     state = insights_screen.screen_state(
         subject=row.subject, sender=row.sender,
         date=row.received_at.isoformat() if row.received_at else "",
-        body=row.body_text, files=[(name, body) for _i, name, body, _c in read])
+        body=row.body_text, files=[(f.name, f.text) for f in read])
     stats.calls += 1
     passed = await insights_screen.screen(account_id, mid, state, DOMAINS,
                                           member=owner)
@@ -676,17 +689,25 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
     # failed call after a write would leave the mail read with facts lost.
     # Here a failed call raises before any write, and the mail gets a try.
     found: list[tuple[str | None, list[Any]]] = []
-    for att_id, name, body, cut in read:
-        found.append((att_id, await _extract(
-            file_source(name, body, truncated=cut), domains, stats)))
+    scans: list[tuple[str | None, list[Any]]] = []
+    for f in read:
+        facts = await _extract(
+            file_source(f.name, f.text, truncated=f.cut or f.ocr), domains, stats)
+        (scans if f.ocr else found).append((f.id, facts))
     body_facts: list[Any] = []
     if (row.body_text or "").strip():
         body_facts = await _extract(
             body_source(row.subject, row.sender, row.received_at, row.body_text),
             domains, stats)
-    # The body LAST (§13.9.2 item 5).
+    # The files with real words, then the body (§13.9.2 item 5), then the
+    # scans (MIQ-9f). The FIRST write of a dedupe key keeps it, and an equal
+    # fact of a later source is only counted in ``kept``. So a guess of OCR
+    # never takes the key from the words of the body.
+    # ⚠️ The body write marks the mail read, also when it gives no fact. A
+    # scan whose write then fails loses its facts for good. It adds a try, and
+    # no later batch reads the mail. The facts of the words and the body stay.
     found.append((None, body_facts))
-    for att_id, facts in found:
+    for att_id, facts in found + scans:
         await _write(account_id, mid, att_id, facts, stats)
 
 
