@@ -32,20 +32,25 @@ The order is the contract:
 Meta is called before the session opens, so no connection waits on Meta. The
 route never starts the history sync and never calls ``smb_app_data``. It does
 not subscribe the app to the account: WB-3 adds Embedded Signup and that step.
+
+``POST /whatsapp/org/numbers/{account_id}/reconnect`` (WS-20 WA-C4a) saves a
+new token for an org number that is already there. The body holds only the
+token. Both ids come from the row, and then the same seven steps run.
 """
 
 from __future__ import annotations
 
 import os
 from typing import Any
+from uuid import UUID
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
 from gateway.routes.integrations import MANAGE_PERMISSION
-from gateway.routes.whatsapp import org_events
+from gateway.routes.whatsapp import org_events, reauth
 from gateway.routes.whatsapp.core import _tenant_session, router
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 
 _log = get_logger("gateway.whatsapp.org_numbers")
@@ -94,6 +99,13 @@ class OrgNumberConnect(BaseModel):
     display_name: str = ""
 
 
+class OrgNumberReconnect(BaseModel):
+    """The one thing an admin sends to connect an org number again."""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    access_token: str
+
+
 class OrgNumberOut(BaseModel):
     account_id: str
     phone_number: str
@@ -112,7 +124,7 @@ def _org(user: UserContext) -> str:
 async def _meta_lists_number(waba_id: str, phone_number_id: str, token: str) -> None:
     """Meta's numbers of the account must hold the number, or 400."""
     from gateway.routes.whatsapp.transport.connect import (
-        friendly_meta_error,
+        connect_error,
         list_waba_phone_numbers,
         meta_error_fields,
     )
@@ -124,7 +136,7 @@ async def _meta_lists_number(waba_id: str, phone_number_id: str, token: str) -> 
         numbers = await list_waba_phone_numbers(waba_id, token, gv)
     except Exception as exc:
         _log.info("whatsapp.org_connect.list_failed", **meta_error_fields(exc))
-        raise HTTPException(status_code=400, detail=friendly_meta_error(exc)) from exc
+        raise HTTPException(status_code=400, detail=connect_error(exc)) from exc
     ids = {str(n.get("id")) for n in numbers if isinstance(n.get("id"), str | int)}
     if phone_number_id not in ids:
         if getattr(numbers, "truncated", False):
@@ -222,4 +234,59 @@ async def connect_org_number(
     _log.info("whatsapp.org_connect.saved", account_id=str(row.id))
     return OrgNumberOut(account_id=str(row.id), phone_number=row.phone_number or "",
                         display_name=row.display_name or "", waba_id=waba_id,
+                        waba_verified=True)
+
+
+#: The ids of one org number of the bound org. RLS hides a row of another org.
+_RECONNECT_ROW_SQL = """SELECT phone_number_id, waba_id FROM wa_accounts
+    WHERE id = CAST(:id AS uuid) AND provider = 'cloud_api'
+      AND owner_kind = 'org'"""
+
+
+@router.post("/org/numbers/{account_id}/reconnect", response_model=OrgNumberOut,
+             dependencies=[require_permission(MANAGE_PERMISSION)])
+async def reconnect_org_number(
+    account_id: str, req: OrgNumberReconnect,
+    user: UserContext = Depends(get_current_user),
+):
+    """Save a new token for an org number that is already connected (WS-20
+    WA-C4a). The right, the flag, the checks of Meta, the lock and the save
+    are the ones of :func:`connect_org_number`."""
+    from gateway.routes.whatsapp.transport.accounts import verify_cloud_number
+    from whatsapp_ingestion.providers.factory import is_phone_number_id
+    from whatsapp_ingestion.providers.failure import token_refusal
+
+    org = _org(user)
+    if not org_events.bots_enabled(org):
+        raise HTTPException(status_code=403, detail=BOTS_OFF)
+    try:
+        own_id = str(UUID(account_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Account not found") from None
+    async with _tenant_session() as db:
+        own = (await db.execute(
+            text(_RECONNECT_ROW_SQL), {"id": own_id})).fetchone()
+    if own is None or not is_phone_number_id(own.waba_id or ""):
+        raise HTTPException(status_code=404, detail="Account not found")
+    token = req.access_token.strip()
+    try:
+        profile = await verify_cloud_number(own.phone_number_id, {"access_token": token})
+        await _meta_lists_number(own.waba_id, own.phone_number_id, token)
+    except HTTPException as err:
+        if err.__cause__ is not None and token_refusal(err.__cause__) is not None:
+            raise HTTPException(status_code=400, detail=reauth.WORDS_NEW_TOKEN) from None
+        raise
+    async with _tenant_session() as db:
+        row = await claim_and_save(
+            db, organization_id=org, waba_id=own.waba_id,
+            phone_number_id=own.phone_number_id,
+            phone_number=str(profile.get("display_phone_number") or ""),
+            display_name=str(profile.get("verified_name") or "") or "WhatsApp",
+            token=token, profile=profile)
+        if str(row.id) != own_id:
+            # The row went away during the calls. Save no new row for it.
+            raise HTTPException(status_code=404, detail="Account not found")
+    _log.info("whatsapp.org_connect.reconnected", account_id=str(row.id))
+    return OrgNumberOut(account_id=str(row.id), phone_number=row.phone_number or "",
+                        display_name=row.display_name or "", waba_id=own.waba_id,
                         waba_verified=True)

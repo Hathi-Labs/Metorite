@@ -20,6 +20,7 @@ from uuid import uuid4
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import org_events as _org_events
+from gateway.routes.whatsapp import reauth as _reauth
 from gateway.routes.whatsapp.core import (
     WhatsAppAccountModel,
     _instantiate_provider,
@@ -173,9 +174,8 @@ async def verify_cloud_number(
     except HTTPException:
         raise
     except Exception as exc:
-        from gateway.routes.whatsapp.transport.connect import friendly_meta_error
-        raise HTTPException(
-            status_code=400, detail=friendly_meta_error(exc)) from exc
+        from gateway.routes.whatsapp.transport.connect import connect_error
+        raise HTTPException(status_code=400, detail=connect_error(exc)) from exc
     if not isinstance(profile, dict):
         raise HTTPException(status_code=400, detail="Meta returned no profile.")
     # A node read on Graph always returns the `id` of the node. A missing id
@@ -220,9 +220,15 @@ _RESETS = ("(account_state IS NULL OR account_state IN ("
 #: because no event came since, at the time of this connect, so an event
 #: older than the connect changes nothing. Any other state, such as a ban,
 #: keeps its value and its time (delta review B).
+#: WS-20 WA-C4a: the new token also ends `reauth_needed`. The row goes back to
+#: `importing`, the first state of an org row. This reads no flag.
 _REVERIFY_SQL = f"""UPDATE wa_accounts
     SET waba_id = :waba, credentials_encrypted = :creds,
         waba_verified_at = now(),
+        sync_status = CASE WHEN sync_status = '{_reauth.REAUTH_NEEDED}'
+                           THEN 'importing' ELSE sync_status END,
+        sync_error = CASE WHEN sync_status = '{_reauth.REAUTH_NEEDED}'
+                          THEN NULL ELSE sync_error END,
         account_state = CASE WHEN {_RESETS} THEN NULL ELSE account_state END,
         account_state_at = CASE WHEN {_RESETS} THEN now() ELSE account_state_at END,
         updated_at = now()
@@ -249,6 +255,47 @@ async def reverify_org_account(
     return (await db.execute(text(_REVERIFY_SQL), {
         "id": own.id, "waba": waba_id,
         "creds": _encrypt_credentials(credentials, phone_number_id, waba_id),
+    })).fetchone()
+
+
+#: WS-20 WA-C4a: the member's OWN row of a number whose token Meta refused.
+#: The row lock makes a mark that runs now wait, and it then finds the new
+#: ciphertext.
+_OWN_REFUSED_SQL = f"""SELECT id, waba_id FROM wa_accounts
+    WHERE user_id = :uid AND phone_number_id = :pnid
+      AND provider = 'cloud_api' AND owner_kind = 'member'
+      AND sync_status = '{_reauth.REAUTH_NEEDED}'
+    FOR UPDATE"""
+
+_RECONNECT_SQL = f"""UPDATE wa_accounts
+    SET credentials_encrypted = :creds, waba_id = :waba,
+        sync_status = 'live', sync_error = NULL, updated_at = now()
+  WHERE id = :id AND user_id = :uid AND sync_status = '{_reauth.REAUTH_NEEDED}'
+  RETURNING {_ACCOUNT_COLUMNS}"""
+
+
+async def reconnect_member_account(
+    db: Any, *, user_id: str, phone_number_id: str, waba_id: str | None,
+    credentials: dict[str, Any],
+) -> Any | None:
+    """Save the new token in the member's own row of a number that Meta
+    refused, or None when the member has no such row (WS-20 WA-C4a).
+
+    Both member connect routes call it before :func:`persist_account`, after
+    Meta confirmed the token for this number. The row id, the chats, the name
+    and the history state stay. A number that is not marked gives None, and
+    the insert then answers 409 as before. It reads no flag, so a flip back
+    leaves no number stuck. The caller owns the transaction."""
+    if not credentials.get("access_token"):
+        return None
+    own = (await db.execute(text(_OWN_REFUSED_SQL), {
+        "uid": user_id, "pnid": phone_number_id})).fetchone()
+    if own is None:
+        return None
+    waba = waba_id or own.waba_id
+    return (await db.execute(text(_RECONNECT_SQL), {
+        "id": own.id, "uid": user_id, "waba": waba,
+        "creds": _encrypt_credentials(credentials, phone_number_id, waba),
     })).fetchone()
 
 
@@ -377,17 +424,23 @@ async def create_account(
     """Register a WhatsApp Business number (the manual / guided-wizard path).
 
     Meta must confirm the supplied token for this number first. Then the
-    session opens (WA-C1 review P1)."""
+    session opens (WA-C1 review P1). A number of this member that Meta refused
+    comes back in place (WS-20 WA-C4a)."""
     profile = await verify_cloud_number(req.phone_number_id, req.credentials)
     async with _tenant_session() as db:
-        row = await persist_account(
+        row = await reconnect_member_account(
             db, user_id=user.email or "anonymous",
-            phone_number=req.phone_number, phone_number_id=req.phone_number_id,
-            waba_id=req.waba_id, display_name=req.display_name,
-            credentials=req.credentials,
-            webhook_verify_token=req.webhook_verify_token,
-            verified_profile=profile,
-        )
+            phone_number_id=req.phone_number_id, waba_id=req.waba_id,
+            credentials=req.credentials)
+        if row is None:
+            row = await persist_account(
+                db, user_id=user.email or "anonymous",
+                phone_number=req.phone_number, phone_number_id=req.phone_number_id,
+                waba_id=req.waba_id, display_name=req.display_name,
+                credentials=req.credentials,
+                webhook_verify_token=req.webhook_verify_token,
+                verified_profile=profile,
+            )
         return _account_model(row)
 
 

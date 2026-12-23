@@ -26,6 +26,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.brand import branded
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
     _instantiate_provider,
     _tenant_session,
@@ -34,6 +35,7 @@ from gateway.routes.whatsapp.core import (
 )
 from pydantic import BaseModel
 from sqlalchemy import text
+from whatsapp_ingestion.providers.base import AccountRef
 
 _log = get_logger("gateway.whatsapp.connect")
 
@@ -79,6 +81,13 @@ def friendly_meta_error(exc: Exception) -> str:
     if isinstance(exc, MetaAnswerError):
         return str(exc)
     return "Could not reach Meta."
+
+
+def connect_error(exc: Exception) -> str:
+    """The text of a failed connect step. A new token that Meta refuses gets
+    fixed words where ``WHATSAPP_REAUTH_ORGS`` holds the org (WS-20 WA-C4a).
+    Each other error keeps :func:`friendly_meta_error`."""
+    return reauth.new_token_words(exc) or friendly_meta_error(exc)
 
 
 def meta_error_fields(exc: Exception) -> dict[str, Any]:
@@ -134,7 +143,7 @@ async def verify_account(
         profile = await provider.get_phone_number_profile()
     except Exception as exc:
         _log.info("whatsapp.verify.failed", **meta_error_fields(exc))
-        return VerifyResponse(ok=False, error=friendly_meta_error(exc))
+        return VerifyResponse(ok=False, error=connect_error(exc))
     return VerifyResponse(
         ok=True,
         display_phone_number=profile.get("display_phone_number"),
@@ -480,9 +489,14 @@ _HISTORY_STATE_UPDATE = """UPDATE wa_accounts
 
 async def start_history_sync(
     account_id: str, phone_number_id: str, token: str,
+    stored: AccountRef | None = None,
 ) -> tuple[str, str | None]:
     """Run the two sync calls for a saved coexistence account, then write
     the state. Returns ``(state, error)``, and never raises.
+
+    *stored* names the row of a token that was read from the store (the
+    retry). Then a refused token marks the number, and the error is fixed
+    words (WS-20 WA-C4a). The connect passes none, so it never marks.
 
     The connect never fails on this step (P3). A refused call gives
     ``'failed'`` with ``friendly_meta_error`` text, and the log line carries
@@ -502,9 +516,15 @@ async def start_history_sync(
             try:
                 await request_app_data_sync(phone_number_id, token, gv, sync_type)
             except Exception as exc:
+                outcome = await reauth.note_refusal(exc, stored)
+                if outcome != reauth.NOT_REFUSED:
+                    # A stale outcome gives no text: the number has a new token.
+                    state = "failed"
+                    error = None if outcome == reauth.STALE else reauth.WORDS_CALL
+                    break
                 _log.warning("whatsapp.history_sync.failed", account_id=account_id,
                              sync_type=sync_type, **meta_error_fields(exc))
-                state, error = "failed", friendly_meta_error(exc)
+                state, error = "failed", connect_error(exc)
                 break
     try:
         async with _tenant_session() as db:
@@ -543,12 +563,14 @@ async def retry_history_sync(
         await assert_account_owned(db, account_id, user.email or "anonymous")
         row = (await db.execute(
             text("""SELECT history_sync_state, created_at, phone_number_id,
-                           credentials_encrypted
+                           credentials_encrypted, organization_id, sync_status
                     FROM wa_accounts WHERE id = :id"""),
             {"id": account_id},
         )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Account not found")
+    if reauth.is_held(row):
+        raise reauth.NumberNeedsReauth()
     if row.history_sync_state not in ("pending", "failed"):
         raise HTTPException(
             status_code=409,
@@ -566,7 +588,11 @@ async def retry_history_sync(
             status_code=409, detail="This number has no stored token. "
                                     "Disconnect it and connect it again.")
     state, error = await start_history_sync(
-        account_id, row.phone_number_id, str(token))
+        account_id, row.phone_number_id, str(token),
+        stored=AccountRef(
+            account_id=account_id,
+            organization_id=str(getattr(row, "organization_id", None) or ""),
+            ciphertext=row.credentials_encrypted))
     return HistorySyncResponse(history_sync=state, history_sync_error=error)
 
 
@@ -588,6 +614,7 @@ async def embedded_signup(
     from gateway.routes.whatsapp.transport.accounts import (
         _account_model,
         persist_account,
+        reconnect_member_account,
         verify_cloud_number,
     )
     from whatsapp_ingestion.providers.factory import (
@@ -622,7 +649,7 @@ async def embedded_signup(
         token = await exchange_code_for_token(code, app_id, app_secret, gv)
     except Exception as exc:
         _log.info("whatsapp.embedded.exchange_failed", **meta_error_fields(exc))
-        raise HTTPException(status_code=400, detail=friendly_meta_error(exc)) \
+        raise HTTPException(status_code=400, detail=connect_error(exc)) \
             from exc
 
     # 2. find the number in the WABA. A coexistence connect sends none.
@@ -630,7 +657,7 @@ async def embedded_signup(
         numbers = await list_waba_phone_numbers(waba_id, token, gv)
     except Exception as exc:
         _log.info("whatsapp.embedded.list_failed", **meta_error_fields(exc))
-        raise HTTPException(status_code=400, detail=friendly_meta_error(exc)) \
+        raise HTTPException(status_code=400, detail=connect_error(exc)) \
             from exc
     phone_number_id = select_phone_number_id(numbers, requested, req.onboarding)
 
@@ -645,7 +672,7 @@ async def embedded_signup(
     except Exception as exc:
         _log.warning("whatsapp.embedded.subscribe_failed",
                      waba_id=waba_id, **meta_error_fields(exc))
-        raise HTTPException(status_code=400, detail=friendly_meta_error(exc)) \
+        raise HTTPException(status_code=400, detail=connect_error(exc)) \
             from exc
 
     # 5. store the account (shared with the manual path). `provider` stays
@@ -659,22 +686,29 @@ async def embedded_signup(
     phone = profile.get("display_phone_number") or ""
     coexistence = req.onboarding == "coexistence"
     async with _tenant_session() as db:
-        row = await persist_account(
-            db, user_id=user.email or "anonymous", phone_number=phone,
-            phone_number_id=phone_number_id, waba_id=waba_id,
-            display_name=display, credentials=creds,
-            webhook_verify_token=os.environ.get("WHATSAPP_VERIFY_TOKEN") or None,
-            verified_profile=profile,
-            sync_status="live",
-            history_sync_state="pending" if coexistence else None,
-        )
+        # WS-20 WA-C4a: the member's own number that Meta refused comes back in
+        # place, with its chats. It starts no history sync.
+        row = await reconnect_member_account(
+            db, user_id=user.email or "anonymous",
+            phone_number_id=phone_number_id, waba_id=waba_id, credentials=creds)
+        reconnected = row is not None
+        if row is None:
+            row = await persist_account(
+                db, user_id=user.email or "anonymous", phone_number=phone,
+                phone_number_id=phone_number_id, waba_id=waba_id,
+                display_name=display, credentials=creds,
+                webhook_verify_token=os.environ.get("WHATSAPP_VERIFY_TOKEN") or None,
+                verified_profile=profile,
+                sync_status="live",
+                history_sync_state="pending" if coexistence else None,
+            )
         acct = _account_model(row)
 
     # 6. the history sync (WS-20 WA-C3 P3). Only a coexistence number has a
     # history on the phone app. It runs after the save has committed, and the
     # connect never fails on it. With the flag off the row stays `pending`.
     history_sync: str | None = None
-    if coexistence:
+    if coexistence and not reconnected:
         history_sync = "pending"
         if history_sync_enabled():
             history_sync, _ = await start_history_sync(
