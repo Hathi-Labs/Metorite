@@ -863,6 +863,35 @@ def test_the_scan_frees_the_key_of_a_lost_run(talk, world, status):
     assert len(_say(p, world.org, chat)) == 1
 
 
+@pytest.mark.parametrize("card,ends", [
+    ("pending", False), ("approved", False), ("rejected", True), (None, True),
+    ("decision", False),
+])
+def test_the_scan_ends_a_run_whose_approval_nobody_can_give(talk, world, card, ends):
+    """A refused card, or a card that was never made, must not hold the chat."""
+    p, chat, run_id = talk
+    action = str(uuid.uuid4())
+    keys: dict[str, str | None] = {"action_id": action}
+    if card is None:
+        keys = {"action_id": None}
+    elif card == "decision":
+        keys = {"action_id": None, "decision_id": action}
+    else:
+        _exec(p, "INSERT INTO pending_actions (id, organization_id, actor, action, target, "
+              "status) VALUES (CAST(:i AS uuid), CAST(:o AS uuid), 'workflow:x', "
+              "'workflow.resume_run', :t, :s)", i=action, o=world.org,
+              t=f"workflow_run:{run_id}", s=card)
+    _exec(p, "UPDATE workflow_run_pauses SET reason = 'approval', "
+          "snapshot = snapshot || CAST(:k AS jsonb) WHERE run_id = CAST(:i AS uuid)",
+          k=json.dumps(keys), i=run_id)
+    assert _idle_scan(p, p.org_b) == 0
+    assert _idle_scan(p, world.org) == int(ends)
+    run = _state(p, run_id)
+    assert (run.status, run.error) == (("cancelled", "approval rejected") if ends
+                                       else ("paused", None))
+    assert len(_say(p, world.org, chat)) == int(ends)
+
+
 def test_a_late_write_never_wakes_a_run_that_the_scan_ended(talk, world):
     from types import SimpleNamespace
 

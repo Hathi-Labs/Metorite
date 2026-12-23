@@ -460,7 +460,9 @@ async def dispatch_event(
                     record_id=None if link is None else link[1],
                     change_id=None if link is None else link[2],
                     delivery_key=delivery_key,
-                    # WB-46b-1: only the WhatsApp consumer passes this source.
+                    # WB-46b-1: the WhatsApp consumer passes this source. A
+                    # signed agent event can name it too, and it then needs
+                    # the UUIDs of a real chat (`for_start`).
                     conversation=(
                         conversation.for_start(
                             serialized, str(row.workflow_id), payload,

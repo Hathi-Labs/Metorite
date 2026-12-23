@@ -21,6 +21,10 @@
 -- of migration 420). The key holds only ids that are unique across orgs, so
 -- a clash never shows the row of another org.
 --
+-- Two transactions, one for each table. `resume_run` reads the run first and
+-- the pause second, so one transaction with both locks could deadlock with it.
+-- Each statement is idempotent, so a part that ran is safe to run again.
+--
 -- The number was taken at build time (R1). On 2026-12-23 main held 803. Check
 -- it again at merge.
 --
@@ -36,6 +40,10 @@ BEGIN;
 ALTER TABLE workflow_run_pauses DROP CONSTRAINT IF EXISTS workflow_run_pauses_reason_check;
 ALTER TABLE workflow_run_pauses ADD CONSTRAINT workflow_run_pauses_reason_check
     CHECK (reason IN ('approval', 'wait', 'oauth', 'task', 'message'));
+
+COMMIT;
+
+BEGIN;
 
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS conversation_key TEXT;
 
