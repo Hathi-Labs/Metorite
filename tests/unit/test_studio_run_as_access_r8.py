@@ -15,6 +15,7 @@ Without the database every test here SKIPS. A skip is not a pass.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -229,3 +230,102 @@ def test_a_consent_after_the_right_went_is_refused_under_the_lock(both, monkeypa
     monkeypatch.setattr(invoke, "may_run_as", stale)
     assert _run(both, lambda: _consent(both, OPS, MIA))[0] == 422
     assert _stamp(both, both.ops) is None
+
+
+def test_a_named_member_whose_right_went_is_refused_under_the_lock(both, monkeypatch) -> None:
+    """The PUT of the run-as member asks the right again under the lock."""
+    from gateway.routes.studio import invoke
+
+    _admin(both, "UPDATE user_permission_override SET effect = 'deny' "
+           "WHERE permission = 'feature:studio' AND user_id = CAST(:u AS uuid)",
+           u=both.users[MIA])
+
+    async def stale(member: str, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "may_run_as", stale)
+    before = _run_as_of(both, both.ops)
+    assert _run(both, lambda: _set(both, OPS, MIA, consent=False))[0] == 422
+    assert _run_as_of(both, both.ops) == before
+
+
+@pytest.mark.parametrize("lost", ["suspended", "denied", "left"])
+def test_a_way_back_never_revives_a_consent_from_before(both, lost: str) -> None:
+    """The access went with no end of the consent, as before SHARE-4. The write
+    that gives the access back ends the old consent first."""
+    uid = both.users[MIA]
+    if lost == "suspended":
+        _admin(both, "UPDATE app_user SET status = 'suspended' WHERE id = CAST(:u AS uuid)",
+               u=uid)
+        back = (members.update_member, MIA, members.MemberPatch(status="active"))
+    elif lost == "denied":
+        _admin(both, "UPDATE user_permission_override SET effect = 'deny' "
+               "WHERE permission = 'feature:studio' AND user_id = CAST(:u AS uuid)", u=uid)
+        back = (members.set_member_overrides, MIA, members.OverrideRequest(overrides=[
+            members.OverrideEntry(permission="feature:studio", effect="allow")]))
+    else:
+        _admin(both, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)", u=uid)
+        back = (groups.add_group_member, OPS.removeprefix("group:"),
+                groups.GroupMemberAdd(email=MIA))
+    assert _left(both) == (True, True, True)
+    _run(both, lambda: _act(both, *back))
+    assert _left(both) == (False, lost == "left", True)
+
+
+def test_an_invitation_that_drops_the_role_ends_the_consent(both) -> None:
+    """An invitation of an active member replaces the roles."""
+    from gateway.routes.admin._common import provision_member
+
+    _hold_by_role(both)
+
+    async def go() -> None:
+        async with tenant_session(both.a) as db:
+            await provision_member(db, org_id=both.a, email=MIA, display_name="",
+                                   roles=[PLAIN], admin=_user(both.a, OWEN, ADMIN),
+                                   status="invited")
+    _run(both, go)
+    assert _left(both) == (False, False, True)
+
+
+def test_a_suspend_and_a_purge_of_one_member_never_deadlock(both, monkeypatch) -> None:
+    """The purge holds the org lock and then deletes the member. The suspend
+    waits for that lock BEFORE it writes the member row, so no cycle forms."""
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+
+    async def no_keys(org: str, email: str) -> int:
+        return 0
+
+    monkeypatch.setattr(questions, "forget_member_keys", no_keys)
+
+    async def go() -> list[Any]:
+        locked, waits = asyncio.Event(), asyncio.Event()
+        ended = _run_as.end_lost_run_as
+
+        async def tell(db: Any, **kw: Any) -> int:
+            waits.set()
+            return await ended(db, **kw)
+
+        monkeypatch.setattr(_run_as, "end_lost_run_as", tell)
+
+        async def purge() -> None:
+            async with tenant_session(both.a) as db:
+                member = await get_member(db, both.a, MIA)
+                await members.purge_package_run_as(db, MIA, OWEN)
+                locked.set()
+                await waits.wait()
+                await asyncio.sleep(0.5)
+                await members.purge_member_rows(db, both.a, member, actor_email=OWEN)
+
+        async def suspend() -> None:
+            await locked.wait()
+            await _act(both, members.update_member, MIA, members.MemberPatch(status="suspended"))
+
+        return await asyncio.wait_for(
+            asyncio.gather(purge(), suspend(), return_exceptions=True), 30)
+
+    purged, suspended = _run(both, go)
+    assert purged is None, purged
+    # The member is gone, so the suspend writes no row. It never ends as a
+    # database error.
+    assert suspended is None or getattr(suspended, "status_code", 0) == 404, suspended

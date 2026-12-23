@@ -48,7 +48,7 @@ def _no_run_as_consent(monkeypatch):
     run-as consent has its own suite (``test_studio_run_as_access_r8.py``)."""
     from gateway.routes.admin import _run_as
 
-    async def none(db, *, member, actor_email):
+    async def none(_db, *, member, actor_email):
         return 0
 
     monkeypatch.setattr(_run_as, "end_lost_run_as", none)

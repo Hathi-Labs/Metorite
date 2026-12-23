@@ -239,6 +239,10 @@ async def update_role(
                 ),
             )
 
+        if patch.permissions is not None:
+            # SHARE-4: the org lock and an old consent, before the write.
+            await _run_as.end_lost_run_as(db, member=None, actor_email=admin.email)
+
         if patch.display_name is not None or patch.description is not None:
             await db.execute(
                 text(

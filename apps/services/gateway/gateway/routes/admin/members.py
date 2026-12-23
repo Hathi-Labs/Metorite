@@ -409,6 +409,8 @@ async def update_member(
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
         if patch.status is not None:
+            # SHARE-4: the org lock and an old consent, before the write.
+            await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -572,6 +574,8 @@ async def remove_member_rows(
     """
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+    # SHARE-4: the org lock and an old consent, before the write.
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -1612,6 +1616,8 @@ async def set_member_roles(
         if "owner" not in req.roles:
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await set_roles(db, member["id"], role_ids, admin.email)
         await sync_legacy_role(db, member["id"], role_ids)
         # SHARE-4: the run-as consent ends when the access ends.
@@ -1839,6 +1845,8 @@ async def set_member_overrides(
                     ),
                 )
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await db.execute(
             text(
                 "DELETE FROM user_permission_override WHERE user_id = CAST(:uid AS uuid)"

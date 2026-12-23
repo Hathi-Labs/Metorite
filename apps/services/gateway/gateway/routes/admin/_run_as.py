@@ -6,7 +6,14 @@ of task 5036).
 An install can name a member in ``run_as``. A run with no viewer then reads as
 that member, after the member consents. A member who loses the access must
 consent again when they come back. So each admin writer that can end the access
-calls :func:`end_lost_run_as` in its own transaction, AFTER its write.
+calls :func:`end_lost_run_as` in its own transaction, BEFORE its first write
+and AFTER its last one.
+
+- **After** ends the consent that the write itself ended.
+- **Before** has two jobs. It takes the org lock of ``package_install`` ahead of
+  the member row, the order of a purge, so the two never deadlock. And it ends a
+  consent that is already stale, such as one from before this slice, while the
+  rows still say that the access is gone. So a way back never revives it.
 
 The function does not trust the writer to know what ended. It reads the rows
 of the transaction as they are now, and decides with three questions, the ones
@@ -64,8 +71,8 @@ async def end_lost_run_as(db: Any, *, member: str | None, actor_email: str | Non
     """End the consent of each install of the bound org whose ``run_as``
     member no longer has the access. Answers the number of consents that ended.
 
-    *db* is the session of an admin writer, after its write and before its
-    commit. *member* names the one member that the write touched, or None for a
+    *db* is the session of an admin writer, before its first write or after
+    its last one. *member* names the one member that the write touched, or None for a
     write that touches each holder of a role. *actor_email* is the admin, or the
     ``operator``. Each end writes one ``app_audit`` row in the transaction."""
     from gateway.package_host import store as host_store

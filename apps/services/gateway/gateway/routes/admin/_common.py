@@ -795,6 +795,13 @@ async def provision_member(
     ):
         await assert_owner_survives(db, org_id, excluding_user_id=existing["id"])
 
+    from gateway.routes.admin import _run_as
+
+    if existing is not None:
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(
+            db, member=existing["email"], actor_email=admin.email)
+
     # A SAVEPOINT holds the upsert, so a refusal rolls back only this
     # statement and the caller's transaction stays usable.
     try:
@@ -827,8 +834,6 @@ async def provision_member(
     await set_roles(db, member["id"], role_ids, admin.email)
     # SHARE-4: an invitation of an active member replaces the roles. So the
     # run-as consent ends here too when the new roles drop the access.
-    from gateway.routes.admin import _run_as
-
     await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     # The member's DIRECTORY row is NOT written here, and that is deliberate.
