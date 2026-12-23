@@ -86,6 +86,8 @@ async def test_the_tool_shows_only_with_the_publish_flag(edge, monkeypatch, off)
     # No text names a tool that the list of this connection leaves out.
     assert "studio_publish" not in json.dumps(await _entries("build"))
     assert "studio_publish" in json.dumps(await _entries(GOOD))
+    # S2: an overwrite needs only `studio:write`, so this connection reads of it.
+    assert "send replace true" in json.dumps(await _entries("build"))
     monkeypatch.setattr(get_settings(), off, "")
     assert not agent_oauth.studio_publish_allowed(org)
     assert "studio_publish" not in await _listed()
