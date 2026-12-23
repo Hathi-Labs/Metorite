@@ -10,6 +10,7 @@ import { type InboxKind, inboxRowActions } from "../lib/inbox";
 import { promoteAllowed } from "../lib/promote";
 import { relativeTime } from "../lib/utils";
 import { InboxOrigin } from "./InboxOrigin";
+import { InboxDoneButton } from "./InboxDoneButton";
 
 // Chip styling per SORT bucket: do-now reads loud (primary), reference/someday
 // stay quiet (muted), trash leans destructive — so the triage read is instant.
@@ -66,6 +67,7 @@ export function InboxTable({
             <th className="w-56 px-2 py-1.5 font-medium">Where</th>
             <th className="w-20 px-2 py-1.5 font-medium">Age</th>
             <th className="w-28 px-2 py-1.5 font-medium" aria-label="Actions" />
+            <th className="w-20 px-2 py-1.5 font-medium max-sm:sticky max-sm:right-0 max-sm:bg-card" aria-label="Done" />
           </tr>
         </thead>
         <tbody>
@@ -228,6 +230,11 @@ export function InboxTable({
                       </button>
                     ))}
                   </span>
+                </td>
+                {/* MW-1. On a phone the table scrolls sideways, so Done stays
+                    at the right edge of the screen. */}
+                <td className="px-2 py-1.5 text-right max-sm:sticky max-sm:right-0 max-sm:bg-background">
+                  <InboxDoneButton id={item.id} />
                 </td>
               </tr>
             );

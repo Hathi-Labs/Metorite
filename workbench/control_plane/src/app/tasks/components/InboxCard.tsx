@@ -14,6 +14,7 @@ import { detectDateHint, originEmailHref, relativeTime, snoozeOptions } from "..
 import { AttachmentChips } from "./AttachmentComposer";
 import { ContextMenu, type CtxItem } from "./ContextMenu";
 import { InboxOrigin } from "./InboxOrigin";
+import { InboxDoneButton } from "./InboxDoneButton";
 import { useCardActions } from "../lib/useCardActions";
 
 // The assistant's at-a-glance read of a capture — shown on the card so you see
@@ -354,6 +355,7 @@ export function InboxCard({
           on touch and desktop. A personal row: Move to project, Delete. A
           board row: Not mine, Open on board. */}
       <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+        <InboxDoneButton id={item.id} />
         {actions.map((a) => (
           <button
             key={a.id}

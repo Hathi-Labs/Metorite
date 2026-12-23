@@ -174,6 +174,17 @@ function sync(promise: Promise<unknown>): void {
 type Setter = (partial: Partial<TaskState> | ((s: TaskState) => Partial<TaskState>)) => void;
 type Getter = () => TaskState;
 
+/** MW-1. The gateway refused a Done, so the toast must not say "Marked done"
+ *  beside the failure. Take this act's Undo down, and only this act's. */
+function withdrawDone(set: Setter, get: Getter, id: string, snap: UndoSnapshot | null): void {
+  if (!snap || get().undoSnapshot !== snap) return;
+  set((s) => {
+    const clarifiedThisSession = new Set(s.clarifiedThisSession);
+    clarifiedThisSession.delete(id);
+    return { undoSnapshot: null, processedThisSession: snap.processed, clarifiedThisSession };
+  });
+}
+
 /** After a live write is refused: read the truth back, best-effort. */
 async function refetchAfterFailure(set: Setter): Promise<void> {
   try {
@@ -2598,10 +2609,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                 .map((c) => get().refreshItem(c.task_id)),
             );
           },
-          () => undefined,
+          () => withdrawDone(set, get, id, snap),
         );
       } else if (disposition === "DONE") {
-        void write.then(() => nameTheDoneStatus(set, get, id, snap));
+        // No rows back: the Done was refused.
+        void write.then((rows) =>
+          rows.length ? nameTheDoneStatus(set, get, id, snap) : withdrawDone(set, get, id, snap),
+        );
       }
     }
   },
