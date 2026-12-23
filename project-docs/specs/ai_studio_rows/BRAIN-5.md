@@ -8,7 +8,7 @@ Task: 6538
 
 ## What
 
-**The builder offers the `studio_write` node.** The node exists, and `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py` hides it. For an org on a new flag, the palette and the workflow helper offer it, with the apps and the actions that the member may write. So a record change in one app writes a record in another app. The slice needs its own audit: who the write runs as, a loop of two apps, and the cap of writes for each run
+**The builder offers the `studio_write` node.** The node exists, and `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py` hides it. For an org on a new flag, the palette and the workflow helper offer it. They show the apps and the actions that the member may write. So a record change in one app writes a record in another app. The slice needs its own audit: who the write runs as, a loop of two apps, and the cap of writes for each run
 
 ## Done when
 
