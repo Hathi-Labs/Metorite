@@ -1,7 +1,7 @@
 """WS-64 PJM-1: the members and the project admins of a project (D-OP-18).
 
-Spec: ``project-docs/specs/one_projects_app.md`` §9f.3 rules 1 to 6 and 8, and
-the PJM-1 row of §9f.5.
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3 rules 1 to 6 and 8, and
+the PJM-1 row of §9g.5.
 
 The real gateway app on a promoted catalog of its own, as a NON-privileged
 role. The people: ORGADMIN holds ``projects:settings:write``. PADMIN has a

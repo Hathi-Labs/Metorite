@@ -2,7 +2,7 @@
 -- 804_pm_project_grants_role.sql - the role of a person or a group in a project
 -- (WS-64 PJM-1, D-OP-18, Metorite task 6511)
 -- ============================================================================
--- Spec: project-docs/specs/one_projects_app.md §9f.3 rules 2 and 3 · R1 · R5 · R6.
+-- Spec: project-docs/specs/one_projects_app.md §9g.3 rules 2 and 3 · R1 · R5 · R6.
 --
 -- R1: check the number again at merge (scripts/premerge.sh).
 --

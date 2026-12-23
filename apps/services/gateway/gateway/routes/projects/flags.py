@@ -69,7 +69,7 @@ def similar_tasks_allowed(organization_id: str | None) -> bool:
 
 def project_members_allowed(organization_id: str | None) -> bool:
     """True when ``PROJECT_MEMBERS_ORGS`` holds the org, or holds ``*``.
-    Default OFF (WS-64 PJM-1, ``one_projects_app.md`` §9f, D-OP-18). The one
+    Default OFF (WS-64 PJM-1, ``one_projects_app.md`` §9g, D-OP-18). The one
     reader of the flag. Off, each route gives its answer of before, and a
     stored role on a grant changes nothing. ``authority.members_on`` asks it
     for a caller. The org comes from the session, never from request input

@@ -59,7 +59,7 @@ tree the owner of the tree may also convert their own folder. Door:
 ``POST /nodes/{id}/convert``. The tree and node reads carry
 ``can_convert`` through :func:`attach_can_convert`.
 
-**Members and project admins (WS-64 PJM-1, D-OP-18, §9f).** Dark behind
+**Members and project admins (WS-64 PJM-1, D-OP-18, §9g).** Dark behind
 ``PROJECT_MEMBERS_ORGS`` (:func:`members_on`). With the flag on for the org:
 
 * a MEMBER is named by an email grant or a ``group:`` grant, on the project

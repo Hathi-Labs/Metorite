@@ -114,7 +114,7 @@ A second implementation of any rule below is a defect (CLAUDE.md §4, "Respect t
 
 | Verb | The one rule | The one component or route |
 |---|---|---|
-| **Capture** | Every capture goes to the Inbox (D170). A named time ("at 3 pm") also makes a block or a reminder, and the toast offers Undo (D-MD-7). "AI split" proposes many items. The member confirms once | `QuickCapture.tsx`, moved to a shared mount. Chat uses `capture_intake` |
+| **Capture** | Every capture goes to the Inbox (D170). After PF-3, Enter on a visible project files it there (D274). A named time ("at 3 pm") also makes a block or a reminder, and the toast offers Undo (D-MD-7). "AI split" proposes many items. The member confirms once | `QuickCapture.tsx`, moved to a shared mount. Chat uses `capture_intake` |
 | **Today** | One rule for "Today": the One Thing, the top 3 that the member picks, what is on today's calendar, and what is due or starts by today (D-MD-2) | One helper, `todayRule`, read by My Day, the My work Today chip and the Calendar "To fit" tray |
 | **Plan** | A plan is time on a task: `pm_task_personal.scheduled_*`. The planner routes write it. Every AI plan shows before and after. One Approve writes it. One Undo reverses it | `POST /projects/my/calendar/{plan,replan,rollover}` |
 | **Start** | One focus session runs at a time, global. ▶ on any task or block starts it. A company task in a To do lane moves to In progress, with Undo (D-MD-6) | `enterFocusSession` and the shell dock |
@@ -217,7 +217,7 @@ D188 in `work_plan.md` §3 records these. The owner approved them on 2026-11-07.
 | **D-MD-4** (MD-Q4) | Phases | Plan until the day starts, Do while the member works, Close after 17:30 or on request. A switch lets the member pick |
 | **D-MD-5** (MD-Q5) | The focus log | A new table, one row for each session. It is private to the member and scoped to the organization. It holds the task, start, end, pauses and the answer to "Is it done?". Only the member sees their own minutes |
 | **D-MD-6** (MD-Q6) | The board | Focus on a company task in a To do lane moves it to In progress, with Undo. "Done" in the check-in closes it there |
-| **D-MD-7** (MD-Q7) | Capture with a time | A capture goes to the Inbox. A named time also makes a block or a reminder. The toast offers Undo |
+| **D-MD-7** (MD-Q7) | Capture with a time | A capture goes to the Inbox. A named time also makes a block or a reminder. The toast offers Undo. **Amended by D274:** Enter on a visible project files the task there (`one_projects_app.md` §9f.6) |
 | **D-MD-8** (MD-Q8) | The phone | One column: the running session, capture and Ask at the thumb, today's plan, then what needs you |
 | **D-MD-9** (owner addition) | Needs you tabs | "Needs you" on My Day has one tab for each app that can need the member, each with its count (§6) |
 
