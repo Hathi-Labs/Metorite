@@ -2335,7 +2335,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if version is None or version.manifest is None:
                 raise _not_found()
             objects = version.manifest.get("objects") or []
-            plan = None if migration is None else await _start_move(
+            plan = await _start_move(
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects)
@@ -2347,7 +2347,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                      else {"created": True, **await _reach_out(db, user, pid, version.version)})
             answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
                       "sync": _sync_out(result), **reach}
-            if migration is not None and plan is not None:
+            if plan is not None:
                 answer = await _end_move(db, user, migration, plan, objects, answer)
     if result.changed:
         await record_app_audit_bound(
@@ -2376,11 +2376,14 @@ INSTALLS_BEHIND = ("The organization or a group installed this app, and that ins
                    "{scopes}.")
 
 
-async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration,
+async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration | None,
                       objects: Sequence[Any], live_version: int | None,
-                      version: int) -> data_publish.Plan:
+                      version: int) -> data_publish.Plan | None:
     """The first half of a migration: the records are out, and the tables are
-    ready for the sync. S3d opens an app with an install of the org or a group."""
+    ready for the sync. S3d opens an app with an install of the org or a group.
+    None for a plain publish."""
+    if migration is None:
+        return None
     await data_publish.limit_time(db, migration.deadline)
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
     if behind:
@@ -2394,10 +2397,11 @@ async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration
         remove_objects=migration.remove_objects)
 
 
-async def _end_move(db: Any, user: UserContext, migration: Migration, plan: data_publish.Plan,
+async def _end_move(db: Any, user: UserContext, migration: Migration | None, plan: data_publish.Plan,
                     objects: Sequence[Any], answer: dict[str, Any]) -> dict[str, Any]:
     """The second half: the records are back, and the backup is used. The answer
     goes on the row of the backup, so a later call reads the same one."""
+    assert migration is not None
     via = _agent_via(user)
     answer["migrated"] = await data_publish.finish(
         db, user.email, plan, objects=objects, deadline=migration.deadline,
@@ -2579,10 +2583,13 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
         "code": "too_slow", "message": MOVE_SLOW.format(seconds=int(seconds))})
     token = mark_background()
     try:
-        async with asyncio.timeout(seconds):
+        async with (data_publish.turn(str(user.organization_id), backup_id),
+                    asyncio.timeout(seconds)):
             await _publish_draft(user, pid, notes, None, origin, tree=tree, migration=Migration(
                 backup_id, remove, time.monotonic() + seconds, tuple(unchecked)))
         return
+    except data_backups.Lost:
+        return  # another call took the job, or the backup went
     except HTTPException as exc:
         failed = exc
     except data_publish.Refused as exc:

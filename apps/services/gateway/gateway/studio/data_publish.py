@@ -21,12 +21,16 @@ the transaction of the publish, so the app never migrates twice from one backup.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import time
-from collections.abc import Mapping, Sequence
+import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import autonumber_fields
 from acb_common.studio_rules import LOOKUP
@@ -42,7 +46,11 @@ MIGRATE_TIMEOUT_MS = 60_000
 #: A ``running`` job that is older has no process.
 STALE_SECONDS = 180
 #: The most record text of one migration. The job holds the records in memory.
-MAX_MIGRATE_BYTES = 200 * 1024 * 1024
+MAX_MIGRATE_BYTES = 50 * 1024 * 1024
+#: The migrations that one process runs at one time, for the same reason.
+MAX_JOBS = 1
+#: The rows between two turns of the event loop.
+PAGE = 500
 RUNNING, FAILED, DONE = "running", "failed", "done"
 
 DATA_CHANGED = ("The data of the app changed after this backup, so nothing was published. Export "
@@ -62,6 +70,12 @@ _CLAIM_SQL = (
 _STATE_SQL = (
     "SELECT migrate_state, migrate_tree, migrate_result, used_at IS NOT NULL "
     f"FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid)"
+)
+#: A job in the queue is alive.
+_BEAT_SQL = (
+    "UPDATE studio_data_backups SET migrate_seen_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) "
+    "AND migrate_state = 'running' AND used_at IS NULL"
 )
 _FAIL_SQL = (
     "UPDATE studio_data_backups SET migrate_state = 'failed', "
@@ -93,7 +107,8 @@ _BYTES_SQL = (
 _RECORDS_SQL = (
     "SELECT object_id::text, row_key, body FROM studio_backup_rows "
     f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
-    "AND kind = 'record' ORDER BY object_id, row_key"
+    "AND kind = 'record' AND (object_id, row_key) > (CAST(:oid AS uuid), :after) "
+    "ORDER BY object_id, row_key LIMIT :n"
 )
 _STAGED_SQL = (
     "SELECT record_id::text, object_name, is_new, data FROM studio_migration_rows "
@@ -152,6 +167,34 @@ async def claim(db: Any, backup_id: str, tree: str) -> bool:
         "bid": backup_id, "tree": tree, "stale": STALE_SECONDS})).first() is not None
 
 
+_GATES: dict[int, asyncio.Semaphore] = {}
+
+
+async def _beat(organization_id: str, backup_id: str) -> None:
+    async with tenant_session(organization_id) as db:
+        if not (await db.execute(text(_BEAT_SQL), {"bid": backup_id})).rowcount:
+            raise data_backups.Lost
+
+
+def gate() -> asyncio.Semaphore:
+    """One gate for each event loop, as ``data_backups`` has."""
+    loop = id(asyncio.get_running_loop())
+    if loop not in _GATES:
+        _GATES.clear()
+        _GATES[loop] = asyncio.Semaphore(MAX_JOBS)
+    return _GATES[loop]
+
+
+@contextlib.asynccontextmanager
+async def turn(organization_id: str, backup_id: str) -> AsyncIterator[None]:
+    """One of the :data:`MAX_JOBS` places. Raises ``data_backups.Lost`` when the job
+    ended while it waited."""
+    async with data_backups.queued(
+            gate(), lambda: _beat(organization_id, backup_id), backup_id):
+        await _beat(organization_id, backup_id)
+        yield
+
+
 async def state(db: Any, backup_id: str) -> tuple[str | None, str | None, Any, bool]:
     """The state, the tree and the result of the job, and whether it is used."""
     row = (await db.execute(text(_STATE_SQL), {"bid": backup_id})).one()
@@ -181,6 +224,8 @@ class _Work:
     #: The field keys of each table of the draft.
     keys: dict[str, frozenset[str]]
     file_keys: dict[str, frozenset[str]]
+    #: The keys that the store fills.
+    filled: dict[str, frozenset[str]]
     #: The keys that a changed record takes from the backup.
     keep: dict[str, frozenset[str]]
     #: What no migration may touch, from the definitions only (SHARE-2).
@@ -205,7 +250,7 @@ class _Work:
         for key in sorted(self.guard.secret.get(table, frozenset()) & set(data)):
             _drop(self.problems, table, rid, key, data_migrate.SENSITIVE.format(key=key))
             return True
-        pinned = self.guard.pinned.get(table, frozenset()) & self.keys[table] - self.keep[table]
+        pinned = self.guard.pinned.get(table, frozenset()) & self.keys[table] - self.filled[table]
         for key in sorted(pinned):
             if data.get(key) != old.get(key):
                 _drop(self.problems, table, rid, key, data_migrate.PINNED.format(key=key))
@@ -216,15 +261,16 @@ class _Work:
 def _work(objects: Sequence[Any], live: Sequence[objects_store.StudioObject],
           guard: objects_store.MoveGuard) -> _Work:
     tables = {o.name: o for o in live}
-    keys, files, keep = {}, {}, {}
+    keys, files, filled, keep = {}, {}, {}, {}
     for entry in objects:
         name = str(entry["name"])
-        fields, _ = objects_store.manifest_object(entry, tables.get(name))
+        fields, computed = objects_store.manifest_object(entry, tables.get(name))
         keys[name] = frozenset(f.key for f in fields)
         files[name] = frozenset(f.key for f in fields if f.type == "file")
         looked = {str(r.get("target")) for r in entry.get("rules") or [] if r.get("kind") == LOOKUP}
         keep[name] = frozenset({f.key for f in autonumber_fields(fields)} | looked)
-    return _Work(tables, keys, files, keep, guard)
+        filled[name] = keep[name] | set(computed)
+    return _Work(tables, keys, files, filled, keep, guard)
 
 
 def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
@@ -267,23 +313,35 @@ def _old_record(work: _Work, table: str, rid: str, body: Mapping[str, Any],
     work.records.append(Moved(table, rid, data, old, staged=staged is not None, **made))
 
 
-def _files(work: _Work, held: Mapping[str, list[tuple[str, str]]]) -> list[dict[str, str]]:
+async def _files(work: _Work, held: Mapping[str, list[tuple[str, str]]]) -> list[dict[str, str]]:
     """The place of each file: ``id``, ``table``, ``rid`` and ``key``. A record that
     the agent did not send keeps each file of a field that stays, also an old
-    render that the field no longer names."""
+    render that the field no longer names. A record of an append-only table keeps
+    each file, and its rows did not go out. No staged record may name a file that
+    another record or field names, in any order of the two."""
     places: dict[str, dict[str, str]] = {}
-    for rec in work.records:
+    owner: dict[str, tuple[Moved, str]] = {}
+    for n, rec in enumerate(work.records):
+        if n % PAGE == 0:
+            await asyncio.sleep(0)
+        mine = held.get(rec.id, ())
         if rec.fixed:
-            continue
-        found = {(fid, key) for key in work.file_keys[rec.table]
-                 for fid in objects_store.file_ids(rec.data.get(key))}
-        if not rec.staged:
-            found |= {(fid, key) for fid, key in held.get(rec.id, ())
-                      if key in work.file_keys[rec.table]}
+            found = set(mine)
+        else:
+            found = {(fid, key) for key in work.file_keys[rec.table]
+                     for fid in objects_store.file_ids(rec.data.get(key))}
+            if not rec.staged:
+                found |= {(fid, key) for fid, key in mine if key in work.file_keys[rec.table]}
         for fid, key in sorted(found):
-            if fid in places and rec.staged:
-                _drop(work.problems, rec.table, rec.id, key, TWO_RECORDS.format(key=key))
-            places[fid] = {"id": fid, "table": rec.table, "rid": rec.id, "key": key}
+            other = owner.get(fid)
+            if other is not None:
+                at, at_key = (rec, key) if rec.staged else other
+                if at.staged:
+                    _drop(work.problems, at.table, at.id, at_key, TWO_RECORDS.format(key=at_key))
+                continue
+            owner[fid] = (rec, key)
+            if not rec.fixed:
+                places[fid] = {"id": fid, "table": rec.table, "rid": rec.id, "key": key}
     return list(places.values())
 
 
@@ -330,8 +388,14 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
             fresh.append((rid, name, data))
         else:
             staged[rid] = (name, data)
-    for oid, rid, body in (await db.execute(text(_RECORDS_SQL), {"bid": backup.id})).all():
-        _old_record(work, names[oid], rid, body, staged.get(rid))
+    at = {"oid": str(uuid.UUID(int=0)), "after": ""}
+    while True:
+        page = (await db.execute(text(_RECORDS_SQL), {"bid": backup.id, "n": PAGE, **at})).all()
+        for oid, rid, body in page:
+            _old_record(work, names[oid], rid, body, staged.get(rid))
+        if len(page) < PAGE:
+            break
+        at = {"oid": page[-1][0], "after": page[-1][1]}
     for rid, name, data in fresh:
         _new_record(work, rid, name, data)
     goes = [{"object": t, "records": n} for t, n in sorted(work.lost.items())
@@ -343,7 +407,7 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
     held: dict[str, list[tuple[str, str]]] = {}
     for fid, rid, key in (await db.execute(text(_FILES_SQL), {"bid": backup.id})).all():
         held.setdefault(rid, []).append((fid, key))
-    places = _files(work, held)
+    places = await _files(work, held)
     if work.problems:
         raise objects_store.MoveRefused(work.problems, len(work.problems))
     plan = Plan(backup, work.records, work.removed,

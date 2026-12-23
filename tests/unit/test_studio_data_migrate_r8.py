@@ -25,7 +25,7 @@ from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
 from fastapi import HTTPException
 from gateway.routes.studio import packages
-from gateway.studio import data_publish, objects_store
+from gateway.studio import data_backups, data_publish, objects_store
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -386,6 +386,71 @@ def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811
     assert got["migrated"]["invoice"]["changed"] == 1
 
 
+def test_r8_a_record_that_goes_is_checked_against_the_sum_of_its_group(world) -> None:  # noqa: F811
+    """The stock of item A is +10 and -8. Neither a removal nor a move of the +10 may
+    leave a stock below the floor, and the rule did not change."""
+    def first(d: Any) -> None:
+        d["objects"] += [
+            {"name": "stock", "fields": [
+                {"key": "item", "type": "text", "hot": True},
+                {"key": "qty", "type": "number", "hot": True}],
+             "rules": [{"name": "floor", "kind": "group_sum_min", "group_by": ["item"],
+                        "field": "qty", "min": 0}]},
+            {"name": "old", "fields": [{"key": "item", "type": "text"},
+                                       {"key": "qty", "type": "number"}]}]
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        plus = await _record(world.a, OWEN, world.pid, "stock", {"item": "A", "qty": 10})
+        await _record(world.a, OWEN, world.pid, "stock", {"item": "A", "qty": -8})
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "stock")["fields"].append(
+            {"key": "x", "type": "text"}))
+        mark, out = _state(world), []
+        for i, (name, data) in enumerate((("stock", None), ("old", {"item": "A", "qty": 10}))):
+            _ok(await _import(world, bid, sha, [{"id": plus, "data": data}], name,
+                              start_over=True, key=f"import-{i}"))
+            out.append(_no(await _publish(world, sha, bid), "records_do_not_fit"))
+            assert _state(world) == mark
+        # A change that lowers no group passes.
+        _ok(await _import(world, bid, sha, [{"id": plus, "data": {
+            "item": "A", "qty": 10, "x": "y"}}], "stock", start_over=True, key="import-9"))
+        return plus, out, _ok(await _publish(world, sha, bid))
+
+    plus, out, _ = _run(world, go)
+    for no in out:
+        [p] = no["problems"]
+        assert (p["object"], p["id"], p["message"]) == (
+            "stock", plus, "Rule `floor` refuses this record.")
+
+
+def test_r8_no_staged_record_takes_the_file_of_a_record_that_stays(world) -> None:  # noqa: F811
+    """Record 1 holds the upload, and record 2 the render. A staged record names the
+    file of the other one, which the agent did not send. Each order is refused."""
+    async def go() -> Any:
+        await _files(world)
+        async with tenant_session(world.a) as db:
+            log = (await objects_store.get_object_by_name(db, "log", package_id=world.pid)).id
+        ledger = await _stage(world.a, OWEN, world.pid, log, "att", object_key=_key(world.a))
+        await _record(world.a, OWEN, world.pid, "log", {"att": {"id": ledger}})
+        held = {r[0]["record_id"]: r[0]["id"] for r in _state(world)["files"]}
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
+            {"key": "n", "type": "number"}))
+        mark, out = _state(world), []
+        for i, (rid, fid) in enumerate((
+                (world.r1, held[world.r2]), (world.r2, held[world.r1]), (world.r1, ledger))):
+            _ok(await _import(world, bid, sha, [{"id": rid, "data": {"photos": [{"id": fid}]}}],
+                              start_over=True, key=f"import-{i}"))
+            out.append((rid, _no(await _publish(world, sha, bid), "records_do_not_fit")))
+            assert _state(world) == mark
+        return out
+
+    for rid, no in _run(world, go):
+        [p] = no["problems"]
+        assert (p["id"], p["field"]) == (rid, "photos"), p
+
+
 def test_r8_a_sensitive_value_is_never_lost_or_shown(world) -> None:  # noqa: F811
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
@@ -432,20 +497,27 @@ def test_r8_a_key_beside_a_hidden_one_keeps_its_value(world) -> None:  # noqa: F
     def first(d: Any) -> None:
         d["objects"].append({"name": "job", "fields": [
             {"key": "pay", "type": "number"}, {"key": "hours", "type": "number"},
-            {"key": "sum", "type": "number"}, {"key": "x", "type": "text"}], "rules": [
+            {"key": "sum", "type": "number"}, {"key": "x", "type": "text"},
+            {"key": "base", "type": "number"}, {"key": "extra", "type": "number"},
+            {"key": "all", "type": "number"}], "rules": [
+            {"name": "e", "kind": "formula", "target": "extra", "rounding": "half_up",
+             "expr": {"fn": "add", "args": [{"ref": "base"}, {"ref": "base"}]}},
+            {"name": "a", "kind": "formula", "target": "all", "rounding": "half_up",
+             "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "extra"}]}},
             {"name": "s", "kind": "formula", "target": "sum", "rounding": "half_up",
              "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "hours"}]}}]})
 
     async def go() -> Any:
         _ok(await _publish(world, await _draft(world, first), None))
-        rid = await _record(world.a, OWEN, world.pid, "job", {"pay": 7, "hours": 2, "x": "a"})
+        rid = await _record(world.a, OWEN, world.pid, "job", {"pay": 7, "hours": 2, "x": "a", "base": 4})
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lambda d: _object(d, "job")["fields"].append(
             {"key": "y", "type": "text"}))
         _ok(await _import(world, bid, sha, [
             {"id": rid, "data": {"pay": 7, "hours": 3, "y": "b"}}], "job"))
         await asyncio.to_thread(_level, world, "pay", "personal", "job")
-        await asyncio.to_thread(_level, world, "sum", "personal", "job")
+        for key in ("sum", "all"):
+            await asyncio.to_thread(_level, world, key, "personal", "job")
         mark = _state(world)
         no = _no(await _publish(world, sha, bid), "records_do_not_fit")
         assert _state(world) == mark
@@ -459,7 +531,8 @@ def test_r8_a_key_beside_a_hidden_one_keeps_its_value(world) -> None:  # noqa: F
     assert [p["field"] for p in no["problems"]] == ["pay"]
     assert refused.detail["problems"][0]["field"] == "hours"
     _ok(kept)
-    assert _data(world, "job") == {rid: {"pay": 7, "hours": 2, "sum": 9, "y": "b"}}
+    assert _data(world, "job") == {rid: {
+        "pay": 7, "hours": 2, "sum": 9, "y": "b", "base": 4, "extra": 8, "all": 15}}
 
 
 def test_r8_an_append_only_table_keeps_its_rows(world) -> None:  # noqa: F811
@@ -514,6 +587,28 @@ def test_r8_two_calls_run_one_job_and_a_stopped_one_starts_again(world, monkeypa
     assert isinstance(other, HTTPException)
     assert (done["version"]["version"], held["state"], last["version"]["version"]) == (
         2, "running", 3)
+
+
+def test_r8_a_process_runs_one_migration_at_a_time(world, monkeypatch) -> None:  # noqa: F811
+    """The job in the queue says that it is alive, and it runs when the place is free."""
+    async def go() -> Any:
+        monkeypatch.setattr(data_backups, "BEAT_SECONDS", 0.05)
+        monkeypatch.setattr(packages, "MOVE_WAIT_SECONDS", 0.3)
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
+
+        def seen() -> Any:
+            return _admin(world, "SELECT migrate_seen_at FROM studio_data_backups")[0][0]
+        gate = data_publish.gate()
+        async with gate:
+            first = await _publish(world, sha, bid, wait=False)
+            at = seen()
+            await asyncio.sleep(0.3)
+            assert seen() > at
+        return first, _ok(await _publish(world, sha, bid))
+
+    first, last = _run(world, go)
+    assert (first["state"], last["state"]) == ("running", "done")
 
 
 def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypatch) -> None:  # noqa: F811

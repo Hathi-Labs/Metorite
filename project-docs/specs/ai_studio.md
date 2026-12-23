@@ -1206,10 +1206,10 @@ The slice also runs the real OAuth flow on the local stack. Each other fault tha
 4. It removes the fields and the tables that go, and it changes a changed field in place. So a field keeps its order and its stored level, and the higher level wins.
 5. The sync of each publish then runs as it does today. The tables are empty, so its rules for records do not stop it.
 6. It puts each record back with its old id, author and times. A table that a roll-up or a lookup reads goes first. The store computes each formula and roll-up again. A lookup computes again only when its rule or its input changed.
-7. It checks each staged record, and each record under a new rule. It checks each relation to a record that goes. It names at most 50 problems, by table, id and field, and never a value.
+7. It checks each staged record, each record that goes, and each record under a new rule. It checks each relation to a record that goes. It names at most 50 problems, by table, id and field, and never a value.
 8. It puts each file back from the backup, at the record and the field that name it. It writes the history rows, the audit row and the result of the job.
 
-The limit is 200 MB of record text for one migration, because the job holds the records in memory. Past it the answer is 409 `too_large`, with both numbers.
+The limit is 50 MB of record text for one migration, and a process runs one migration at a time, because the job holds the records in memory. The next one waits in a queue, and `state` stays `running`. Past it the answer is 409 `too_large`, with both numbers.
 
 **The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
 

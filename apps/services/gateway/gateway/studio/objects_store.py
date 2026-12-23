@@ -8306,34 +8306,54 @@ def _check_links(batch: _Batch, records: Sequence[Moved], gone: Mapping[str, Col
 
 
 async def _check_move_rules(db: Any, batch: _Batch, records: Sequence[Moved],
+                            removed: Mapping[str, Mapping[str, Any]],
                             old_rules: Mapping[str, Collection[str]], problems: _Problems,
                             deadline: float) -> None:
-    """The constraints. A rule reads each staged record, and a rule that is new
-    or changed reads each record of its table. A ``state_machine`` reads none,
-    because a migration is no move of the record."""
+    """The constraints. A rule reads each record that changed, came or went, and a
+    rule that is new or changed reads each record of its table. A floor of 0 reads
+    only a group whose sum goes down, as a record write does. A ``state_machine``
+    reads none, because a migration is no move of the record."""
     async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
         for oid, held in batch.objects.items():
             mine = [r for r in records if r.table == held.name and not r.fixed]
+            changed = [(r, r.before, r.data) for r in mine if r.staged or r.data != r.before]
+            changed += [(Moved(held.name, rid, {}), old, None)
+                        for rid, old in removed.get(held.name, {}).items()]
             for rule in held.rules:
                 if rule.kind in (TIMER, STATE_MACHINE):
                     continue
                 fresh = _rule_form(rule) not in old_rules.get(held.name, ())
-                seen: dict[tuple[Any, ...], Moved] = {}
-                for rec in mine:
-                    if not (fresh or rec.staged):
-                        continue
-                    try:
-                        if rule.kind == RANGE:
-                            check_range(rule, held.name, rec.data)
-                    except RuleViolation:
-                        problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
-                    for key in touched_keys(rule, rec.before, rec.data):
-                        seen.setdefault(key, rec)
-                for key, rec in seen.items():
-                    try:
-                        await _check_key(timed, oid, batch.pid, held, rule, key)
-                    except RuleViolation:
-                        problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+                await _check_move_rule(timed, batch, oid, rule, changed if not fresh else [
+                    (r, r.before, r.data) for r in mine], fresh, problems)
+
+
+async def _check_move_rule(timed: _Timed, batch: _Batch, oid: str, rule: Rule,
+                           work: Sequence[tuple[Moved, Any, Any]], fresh: bool,
+                           problems: _Problems) -> None:
+    """One rule, over the records of *work*: each with its data before and after."""
+    held = batch.objects[oid]
+    seen: dict[tuple[Any, ...], Moved] = {}
+    nets: dict[tuple[Any, ...], Decimal] = {}
+    lowers = not fresh and floor_holds_at_zero(rule)
+    for n, (rec, before, after) in enumerate(work):
+        if n % MOVE_PAGE == 0:
+            await asyncio.sleep(0)
+        if rule.kind == RANGE and after is not None:
+            try:
+                check_range(rule, held.name, after)
+            except RuleViolation:
+                problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+        for key in touched_keys(rule, before, after):
+            seen.setdefault(key, rec)
+            if lowers:
+                nets[key] = add_change(rule, key, before, after, nets.get(key, Decimal(0)))
+    for key, rec in seen.items():
+        if lowers and nets[key] >= 0:
+            continue
+        try:
+            await _check_key(timed, oid, batch.pid, held, rule, key)
+        except RuleViolation:
+            problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
 
 
 #: The text of a rule in a problem. The text of the rule itself may tell a sum.
@@ -8341,19 +8361,27 @@ _RULE_REFUSES = "Rule `{rule}` refuses this record."
 
 
 async def _check_move_batch(db: Any, batch: _Batch, records: Sequence[Moved],
-                            problems: _Problems, deadline: float) -> None:
+                            old_rules: Mapping[str, Collection[str]], problems: _Problems,
+                            deadline: float) -> None:
     """The checks of a record write that read other records: the relations to a
     system package, the parent of a note and the hierarchy. They are the same
-    functions, over the marks of the staged records."""
+    functions, over the marks of the staged records. A hierarchy that is new
+    reads each record of its table."""
+    new_trees = {h.name for h in batch.objects.values() if (rule := _tree_rule(h.rules))
+                 is not None and _rule_form(rule) not in old_rules.get(h.name, ())}
     staged = [r for r in records if r.staged and not r.fixed]
-    for i, rec in enumerate(staged):
-        batch.marks[(batch.names[rec.table], rec.id)] = _Mark(
-            batch.names[rec.table], i, rec.before, rec.data)
-    for check in (_check_cross_relations, _check_note_parents, _check_trees):
+    trees = [r for r in records if not r.fixed and (r.staged or r.table in new_trees)]
+    for check, over in ((_check_cross_relations, staged), (_check_note_parents, staged),
+                        (_check_trees, trees)):
+        batch.marks.clear()
+        for i, rec in enumerate(over):
+            oid = batch.names[rec.table]
+            batch.marks[(oid, rec.id)] = _Mark(
+                oid, i, None if rec.table in new_trees else rec.before, rec.data)
         try:
             await check(db, batch, deadline)
         except (FieldError, RuleViolation) as exc:
-            problems.add(staged[batch.index], getattr(exc, "field", None), exc.message)
+            problems.add(over[batch.index], getattr(exc, "field", None), exc.message)
 
 
 def _sent_children(batch: _Batch, by_table: Mapping[str, Sequence[Moved]]
@@ -8418,8 +8446,8 @@ async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
             # The other requests of this process run between two pages.
             await asyncio.sleep(0)
     problems.check()
-    await _check_move_rules(db, batch, records, old_rules, problems, deadline)
-    await _check_move_batch(db, batch, records, problems, deadline)
+    await _check_move_rules(db, batch, records, removed, old_rules, problems, deadline)
+    await _check_move_batch(db, batch, records, old_rules, problems, deadline)
     problems.check()
     _check_org_caps(batch, usage, await _org_usage(db))
     await _put_history(db, batch, records, removed)
