@@ -3359,6 +3359,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14, Group LOGO.
     studio_logo_orgs: str = ""
 
+    # STU-MCP S1 (task 6505): STUDIO_MCP_PUBLISH_ORGS lists the org ids where an
+    # outside agent (a member's own coding agent on the MCP edge) may publish a
+    # Studio app of that member with `studio_publish`. `*` opens every org.
+    # Empty opens none: the edge hides the tool, and POST
+    # /studio/packages/{id}/versions answers 404 to an outside agent. A person is
+    # never behind it. Reader: `acb_auth.agent_oauth.studio_publish_allowed`, which
+    # also needs STUDIO_FOLDER_ORGS and STUDIO_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # an agent then changes an app that other members use. Spec: ai_studio.md
+    # section 6.9.
+    studio_mcp_publish_orgs: str = ""
+
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
     # row for each module of an approved version that reaches the member.
@@ -3954,6 +3966,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     seamless_tools_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
+    studio_mcp_publish_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
