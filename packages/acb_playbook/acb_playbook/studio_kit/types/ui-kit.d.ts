@@ -10,6 +10,7 @@ export interface ActionResult {
     ok: boolean;
     message?: string;
     data?: unknown;
+    unsure?: boolean;
 }
 
 export declare function Alert(props: KitAlertProps): ReactElement;
@@ -752,6 +753,11 @@ export declare function OverflowTip(raw: {
     text?: ReactNode;
 }): ReactElement;
 
+export interface PageChanges {
+    left: number;
+    card: boolean;
+}
+
 export declare function PageHeader(raw: PageHeaderProps): ReactElement;
 
 export interface PageHeaderProps {
@@ -973,6 +979,7 @@ export interface StudioDataDoor {
     file?(ref: FileRef): Promise<FileBytes>;
     fileUrl?(ref: FileRef): string;
     pickFile?(req: PickRequest): Promise<PickedFile | null>;
+    changes?(): Promise<PageChanges>;
     download?(ref: FileRef): Promise<boolean>;
     asset?(name: string): Promise<AssetBytes | null>;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
@@ -1230,6 +1237,8 @@ export declare function moneyValue(value: unknown): number;
 export declare function sameLink(a: unknown, b: unknown): boolean;
 
 export declare function sumMoney(values: Iterable<unknown>, currency?: string): MoneyValue;
+
+export declare function useChangesLeft(door: StudioDataDoor, busy: boolean): PageChanges;
 
 export declare function useMe(): ScreenMe;
 

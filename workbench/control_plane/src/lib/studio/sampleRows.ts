@@ -11,7 +11,7 @@ import { samplePlaces, type PlaceDoor } from "@/lib/maps/place";
 import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
-import { autonumberText, validateRecord } from "./fieldCheck";
+import { autonumberText, dropBlankTexts, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import { SAMPLE_ME } from "./screenMe";
@@ -424,7 +424,8 @@ function writeOn(
   }
   const at = verb === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
   if (verb === "update" && at < 0) return { ok: false, message: "That record is gone." };
-  let data: unknown = args?.data;
+  // Task 6674, as the store: on a create, a blank text of an optional field is no value.
+  let data: unknown = verb === "create" ? dropBlankTexts(fields, args?.data) : args?.data;
   if (at >= 0 && isPlain(data)) {
     // A patch joins the stored record before the check, and a null clears the field.
     const { id: _id, ...rest } = store.rows[at];

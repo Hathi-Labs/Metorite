@@ -1430,7 +1430,12 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
     types = ((await get(f"/projects/nodes/{pid}/types")) or {}).get("rows") or []
     out.append(f"Types ({len(types)}):")
     for t in types:
-        scope = "org-wide" if t.get("project_id") is None else "this project"
+        # Task 6484: a row of a hidden root has no `project_id` either, and
+        # the flag tells it from an org-wide row.
+        if t.get("owner_hidden") is True:
+            scope = "a space or project that is not visible to you"
+        else:
+            scope = "org-wide" if t.get("project_id") is None else "this project"
         epic = " · epic" if t.get("is_epic") else ""
         out.append(f"- {data(t.get('name'))} · {scope}{epic} · id {t.get('id')}")
     tags = ((await get(f"/projects/nodes/{pid}/tags")) or {}).get("rows") or []

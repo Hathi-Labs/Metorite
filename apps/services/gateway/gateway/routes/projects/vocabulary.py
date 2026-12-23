@@ -198,8 +198,9 @@ async def describe_vocabulary_reach(
     ``core.vocabulary_reach`` is the one count. A node that the caller cannot
     see, or a node of another organization, answers 404.
 
-    The answer is ``{root_id, root_name, root_kind, projects}``. ``root_name``
-    is ``None`` when the caller cannot see the root. ``root_kind`` is
+    The answer is ``{root_id, root_hidden, root_name, root_kind, projects}``.
+    When the caller cannot see the root, ``root_id`` and ``root_name`` are
+    ``None`` and ``root_hidden`` is true (task 6484). ``root_kind`` is
     ``space`` or ``personal``.
 
     ⚠️ Not the ``projects`` of the two impact reads above. Those count the

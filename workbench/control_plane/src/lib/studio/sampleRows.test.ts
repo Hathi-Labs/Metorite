@@ -364,3 +364,17 @@ describe("task 6681: a history read in a draft answers as the live door does", (
   }
 });
 
+describe("task 6674: a create drops a blank text of an optional field, as the store does", () => {
+  // Round 5: a customer with no phone could not be saved. Mutation: drop the dropBlankTexts call of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    customer: [{ key: "name", type: "text", required: true }, { key: "phone", type: "phone" }, { key: "email", type: "email" }],
+  };
+  it("saves a customer with a blank phone and email, and still refuses a blank name", async () => {
+    const door = makeDraftDoor("p:h", objects, { codeFirst: true });
+    const made = await door.run("object:customer.create", { data: { name: "Acme", phone: "", email: "  " } });
+    expect(made.ok).toBe(true);
+    const refused = await door.run("object:customer.create", { data: { name: "", phone: "" } });
+    expect(refused.ok).toBe(false);
+  });
+});
+

@@ -28,6 +28,7 @@ from gateway.routes.email.automation.actions import (  # noqa: F401
     apply_label,
     correct_applied_labels,
     mirror_label,
+    mirror_removal,
     push_label,
     remove_label,
 )
@@ -818,6 +819,11 @@ async def undo_execution(
                         f"removed label(s): {', '.join(labels)}")
                 except Exception:  # noqa: BLE001
                     pass
+                else:
+                    # Outside the ``try``: a database error must not hide in
+                    # it. A refused push keeps the label here too (task 6640).
+                    if row.message_id:
+                        await mirror_removal(db, str(row.message_id), labels)
         await db.execute(text(
             "UPDATE email_executed_rules SET status='UNDONE' WHERE id=:eid"
         ), {"eid": exec_id})

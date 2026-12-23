@@ -119,7 +119,12 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
                   "ELSE EXCLUDED.thread_id END"),
     ("thread_refs", "COALESCE(EXCLUDED.thread_refs, email_messages.thread_refs)"),
     ("folder", "EXCLUDED.folder"),
-    ("labels", "EXCLUDED.labels"),
+    # Task 6640: the label set of the PROVIDER, from the same honest read as
+    # ``categories``. Metorite never writes it, and the label learner compares
+    # each new read with it (``scheduler._judge_label_moves``).
+    ("labels", "CASE WHEN :categories_authoritative "
+               "THEN EXCLUDED.labels "
+               "ELSE email_messages.labels END"),
     ("categories", "CASE WHEN :categories_authoritative "
                    "THEN EXCLUDED.categories "
                    "ELSE email_messages.categories END"),

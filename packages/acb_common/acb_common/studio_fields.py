@@ -518,10 +518,12 @@ def core_refs(fields: Sequence[FieldSpec], data: Mapping[str, Any],
     """BRAIN-7. The core records that the relation fields of *data* name, as
     ``<node kind>:<id>``. *fields* and *data* are what ONE reader may read, so
     a hidden key gives nothing. *objects* are the declared objects of the app
-    (:func:`core_kind_of`). An id that is no UUID gives nothing. Pure."""
+    (:func:`core_kind_of`). An id that is no UUID gives nothing. SHARE-2c: a
+    sensitive field gives nothing, also when *data* holds its value. Pure."""
     out: set[str] = set()
     for f in fields:
-        target = core_kind_of(f.to, objects) if f.type == "relation" else None
+        plain = f.type == "relation" and f.level == NORMAL
+        target = core_kind_of(f.to, objects) if plain else None
         if target is None:
             continue
         raw = data.get(f.key)
@@ -1362,6 +1364,24 @@ def check_value(field: FieldSpec, value: Any) -> Any:
             raise FieldError(field.key, f"Field `{field.key}` holds an empty value in its list.")
         return [check(field, v) for v in value]
     return check(field, value)
+
+
+def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
+    """The data of a CREATE with each blank text of an optional field left out (task 6674).
+
+    A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
+    three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
+    text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
+    and a sensitive field (SHARE-2b: a write to it needs the right, whatever the value) keep their "" and refuse it
+    as before. An update does not use this: its changes merge over the stored record,
+    and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    # A sensitive field (SHARE-2b) keeps its "": a write to it needs the right, whatever the value.
+    optional = {f.key for f in fields if not f.required and f.lines is None and f.level == NORMAL}
+    return {k: v for k, v in data.items()
+            if not (k in optional and isinstance(v, str) and not v.strip())}
 
 
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
