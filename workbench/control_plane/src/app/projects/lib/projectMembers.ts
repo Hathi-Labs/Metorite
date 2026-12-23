@@ -112,17 +112,26 @@ export function memberSections(rows: readonly ProjectMember[]): MemberSection[] 
   return out.sort((a, b) => Number(b.key === "here") - Number(a.key === "here"));
 }
 
+/** Each subject once. A person can have a row here and a row from above. */
+function eachOnce(rows: readonly ProjectMember[]): ProjectMember[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const key = r.subject.toLowerCase();
+    return seen.has(key) ? false : Boolean(seen.add(key));
+  });
+}
+
 /** The faces of the Share button: the people, the admins first. */
 export function shareFaces(rows: readonly ProjectMember[], max = 3): ProjectMember[] {
-  return rows
+  const people = rows
     .filter((r) => r.kind === "person" && r.active)
-    .sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin"))
-    .slice(0, max);
+    .sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin"));
+  return eachOnce(people).slice(0, max);
 }
 
 /** The name of the Share button for a screen reader and a tooltip. */
 export function shareLabel(read: MembersRead): string {
-  const rows = read.rows ?? [];
+  const rows = eachOnce(read.rows ?? []);
   const people = rows.filter((r) => r.kind === "person").length;
   const groups = rows.length - people;
   const said = [
@@ -161,7 +170,7 @@ export function askLine(read: MembersRead): string {
 export const readOnlyNote = (read: MembersRead): string =>
   `${read.refusal || "Only a project admin can add or remove people."} ${askLine(read)}`;
 
-/** The confirm of a removal. Only the removal of your own access asks. */
+/** The words of a question that the dialog asks before a write. */
 export interface AskFirst {
   title: string;
   body: string;
