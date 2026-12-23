@@ -17947,9 +17947,10 @@ shows only after its slice merges.
 **`query_insights`.** A new tool of the email assistant, so that "what invoices are due this
 week?" reads the facts and not the inbox.
 
-- Its arguments are `domain`, `fact_type=None`, `window="open"`, `counterpart=None`, `limit=20`
-  and `account_id: str | None = None`. `window` takes `overdue`, `next_7_days`, `next_30_days`,
-  `open` or `all`.
+- Its arguments are `domain`, `fact_type=None`, `window="open"`, `counterpart=None`, `limit=20`,
+  `account_id: str | None = None`, `offset=0`, `since=""` and `until=""`. `window` takes `overdue`,
+  `next_7_days`, `next_30_days`, `open` or `all`. `since` and `until` are the first and the last
+  day of the mail (WS-MIQ MIQ-9c, `mail_intelligence.md` §6.2).
 - It calls `GET /email/insights` through `_get`, in the scope of the chat: one mailbox or All
   inboxes (D-EM-23).
 - Its answer holds the rows, `total_count`, `truncated` and the totals from SQL. Each row holds
@@ -17966,7 +17967,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 50), `offset` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}` and `undated` |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with
@@ -17976,7 +17977,8 @@ add two currencies. Name the source mail of each item.
   :uid)`. A fact of another member answers 404.
 - In All inboxes, two rows with the same `dedupe_key` in two mailboxes of the member fold into
   one row. Each sum counts it once.
-- The window is computed in UTC dates. A time zone of the member is a later change.
+- The window uses UTC dates. The mail period uses the zone of the member
+  (`mail_intelligence.md` §6.2).
 
 ### 13.9 Slices
 

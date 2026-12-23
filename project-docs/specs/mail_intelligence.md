@@ -1,6 +1,6 @@
 # Mail intelligence: find anything in a large mailbox, and know each customer from mail
 
-> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-21 · **Owner:** vjvarada
+> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-23 · **Owner:** vjvarada
 
 > **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
 
@@ -8,7 +8,7 @@
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
-> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration.
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -366,7 +366,24 @@ With the flag on for the org, `GET /email/insights` changes in two ways:
 
 **A filter that is too wide.** Only a company with a fact in the request goes to the CRM check. A name that matches more than 500 of them gets a 422 that asks for a longer name. The list is never cut, because a cut gives a wrong total. A member with no CRM access never sees that refusal.
 
-**What the totals hold today.** The extractor writes finance facts only, and it skips the Sent folder (`insights_job.py`). So it writes no quote and no order now. The read includes them, the member's own sent quotes too, when the extractor writes them. No filter by the date of the mail exists, so a total covers mail of all dates.
+**What the totals hold today.** The extractor writes finance facts only, and it skips the Sent folder (`insights_job.py`). So it writes no quote and no order now. The read includes them, the member's own sent quotes too, when the extractor writes them.
+
+**The period (MIQ-9c).** `since` and `until` filter by the date of the mail that holds the fact, `email_messages.received_at`. They have the form `YYYY-MM-DD`, and `until` includes its day. One of them alone leaves the other end open. A fact has no document date of its own. The due date and the time of the import never stand in for the mail date.
+
+The days are days of the member. The zone is the one of the "Now" line of the chat: `resolve_zone` of `user_settings.timezone` and then `people.timezone`. A member with no zone reads Asia/Kolkata. A failed read of the zone is an error, and never a total in a default zone. The answer names the period and the zone. `window` still filters by the due date, in UTC.
+
+⚠️ **Fold first, then filter.** The read folds the mailboxes as it does with no dates. Then it keeps the surviving row when the date of its own mail is in the period. The search for the customers never reads the dates. So a fact counts in one period at most.
+
+A mail with no date is in no period. The answer gives the count of those facts as `undated`. The count follows the rule of the rows and of `total_count`, not the rule of the totals. So a dismissed fact counts in it, and it adds to no total. The facts of the periods and the undated facts add up to the facts of all dates.
+
+**Limits of a period.**
+
+- A fact that comes again in a later mail keeps the mail that the job read first, so that mail gives its year.
+- ⚠️ Two equal facts with no number are ONE fact. The key is then the type, the amount, the currency and the sender. So a customer who orders the same amount in two years with no order number has one order, in one year only. Task 6500 holds the repair.
+- A total covers only mail that the job read.
+- A mailbox that somebody copied to another server can hold the date of the copy.
+
+With no dates, the route gives the answer of before, byte for byte, and it runs no other statement.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
 
@@ -477,6 +494,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
 | MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
+| MIQ-9c | 2 | `since` and `until` on `GET /email/insights` and `query_insights`: the facts of a period, by the date of the mail (§6.2) | HIGH (a money total over private mail) | **Built dark 2026-12-23.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_mail_counterpart_link_r8.py` | The total of one year holds that year only, by currency. The last hour of the year counts in the zone of the member. A fact counts in one period at most. With no dates, the route answer is the one of today | MIQ-9b | 6479 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
