@@ -665,9 +665,7 @@ async def copy_files_to_backup(db: Any, package_id: str, backup_id: str) -> int:
     holds into the backup *backup_id*, and answer the count. The bytes of an
     upload stay in the object store. An upload that went after the snapshot of
     the caller raises 40001, and the caller runs the copy again."""
-    count = 0
-    for sql in (_COPY_RENDERS_SQL, _COPY_UPLOADS_SQL):
-        res = await db.execute(text(sql), {
-            "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})
-        count += int(res.rowcount or 0)
-    return count
+    binds = {"pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")}
+    renders = await db.execute(text(_COPY_RENDERS_SQL), binds)
+    uploads = await db.execute(text(_COPY_UPLOADS_SQL), binds)
+    return int(renders.rowcount or 0) + int(uploads.rowcount or 0)
