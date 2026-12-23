@@ -125,7 +125,7 @@ _LIVE = {
 }
 
 
-def test_r8_the_backup_equals_the_data(world) -> None:  # noqa: F811
+def test_r8_the_backup_equals_the_data(world) -> None:
     async def go() -> Any:
         key, render = await _files(world)
         # A staged upload has no record, so it does not go in.
@@ -166,7 +166,7 @@ def test_r8_the_backup_equals_the_data(world) -> None:  # noqa: F811
     assert [r[0] for r in audit] == [{"op": "package.data_backup", "backup": bid, "via": VIA}]
 
 
-def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkeypatch) -> None:
     copy = files_store.copy_files_to_backup
     late: list[str] = []
 
@@ -195,7 +195,7 @@ def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkey
     assert kept == before != after
 
 
-def test_r8_an_update_and_a_delete_change_the_mark(world) -> None:  # noqa: F811
+def test_r8_an_update_and_a_delete_change_the_mark(world) -> None:
     async def go() -> list[str]:
         marks = []
         for step in range(3):
@@ -211,7 +211,7 @@ def test_r8_an_update_and_a_delete_change_the_mark(world) -> None:  # noqa: F811
     assert len(set(_run(world, go))) == 3
 
 
-def test_r8_only_the_owner_reads_a_backup(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_only_the_owner_reads_a_backup(world, monkeypatch) -> None:
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
         out = []
@@ -237,7 +237,7 @@ def test_r8_only_the_owner_reads_a_backup(world, monkeypatch) -> None:  # noqa: 
     assert [e.status_code for e in off] == [404, 404, 404]
 
 
-def test_r8_the_pages_give_each_record_once(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_the_pages_give_each_record_once(world, monkeypatch) -> None:
     async def walk(bid: str, **kw: Any) -> list[list[str]]:
         pages, cursor = [], None
         while True:
@@ -267,7 +267,7 @@ def test_r8_the_pages_give_each_record_once(world, monkeypatch) -> None:  # noqa
     assert empty["records"] == [] and empty["next_cursor"] is None
 
 
-def test_r8_the_sweep_keeps_a_key_that_only_a_backup_names(world) -> None:  # noqa: F811
+def test_r8_the_sweep_keeps_a_key_that_only_a_backup_names(world) -> None:
     async def held(key: str) -> set[str]:
         async with tenant_session(world.a) as db:
             return await files_store.held_keys(db, [key])
@@ -289,7 +289,7 @@ def test_r8_the_sweep_keeps_a_key_that_only_a_backup_names(world) -> None:  # no
 @pytest.mark.parametrize("fault,why", [("raise", "fault"), ("slow", "timed_out"),
                                        ("large", "too_large")])
 def test_r8_a_copy_that_fails_leaves_no_row_and_the_next_works(
-        world, monkeypatch, fault: str, why: str) -> None:  # noqa: F811
+        world, monkeypatch, fault: str, why: str) -> None:
     async def bad(*_: Any) -> int:
         if fault == "slow":
             await asyncio.sleep(5)
@@ -316,7 +316,7 @@ def test_r8_a_copy_that_fails_leaves_no_row_and_the_next_works(
     assert second["state"] == "ready" and second["backup_id"] != first["backup_id"]
 
 
-def test_r8_a_file_that_goes_during_the_copy_runs_the_copy_again(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_file_that_goes_during_the_copy_runs_the_copy_again(world, monkeypatch) -> None:
     copy, runs = files_store.copy_files_to_backup, []
 
     async def racing(db: Any, pid: str, bid: str) -> int:
@@ -335,7 +335,7 @@ def test_r8_a_file_that_goes_during_the_copy_runs_the_copy_again(world, monkeypa
     assert len(runs) == 2 and got["state"] == "ready" and got["counts"]["file"] == 1
 
 
-def test_r8_one_copy_runs_and_a_stopped_one_is_closed(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_one_copy_runs_and_a_stopped_one_is_closed(world, monkeypatch) -> None:
     async def go() -> Any:
         with monkeypatch.context() as m:
             m.setattr(data_backups, "launch", lambda *_: asyncio.ensure_future(asyncio.sleep(0)))
@@ -354,7 +354,7 @@ def test_r8_one_copy_runs_and_a_stopped_one_is_closed(world, monkeypatch) -> Non
     assert (closed["state"], closed["failure"]) == ("failed", "stopped")
 
 
-def test_r8_a_sixth_unused_backup_replaces_the_oldest(world) -> None:  # noqa: F811
+def test_r8_a_sixth_unused_backup_replaces_the_oldest(world) -> None:
     async def go() -> list[str]:
         made = [(await _export(world))["backup_id"]]
         # A migration used the first one, so it does not count and it stays.
@@ -371,7 +371,7 @@ def test_r8_a_sixth_unused_backup_replaces_the_oldest(world) -> None:  # noqa: F
     assert left == set(made) - {made[1]}
 
 
-def test_r8_the_daily_loop_deletes_an_expired_backup(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_the_daily_loop_deletes_an_expired_backup(world, monkeypatch) -> None:
     monkeypatch.setattr(backups_loop, "_stopping", asyncio.Event())
     monkeypatch.setattr(data_backups, "PURGE_ROWS", 3)
     # The loop has no switch: it runs also when the hand-over is off again.
@@ -394,7 +394,7 @@ def test_r8_the_daily_loop_deletes_an_expired_backup(world, monkeypatch) -> None
     assert _count(world, "studio_backup_rows", new) > 0
 
 
-def test_r8_a_delete_of_the_app_takes_its_backups(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_delete_of_the_app_takes_its_backups(world, monkeypatch) -> None:
     async def go() -> Any:
         await _files(world)
         bids = [(await _export(world))["backup_id"] for _ in range(2)]
@@ -420,7 +420,7 @@ def test_r8_a_delete_of_the_app_takes_its_backups(world, monkeypatch) -> None:  
     assert _count(world, "studio_backup_rows", other) > 0
 
 
-def test_r8_a_delete_during_a_copy_does_not_wait(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_delete_during_a_copy_does_not_wait(world, monkeypatch) -> None:
     """The delete holds the org lock, so it must not wait for a long copy."""
     copy, seen = files_store.copy_files_to_backup, []
 
