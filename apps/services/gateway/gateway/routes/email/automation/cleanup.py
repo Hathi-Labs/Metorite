@@ -782,6 +782,11 @@ def _provider_says_gone(exc: BaseException) -> bool:
 
 def _sweep_tick(account_id: str, applied: int, scanned: int = 0,
                 token: int | None = None) -> None:
+    # Only a run that a member started owns a row. The automatic sweep of a
+    # sync cycle passes no token, and it must not write its counts into the
+    # row of a member's run (EM-S11b).
+    if token is None:
+        return
     job = _SWEEP_JOBS.guarded(account_id, token)
     if job:
         job["applied"] = applied
@@ -1034,9 +1039,12 @@ async def _backfill_and_clean_job(
 
         summary = await sweep_uncategorized(
             account_id, _MAX_SWEEP, dry_run=False, owner=owner, job_token=token)
+        # EM-S11b: a sweep that died keeps its error in the summary. The run
+        # must then read as failed, never as done.
+        status = "error" if summary.get("error") else "done"
         _SWEEP_JOBS.finish(
-            account_id, token, **summary, owner=owner, status="done",
-            phase="done", synced=fetched, held_back=held_back,
+            account_id, token, **summary, owner=owner, status=status,
+            phase=status, synced=fetched, held_back=held_back,
             finished_at=datetime.now(timezone.utc).isoformat())
     except Exception as exc:  # noqa: BLE001
         _SWEEP_JOBS.finish(
@@ -1149,6 +1157,42 @@ async def auto_categorize_inbox(
     return {"scheduled": True}
 
 
+def sweep_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
+    """The sweep of *account_id* that a member started and that runs now.
+
+    EM-S11b (D-EM-73, §14.4.6b): ``GET /accounts`` puts it in ``rules_job``
+    with ``kind: "sweep"``. The owner check is that of :func:`cleanup_status`.
+    It reads memory only. A preview (``dry_run``) starts no row, so it never
+    shows. A sweep has no known total, so ``total`` is 0, and ``processed``
+    counts the mail that got a label.
+    """
+    job = _SWEEP_JOBS.get(account_id)
+    if (not job or job.get("owner") != owner
+            or job.get("status") != "running"):
+        return None
+    phase = "downloading" if job.get("phase") == "downloading" else "processing"
+    return {"kind": "sweep", "phase": phase,
+            "processed": job.get("applied", 0), "total": 0}
+
+
+def _sweep_cause(error: str) -> tuple[str, str]:
+    """The member sentence and the code of a failed sweep (EM-S11b). The same
+    causes as a failed run of the rules, so ``error`` text never shows."""
+    from email_ingestion.auth_failure import is_auth_failure
+    from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
+
+    from gateway.routes.email.automation import runner
+
+    if (error == DOWNLOAD_BUSY_ERROR
+            or error.startswith("The download of older mail")):
+        cause = runner._download_cause(error)
+    elif is_auth_failure(error):
+        cause = runner.PAST_CAUSE_SIGN_IN
+    else:
+        cause = runner.PAST_CAUSE_UNKNOWN
+    return cause, runner.PAST_CAUSE_CODES[cause]
+
+
 @router.get("/cleanup/status")
 async def cleanup_status(
     account_id: str = Query(...),
@@ -1160,7 +1204,11 @@ async def cleanup_status(
     job = _SWEEP_JOBS.get(account_id)
     if not job or job.get("owner") != (user.email or "anonymous"):
         return {"status": "idle"}
-    return {k: v for k, v in job.items() if k != "owner"}
+    out = {k: v for k, v in job.items() if k != "owner"}
+    if out.get("status") == "error":
+        out["error_cause"], out["error_code"] = _sweep_cause(
+            str(out.get("error") or ""))
+    return out
 
 
 @router.get("/cleanup/uncategorized")

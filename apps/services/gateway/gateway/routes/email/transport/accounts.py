@@ -150,8 +150,9 @@ class EmailAccountModel(BaseModel):
     #: 14). ``stored_bytes`` is ``None`` before the first meter run.
     stored_bytes: int | None = None
     storage_limit_bytes: int = Field(default_factory=storage_limit_bytes)
-    #: EM-S11 (D-EM-73): ``{phase, processed, total}`` while a run of the rules
-    #: that applies is in flight, and only on the list read. Absent otherwise.
+    #: EM-S11 (D-EM-73): ``{kind, phase, processed, total}`` while a run is in
+    #: flight, and only on the list read. ``kind`` is ``rules`` (a run that
+    #: applies) or ``sweep`` (the cleaner, EM-S11b). The rules run wins.
     rules_job: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda v: v is None)
 
@@ -336,6 +337,7 @@ async def list_accounts(
     ``rules_job`` comes from the memory of the process (EM-S11), so it adds no
     query.
     """
+    from gateway.routes.email.automation.cleanup import sweep_job_of
     from gateway.routes.email.automation.runner import rules_job_of
 
     owner = user.email or "anonymous"
@@ -385,7 +387,8 @@ async def list_accounts(
                 needs_reconnect=needs_reconnect(row.sync_status, row.sync_error),
                 created_at=_iso_us(row.created_at),
                 in_all_inboxes=bool(row.in_all_inboxes),
-                rules_job=rules_job_of(str(row.id), owner),
+                rules_job=(rules_job_of(str(row.id), owner)
+                           or sweep_job_of(str(row.id), owner)),
                 **_progress(row),
             ))
         return accounts

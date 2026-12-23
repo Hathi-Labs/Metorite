@@ -918,8 +918,8 @@ def rules_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
     if (not job or job.get("owner") != owner
             or job.get("status") != "running" or job.get("dry_run")):
         return None
-    return {"phase": job.get("phase"), "processed": job.get("processed", 0),
-            "total": job.get("total", 0)}
+    return {"kind": "rules", "phase": job.get("phase"),
+            "processed": job.get("processed", 0), "total": job.get("total", 0)}
 
 
 def _past_job_begin_processing(

@@ -18,6 +18,7 @@ from gateway.routes.email.transport import accounts
 from tests.unit._email_fakes import bind_db
 
 runner = m.automation.runner
+cleanup = m.automation.cleanup
 
 A = "a0000000-0000-4000-8000-000000000001"
 B = "a0000000-0000-4000-8000-000000000002"
@@ -27,8 +28,10 @@ ME = "me@contoso.example"
 @pytest.fixture(autouse=True)
 def _clear_jobs():
     runner._PAST_JOBS.clear()
+    cleanup._SWEEP_JOBS.clear()
     yield
     runner._PAST_JOBS.clear()
+    cleanup._SWEEP_JOBS.clear()
 
 
 def _row(account_id: str) -> SimpleNamespace:
@@ -70,7 +73,8 @@ async def test_a_run_of_the_viewer_shows_on_its_mailbox_only_with_no_query() -> 
     for _ in range(3):
         runner._past_job_tick(A, applied=1)
     listed, after = await _list()
-    assert listed[A]["rules_job"] == {"phase": "processing", "processed": 3, "total": 900}
+    assert listed[A]["rules_job"] == {
+        "kind": "rules", "phase": "processing", "processed": 3, "total": 900}
     assert "rules_job" not in listed[B]
     assert after == before
 
@@ -176,3 +180,101 @@ async def test_a_run_with_a_failed_sign_in_does_not_read_done(
     assert match.await_count == int(signed_in)
     assert apply.await_count == int(signed_in)
     assert job["applied"] == 0
+
+
+# ── EM-S11b: the cleaner sweep in the same field ────────────────────────────
+
+
+def _sweep(owner: str = ME, **fields) -> int:
+    row = {"owner": owner, "status": "running", "applied": 0, **fields}
+    return cleanup._SWEEP_JOBS.start(A, **row)
+
+
+async def test_a_sweep_of_the_viewer_shows_with_no_query() -> None:
+    _, before = await _list()
+    _sweep(applied=12, scanned=40)
+    listed, after = await _list()
+    assert listed[A]["rules_job"] == {
+        "kind": "sweep", "phase": "processing", "processed": 12, "total": 0}
+    assert "rules_job" not in listed[B]
+    assert after == before
+
+
+async def test_a_backfill_names_its_download_phase() -> None:
+    _sweep(phase="downloading")
+    assert (await _list())[0][A]["rules_job"]["phase"] == "downloading"
+    cleanup._SWEEP_JOBS.get(A)["phase"] = "cleaning"
+    assert (await _list())[0][A]["rules_job"]["phase"] == "processing"
+
+
+async def test_the_sweep_of_another_member_never_shows() -> None:
+    _sweep(owner="other@contoso.example")
+    assert "rules_job" not in (await _list())[0][A]
+
+
+@pytest.mark.parametrize("status", ["done", "error"])
+async def test_an_ended_sweep_is_gone(status: str) -> None:
+    _sweep()
+    cleanup._SWEEP_JOBS.get(A)["status"] = status
+    assert "rules_job" not in (await _list())[0][A]
+
+
+async def test_the_rules_run_wins_over_a_sweep_and_the_sweep_shows_after() -> None:
+    _sweep()
+    runner._past_job_start(A, ME, total=5, dry_run=False)
+    assert (await _list())[0][A]["rules_job"]["kind"] == "rules"
+    runner._past_job_finish(A)
+    assert (await _list())[0][A]["rules_job"]["kind"] == "sweep"
+
+
+async def test_a_test_run_of_the_rules_does_not_hide_a_sweep() -> None:
+    _sweep()
+    runner._past_job_start(A, ME, total=5, dry_run=True)
+    assert (await _list())[0][A]["rules_job"]["kind"] == "sweep"
+
+
+def test_an_automatic_sweep_writes_nothing_into_a_members_run() -> None:
+    token = _sweep(applied=7)
+    cleanup._sweep_tick(A, 99, 500)
+    assert cleanup._SWEEP_JOBS.get(A)["applied"] == 7
+    cleanup._sweep_tick(A, 8, 500, token=token)
+    assert cleanup._SWEEP_JOBS.get(A)["applied"] == 8
+
+
+async def _status(job: dict) -> dict:
+    cleanup._SWEEP_JOBS.set(A, {"owner": ME, **job})
+    with patch.object(cleanup, "resolve_account_filter", AsyncMock(return_value=A)):
+        return await cleanup.cleanup_status(account_id=A, user=SimpleNamespace(email=ME))
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    ("provider authentication failed", "sign_in"),
+    ("The download of older mail failed: invalid_grant", "sign_in"),
+    ("The download of older mail failed: x@contoso.example", "download"),
+    ("account not found", "unknown"),
+    ("RuntimeError: x@contoso.example", "unknown"),
+])
+async def test_a_failed_sweep_names_a_plain_cause(error: str, code: str) -> None:
+    out = await _status({"status": "error", "error": error})
+    assert out["error_code"] == code
+    assert "contoso" not in out["error_cause"]
+
+
+async def test_the_status_of_a_done_sweep_has_no_cause() -> None:
+    assert "error_cause" not in await _status({"status": "done", "error": None})
+
+
+async def test_a_backfill_whose_clean_step_fails_does_not_read_done() -> None:
+    db = AsyncMock()
+    result = MagicMock()
+    result.fetchone.return_value = SimpleNamespace(n=3)
+    result.rowcount = 0
+    db.execute.return_value = result
+    token = _sweep(phase="downloading")
+    with patch.object(cleanup, "_tenant_session", bind_db(db)), \
+            patch("email_ingestion.scheduler._sync_account",
+                  AsyncMock(return_value={"fetched": 0})), \
+            patch.object(cleanup, "sweep_uncategorized",
+                         AsyncMock(return_value={"error": "provider authentication failed"})):
+        await cleanup._backfill_and_clean_job(A, None, ME, token)
+    assert cleanup._SWEEP_JOBS.get(A)["status"] == "error"
