@@ -150,3 +150,39 @@ world('a lost supervisor: a forced stop still closes the session', BG, async (f)
   f.run(['stop', asks(f)[0].id, '--force'], { env: { FOREMAN_STOP_WAIT_MS: '500' } });
   assert.equal(stops(f).length, 1);
 });
+
+world('a claude stop that fails is tried again, and then Foreman gives up', BG, async (f) => {
+  on(f);
+  f.add(run());
+  once(f);
+  await ended(f);
+  behave(f, { stopFails: true });
+  const id = asks(f)[0].id;
+  for (let i = 0; i < 7; i++) assert.equal(f.run(['stop', id]).code, 0);
+  assert.equal(stops(f).length, 5);
+});
+
+world('a session that closed is not stopped again', BG, async (f) => {
+  on(f);
+  f.add(run());
+  once(f);
+  await ended(f);
+  f.run(['stop', '--all']);
+  f.run(['stop', '--all']);
+  assert.equal(stops(f).length, 1);
+});
+
+world('a lost job with no waiting run: the watcher closes its session', { extraEnv: { ...BG.extraEnv, FOREMAN_LOST_SEEN_MS: '100' } }, async (f) => {
+  on(f);
+  behave(f, { state: 'working' });
+  f.add(run());
+  once(f);
+  await until(() => asks(f)[0]?.bgId, 30000);
+  process.kill(asks(f)[0].supervisorPid, 'SIGKILL');
+  f.set({ runs: [] });
+  const env = { FOREMAN_LOST_MS: '4500' };
+  await sleep(6000);
+  const w = f.start(['watch'], { env });
+  await until(() => stops(f).length === 1, 30000);
+  w.child.kill();
+});

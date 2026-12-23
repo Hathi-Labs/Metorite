@@ -17,6 +17,7 @@ const bgHome = () => path.join(process.env.CLAUDE_CONFIG_DIR, 'jobs');
 const bgSet = () => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(process.env.FAKE_RECORD), 'bg.json'), 'utf8')); } catch { return {}; } };
 if (a[0] === 'stop') {
   fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ stop: a[1] }) + '\n');
+  if (bgSet().stopFails) process.exit(1);
   try { const f = path.join(bgHome(), a[1], 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); } catch { /* no such session */ }
   process.exit(0);
 }

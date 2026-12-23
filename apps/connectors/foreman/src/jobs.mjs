@@ -134,7 +134,9 @@ export function startJob(o) {
     fs.mkdirSync(jobDir(id), { mode: 0o700 });
     const job = {
       id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
-      folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
+      folder: real, status: 'starting', turn: 1,
+      // A background session gets its id from Claude Code, so none is made up here.
+      sessionId: (o.background && adapter.bg ? null : session) || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
       ...(Number.isInteger(o.politeMs) && o.politeMs > 0 ? { politeMs: o.politeMs } : {}),
       ...(o.background && adapter.bg ? { background: true, title: o.title || null } : {}),
     };
@@ -180,16 +182,27 @@ export function tellJob(idText, text) {
   return next;
 }
 
+/** After this many refusals of `claude stop`, Foreman stops asking. */
+const MAX_STOPS = 5;
+/** True when the session of this job is closed, or Foreman gave up on it. @param {string} id */
+export const sessionClosed = (id) => fs.existsSync(path.join(jobDir(id), 'closed'));
+
 /**
  * Close the background session of a job (FORGE-STEER). A job of the watcher stays
  * open after its turn, so that a person can write to it.
- * @param {{agent:string|null,bgId?:string}} job
- * @returns {boolean} true when `claude stop` ran and said yes
+ * @param {{id:string,agent:string|null,bgId?:string}} job
  */
 export function stopSessionOf(job) {
-  if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent) return false;
+  if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent || sessionClosed(job.id)) return;
   const program = getAdapter(job.agent).programs.map((p) => findProgram(p)).find(Boolean);
-  return program ? runShort(program, ['stop', job.bgId], 20000).ok && true : false;
+  if (!program) return;
+  const tries = path.join(jobDir(job.id), 'stops');
+  const n = 1 + (Number(readJson(tries, 0)) || 0);
+  const ok = runShort(program, ['stop', job.bgId], 20000).code === 0;
+  try {
+    if (ok || n >= MAX_STOPS) fs.writeFileSync(path.join(jobDir(job.id), 'closed'), '', { mode: 0o600 });
+    else writeJson(tries, n);
+  } catch { /* disk */ }
 }
 
 /** @param {{all?:boolean}} [o] */

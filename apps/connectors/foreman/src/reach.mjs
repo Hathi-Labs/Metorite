@@ -4,18 +4,16 @@
  * report how a person can reach each one, and close the old ones.
  * Every step is best effort: a failure here never stops a start.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { IDLE_KEEP_MS, bgState, maskEmail } from './bg.mjs';
 import { getAdapter } from './adapters.mjs';
-import { listJobs, stopSessionOf } from './jobs.mjs';
+import { listJobs, sessionClosed, stopSessionOf } from './jobs.mjs';
 import { findProgram, runShort } from './resolve.mjs';
 import { jobDir, readJson, writeJson } from './store.mjs';
 
 /** After this many refusals, the report of a job stops. */
 const MAX_REPORTS = 6;
 const runFile = (id) => path.join(jobDir(id), 'run.json');
-const closedFile = (id) => path.join(jobDir(id), 'closed');
 
 /** Which run a background job is for. @param {string} job @param {{run:string,task:string,title:string}} o */
 export function rememberRun(job, o) {
@@ -23,7 +21,7 @@ export function rememberRun(job, o) {
 }
 
 /** The background jobs of this machine that have a session. */
-const sessions = () => listJobs({ all: true }).filter((j) => j.bgId && !fs.existsSync(closedFile(j.id)));
+const sessions = () => listJobs({ all: true }).filter((j) => j.bgId && !sessionClosed(j.id));
 
 /** True when a person wrote to the session of a finished job, and it works again. @param {{status?:string,bgId?:string}} job */
 export function sessionWorks(job) {
@@ -32,15 +30,9 @@ export function sessionWorks(job) {
   return st?.state === 'working' && Date.now() - (st.changedAt ?? 0) < IDLE_KEEP_MS;
 }
 
-/** Close one session. It stays in the list when `claude stop` fails and the session is still there. */
-function close(job) {
-  if (!stopSessionOf(job) && bgState(job.bgId)) return;
-  try { fs.writeFileSync(closedFile(job.id), '', { mode: 0o600 }); } catch { /* disk */ }
-}
-
 /** Close the open sessions of a task, before a new one starts for it. @param {string} taskId */
 export function closeSessionsOf(taskId) {
-  for (const j of sessions()) if (j.task === taskId) { try { close(j); } catch { /* the next start tries again */ } }
+  for (const j of sessions()) if (j.task === taskId) { try { stopSessionOf(j); } catch { /* the next start tries again */ } }
 }
 
 /**
@@ -51,7 +43,7 @@ export function closeIdle(now) {
   for (const j of sessions()) {
     const used = Math.max(Date.parse(j.endedAt || '') || 0, bgState(j.bgId)?.changedAt ?? 0);
     if (j.status !== 'gone' && (!j.endedAt || now - used < IDLE_KEEP_MS)) continue;
-    try { close(j); } catch { /* the next tick tries again */ }
+    try { stopSessionOf(j); } catch { /* the next tick tries again */ }
   }
 }
 

@@ -89,6 +89,7 @@ async function end(status, error) {
   clearTimeout(late);
   if (child && child.exitCode === null) endTree(child.pid);
   if (!bgId) { bgId = bgIdOf(out); if (bgId) update({ bgId }); }
+  if (bgId && !sessionId) sessionId = bgState(bgId)?.sessionId ?? null;
   await stopSession();
   finish(status, error);
 }
@@ -111,9 +112,9 @@ function poll() {
     update({ link, sessionId });
     emit(`[link] ${link}\n`);
   }
-  // A wider mode than the person gave must not run. `default` asks for each act.
+  // A wider mode than the person gave must not run. `default` asks for each act, and `plan` acts on nothing.
   const given = spec.mode || 'acceptEdits';
-  if (modesOf(st.transcript).some((m) => m !== given && m !== 'default')) { end('failed', MODE_ERROR); return; }
+  if (modesOf(st.transcript).some((m) => m !== given && m !== 'default' && m !== 'plan')) { end('failed', MODE_ERROR); return; }
   if (st.state === 'failed') { finish('failed', 'The background session failed.', st.result); return; }
   if (st.state === 'stopped') { finish('stopped', null, st.result); return; }
   if (STATES.has(st.state)) knownAt = Date.now();

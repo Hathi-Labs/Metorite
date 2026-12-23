@@ -394,6 +394,8 @@ export async function tick(w) {
   if (!me.machine) throw new Error('Metorite gave no name for this machine, so no agent starts. Make a new box token with a short name. Run: foreman connect');
   await reportReach(w.reader);
   closeIdle(now);
+  // A job that lost its supervisor has no one to close its session.
+  for (const j of listJobs({ all: true })) if (j.bgId && j.status === 'lost') jobActs(j.id, w, now);
   const runs = await listRuns(w.reader);
   pruneAttempts(now, new Set(runs.map((r) => uuid(r && r.id)).filter(Boolean)));
   const started = [];
