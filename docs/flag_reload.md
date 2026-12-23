@@ -2545,8 +2545,10 @@ it, because the records of an app then leave Metorite.
 `STUDIO_DATA_MIGRATE_ORGS` opens the migration of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3b). For each listed org, the owner of an app may
 stage records with the import route, and the MCP edge shows `studio_import_data`.
+The publish route then takes `backup_id` and `remove_objects`, and so does
+`studio_publish`: it migrates the records in the transaction of the publish.
 `*` lists every org, and the default is empty. Empty means that the edge hides
-the tool and the route answers 404, to a person too. Its one reader is
+the tool and the inputs, and each route answers 404, to a person too. Its one reader is
 `acb_auth.agent_oauth.studio_migrate_allowed`, which
 `gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
 `STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
