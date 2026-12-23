@@ -754,8 +754,8 @@ def hr(world, monkeypatch):
 def as_employee(monkeypatch):
     """C8b gives a viewer its roles. Until then, each viewer of the serve
     route gets the role ``employee``, so the real row rule and hide run."""
-    monkeypatch.setattr(files, "Viewer",
-                        lambda email: Viewer(email, roles=frozenset({"employee"})))
+    monkeypatch.setattr(files._viewer, "row_viewer",
+                        lambda email, *_: Viewer(email, roles=frozenset({"employee"})))
 
 
 def _leaks(text_or_name: str) -> list[str]:

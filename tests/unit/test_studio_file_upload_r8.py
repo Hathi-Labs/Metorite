@@ -1579,7 +1579,7 @@ def store(monkeypatch) -> dict[str, bytes]:
 def staff(monkeypatch):
     """C8b gives a viewer its roles. Until then, each viewer of the serve
     route gets the role ``staff``, so the real row rule and hide run."""
-    monkeypatch.setattr(files, "Viewer", lambda email: Viewer(email, roles=frozenset({"staff"})))
+    monkeypatch.setattr(files._viewer, "row_viewer", lambda email, *_: Viewer(email, roles=frozenset({"staff"})))
 
 
 async def _install(world: Any) -> tuple[int, Any]:

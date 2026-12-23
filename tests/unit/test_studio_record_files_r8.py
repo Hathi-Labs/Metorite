@@ -291,8 +291,8 @@ def world(promoted, monkeypatch):  # noqa: F811
 def staff(monkeypatch):
     """C8b gives a viewer its roles. Until then, this gives each viewer of the
     route the role ``staff``, so the real row rule runs."""
-    monkeypatch.setattr(files, "Viewer",
-                        lambda email: Viewer(email, roles=frozenset({"staff"})))
+    monkeypatch.setattr(files._viewer, "row_viewer",
+                        lambda email, *_: Viewer(email, roles=frozenset({"staff"})))
 
 
 def _admin(world: Any, sql: str, **params: Any) -> Any:

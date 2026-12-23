@@ -971,3 +971,150 @@ def test_r8_the_install_locks_the_app_row_before_the_org_lock(world) -> None:
     assert out.free, "the install held the org lock while it waited for the apps row"
     assert out.answer[0] == 201, out.answer
     assert len(_shared(world, y)) == 1
+
+
+# ── SHARE-1a: the roles of an install ──────────────────────────────────────
+
+_ROLED = ["clerk", "reader"]
+
+
+async def _roles_app(org: str, *, scope: str | None = OPS) -> str:
+    """An app of Owen with two roles, published, and installed at *scope*."""
+    doc = {**_manifest(_mid()), "roles": _ROLED}
+    status, got = await _call("create_package", org, OWEN, payload=doc)
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    assert (await _call("publish", org, OWEN, pid, payload={}))[0] == 200
+    if scope is not None:
+        status, got = await _install(org, OWEN, pid, scope)
+        assert status == 201, got
+    return pid
+
+
+async def _roles(org: str, email: str, pid: str, body: Any = None, *, scope: str = OPS,
+                 grants: tuple[str, ...] = PUBLISHER) -> tuple[int, Any]:
+    """The GET, or the PUT when *body* is given."""
+    token = bind_tenant(org)
+    user = _user(org, email, grants)
+    try:
+        if body is None:
+            return 200, await packages.read_install_roles(package_id=pid, scope=scope, user=user)
+        return 200, await packages.set_install_roles(
+            package_id=pid, request=_Request(body), user=user)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+@pytest.fixture
+def rworld(world, monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    return world
+
+
+def _map_of(world: Any, pid: str, kind: str = "group") -> Any:
+    with world.p.admin_engine.connect() as c:
+        return c.execute(text("SELECT role_map FROM package_install WHERE app_id = "
+                              "CAST(:p AS uuid) AND scope_kind = :k"), {"p": pid, "k": kind}).scalar()
+
+
+def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld) -> None:
+    async def go() -> dict[str, Any]:
+        pid = await _roles_app(rworld.a)
+        return {
+            "pid": pid, "empty": await _roles(rworld.a, OWEN, pid),
+            "group": await _roles(rworld.a, OWEN, pid, {"scope": OPS.upper().replace(
+                "GROUP", "group"), "role_map": {"clerk": [ANA, OPS, ANA_LOW], "editor": [ENG],
+                                                "reader": []}}),
+            "private": await _roles(rworld.a, OWEN, pid, {
+                "scope": "private", "role_map": {"reader": ["org"]}}),
+            "read": await _roles(rworld.a, OWEN, pid),
+            "clear": await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": None}),
+        }
+
+    got = _run(rworld, go)
+    base = {"scope": OPS, "version": 1, "roles": [*_ROLED, "editor"]}
+    assert got["empty"] == (200, {**base, "role_map": {}})
+    want = {"clerk": sorted([ANA_LOW, OPS]), "editor": [ENG]}
+    assert got["group"] == got["read"] == (200, {**base, "role_map": want})
+    assert got["private"] == (200, {**base, "scope": "private", "role_map": {"reader": ["org"]}})
+    assert got["clear"] == (200, {**base, "role_map": {}})
+    # One map for each install, and a clear is NULL.
+    assert _map_of(rworld, got["pid"]) is None
+    assert _map_of(rworld, got["pid"], "private") == {"reader": ["org"]}
+    rows = [d for d in _role_audits(rworld, got["pid"])]
+    assert [(r["scope_kind"], r["scope"], r["roles"], r["was"]) for r in rows] == [
+        ("group", OPS, {"clerk": 2, "editor": 1}, {}), ("private", "private", {"reader": 1}, {}),
+        ("group", OPS, {}, {"clerk": 2, "editor": 1})]
+    assert "@" not in json.dumps(rows)
+
+
+def _role_audits(world: Any, pid: str) -> list[dict[str, Any]]:
+    with world.p.admin_engine.connect() as c:
+        rows = c.execute(text("SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                              "AND detail->>'op' = 'package.roles' ORDER BY id"), {"p": pid}).all()
+    return [r[0] for r in rows]
+
+
+@pytest.mark.parametrize(("role_map", "code"), [
+    ({"ghost": [ANA]}, "unknown_role"),
+    ({"clerk": ["group:nobody"]}, "unknown_group"),
+    # A group of org B is unknown in org A.
+    ({"clerk": [EXT]}, "unknown_group"),
+    ({"clerk": ["not-a-subject"]}, "bad_role_map"),
+    ({"clerk": ANA}, "bad_role_map"),
+    ({"clerk": [f"m{i}@x.test" for i in range(201)]}, "bad_role_map"),
+    ({f"r{i}": [ANA] for i in range(21)}, "bad_role_map"),
+])
+def test_r8_a_bad_role_map_is_refused_and_writes_nothing(rworld, role_map: Any, code: str) -> None:
+    async def go() -> tuple[str, Any]:
+        pid = await _roles_app(rworld.a)
+        assert (await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": {"clerk": [ANA]}}))[0] == 200
+        return pid, await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": role_map})
+
+    pid, (status, detail) = _run(rworld, go)
+    assert status == 422 and detail["code"] == code and "@" not in detail["message"], detail
+    assert _map_of(rworld, pid) == {"clerk": [ANA_LOW]} and len(_role_audits(rworld, pid)) == 1
+
+
+def test_r8_only_the_owner_with_the_share_verb_reaches_the_map(rworld, monkeypatch) -> None:
+    put = {"scope": OPS, "role_map": {"clerk": [ANA]}}
+
+    async def go() -> dict[str, tuple[int, Any]]:
+        pid = await _roles_app(rworld.a)
+        out = {}
+        for name, body in (("get", None), ("put", put)):
+            out[f"{name}_no_verb"] = await _roles(rworld.a, OWEN, pid, body, grants=STUDIO)
+            out[f"{name}_other"] = await _roles(rworld.a, ANA, pid, body)
+        out["no_key"] = await _roles(rworld.a, OWEN, pid, {"scope": OPS})
+        for bad in (ANA_LOW, None, "team"):
+            out[f"scope_{bad}"] = await _roles(rworld.a, OWEN, pid, {**put, "scope": bad})
+        out["no_install"] = await _roles(rworld.a, OWEN, pid, {**put, "scope": ENG})
+        # Org B is on the two switches, and the app is of org A.
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*")
+        monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+        out["org_b_get"] = await _roles(rworld.b, ZED, pid)
+        out["org_b_put"] = await _roles(rworld.b, ZED, pid, put)
+        out["org_b_as_owner"] = await _roles(rworld.b, OWEN, pid, put)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "")
+        out["off_get"] = await _roles(rworld.a, OWEN, pid)
+        out["off_put"] = await _roles(rworld.a, OWEN, pid, put)
+        out["pid"] = pid  # type: ignore[assignment]
+        return out
+
+    got = _run(rworld, go)
+    pid = got.pop("pid")
+    want = {"get_no_verb": 403, "put_no_verb": 403, "no_key": 422, "no_install": 404}
+    for name, (status, detail) in got.items():
+        assert status == want.get(name, 422 if name.startswith("scope_") else 404), (name, detail)
+    assert _map_of(rworld, pid) is None and _role_audits(rworld, pid) == []
+
+
+def test_r8_the_check_of_the_column_refuses_a_map_of_another_shape(rworld) -> None:
+    pid = _run(rworld, lambda: _roles_app(rworld.a))
+    for bad in ("[]", '"x"', "{}", json.dumps({"a": ["x" * 140_000]})):
+        with pytest.raises(Exception, match="package_install_role_map"), \
+                rworld.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE package_install SET role_map = CAST(:m AS jsonb) "
+                           "WHERE app_id = CAST(:p AS uuid)"), {"m": bad, "p": pid})
