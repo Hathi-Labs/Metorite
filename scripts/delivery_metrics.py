@@ -166,6 +166,14 @@ def _sample(runs, n):
     return [runs[i * len(runs) // n] for i in range(n)]
 
 
+def _spread_order(runs):
+    """The same runs in an order whose every beginning is even over the list
+    (bit reversal: first, middle, quarters). When the time ends, the runs that
+    were read still stand for the whole window."""
+    width = len(runs).bit_length()
+    return [runs[i] for i in sorted(range(len(runs)), key=lambda i: int(f"{i:0{width}b}"[::-1], 2))]
+
+
 def _finished(runs):
     return [r for r in runs if r.get("status") == "completed"
             and r.get("conclusion") in DONE and r.get("run_started_at")]
@@ -174,7 +182,8 @@ def _finished(runs):
 def _jobs(gh, runs, errors, what):
     """One jobs call per run, JOBS_WORKERS at a time. A run whose two tries
     fail is logged and skipped. After JOBS_END_S no new read starts, and one
-    note says how many runs of `what` are missing."""
+    note says how many runs of `what` are missing. Returns the jobs by run id,
+    and the runs that the time left out."""
 
     def read(r):
         if gh.left(JOBS_END_S) <= 0:
@@ -187,18 +196,18 @@ def _jobs(gh, runs, errors, what):
         except Exception as e:
             return None, f"jobs of run {r['id']}: {e}"
 
-    out, late = {}, 0
+    out, late = {}, []
     with ThreadPoolExecutor(JOBS_WORKERS) as pool:
         for r, (jobs, err) in zip(runs, pool.map(read, runs), strict=True):
             if err == "late":
-                late += 1
+                late.append(r)
             elif err:
                 errors.append(err)
             else:
                 out[r["id"]] = jobs
     if late:
-        errors.append(f"jobs of {what}: {late} of {len(runs)} runs not read, the time ended")
-    return out
+        errors.append(f"jobs of {what}: {len(late)} of {len(runs)} runs not read, the time ended")
+    return out, late
 
 
 def _pr_check(pr_runs, jobs):
@@ -258,12 +267,27 @@ def _batch_green(run):
     return run.get(UNIT_BATCH) == "success"
 
 
-def _with_verdicts(gh, runs, errors):
-    """Put the unit batch verdict on each run. A failed jobs read gives None."""
-    jobs = _jobs(gh, runs, errors, "the main batches")
+def _with_verdicts(gh, runs, since, errors):
+    """Put the unit batch verdict on each run. A failed jobs read gives None.
+
+    Returns the runs and the time from which they are complete. The reads go
+    from new to old, so when the time ends the old runs are missing. Those days
+    then leave the span: a day with no verdict must not read as a green day."""
+    jobs, late = _jobs(gh, runs, errors, "the main batches")
+    if late:
+        since = max(_t(r["created_at"]) for r in late) + timedelta(seconds=1)
+        runs = [r for r in runs if _t(r["created_at"]) >= since]
+        if not runs:
+            raise OutOfTime("no batch was read before the time ended")
     for r in runs:
         r[UNIT_BATCH] = batch_verdict(jobs[r["id"]]) if r["id"] in jobs else None
-    return runs
+    return runs, since
+
+
+def _wait_of(sample, jobs, live_jobs, now):
+    if sample and not jobs:
+        raise RuntimeError("no jobs of a finished run were read")
+    return {**_queue_wait({**jobs, **live_jobs}, now), "runs_read": len(jobs) + len(live_jobs)}
 
 
 def _batch_main(runs):
@@ -433,9 +457,9 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
     # The batches first: when the time ends, the red time of main must be whole.
     batch = None
     try:
-        batch, batch_since = _fetch_runs(gh, BATCH_WORKFLOW, "&event=push&branch=main", start, now, max_runs,
-                                         trunc=trunc)
-        batch = _with_verdicts(gh, _finished(batch), errors)
+        pushes, listed = _fetch_runs(gh, BATCH_WORKFLOW, "&event=push&branch=main", start, now, max_runs,
+                                     trunc=trunc)
+        batch, batch_since = _with_verdicts(gh, _finished(pushes), listed, errors)
     except Exception as e:
         errors.append(f"batch_main: {e}")
     if batch is not None:
@@ -457,18 +481,18 @@ def collect(gh, days=7, max_runs=MAX_RUNS, now=None, durations=None):
         sample = _sample(pr_runs, JOBS_SAMPLE)
         red = _sample([r for r in pr_runs if r["conclusion"] in RED], JOBS_SAMPLE)
         seen = {r["id"] for r in sample}
-        all_jobs = _jobs(gh, sample + [r for r in red if r["id"] not in seen], errors, "pr-check")
+        # Runs that wait or run now go first: their queued jobs are the longest waits.
+        live = []
+        for st in ("queued", "in_progress"):
+            live += [r for r in pr_all if r.get("status") == st][:LIVE_RUNS]
+        live_jobs, _ = _jobs(gh, live, errors, "the pr-check runs that wait or run")
+        reads = _spread_order(sample + [r for r in red if r["id"] not in seen])
+        all_jobs, _ = _jobs(gh, reads, errors, "pr-check")
         jobs = {i: j for i, j in all_jobs.items() if i in seen}
         red_jobs = {r["id"]: all_jobs[r["id"]] for r in red if r["id"] in all_jobs}
         guard("pr_check", lambda: {**_pr_check(pr_runs, red_jobs), "red_runs_read": len(red_jobs),
                                    **_span(pr_since, now)})
-        # Runs that wait or run now: their queued jobs are the longest waits.
-        live = []
-        for st in ("queued", "in_progress"):
-            live += [r for r in pr_all if r.get("status") == st][:LIVE_RUNS]
-        live_jobs = _jobs(gh, live, errors, "the pr-check runs that wait or run")
-        guard("queue_wait", lambda: {**_queue_wait({**jobs, **live_jobs}, now),
-                                     "runs_read": len(jobs) + len(live_jobs), **_span(pr_since, now)})
+        guard("queue_wait", lambda: {**_wait_of(sample, jobs, live_jobs, now), **_span(pr_since, now)})
     else:
         out["pr_check"] = out["queue_wait"] = None
 

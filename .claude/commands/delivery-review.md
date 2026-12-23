@@ -101,7 +101,9 @@ The script prints one JSON object. Its keys:
   `--compare`.
 - `truncated`: a note for each list that a limit cut short. The note of a run
   list gives the time from which it is complete.
-- `errors`: the calls that failed. Their metrics are `null`.
+- `errors`: the calls that failed. Their metrics are `null`. A note "the time
+  ended" means that the numbers rest on fewer runs. For `batch_main`, `from`
+  then moves to the first day that was read.
 
 ### 2. Measure the Metorite items
 

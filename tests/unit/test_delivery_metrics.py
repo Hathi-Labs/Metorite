@@ -491,7 +491,73 @@ def test_no_jobs_read_starts_late_and_the_note_names_the_group(dm, tmp_path, mon
     out = _collect(dm, PagedGh(_spread(3), {}, batch_runs=batch), tmp_path)
     assert "jobs of the main batches: 1 of 1 runs not read, the time ended" in out["errors"]
     assert "jobs of pr-check: 3 of 3 runs not read, the time ended" in out["errors"]
-    assert out["pr_check"]["runs"] == 3 and out["batch_main"]["no_verdict"] == 1
+    assert out["pr_check"]["runs"] == 3
+    # Nothing was read, so there is no number. A 0 would read as a quiet week.
+    assert out["batch_main"] is None and out["queue_wait"] is None
+    assert out["quality"]["red_main_minutes_per_day"] is None
+
+
+def _cut_after(dm, monkeypatch, reads):
+    """The time for jobs reads ends after `reads` of them. One worker, so the order is fixed."""
+    left = [reads]
+
+    def fake_left(self, end):
+        if end != dm.JOBS_END_S:
+            return 1000.0
+        left[0] -= 1
+        return 1.0 if left[0] >= 0 else -1.0
+
+    monkeypatch.setattr(dm.Reader, "left", fake_left)
+    monkeypatch.setattr(dm, "JOBS_WORKERS", 1)
+
+
+def test_batches_that_the_time_cut_leave_the_span(dm, tmp_path, monkeypatch):
+    """60 red minutes on each of 7 days. With 3 of 7 days read it is still 60 a day, not 26."""
+    batch = []
+    for d in range(7):
+        red = NOW - timedelta(days=d, hours=12)
+        batch += [_push(400 + 2 * d, red + timedelta(hours=1), 0, "success"), _push(401 + 2 * d, red, 0, "failure")]
+    whole = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path)
+    assert whole["quality"]["red_main_minutes_per_day"] == 60.0
+    _cut_after(dm, monkeypatch, 6)
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path)
+    assert "jobs of the main batches: 8 of 14 runs not read, the time ended" in out["errors"]
+    assert out["batch_main"]["runs"] == 6 and out["batch_main"]["no_verdict"] == 0
+    assert out["batch_main"]["from"] == _iso(NOW - timedelta(days=3, hours=11) + timedelta(seconds=1))
+    assert 50 < out["quality"]["red_main_minutes_per_day"] < 60
+
+
+def test_a_cut_sample_is_still_even_over_the_window(dm, tmp_path, monkeypatch):
+    _cut_after(dm, monkeypatch, 8)
+    runs = _spread(64)
+    gh = PagedGh(runs, {r["id"]: [_job("a", "success", 60)] for r in runs})
+    out = _collect(dm, gh, tmp_path)
+    read = sorted(int(m.group(1)) for c in gh.calls if (m := re.search(r"runs/(\d+)/jobs", c)))
+    assert out["queue_wait"]["runs_read"] == 8 == len(read)
+    assert read == [1, 9, 17, 25, 33, 41, 49, 57]
+    assert sorted(r["id"] for r in dm._spread_order(runs)) == [r["id"] for r in runs]
+
+
+def test_the_waiting_runs_are_read_first_and_at_most_live_runs_per_state(dm, tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "LIVE_RUNS", 2)
+    live = [{**r, "id": 900 + r["id"], "status": st, "conclusion": None}
+            for st, r in zip(["queued"] * 4 + ["in_progress"] * 4, _spread(8), strict=True)]
+    gh = PagedGh([*live, *_spread(3)], {})
+    _collect(dm, gh, tmp_path)
+    order = [int(m.group(1)) for c in gh.calls if (m := re.search(r"runs/(\d+)/jobs", c))]
+    assert sorted(order[:4]) == [901, 902, 905, 906] and sorted(order[4:]) == [1, 2, 3]
+
+
+def test_a_release_that_still_runs_is_no_hotfix_yet(dm):
+    run = {**_dispatch(12, NOW - timedelta(hours=3)), "status": "in_progress", "conclusion": None}
+    gh = FakeGh([], {}, dispatch_runs=[run])
+    assert dm._hotfix_ids(gh, NOW - timedelta(days=1), NOW, 100, []) == []
+    run["status"] = "completed"
+    assert dm._hotfix_ids(gh, NOW - timedelta(days=1), NOW, 100, []) == [12]
+
+
+def test_the_time_limits_fit_in_the_ten_minutes_of_the_session(dm):
+    assert 0 < dm.JOBS_END_S < dm.END_S < 600
 
 
 def test_no_read_passes_the_end_of_the_script(dm, monkeypatch):
@@ -507,7 +573,7 @@ def test_no_read_passes_the_end_of_the_script(dm, monkeypatch):
     read = dm.Reader(gh)
     clock[0] = dm.END_S - 100.0
     with pytest.raises(dm.OutOfTime):
-        while True:
+        for _ in range(5):
             with contextlib.suppress(subprocess.TimeoutExpired):
                 read("x")
     assert seen == [60, 40.0] and clock[0] == dm.END_S < 600
