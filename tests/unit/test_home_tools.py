@@ -655,6 +655,30 @@ async def test_a_clear_chat_saves_a_setting_with_one_put(gw: Gateway, cards: Car
     assert gw.prefs["mutes"] == ["overdue", "needs_reply"]
 
 
+@pytest.mark.parametrize("value", [True, False])
+async def test_the_chat_sets_and_clears_the_standup_line(gw: Gateway, cards: Cards,
+                                                         value: bool) -> None:
+    """CH-TEAM-3c-1: chat parity of the switch on My Profile. Mutation: drop
+    the key from ``PREF_KEYS`` -> no PUT -> red."""
+    gw.prefs["team_digest_line_off"] = not value
+    with _run():
+        got = await ht.home_prefs("team_digest_line_off", json.dumps(value))
+    assert cards.shown == [] and got["ok"], got
+    assert gw.handlers() == ["get_feed_prefs", "put_feed_prefs"]
+    assert gw.prefs["team_digest_line_off"] is value
+
+
+async def test_the_card_of_the_standup_line_names_the_setting(
+    gw: Gateway, cards: Cards, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _held(monkeypatch)
+    with _run():
+        got = await ht.home_prefs("team_digest_line_off", "true")
+    [shown] = cards.shown
+    assert "Leave my line out of team standups" in shown["context"]
+    assert "After: True" in shown["context"] and got["ok"]
+
+
 async def test_the_route_refuses_an_unknown_kind_with_its_reason(gw: Gateway, cards: Cards) -> None:
     with _run():
         got = await ht.home_prefs("mutes", '["no_such_kind"]')
