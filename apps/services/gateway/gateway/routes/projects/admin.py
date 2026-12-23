@@ -177,6 +177,23 @@ async def _hidden_ids(db: Any, vis: Any, project_id: str, *ids: str | None) -> s
     return asked - await visible_parent_ids(db, vis, asked)
 
 
+async def _shown_lanes(db: Any, vis: Any, project_id: str, lanes: list[Any]) -> list[dict]:
+    """Lane rows as the member may see them (task 3885, review P1 of PR 4794).
+
+    A lane carries the id of the node that owns its set. When that node is a
+    space that the member cannot see, the lane goes out with ``project_id:
+    null``. The preview of a switch and the echo of a new lane use it.
+    """
+    shown = [row_to_dict(lane, StatusModel) for lane in lanes]
+    hidden = await _hidden_ids(
+        db, vis, project_id, *{str(lane["project_id"]) for lane in shown},
+    )
+    for lane in shown:
+        if str(lane["project_id"]) in hidden:
+            lane["project_id"] = None
+    return shown
+
+
 async def _status_owner_for(db: Any, vis: Any, project_id: str) -> str:
     """The node whose status set ``project_id`` uses, checked for visibility."""
     await load_visible_project(db, vis, project_id)
@@ -430,7 +447,8 @@ async def create_status(
                 "category": category,
             },
         )).fetchone()
-        return row_to_dict(row, StatusModel)
+        # Task 3885: the set can belong to a space that the writer cannot see.
+        return (await _shown_lanes(db, vis, project_id, [row]))[0]
 
 
 @router.patch("/statuses/{status_id}")
@@ -1060,7 +1078,9 @@ async def preview_status_set(
         _source, lanes = await _resolve_set_choice(db, project_id, payload)
         moves = await _moves_for(db, project_id, lanes)
         return {
-            "lanes": [row_to_dict(lane, StatusModel) for lane in lanes],
+            # Task 3885: "inherit" shows the lanes of the space above, which
+            # the member may not see. The lanes show, and its id does not.
+            "lanes": await _shown_lanes(db, vis, project_id, lanes),
             "moves": moves,
             "moving": sum(m["tasks"] for m in moves if not m["unchanged"]),
             "completing": sum(

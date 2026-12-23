@@ -2723,7 +2723,9 @@ export const projectsApi = {
       rows: StatusRow[];
       total: number;
       counts: Record<string, number>;
-      owner_id: string;
+      /** `null` when the owner is a space that the member cannot see (task 3885). */
+      owner_id: string | null;
+      owner_hidden?: boolean;
     }>(`nodes/${projectId}/statuses`),
 
   /**

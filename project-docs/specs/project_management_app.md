@@ -10358,9 +10358,9 @@ A team node under the personal root of another member has no one above it who ca
 
 **No id of a hidden parent (task 3885, slice 2, row HP-2).** A node with a hidden parent gets `parent_project_id: null`. `tree.attach_parent_hidden` nulls it after the stamp, so each route that stamps the flag sends no id. The 412 body of a node write goes through `tree.require_node_precondition`, which stamps the flag and nulls the id on the 412 path only.
 
-The status set (`admin.describe_status_set`, `admin.list_statuses`) masks an owner and an inherit target that the member cannot see. The id goes null, the name reads "a space you cannot see", and `owner_hidden` or `inherit_from_hidden` is true. Each lane row of a hidden owner has `project_id: null`. The chat's same-name check skips a node with a hidden parent, so the node is no top-level twin.
+The status set (`admin.describe_status_set`, `admin.list_statuses`) masks an owner and an inherit target that the member cannot see. The id goes null, the name reads "a space you cannot see", and `owner_hidden` or `inherit_from_hidden` is true. Each lane row of a hidden owner has `project_id: null`. The preview of a switch and the echo of a new lane mask a lane the same way (`admin._shown_lanes`). The project rows of `GET /projects/summary` send no `parent_id` of a hidden parent. The chat's same-name check skips a node with a hidden parent, so the node is no top-level twin.
 
-`archived_root_id`, a task's `root_project_id`, the `project_id` of a type and the echo of a status-set change still send the id. Task 6484 (HP-3) is the follow-up.
+`archived_root_id`, a task's `root_project_id`, the `project_id` of a type and the echo of a status-set change still send the id. The preview with `copy_from` reads the lanes of any node, with no check of sight. Task 6484 (HP-3) is the follow-up.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|

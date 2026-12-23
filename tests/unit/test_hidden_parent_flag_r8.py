@@ -55,6 +55,10 @@ Run (one private ladder database)::
   ``test_r8_slice_two_no_body_names_the_hidden_parent`` (the 412).
 * M8. ``admin.describe_status_set`` or ``admin.list_statuses``: send the owner
   as it is. ``test_r8_slice_two_a_hidden_grandparent_owner_is_masked``.
+* M10. ``admin._shown_lanes``: send each lane as it is.
+  ``test_r8_slice_two_no_body_names_the_hidden_parent`` (the preview).
+* M11. ``tree.portfolio_project_rows``: send ``parent_id`` as it is.
+  ``test_projects_summary_r8.py::...test_the_granted_project_has_a_row``.
 """
 
 from __future__ import annotations
@@ -301,6 +305,7 @@ def _hidden(word: str) -> str:
 
 async def test_r8_slice_two_no_body_names_the_hidden_parent(live) -> None:  # noqa: F811
     parent = _private(live, _name())
+    lane = _lane(live, parent)
     child = _child(live, parent)
     bodies: dict[str, str] = {}
     for what, path in (("tree", "/projects/tree"), ("nodes", "/projects/nodes"),
@@ -318,6 +323,14 @@ async def test_r8_slice_two_no_body_names_the_hidden_parent(live) -> None:  # no
                                  {"description": "h3885 b"}, '"2001-01-01T00:00:00+00:00"')
     assert stale.status_code == 412, stale.text
     bodies["412"] = stale.text
+    # Review P1 of PR 4794: the preview of "inherit" shows the lanes of the
+    # hidden parent. The lanes show, and the parent's id does not.
+    preview = await _as(live, OUTSIDER, "POST", f"/projects/nodes/{child}/status-set/preview",
+                        {"mode": "inherit"})
+    assert preview.status_code == 200, preview.text
+    assert [r["id"] for r in preview.json()["lanes"]] == [lane]
+    assert preview.json()["lanes"][0]["project_id"] is None
+    bodies["preview"] = preview.text
     for what, body in bodies.items():
         assert parent not in body, f"the {what} names the hidden parent"
     node = (await _as(live, OUTSIDER, "GET", f"/projects/nodes/{child}")).json()

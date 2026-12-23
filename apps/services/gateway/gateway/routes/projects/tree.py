@@ -300,8 +300,10 @@ async def attach_parent_hidden(
     clients read this flag to know it (task 3852, slice 1). Such a node then
     gets ``parent_project_id: null`` (task 3885, slice 2): a hidden space is
     never named, also by its id (``project_management_app.md`` §14.9 rule 4).
-    The flag is the one fact left. Each route that returns a node passes it
-    here, so this is the one place that hides the id.
+    The flag is the one fact left. Each route that returns a node row passes
+    it here. Two reads build their own rows and hide the id the same way:
+    the tops of ``teams.py`` and the project rows of
+    :func:`portfolio_project_rows`.
 
     ⚠️ "Not in the drawn set" is NOT "hidden". ``_visible_projects`` leaves
     out the personal rows, so a team node under the member's OWN personal
@@ -1095,9 +1097,22 @@ async def portfolio_project_rows(
         await latest_update_heads(db, vis, [str(t.id) for t in tops])
         if with_updates and tops else {}
     )
-    return fold_project_rows(
+    out = fold_project_rows(
         tops, project_of, space_of, counts, heads, with_updates=with_updates,
     )
+    # Task 3885 (review P1 of PR 4794, §14.9 rule 4). A project under a
+    # hidden parent names no parent, as on the tree. ``rows`` came from the
+    # visibility clause, so only a parent outside it needs the read.
+    drawn = {str(r.id) for r in rows}
+    asked = {
+        item["parent_id"] for item in out
+        if item.get("parent_id") and item["parent_id"] not in drawn
+    }
+    seen = await visible_parent_ids(db, vis, asked)
+    for item in out:
+        if item.get("parent_id") in asked - seen:
+            item["parent_id"] = None
+    return out
 
 
 def home_totals(
