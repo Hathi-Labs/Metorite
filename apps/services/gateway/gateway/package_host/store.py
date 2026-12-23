@@ -76,6 +76,12 @@ it, and the run fails closed with no consent. :func:`runs_named`
 (STU-B6c-3b) lists the active installs that name one member, with the
 setter and the consent, for the consent screen and the Studio needs row.
 
+**The consent ends with the access (WS-STU SHARE-4).** A member who loses the
+access and comes back must consent again. :func:`consented_runs` lists the
+installs with a consent, and :func:`end_run_as_consents` clears the stamp. The
+name in ``run_as`` stays. ``routes/admin/_run_as.end_lost_run_as`` decides who
+lost the access, and each admin writer of access calls it in its transaction.
+
 **The disposal.** Each of the three takes the org lock of :func:`install`
 and its two guards, and finds the install in the bound org only. An id of
 another org is :class:`InstallNotFound`, as a missing id is. A pause keeps
@@ -1597,6 +1603,51 @@ async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RunAsCle
             install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
             scope_subject=str(r[3]), version=None if r[4] is None else int(r[4]), was=was))
     return cleared
+
+
+#: WS-STU SHARE-4. The installs of the bound org that hold a consent, for one
+#: member or for each member. An install in any state counts, because a paused
+#: install can start again.
+_CONSENTED_RUNS_SQL = (
+    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version, run_as "
+    f"FROM package_install WHERE organization_id = {_BOUND_ORG} AND run_as IS NOT NULL "
+    "AND run_as_consented_at IS NOT NULL "
+    "AND (CAST(:member AS text) IS NULL OR run_as = CAST(:member AS text)) ORDER BY id"
+)
+
+#: WS-STU SHARE-4. The end of a consent. It writes no refusal, so the needs row
+#: asks the member again when they come back.
+_END_CONSENTS_SQL = (
+    "UPDATE package_install SET run_as_consented_at = NULL "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = ANY(CAST(:ids AS uuid[])) "
+    "AND run_as_consented_at IS NOT NULL"
+)
+
+
+async def consented_runs(db: Any, *, member: str | None = None) -> list[RunAsCleared]:
+    """The installs of the bound org that hold a consent (WS-STU SHARE-4), of
+    *member*, or of each member when *member* is None. ``was`` is the member.
+
+    The function takes the org lock BEFORE its read. So a consent that holds
+    the lock commits first, and this read sees it. A *member* that is not an
+    address gives [] and takes no lock."""
+    who = None if member is None else member.strip().lower()
+    if who is not None and "@" not in who:
+        return []
+    await _lock_org(db, "a run_as consent end")
+    rows = (await db.execute(text(_CONSENTED_RUNS_SQL), {"member": who})).all()
+    return [RunAsCleared(
+        install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]), scope_subject=str(r[3]),
+        version=None if r[4] is None else int(r[4]), was=str(r[5])) for r in rows]
+
+
+async def end_run_as_consents(db: Any, install_ids: Sequence[str]) -> None:
+    """Clear the consent of each install of *install_ids* in the bound org
+    (WS-STU SHARE-4). The caller holds the org lock from
+    :func:`consented_runs`, in the same transaction. No id runs no statement."""
+    ids = [_install_id(i) for i in install_ids]
+    if ids:
+        await db.execute(text(_END_CONSENTS_SQL), {"ids": ids})
 
 
 async def read_run_as(db: Any, *, install_id: str) -> RunAs | None:
