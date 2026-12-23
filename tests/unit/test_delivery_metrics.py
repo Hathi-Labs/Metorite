@@ -6,6 +6,7 @@ A fake gh_json serves canned run and job JSON, so no network is used.
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -86,7 +87,7 @@ class FakeGh:
         self.fail = fail
         self.calls = []
 
-    def __call__(self, path):
+    def __call__(self, path, timeout=None):
         self.calls.append(path)
         for needle in self.fail:
             if needle in path:
@@ -361,7 +362,121 @@ def test_the_cap_is_reported_as_truncated(dm, tmp_path):
     runs = [_run(i, 10, "success") for i in range(1, 31)]
     out = dm.collect(FakeGh(runs, {}), days=7, max_runs=7, now=NOW,
                      durations=_durations_file(tmp_path, {}))
-    assert out["truncated"] and "more than 7 runs" in out["truncated"][0]
+    assert out["truncated"] and "at least 7 runs" in out["truncated"][0]
+
+
+# CIV-10, task 5755: the metrics read the whole week.
+class PagedGh(FakeGh):
+    """Serves the run lists as GitHub does: by `created` window, newest first,
+    100 a page. `slow` runs time out on the first jobs read only."""
+
+    def __init__(self, *args, slow=(), dead=(), **kw):
+        super().__init__(*args, **kw)
+        self.slow, self.dead, self.timeouts = set(slow), set(dead), []
+
+    def __call__(self, path, timeout=None):
+        m = re.search(r"actions/runs/(\d+)/jobs", path)
+        if m and (int(m.group(1)) in self.dead or (int(m.group(1)) in self.slow and timeout is None)):
+            raise subprocess.TimeoutExpired("gh", timeout or 60)
+        if m and timeout is not None:
+            self.timeouts.append(timeout)
+        m = re.search(r"workflows/([\w.-]+)/runs.*created=(\S+?)\.\.(\S+?)&status=(\w+)&page=(\d+)", path)
+        if not m or "workflow_dispatch" in path:
+            return super().__call__(path, timeout)
+        self.calls.append(path)
+        name, lo, hi, status, page = m.groups()
+        runs = self.pr_runs if name == "pr-check.yml" else self.batch_runs
+        hit = sorted((r for r in runs if lo <= r["created_at"] <= hi and r["status"] == status),
+                     key=lambda r: r["created_at"], reverse=True)[:1000]
+        return {"workflow_runs": hit[(int(page) - 1) * 100:int(page) * 100]}
+
+
+def _spread(n, days=7, conclusion=lambda i: "success"):
+    """`n` pr-check runs, spread evenly over the window. Run 1 is the newest."""
+    out = []
+    for i in range(1, n + 1):
+        t = NOW - timedelta(days=days) * (i / (n + 1))
+        out.append({**_run(i, 10, conclusion(i)), "created_at": _iso(t), "run_started_at": _iso(t),
+                    "updated_at": _iso(t + timedelta(minutes=10))})
+    return out
+
+
+def _collect(dm, gh, tmp_path, **kw):
+    return dm.collect(gh, days=7, now=NOW, durations=_durations_file(tmp_path, {}), **kw)
+
+
+def test_250_runs_are_all_read_and_the_span_is_the_whole_week(dm, tmp_path):
+    out = _collect(dm, PagedGh(_spread(250), {}), tmp_path)
+    assert out["pr_check"]["runs"] == 250
+    assert out["truncated"] == []
+    for key in ("pr_check", "queue_wait"):
+        assert (out[key]["from"], out[key]["to"]) == (_iso(NOW - timedelta(days=7)), _iso(NOW)), key
+
+
+def test_a_busy_day_is_read_past_its_first_page_and_no_run_counts_twice(dm):
+    runs = _spread(450, days=2)
+    runs.append({**runs[0], "id": 999, "created_at": _iso(NOW - timedelta(days=1))})  # on the edge of two days
+    got, since = dm._fetch_runs(PagedGh(runs, {}), dm.PR_WORKFLOW, "", NOW - timedelta(days=7), NOW, 5000)
+    assert len(got) == 451 and len({r["id"] for r in got}) == 451
+    assert since == NOW - timedelta(days=7)
+
+
+def test_a_cut_list_says_from_when_it_is_complete(dm):
+    runs, trunc = _spread(250), []
+    got, since = dm._fetch_runs(PagedGh(runs, {}), dm.PR_WORKFLOW, "", NOW - timedelta(days=7), NOW, 200, trunc=trunc)
+    assert len(got) == 200 and _iso(since) == runs[199]["created_at"]
+    assert _iso(since) in trunc[0]
+
+
+def test_the_limit_of_github_for_one_query_is_reported(dm):
+    trunc: list[str] = []
+    got, since = dm._fetch_runs(PagedGh(_spread(1200, days=0.9), {}), dm.PR_WORKFLOW, "",
+                                NOW - timedelta(days=7), NOW, 5000, trunc=trunc)
+    assert len(got) == 1000 and since > NOW - timedelta(days=1)
+    assert "1000 runs in one day" in trunc[0]
+
+
+def test_red_minutes_are_per_day_of_the_span_that_was_read(dm, tmp_path):
+    """2 days read, 120 red minutes: 60 a day. Divided by the 7 days asked for, it was 17."""
+    batch = [_push(301, NOW - timedelta(days=2), 0, "success"),
+             _push(302, NOW - timedelta(hours=10), 0, "failure"),
+             _push(303, NOW - timedelta(hours=8), 0, "success"),
+             _push(304, NOW - timedelta(days=5), 0, "success")]
+    out = _collect(dm, PagedGh([], _jobs_like_the_run(batch), batch_runs=batch), tmp_path, max_runs=3)
+    assert out["batch_main"]["from"] == _iso(NOW - timedelta(days=2))
+    assert out["quality"]["red_main_minutes_per_day"] == 60.0
+
+
+def test_a_slow_jobs_read_gets_a_second_longer_try(dm, tmp_path):
+    runs = [_run(1, 10, "success"), _run(2, 10, "success"), _run(3, 10, "success")]
+    jobs = {1: [_job("a", "success", 60)], 2: [_job("a", "success", 600)], 3: [_job("a", "success", 60)]}
+    gh = PagedGh(runs, jobs, slow=(2,), dead=(3,))
+    out = _collect(dm, gh, tmp_path)
+    assert out["queue_wait"]["max_min"] == 10.0  # the busy hour is in the numbers
+    assert out["queue_wait"]["runs_read"] == 2
+    assert gh.timeouts == [dm.RETRY_TIMEOUT_S] and dm.RETRY_TIMEOUT_S > dm.CALL_TIMEOUT_S
+    assert [e for e in out["errors"] if "run 3" in e] and not [e for e in out["errors"] if "run 2" in e]
+
+
+def test_the_jobs_sample_is_even_and_red_runs_do_not_bias_the_queue_wait(dm, tmp_path, monkeypatch):
+    """Runs 1 to 20: each second one is red and waited 10 min, the others waited 1 min."""
+    monkeypatch.setattr(dm, "JOBS_SAMPLE", 4)
+    runs = _spread(20, conclusion=lambda i: "failure" if i % 2 == 0 else "success")
+    jobs = {r["id"]: [_job("unit", r["conclusion"], 600 if r["conclusion"] == "failure" else 60)] for r in runs}
+    out = _collect(dm, PagedGh(runs, jobs), tmp_path)
+    assert out["pr_check"]["runs"] == 20 and out["pr_check"]["red_rate"] == 0.5
+    assert out["pr_check"]["red_runs_read"] == 4
+    assert out["pr_check"]["top_failing_jobs"] == [{"name": "unit", "count": 4}]
+    assert out["queue_wait"]["runs_read"] == 4
+    assert [r["id"] for r in dm._sample(runs, 4)] == [1, 6, 11, 16]
+    assert out["queue_wait"]["median_min"] == 5.5  # 2 of the 4 sampled runs are red, not 4 of 6
+
+
+def test_a_slow_github_ends_with_a_note(dm, monkeypatch):
+    monkeypatch.setattr(dm, "JOBS_BUDGET_S", -1)
+    errors: list[str] = []
+    assert dm._jobs(PagedGh([], {}), _spread(3), errors) == {}
+    assert errors == ["jobs: 3 of 3 runs not read, the -1 s budget ended"]
 
 
 def test_a_negative_wait_counts_as_zero(dm):
