@@ -73,6 +73,14 @@ def jobs(raw: str) -> dict:
     return yaml.safe_load(raw)["jobs"]
 
 
+def _own_tmp(step: str, repo: Path) -> str:
+    """The step with a /tmp of its own. On a shared box another user can own
+    /tmp/smoke.log, and two runs at the same time would share it."""
+    tmp = repo / "tmp"
+    tmp.mkdir(exist_ok=True)
+    return step.replace("/tmp/", f"{tmp.as_posix()}/")
+
+
 def _deploy_step(jobs: dict) -> str:
     return next(s for s in jobs["deploy"]["steps"] if s.get("id") == "deploy")["run"]
 
@@ -401,7 +409,7 @@ def _lib(box, script: str, **env: str) -> subprocess.CompletedProcess:
 
 def _step(box, jobs: dict, **env: str) -> subprocess.CompletedProcess:
     step = box.repo / "step.sh"
-    step.write_text(_deploy_step(jobs), encoding="utf-8", newline="\n")
+    step.write_text(_own_tmp(_deploy_step(jobs), box.repo), encoding="utf-8", newline="\n")
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(step.name)],
         cwd=box.repo, env=box.env(**env), capture_output=True, text=True,
@@ -587,7 +595,8 @@ class TestAwaitPullDeliveryBehaviour:
 
 def _pull_step(box, jobs: dict, **env: str) -> subprocess.CompletedProcess:
     step = box.repo / "pull_step.sh"
-    step.write_text(jobs["pull-delivery"]["steps"][1]["run"], encoding="utf-8", newline="\n")
+    step.write_text(_own_tmp(jobs["pull-delivery"]["steps"][1]["run"], box.repo),
+                    encoding="utf-8", newline="\n")
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", step.name],
         cwd=box.repo, env=box.env(SSH_HOST="127.0.0.1", SSH_PORT="1", **env),
