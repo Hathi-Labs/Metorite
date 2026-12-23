@@ -184,7 +184,7 @@ def test_the_rule_words_are_the_words_of_the_route(raw: Any) -> None:
 
 
 @pytest.mark.parametrize("mark", ["\u2066", "\u2067", "\u2068", "\u2069", "\u00ad", "\ufeff",
-                                  "\u061c", "\U000e0041"])
+                                  "\u061c", "\U000e0041", "\u2065", "\U000e0080", "\u0085x\u0080", "\ue000"])
 def test_no_rule_holds_a_format_mark(mark: str) -> None:
     """Task 6483: a model cannot add a mark that no person sees to the words
     of the member. Mutation: drop the ``Cf`` check of either copy -> red."""
@@ -194,6 +194,28 @@ def test_no_rule_holds_a_format_mark(mark: str) -> None:
     raw = f"All amounts{mark} net of GST"
     assert rules.clean_body(raw) is None
     assert _M._rule_words(raw) is None
+    with pytest.raises(rules.HTTPException) as refused:
+        rules._body_or_422(raw)
+    assert "no hidden mark" in str(refused.value.detail)
+
+
+def test_stored_words_keep_a_soft_hyphen() -> None:
+    """The catalogue and an Undo read words that are stored already, so a
+    soft hyphen of a source does not hide a measure or a saved question
+    (task 6483). Mutation: drop ``stored=True`` of ``catalogue._plain`` or of
+    the Undo -> red."""
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    import inspect
+
+    from gateway.crm_sync import catalogue
+    from gateway.routes.crm import rules
+
+    raw = "Net\u00adsales"
+    assert rules.clean_body(raw, stored=True) == raw
+    assert rules._body_or_422(raw, stored=True) == raw
+    assert catalogue._plain(raw, 100) is True
+    assert rules.clean_body("Net\u200bsales", stored=True) is None
+    assert 'get("body"), stored=True)' in inspect.getsource(rules._undo_rule)
 
 
 # ── Business rules ──────────────────────────────────────────────────────────
