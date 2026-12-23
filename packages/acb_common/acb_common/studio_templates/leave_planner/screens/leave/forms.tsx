@@ -29,11 +29,13 @@ export function RequestForm(props: {
   leaves: LeaveRow[];
   today: string;
   sending: boolean;
+  /** False when the page can send no more changes. */
+  canWrite: boolean;
   initial?: Partial<RequestDraft>;
   onClose: () => void;
   onSend: (draft: RequestDraft) => void;
 }) {
-  const { open, people, leaves, today, sending, onClose, onSend } = props;
+  const { open, people, leaves, today, sending, canWrite, onClose, onSend } = props;
   const blank = (): RequestDraft => ({ person: people[0]?.id ?? "", kind: "annual", startsOn: today, endsOn: today, reason: "", ...props.initial });
   const [draft, setDraft] = useState<RequestDraft>(blank);
   const [tried, setTried] = useState(false);
@@ -136,7 +138,7 @@ export function RequestForm(props: {
       </CardContent>
       <CardFooter className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" icon="Send" loading={sending} onClick={send}>Send request</Button>
+        <Button variant="primary" icon="Send" loading={sending} disabled={!canWrite} onClick={send}>Send request</Button>
       </CardFooter>
     </Card>
   );
@@ -155,10 +157,12 @@ export function PersonForm(props: {
   person: PersonRow | null;
   teams: string[];
   saving: boolean;
+  /** False when the page can send no more changes. */
+  canWrite: boolean;
   onClose: () => void;
   onSave: (draft: PersonDraft) => void;
 }) {
-  const { open, person, teams, saving, onClose, onSave } = props;
+  const { open, person, teams, saving, canWrite, onClose, onSave } = props;
   const blank = (): PersonDraft => ({
     name: person?.name ?? "", team: person?.team ?? "", email: person?.email ?? "",
     allowance: String(person?.allowance ?? (person ? "" : DEFAULT_ALLOWANCE)),
@@ -221,7 +225,7 @@ export function PersonForm(props: {
       </CardContent>
       <CardFooter className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" loading={saving} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
+        <Button variant="primary" loading={saving} disabled={!canWrite} onClick={() => { setTried(true); if (!Object.keys(errors).length) onSave(draft); }}>
           {person ? "Save changes" : "Add person"}
         </Button>
       </CardFooter>
