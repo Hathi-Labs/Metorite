@@ -523,7 +523,10 @@ export const peopleApi = {
         res.status
       );
     }
-    return joinedNotice(readJsonBody(await res.text()).value?.members_added);
+    const saved = readJsonBody(await res.text()).value as {
+      members_added?: { subject: string }[];
+    } | null;
+    return joinedNotice(saved?.members_added);
   },
 
   suggestions: () =>

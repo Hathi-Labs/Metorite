@@ -133,3 +133,16 @@ async def test_the_my_tasks_delegate_says_who_joined() -> None:
     core = pytest.importorskip("skill_my_tasks.core")
     assert NEW in core._joined_line({"members_added": [{"subject": NEW}]})
     assert core._joined_line({}) == core._joined_line(None) == ""
+
+
+async def test_the_plan_card(monkeypatch) -> None:
+    from tests.unit._projects_agent_fakes import form_stub
+    from tests.unit.test_projects_agent_writes import _plan_gateway, _plan_submit
+    rows = [{"key": f"t{n}", "title": t, "owner": NEW, "effort_mins": 60, "due": "2026-10-1" + n}
+            for n, t in (("1", "Order the steel"), ("2", "Weld the frame"), ("3", "Paint it"))]
+    plan, joins = _plan_gateway(), _server(True)
+    form_stub(monkeypatch, _plan_submit(rows))
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, lambda c: joins(c) if c["path"].endswith("/audience") else plan(c))
+    await skill_projects.propose_plan("Frame", json.dumps(rows), parent_project_id=UUID)
+    assert f"joins the project: «{NEW}»" in asked[0]["context"]

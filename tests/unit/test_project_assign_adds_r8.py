@@ -206,7 +206,7 @@ class TestTheAssign:
         for role, want in (("admin", 409), ("member", 200)):
             r = await m._as(on, m.PADMIN, "POST", f"/nodes/{t.sub}/grants",
                             {"subject": OUT, "role": role})
-            assert r.status_code == 200, r.text
+            assert r.status_code == 201, r.text
             await undo(want)
 
     async def test_the_delegate_decision_names_who_joined(self, on):
@@ -285,5 +285,9 @@ class TestThePicker:
         t = _closed(off)
         r = await m._as(off, m.MEMBER, "GET", f"/assignees?project_id={t.sub}")
         assert r.json()["may_add"] is None
+        # Flag off the project is not read, so a person who sees only the task
+        # still gets the list.
+        r = await m._as(off, OUT, "GET", f"/assignees?project_id={t.sub}")
+        assert r.status_code == 200 and r.json()["people"]
         view = (await m._as(off, m.MEMBER, "GET", f"/nodes/{t.sub}/audience?people={OUT}")).json()
         assert "joins" not in view and "may_add" not in view

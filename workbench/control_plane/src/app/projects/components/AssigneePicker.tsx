@@ -333,7 +333,7 @@ export function AssigneePicker({
                 {group.heading}
               </p>
               {group.note && (
-                <p className="px-2 pb-1 text-[10px] text-muted-foreground">{group.note}</p>
+                <p className="px-2 pb-1 text-[11px] text-muted-foreground">{group.note}</p>
               )}
               {group.rows.map((row) => {
                 const line = describePickerRow(row);
