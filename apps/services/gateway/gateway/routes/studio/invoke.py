@@ -5252,7 +5252,7 @@ async def invoke_action(
     direct = _is_direct(request, user)
     # SHARE-2c: the ONE place of the door that gives a surface. With no proof the
     # answer may go to a model, so the call is a chat: Mira, an outside agent, an
-    # internal bearer, and each call on a box with no STUDIO_DIRECT_KEY.
+    # internal bearer, and each call on a box with no key for the proof.
     out.surface = SURFACE_APP if direct else SURFACE_CHAT
     # E3-2a: the form view that the v2 proof binds, while STUDIO_PRESS_ORGS holds the org.
     out.form_view = _bound_view(request, user) if direct else None
