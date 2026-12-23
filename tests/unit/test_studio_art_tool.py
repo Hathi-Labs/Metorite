@@ -7,6 +7,7 @@ The tool sends ONE POST to ``/studio/packages/{id}/assets/{name}`` as the member
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from typing import Any
 
@@ -125,3 +126,28 @@ def test_the_read_of_an_app_lists_its_graphics_with_their_stamps() -> None:
                                        "../x": {"stamp": "b" * 64, "kind": "icon"}}}}
     assert st._graphics(package) == [{"name": "hero", "kind": "banner", "stamp": "a" * 12}]
     assert st._graphics({"manifest": {}}) == [] and st._graphics({}) == []
+
+
+ART_ORG = "33333333-3333-3333-3333-333333333333"
+
+
+async def test_the_run_wires_both_drops_of_a_closed_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each picture costs credits, so the drops must be CALLED. Mutation: remove
+    ``allow = _without_closed_art(allow)``, or the ``_drop_studio_art_unless_on``
+    call of the owner filter -> red."""
+    import orchestrator._tool_injection as ti
+    from acb_common import get_settings
+
+    body = inspect.getsource(ti._apply_tool_packs)
+    assert "allow = _without_closed_art(allow)" in body
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_art_orgs", "")
+    monkeypatch.setattr(ti, "_run_org_or_none", lambda: ART_ORG)
+    monkeypatch.setattr(ti, "_studio_open", lambda: True)
+
+    async def held() -> bool:
+        return True
+
+    monkeypatch.setattr(ti, "_studio_member_open", held)
+    out, dropped = await ti._drop_pack_unless_studio([st.studio_image, st.studio_plan], [])
+    assert st.studio_image not in out and "studio_image" in dropped and st.studio_plan in out
