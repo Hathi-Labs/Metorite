@@ -48,6 +48,7 @@ from typing import Any
 
 import httpx
 import pytest
+from acb_common.studio_access import EDITOR, Viewer, parse_access, scope_for
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import manifest_hash
 from acb_skills import ask_tools, egress
@@ -416,7 +417,8 @@ async def test_a_restore_shows_one_card_and_sends_the_two_hashes_of_the_read(
         f"App: «Claims now» ({PID})",
         f"Version: 4, saved 2026-12-22 08:04 UTC by «{MEMBER}»",
         "Note: «Before the new form»",
-        "Record type «trip»: comes back, open to every person with the app",
+        "Record type «trip»: comes back, open to every person with the app, "
+        "each app editor can change records",
         "App name: «Claims now» to «Claims»",
         "Record type «visit», field «amount»: goes away",
         "File «screens/App.tsx»: 1 line now, 2 lines after",
@@ -565,8 +567,14 @@ def test_a_level_and_another_change_give_two_lines() -> None:
 
 
 @pytest.mark.parametrize(("now", "after", "opens", "closes"), [
-    ([HR], None, "every person with the app, not only some roles", None),
-    (None, [HR], None, "only some roles, not every person with the app"),
+    # An open type is written by the owner and an app editor only (SHARE-1a), so a role with
+    # ``write`` gains the right. Mutation: drop either ``elif`` of the write right -> red.
+    (None, [HR, {"role": "staff", "read": "all", "write": "all"}],
+     "role «staff» can now change records",
+     "only some roles, not every person with the app, an app editor needs a role to change records"),
+    ([{**HR, "write": "all"}], None,
+     "every person with the app, not only some roles, each app editor can change records",
+     "role «hr» can no longer change records"),
     ([HR], [HR, {"role": "all_staff", "read": "all", "write": "all"}],
      "role «all_staff» reads all records and changes them", None),
     ([HR, {"role": "lead", "read": "all"}], [HR], None, "role «lead» loses its access"),
@@ -592,7 +600,8 @@ def test_a_changed_access_says_what_opens_and_what_closes(now, after, opens, clo
 SEES = {**HR, "reveal": ["ssn"]}
 STAFF = {"role": "staff", "read": "all", "reveal": ["ssn"]}
 EACH = "every person with the app"
-NOT_EACH = f"only some roles, not {EACH}"
+EDITORS = "each app editor can change records"
+NOT_EACH = f"only some roles, not {EACH}, an app editor needs a role to change records"
 
 
 @pytest.mark.parametrize(("level", "now", "after", "opens", "closes"), [
@@ -605,7 +614,7 @@ NOT_EACH = f"only some roles, not {EACH}"
     # Review point 3: an open record type keeps a personal value out of the chat.
     ("personal", None, [SEES], "role «hr» sees «ssn» (personal) also in the chat", NOT_EACH),
     ("personal", None, [HR], None, f"{NOT_EACH}, role «hr» no longer sees «ssn» (personal)"),
-    ("personal", [SEES], None, f"{EACH}, not only some roles, {EACH} sees «ssn» (personal)",
+    ("personal", [SEES], None, f"{EACH}, not only some roles, {EDITORS}, {EACH} sees «ssn» (personal)",
      "role «hr» no longer sees «ssn» (personal) in the chat"),
 ])
 def test_a_changed_access_names_each_sensitive_field(level, now, after, opens, closes) -> None:
@@ -659,13 +668,29 @@ def test_a_part_that_comes_or_goes_tells_its_sensitive_fields() -> None:
     assert st._rev_app_lines(with_type, none) == [
         (st.REV_GUARDS, f"Record type «visit»: goes away{says}")]
     assert st._rev_app_lines(none, with_type) == [
-        (st.REV_OPENS, f"Record type «visit»: comes back, open to {EACH}{says}")]
+        (st.REV_OPENS, f"Record type «visit»: comes back, open to {EACH}, {EDITORS}{says}")]
     # Review point 2. Mutation: ``REV_GUARDS`` in ``_rev_comes`` -> red.
     assert st._rev_app_lines(none, _visit("restricted", access=[HR, STAFF])) == [
         (st.REV_OPENS, f"Record type «visit»: comes back{says}, role «hr» reads all records, "
                        "role «staff» reads all records, role «staff» sees «ssn» (restricted)")]
     assert st._rev_app_lines(none, _visit())[0] == (
-        st.REV_OPENS, f"Record type «visit»: comes back, open to {EACH}")
+        st.REV_OPENS, f"Record type «visit»: comes back, open to {EACH}, {EDITORS}")
+    # Mutation: drop the write of ``_rev_rows`` -> red.
+    assert st._rev_app_lines(none, _visit(access=[{**HR, "write": "all"}])) == [
+        (st.REV_OPENS, "Record type «visit»: comes back, role «hr» reads all records and changes them")]
+
+
+@pytest.mark.parametrize(("grants", "roles", "writes"), [
+    (None, {"staff"}, False), (None, {EDITOR}, True),
+    ([{"role": "staff", "read": "all", "write": "all"}], {"staff"}, True),
+    ([{"role": "staff", "read": "all", "write": "all"}], {EDITOR}, False),
+])
+def test_the_store_gives_the_write_right_that_the_card_names(grants, roles, writes) -> None:
+    """The card texts rest on this rule of the store. It goes red when SHARE-1a changes."""
+    held = parse_access(grants)
+    viewer = Viewer(MEMBER, frozenset(roles), installed={"visit": held})
+    scope = scope_for(held, viewer, owner=False, name="visit")
+    assert (scope.write_problem({"site": "x"}, None) is None) is writes
     no_field = _visit()
     no_field["objects"][0]["fields"].pop()
     assert st._rev_app_lines(no_field, _visit("personal")) == [

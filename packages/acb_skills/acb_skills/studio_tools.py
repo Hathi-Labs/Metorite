@@ -14452,6 +14452,7 @@ _REV_FILES_STAY = "Files: this version holds no record of the files, so the file
 _REV_DONE = ("The draft is version {old} again, saved as version {new}. The live app did not "
              "change. To undo this, restore version {undo}.")
 _REV_ALL = "every person with the app"
+_REV_EDITORS = "each app editor can change records"
 #: The parts of ``shell`` in plain words: what the app adds to the screens of Metorite.
 _REV_SHELL = {"search": "Search: the record types that the search finds change back",
               "jobs": "Quick actions: the list changes back",
@@ -14680,7 +14681,11 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
     """The lines of a changed ``access`` of one record type (C8a, SHARE-2). For each
     role, and for every person with the app, compare what it reads before and
     after. Each gain opens, and each loss closes. An access that does not parse
-    counts as one that opens."""
+    counts as one that opens.
+
+    The right to change records (SHARE-1a, ``studio_access.scope_for``): an open
+    type gives it to the owner and to the role ``EDITOR`` only. A type with
+    ``access`` gives it to a role with ``write`` only, and ``EDITOR`` adds nothing."""
     try:
         a, b = parse_access(now.get("access")), parse_access(back.get("access"))
     except AccessError:
@@ -14690,8 +14695,9 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
     old, new = _rev_levels(now), _rev_levels(back)
     before, after = _rev_reach(a, old), _rev_reach(b, new)
     was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
-    more: list[str] = [f"{_REV_ALL}, not only some roles"] if b is None else []
-    less: list[str] = [f"only some roles, not {_REV_ALL}"] if a is None else []
+    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
+    less: list[str] = ([f"only some roles, not {_REV_ALL}",
+                        "an app editor needs a role to change records"] if a is None else [])
     for role in [*after, *(x for x in before if x and x not in after)]:
         who = f"role {_shown(role)}" if role else _REV_ALL
         if b is not None and role not in will:
@@ -14703,6 +14709,10 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
             rows = _rev_row_words(was[role], will[role])
         elif fresh and role:
             rows = ([_rev_rows(will[role])], [])
+        elif a is None and will[role].write:
+            rows = (["can now change records"], [])
+        elif b is None and role and was[role].write:
+            rows = ([], ["can no longer change records"])
         gets, loses = _rev_field_words(
             before.get(role, before.get("", {})), after.get(role, after.get("", {})), old, new, fresh)
         if b is None and role:
@@ -14724,7 +14734,7 @@ def _rev_comes(word: str, item: Any) -> tuple[int, str]:
     except AccessError:
         return REV_OPENS, f"comes back, and who can see it is not clear{secret}"
     if grants is None:
-        return REV_OPENS, f"comes back, open to {_REV_ALL}{secret}"
+        return REV_OPENS, f"comes back, open to {_REV_ALL}, {_REV_EDITORS}{secret}"
     levels = _rev_levels(item)
     reach = _rev_reach(grants, levels)
     words = [f"role {_shown(g.role)} {w}" for g in grants for w in
