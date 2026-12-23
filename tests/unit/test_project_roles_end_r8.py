@@ -19,7 +19,8 @@ Only the hops that leave Postgres are stubbed.
 * E7. ``members.py``: the PATCH ends the roles for a suspension too.
   ``test_a_suspension_keeps_the_roles``.
 * E8. ``A`` ``_record_revokes``: no activity. ``test_each_door_...``.
-* E9. ``A`` ``end_person_roles`` or ``drop_group_grants``: no lock of the projects.
+* E9. ``A`` ``end_person_roles`` or ``drop_group_grants``: no lock of the projects, or a
+  stronger one than KEY SHARE in the second.
   ``test_a_removal_locks_the_project_before_the_grant``.
 * E10. ``core.assert_grant_group_exists``, or ``import_writer.GROUP_EXISTS_SQL``:
   no ``FOR KEY SHARE``.
@@ -209,12 +210,14 @@ async def test_a_removal_locks_the_project_before_the_grant(db, act) -> None:
     from gateway.routes.projects import authority
 
     who = o._address("order") if act == "person" else f"group:{uuid.uuid4().hex[:8]}"
+    # A project delete takes the row whole. A Share or a revoke takes less, and a
+    # group delete must not wait for it: Share waits for the group in turn.
+    lock = " FOR NO KEY UPDATE" if act == "person" else " FOR UPDATE"
     project = _project(db, db.org_a)
     _grant(db, db.org_a, project, who)
     async with tenant_engine_scope(o._app_dsn(db)):
         with db.admin_engine.begin() as held:
-            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)"
-                              " FOR NO KEY UPDATE"), {"p": project})
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)" + lock), {"p": project})
             with pytest.raises(DBAPIError, match="lock timeout"):
                 async with tenant_session(str(db.org_a)) as s:
                     await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
@@ -224,6 +227,26 @@ async def test_a_removal_locks_the_project_before_the_grant(db, act) -> None:
                         await authority.drop_group_grants(
                             s, db.org_a, who.split(":")[1], actor_email=KEEP)
     assert _subjects(db, project) == {who}
+
+
+async def test_a_group_delete_does_not_wait_for_a_share(db) -> None:
+    """Share holds the project and then asks for the group row. A group delete
+    holds the group row, so it must pass the project lock of a Share."""
+    from gateway.db import tenant_session
+    from gateway.routes.projects import authority
+
+    slug = uuid.uuid4().hex[:8]
+    project = _project(db, db.org_a)
+    other = _project(db, db.org_a)
+    _grant(db, db.org_a, project, f"group:{slug}")
+    async with tenant_engine_scope(o._app_dsn(db)):
+        with db.admin_engine.begin() as held:
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)"
+                              " FOR NO KEY UPDATE"), {"p": project})
+            async with tenant_session(str(db.org_a)) as s:
+                await s.execute(text("SET LOCAL lock_timeout = '700ms'"))
+                await authority.drop_group_grants(s, db.org_a, slug, actor_email=KEEP)
+    assert _subjects(db, project) == set() == _subjects(db, other)
 
 
 @pytest.mark.parametrize("door", ["share", "import"])

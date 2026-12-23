@@ -513,12 +513,14 @@ async def drop_group_grants(
     for it, so no grant can slip in behind this delete.
     """
     bind = {"subject": f"group:{slug}", "org": str(organization_id)}
-    # The project before the grant, as in LOCK_PERSON_PROJECTS_SQL.
+    # The project before the grant, as in LOCK_PERSON_PROJECTS_SQL. KEY SHARE is
+    # enough against a project delete. A stronger lock would deadlock with
+    # `create_grant`, which holds the project and then waits for the group.
     await db.execute(
         text("SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)"
              " AND id IN (SELECT project_id FROM pm_project_grants"
              "   WHERE lower(subject) = lower(:subject) AND organization_id = CAST(:org AS uuid))"
-             " ORDER BY id FOR NO KEY UPDATE"), bind,
+             " ORDER BY id FOR KEY SHARE"), bind,
     )
     rows = (await db.execute(
         text("DELETE FROM pm_project_grants WHERE lower(subject) = lower(:subject)"
