@@ -49,6 +49,8 @@ export const LAYERS = {
   countriesFarEdge: "cc-countries-far-edge",
   statesEdge: "cc-states-edge",
   districtsFill: "cc-districts-fill",
+  districtsHalo: "cc-districts-halo",
+  districtsEdge: "cc-districts-edge",
   districtsLine: "cc-districts-line",
   outline: "cc-outline",
   routeCasing: "cc-route-casing",
@@ -488,11 +490,31 @@ function sameRange(f: LayerSpec): Partial<LayerSpec> {
   return out as Partial<LayerSpec>;
 }
 
+/** The halo of one filled region layer (`TINY_LAND_HALO`), in the fill colour of the region. */
+function haloOf(p: MapPalette, max: number, fill: LayerSpec, id: string): LayerSpec {
+  return {
+    ...sameRange(fill), id, type: "line",
+    paint: {
+      "line-color": regionFill(p, max),
+      "line-opacity": ["case", [">", VALUE, 0], 0.85, 0],
+      "line-width": TINY_LAND_HALO,
+    },
+  } as LayerSpec;
+}
+
+/** Light mode only: a 1 px edge on each filled region keeps a pale step visible against the land. */
+function edgeOf(color: string, fill: LayerSpec, id: string): LayerSpec {
+  return {
+    ...sameRange(fill), id, type: "line",
+    paint: { "line-color": color, "line-opacity": ["case", [">", VALUE, 0], 0.9, 0], "line-width": 1 },
+  } as LayerSpec;
+}
+
 /**
  * The fills of the regions, with the halo and the light-mode edge of each. With `statesOnly` (each
  * value is a state of India, MAPS-1b-i), the states draw at each zoom up to BORDER_MAX_ZOOM. India
  * does not fit a chat card at the states zoom, and the countries file holds no value of a state, so
- * the map would show no fill there. The districts (`districtLayers`) have no halo and no edge.
+ * the map would show no fill there. `districtLayers` uses the same two helpers.
  */
 export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
@@ -517,23 +539,8 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
   ];
   const halos = [LAYERS.countriesHalo, LAYERS.countriesFarHalo, LAYERS.statesHalo];
   const edges = [LAYERS.countriesEdge, LAYERS.countriesFarEdge, LAYERS.statesEdge];
-  const lines: LayerSpec[] = fills.map((f, i) => ({
-    ...sameRange(f), id: halos[i], type: "line",
-    paint: {
-      "line-color": regionFill(p, max),
-      "line-opacity": ["case", [">", VALUE, 0], 0.85, 0],
-      "line-width": TINY_LAND_HALO,
-    },
-  } as LayerSpec));
-  // Light mode only: a 1 px edge on each filled region keeps a pale step visible against the land.
-  if (p.regionEdge) {
-    fills.forEach((f, i) =>
-      lines.push({
-        ...sameRange(f), id: edges[i], type: "line",
-        paint: { "line-color": p.regionEdge!, "line-opacity": ["case", [">", VALUE, 0], 0.9, 0], "line-width": 1 },
-      } as LayerSpec),
-    );
-  }
+  const lines = fills.map((f, i) => haloOf(p, max, f, halos[i]));
+  if (p.regionEdge) fills.forEach((f, i) => lines.push(edgeOf(p.regionEdge!, f, edges[i])));
   return [...fills, ...lines];
 }
 
@@ -543,11 +550,14 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
  * border does (CRX rule 7).
  */
 export function districtLayers(p: MapPalette, max: number): LayerSpec[] {
+  const fill: LayerSpec = {
+    id: LAYERS.districtsFill, type: "fill", source: SOURCES.districts, maxzoom: BORDER_MAX_ZOOM,
+    paint: { "fill-color": regionFill(p, max), "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0] },
+  };
   return [
-    {
-      id: LAYERS.districtsFill, type: "fill", source: SOURCES.districts, maxzoom: BORDER_MAX_ZOOM,
-      paint: { "fill-color": regionFill(p, max), "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0] },
-    },
+    fill,
+    haloOf(p, max, fill, LAYERS.districtsHalo),
+    ...(p.regionEdge ? [edgeOf(p.regionEdge, fill, LAYERS.districtsEdge)] : []),
     {
       id: LAYERS.districtsLine,
       type: "line",
