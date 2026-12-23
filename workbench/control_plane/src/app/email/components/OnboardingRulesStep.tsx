@@ -54,6 +54,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import ProgressBar from "@/components/ui/ProgressBar";
 import {
   copyRules,
   getAssistantSettings,
@@ -94,6 +95,8 @@ import {
   type RulesStepApi,
   type RulesStepPhase,
   type SortEstimate,
+  SORT_PROGRESS_LABEL,
+  type SyncBannerRow,
 } from "../lib/onboarding";
 import { mailboxLabel } from "../lib/mailbox";
 import type { AutomationFeature, AutomationRule, EmailAccount } from "../lib/types";
@@ -154,6 +157,9 @@ export interface RulesStepViewProps {
   /** The answer of the last copy, in plain words. */
   copyReport?: CopyReport | null;
   onCopy?: (fromAccountId: string) => void;
+  /** A run of the rules over the mail of this mailbox, in the row model of
+   *  the sync banner (EM-S11). The header leaves this mailbox out. */
+  sorting?: SyncBannerRow<{ id: string }> | null;
 }
 
 export function RulesStepView(p: RulesStepViewProps) {
@@ -235,7 +241,7 @@ export function RulesStepView(p: RulesStepViewProps) {
         {ready && (
           <>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-              {p.pastFrom && sort.action && (
+              {p.pastFrom && sort.action && !p.sorting && (
                 <Button
                   variant="primary"
                   size="sm"
@@ -280,7 +286,7 @@ export function RulesStepView(p: RulesStepViewProps) {
                 {COPY.done}
               </Button>
             </div>
-            {p.pastFrom && (
+            {p.pastFrom && !p.sorting && (
               <div role="status" aria-label={COPY.sortStatusLabel} className="mt-1 text-[11px] text-muted-foreground">
                 <p>{sort.line}</p>
                 {sort.capLine && <p>{sort.capLine}</p>}
@@ -302,6 +308,19 @@ export function RulesStepView(p: RulesStepViewProps) {
                   : COPY.draftNote}
             </p>
           </>
+        )}
+
+        {p.sorting && (
+          <div className="mt-2 sm:max-w-md" data-sort-step>
+            <p role="status" className="text-xs font-medium text-foreground">
+              {p.sorting.line}
+            </p>
+            {p.sorting.percent !== null && (
+              <div className="mt-1">
+                <ProgressBar percent={p.sorting.percent} label={SORT_PROGRESS_LABEL} detail={p.sorting.detail} />
+              </div>
+            )}
+          </div>
         )}
 
         {p.copyReport && (
@@ -341,6 +360,7 @@ export function OnboardingRulesStep({
   onOpenAutomation,
   onFinished,
   mailboxes = [],
+  sorting = null,
 }: {
   account: Pick<EmailAccount, "id" | "importSince" | "importPhase" | "importCount">;
   /** Opens an automation view. `pastFrom` opens Process past emails on that date. */
@@ -350,6 +370,8 @@ export function OnboardingRulesStep({
   /** Each mailbox of the member, this one too. The step names its own
    *  mailbox and offers a copy of the rules of each other one (EM-T8f-2). */
   mailboxes?: ReadonlyArray<EmailAccount>;
+  /** The sorting row of this mailbox, or null (EM-S11). */
+  sorting?: SyncBannerRow<{ id: string }> | null;
 }) {
   // null: the read of the rules is in flight.
   const [rules, setRules] = useState<ReadonlyArray<Pick<AutomationRule, "enabled" | "name" | "system_type">> | null>(
@@ -378,6 +400,8 @@ export function OnboardingRulesStep({
   const [sortTry, setSortTry] = useState(0);
   const phase = rulesStepPhase(rules);
   const pastFrom = processPastFrom(account, new Date());
+  // A run that starts or ends reads the count again (EM-S11).
+  const sortingNow = sorting !== null;
 
   // The count of AI calls, read before the member can start a sort (EM-S10).
   // A run that is still going reads again every SORT_POLL_MS, and the estimate
@@ -401,7 +425,7 @@ export function OnboardingRulesStep({
       live = false;
       if (timer) clearTimeout(timer);
     };
-  }, [phase, account.id, pastFrom, sortTry]);
+  }, [phase, account.id, pastFrom, sortTry, sortingNow]);
 
   // A rule may exist already: the member can make one during the import, or
   // come back from "Choose my own". A failed read shows the choices.
@@ -561,6 +585,7 @@ export function OnboardingRulesStep({
       copyingFrom={copyingFrom}
       copyReport={copyReport}
       onCopy={(fromId) => void copyFrom(fromId)}
+      sorting={sorting}
     />
   );
 }

@@ -20,6 +20,10 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
+#: The error text of a refused ``authenticate``. The scheduler raises it, and
+#: :data:`AUTH_FAILURE` matches it, so the two cannot drift.
+SIGN_IN_FAILED_ERROR = "Provider authentication failed"
+
 #: The texts of a sync error that mean the sign-in failed. The scheduler
 #: writes ``str(exc)``: a refusal of ``authenticate``, a 400 or a 401 of the
 #: token endpoint of Microsoft or Google, or a blob with no refresh token.
@@ -27,8 +31,8 @@ from typing import Any
 #: counts only with a 400 or a 401. A sign-in check that got no answer
 #: (``providers.base.ProviderSignInUnchecked``) writes no text of this list.
 AUTH_FAILURE = re.compile(
-    r"Provider authentication failed"
-    r"|Client error '40[01][^']*' for url '[^']*"
+    re.escape(SIGN_IN_FAILED_ERROR)
+    + r"|Client error '40[01][^']*' for url '[^']*"
     r"(?:oauth2/v2\.0/token|oauth2\.googleapis\.com/token|accounts\.google\.com/o/oauth2)"
     r"|Missing OAuth credentials|invalid_grant"
     r"|AADSTS(?:50173|50076|50078|50079|700082|70008|54005|65001|500011)\b",

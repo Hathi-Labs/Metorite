@@ -81,6 +81,14 @@ export interface Email {
   alsoIn?: string[];
 }
 
+/** `rules_job` of `GET /email/accounts` (EM-S11). */
+export interface RulesJob {
+  /** `downloading` fetches the older mail. `processing` runs the rules. */
+  phase: "downloading" | "processing";
+  processed: number;
+  total: number;
+}
+
 export interface EmailAccount {
   id: string;
   provider: "gmail" | "microsoft" | "imap";
@@ -120,6 +128,12 @@ export interface EmailAccount {
    * from a gateway that predates the flag, and absent means "do not wait".
    */
   initialSyncDone?: boolean;
+  /**
+   * The run of the rules over older mail that is in flight on this mailbox
+   * (EM-S11, D-EM-73). Absent with no run, for a test run, and from a gateway
+   * before EM-S11.
+   */
+  rulesJob?: RulesJob | null;
   // ── Guided onboarding (EM-T6, spec §10.4.7) ──
   // Each field is optional. A gateway before EM-T6a or EM-T6b sends none of
   // them, and the UI then keeps the behaviour it had before (EM-T6d).
