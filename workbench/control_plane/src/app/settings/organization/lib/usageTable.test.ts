@@ -24,7 +24,18 @@ import {
   splitRows,
   type UsageReport,
   type UsageRow,
+  USAGE_MAX_DAYS,
+  checkUsageRange,
+  DOWNLOAD_REFUSED_TEXT,
+  downloadUsageCsv,
+  editRange,
+  indiaToday,
+  periodWords,
+  rangeHeading,
+  rangeRefusalText,
+  rangeToday,
   usageCsvUrl,
+  usageReportUrl,
 } from "./usageTable";
 
 /**
@@ -207,7 +218,8 @@ describe("the read", () => {
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
     expect(USAGE_URL).toBe("/api/admin/usage/members");
     expect(USAGE_STATUS_URL).toBe("/api/admin/usage/status");
-    expect(hook).toContain('fetch("/api/admin/usage/members"');
+    // ORG-USAGE-2d: the report read goes through the path builder of USAGE_URL.
+    expect(hook).toContain("fetch(usageReportUrl(want)");
     expect(hook).toContain('fetch("/api/admin/usage/status"');
   });
 
@@ -244,16 +256,20 @@ describe("who sees the tab (h)", () => {
     const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
     // Mutation: a close on a first read with no report (`!hasReport`) -> red.
     expect(hook.match(/setClosed\(true\)/g)).toHaveLength(1);
-    expect(hook).toMatch(/next === "close"\) \{[\s\S]{0,200}setClosed\(true\)/);
+    expect(hook).toMatch(/next === "close"\) \{[\s\S]{0,260}setClosed\(true\)/);
     expect(hook).not.toMatch(/!hasReport\.current\)\s*\{[\s\S]{0,80}setClosed/);
     // Try again is `refresh`, which reads again with no `asked` guard.
-    expect(hook).toContain("refresh: () => void load(),");
+    // ORG-USAGE-2d fix round 1: Refresh reads the wanted range.
+    expect(hook).toContain("refresh: () => load(wanted.current)");
+    expect(hook).toContain("refresh: () => void reader.refresh(),");
   });
 
   it("the words of a failed read say what happened and what to do", () => {
     const first = readErrorText(502, false);
     expect(first).toContain("Could not load the usage counts.");
-    expect(first).toContain("502");
+    // J4: a member sees no bare HTTP code.
+    expect(first).not.toContain("502");
+    expect(first).toBe("Could not load the usage counts. The server may be busy or restarting. Try again.");
     expect(first).toContain("Try again.");
     expect(first).toContain("busy or restarting");
     // Task 6272: a 200 with a body that the tab cannot read is no busy server.
@@ -286,5 +302,180 @@ describe("the CSV of the report (ORG-USAGE-2c)", () => {
       "Apps used",
       "Last active",
     ]);
+  });
+});
+
+/**
+ * ORG-USAGE-2d: the range of the tab, and Download CSV.
+ *
+ * Mutations (R7), each run on 2026-12-22, then restored:
+ * (a) `editRange` sends the draft when one day or more is set, with no check.
+ *     Red: 2 of 169, "one date sends nothing" and "an end before the start".
+ * (b) `downloadUsageCsv` ignores the range, and it fetches `USAGE_CSV_URL`
+ *     with no query. Red: 1 of 169, "Download asks the CSV of the range".
+ */
+describe("the range of the tab (ORG-USAGE-2d)", () => {
+  const TODAY = "2026-12-22";
+
+  it("the default sends no params", () => {
+    expect(usageReportUrl(null)).toBe("/api/admin/usage/members");
+    const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
+    // The first read, when the tab opens, is the default.
+    expect(hook).toMatch(/asked\.current\) return;[\s\S]{0,80}await load\(null\);/);
+  });
+
+  it("both dates send both", () => {
+    expect(usageReportUrl({ start: "2025-11-01", end: "2025-11-30" })).toBe(
+      "/api/admin/usage/members?start=2025-11-01&end=2025-11-30",
+    );
+    const first = editRange({ start: "2026-12-16", end: "2026-12-22" }, "start", "2026-11-01", TODAY);
+    expect(first.send).toEqual({ start: "2026-11-01", end: "2026-12-22" });
+    const second = editRange(first.draft, "end", "2026-11-30", TODAY);
+    expect(second.send).toEqual({ start: "2026-11-01", end: "2026-11-30" });
+    expect(second.reason).toBe("");
+  });
+
+  it("one date sends nothing", () => {
+    const cleared = editRange({ start: "2026-12-16", end: "2026-12-22" }, "end", "", TODAY);
+    expect(cleared.send).toBeNull();
+    expect(cleared.draft).toEqual({ start: "2026-12-16", end: "" });
+    // Fix round 2: an empty input is still being typed, so it shows no reason.
+    expect(cleared.reason).toBe("");
+    expect(editRange({ start: "", end: "" }, "start", "2026-12-01", TODAY).send).toBeNull();
+  });
+
+  it("an end before the start shows a reason and sends nothing", () => {
+    const edit = editRange({ start: "2026-12-10", end: "2026-12-22" }, "end", "2026-12-09", TODAY);
+    expect(edit.send).toBeNull();
+    expect(edit.reason).toContain("The end day is before the start day.");
+  });
+
+  it("a span over 365 days shows a reason and sends nothing", () => {
+    expect(USAGE_MAX_DAYS).toBe(365);
+    // 2025-12-23 to 2026-12-22 is 365 days, both inside.
+    expect(checkUsageRange("2025-12-23", TODAY, TODAY).range).not.toBeNull();
+    const over = checkUsageRange("2025-12-22", TODAY, TODAY);
+    expect(over.range).toBeNull();
+    expect(over.reason).toBe("The range is longer than 365 days. Choose a shorter range.");
+  });
+
+  it("an end after today, or a start before 2000, sends nothing", () => {
+    expect(checkUsageRange("2026-12-01", "2026-12-23", TODAY).reason).toContain("after today");
+    expect(checkUsageRange("1999-12-31", "2000-01-05", TODAY).reason).toContain("before 1 Jan 2000");
+    expect(checkUsageRange("2026-02-30", "2026-03-01", TODAY).range).toBeNull();
+  });
+
+  it("today is the day in India", () => {
+    // 20:00 UTC on 22 Dec is 01:30 on 23 Dec in India.
+    expect(indiaToday(new Date("2026-12-22T20:00:00Z"))).toBe("2026-12-23");
+    expect(indiaToday(new Date("2026-12-22T10:00:00Z"))).toBe("2026-12-22");
+  });
+
+  // Fix round 1: today of the range is the later of the clock and the report.
+  it("today of the range follows the clock past midnight, and never falls behind the report", () => {
+    const shown = report({ window: { start: "2026-12-16", end: "2026-12-22", days: 7, tz: "Asia/Kolkata" } });
+    // 18:31 UTC on 22 Dec is 00:01 on 23 Dec in India.
+    expect(rangeToday(new Date("2026-12-22T18:31:00Z"), shown)).toBe("2026-12-23");
+    // A clock that runs behind the server takes the end day of the report.
+    expect(rangeToday(new Date("2026-12-21T10:00:00Z"), shown)).toBe("2026-12-22");
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), null)).toBe("2026-12-22");
+    const bad = report({ window: { start: "x", end: "not a day", days: 7, tz: "Asia/Kolkata" } });
+    expect(rangeToday(new Date("2026-12-22T10:00:00Z"), bad)).toBe("2026-12-22");
+  });
+
+  it("a 422 shows the server's reason", () => {
+    expect(rangeRefusalText({ detail: "'end' is before 'start'" })).toBe(
+      "The server refused this range: 'end' is before 'start'. Choose two other days.",
+    );
+    expect(rangeRefusalText({ detail: [{ msg: "bad" }] })).toBe(
+      "The server refused this range. Choose two other days.",
+    );
+    const hook = readFileSync(`${__dirname}/useUsageReport.ts`, "utf8");
+    // A 422 keeps the last good table: it sets the reason and returns early.
+    expect(hook).toMatch(/res\.status === 422\) \{[\s\S]{0,200}setRangeError\(rangeRefusalText\(body\)\);\s*return;/);
+  });
+
+  it("the heading of a range names its two days and its length", () => {
+    const nov = report({ window: { start: "2025-11-01", end: "2025-11-30", days: 30, tz: "Asia/Kolkata" } });
+    expect(rangeHeading(nov)).toBe("1 Nov 2025 to 30 Nov 2025 · 30 days");
+    expect(periodWords(nov, true)).toBe("in these 30 days");
+    expect(companyLine(nov, periodWords(nov, true)).used).toBe(
+      "2 of 4 members used the app in these 30 days",
+    );
+    // The default keeps the words of the tab.
+    expect(periodWords(report(), false)).toBe("this week");
+    expect(companyLine(report()).used).toBe("2 of 4 members used the app this week");
+  });
+});
+
+describe("Download CSV (ORG-USAGE-2d)", () => {
+  const NOV = { start: "2025-11-01", end: "2025-11-30" };
+
+  it("Download asks the CSV of the range and saves the server's file name", async () => {
+    const calls: string[] = [];
+    const saved: { name: string; size: number }[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(url);
+      return new Response("Member\r\n", {
+        status: 200,
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": 'attachment; filename="usage-2025-11-01-to-2025-11-30.csv"',
+        },
+      });
+    }) as unknown as typeof fetch;
+    const result = await downloadUsageCsv(NOV, fetchImpl, (blob, name) =>
+      saved.push({ name, size: blob.size }),
+    );
+    expect(result).toEqual({ message: "", range: false });
+    expect(calls).toEqual([usageCsvUrl("2025-11-01", "2025-11-30")]);
+    expect(calls[0]).toBe("/api/admin/usage/members.csv?start=2025-11-01&end=2025-11-30");
+    expect(saved).toEqual([{ name: "usage-2025-11-01-to-2025-11-30.csv", size: 8 }]);
+  });
+
+  it("a 422 of the CSV shows its reason and saves nothing", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ detail: "a range is at most 365 days" }), {
+        status: 422,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    let saved = 0;
+    const result = await downloadUsageCsv(NOV, fetchImpl, () => (saved += 1));
+    expect(result).toEqual({
+      message: "The server refused this range: a range is at most 365 days. Choose two other days.",
+      range: true,
+    });
+    expect(saved).toBe(0);
+  });
+
+  it("another fault says what happened", async () => {
+    const down = (async () => new Response("", { status: 502 })) as unknown as typeof fetch;
+    const busy = await downloadUsageCsv(NOV, down, () => {});
+    expect(busy.message).toBe(
+      "Could not download the file. The server may be busy or restarting. Try again.",
+    );
+    expect(busy.message).not.toContain("502");
+    expect(busy.range).toBe(false);
+    const cut = (async () => {
+      throw new TypeError("network");
+    }) as unknown as typeof fetch;
+    const failed = await downloadUsageCsv(NOV, cut, () => {});
+    expect(failed.message).toContain("The connection failed.");
+    expect(failed.range).toBe(false);
+  });
+
+  // Fix round 1: Try again cannot help a 403 or a 404, so the words say why.
+  it("a 403 or a 404 says that the report is not available to this account", async () => {
+    for (const status of [403, 404]) {
+      const refused = (async () => new Response("", { status })) as unknown as typeof fetch;
+      const result = await downloadUsageCsv(NOV, refused, () => {});
+      expect(result).toEqual({ message: DOWNLOAD_REFUSED_TEXT, range: false });
+      expect(result.message).not.toContain("Try again");
+    }
+    // U6: the words give a step that the admin can take.
+    expect(DOWNLOAD_REFUSED_TEXT).toBe(
+      "Could not download the file. The usage report is not available to this account. " +
+        "Reload the page. If it still fails, ask the owner of the organisation for access.",
+    );
   });
 });

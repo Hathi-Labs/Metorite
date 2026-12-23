@@ -634,12 +634,12 @@ The commands of the usage report are in §12.10.
 
 **🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
 migration 790, the index. 🟢 ORG-USAGE-2b is on `main` (PR 4752, task 6260):
-the range. 🔵 ORG-USAGE-2c is on `main` (PR 4755, task 6260): the CSV route
-and its BFF route. The Download button and the date picker on the tab are SPEC
-ONLY.**
+the range. 🟢 ORG-USAGE-2c is on `main` (PR 4755, task 6260): the CSV route and
+its BFF route. 🟡 ORG-USAGE-2d is BUILT on branch `usage-2d-picker` (task
+6260): the two date inputs and Download CSV on the tab.**
 
-**🟡 ORG-USAGE-4a is BUILT on branch `usage-4a-card` (task 6262): the weekly
-card in My Day. ORG-USAGE-4b is SPEC ONLY.**
+**🔵 ORG-USAGE-4a is on `main` (PR 4783, task 6262): the weekly card in My Day,
+dark until a box lists `org_usage`. ORG-USAGE-4b is SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1023,7 +1023,7 @@ What it builds:
   and the rupee value on the company line only.
 - `tests/unit/test_chat_parity.py`. It pins point 4.
 
-#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🔵 2b MERGED (on `main`, not yet released), 🟡 2c BUILT
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🔵 2b and 2c MERGED (on `main`), 🟡 2d BUILT
 
 **The interaction.** An admin picks a start day and an end day on the Usage tab.
 The table reads that range. Download gives a CSV file of the same table.
@@ -1138,6 +1138,45 @@ because a new control waits for the owner's preview.
 Fences: `test_org_usage_r8.py` pins (c), and `test_org_usage_sql.py` pins
 the render. The BFF fences are `route.test.ts` beside the route and
 `src/lib/export.test.ts`.
+
+**As built: ORG-USAGE-2d, the tab (2026-12-22, branch `usage-2d-picker`,
+task 6260).** The tab gets a Start day and an End day, the shared `Input`
+with `type="date"`. It gets "Last 7 days" and Download CSV. The catch-all
+`/api/admin/[...path]` already forwards the query string, so the JSON read
+needs no BFF change. The audit asked for these decisions. The owner approves
+or changes them at the preview.
+
+- **The default range.** The tab opens on the last 7 India days, today
+  included, and that first read sends no dates.
+- **The heading.** The default keeps "Usage this week". A chosen range shows
+  its two days and its length, for example "1 Nov 2025 to 30 Nov 2025 · 30 days".
+- **The other words.** For a chosen range, "this week" in the line, the filter
+  and the notices becomes "in these N days".
+- **An end in the future.** Each input has a max of today in India, and the
+  client check refuses a later end.
+- **Both dates or neither.** The tab sends both dates or none. "Last 7 days"
+  goes back to the default, and it shows only away from the default.
+- **Invalid input.** The client checks first, with the rules of
+  `requested_window`. The reason shows under the inputs in `text-destructive`,
+  no request goes out, and the last good table stays.
+- **A 422 of the server.** The hook keeps the table on screen and shows the
+  `detail` of the answer under the inputs.
+- **Download.** It saves the range in the inputs through `saveCsv`, with the
+  name that the server chose. The tab turns it off while the range is invalid.
+- **Fix round 1.** Refresh and Try again read the range of the last request.
+  So a retry after a fault brings all parts of the tab back to one range. The
+  tab reads today at each use, so a tab open past midnight takes the new day.
+- **Fix round 2.** A day that is still being typed, such as the year `0002`,
+  shows no reason. A good range reads after 500 ms of quiet, or on blur.
+- **Fix round 3.** The reason of a bad range waits for the same quiet time,
+  a blur or Download. A good value clears it at once.
+
+The rules live in `lib/usageTable.ts`: `usageReportUrl`, `checkUsageRange`,
+`editRange` and `downloadUsageCsv`. Chat parity: the JSON read keeps its DEBT
+row, and Download is the sender of the EXEMPT row of `members.csv`. Fences:
+`usageTable.test.ts`, `usageTab.test.tsx`, `lib/useUsageReport.test.ts` and
+`lib/rangeSender.test.ts`, with the mutations recorded in each test header. The own page `/settings/usage` shares no part of the tab, so
+it gets no picker.
 
 #### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT
 
