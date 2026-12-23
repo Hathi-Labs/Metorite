@@ -2497,7 +2497,8 @@ async def run_summary(
 
     SHARE-1e: *reader* is the member that the caller verified, never input. The
     output of a Studio event run takes the cut of ``runs._cut_for`` when that
-    member does not own the app, and when there is no member.
+    member does not own the app, and when there is no member. ``hidden`` is in
+    the answer only when the cut changed the output.
     """
     org = _require_org(organization_id)
     async with _tenant_session(org) as db:
@@ -2520,10 +2521,12 @@ async def run_summary(
 
     output = parse_jsonb(row.output, None)
     cut = await _cut_for(row, reader.strip().lower())
+    shown = output if cut is None else cut.copies(output)
     return {
         "run_id": run_id,
         "workflow_name": row.workflow_name,
         "status": status,
         "error": row.error,
-        "output": output if cut is None else cut.copies(output),
+        "output": shown,
+        **({"hidden": True} if shown != output else {}),
     }

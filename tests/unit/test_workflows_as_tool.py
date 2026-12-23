@@ -236,3 +236,18 @@ def test_load_workflow_tools_returns_trio_with_annotations() -> None:
     assert names == {"list_workflows", "run_workflow", "get_workflow_run"}
     assert TOOL_ANNOTATIONS["list_workflows"]["read_only"] is True
     assert TOOL_ANNOTATIONS["run_workflow"]["destructive"] is False
+
+
+def test_a_fault_in_the_reader_names_nobody_and_logs_the_class_only(monkeypatch) -> None:
+    """SHARE-1e: fail closed, with one line that holds no address."""
+    from orchestrator import executor
+
+    lines: list = []
+
+    def dies():
+        raise RuntimeError("member x@a.test")
+
+    monkeypatch.setattr(executor, "run_is_solo", dies)
+    monkeypatch.setattr(workflow_tools._log, "warning", lambda ev, **kw: lines.append((ev, kw)))
+    assert workflow_tools._run_reader() == ""
+    assert lines == [("workflow_tools.run_reader_failed", {"error": "RuntimeError"})]

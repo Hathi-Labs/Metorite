@@ -248,7 +248,7 @@ class _RunCut:
     payload: dict[str, Any]
 
     def copies(self, value: Any) -> Any:
-        """*value* with each whole copy of the payload cut, at any depth. An
+        """*value* with each copy that equals the payload cut, at any depth. An
         output step can answer ``{{trigger}}``. It changes nothing in place."""
         if isinstance(value, dict):
             if value == self.payload:
@@ -267,11 +267,14 @@ class _RunCut:
         """An event of the hub, which holds the raw output of the engine. So the
         output takes the JSON form of the stored payload first. A clamped output
         (``service._safe_detail``) is text that can hold a copy, so its preview
-        goes. The readers of a run share the event, and it does not change."""
+        goes, unless the stored payload is short already and hides nothing. The
+        readers of a run share the event, and it does not change."""
         if event.get("output") is None:
             return event
         output = json.loads(json.dumps(event["output"], default=str))
         if isinstance(output, dict) and output.get("_truncated"):
+            if self.payload and _short(self.payload) == self.payload:
+                return event
             output = {"_truncated": True}
         cut: dict[str, Any] = self.result(
             str(event.get("node_id") or ""), {**event, "output": output})

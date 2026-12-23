@@ -1078,16 +1078,25 @@ def test_r8_a_studio_run_of_the_owner_is_short_for_another_member(w, live) -> No
 def test_r8_the_chat_tool_gives_the_full_output_to_the_owner_only(w) -> None:
     payload = {**_FULL, "package_id": w.pkg.id}
     run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
-    assert not _is_short(payload, _by_chat(w, run_id, OWNER_A))
+    from orchestrator.workflow_tools import HIDDEN_NOTE
+
+    mine = _by_chat(w, run_id, OWNER_A)
+    assert not _is_short(payload, mine) and HIDDEN_NOTE not in mine
     # Another member, a run with no member, and a chat that others can read.
     for email, solo in ((E1, True), (None, True), (OWNER_A, False)):
         out = _by_chat(w, run_id, email, solo=solo)
         assert _is_short(payload, out), (email, solo)
         assert "succeeded" in out and '"object": "visit"' in out and '"text": "end"' in out
+        assert out.endswith(HIDDEN_NOTE)
     assert "lookup failed" in _by_chat(w, run_id, OWNER_B, tag="B")
     # A run of another source answers each reader as before.
     other = _stored_run(w, payload, by="event:crm")
-    assert not _is_short(payload, _by_chat(w, other, None))
+    out = _by_chat(w, other, None)
+    assert not _is_short(payload, out) and HIDDEN_NOTE not in out
+    # A payload that is short already: the cut runs and hides nothing.
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    plain = _by_chat(w, _stored_run(w, short, by="event:studio"), E1)
+    assert "succeeded" in plain and HIDDEN_NOTE not in plain
 
 
 def test_r8_an_unknown_graph_or_a_fault_cuts_each_step(w, monkeypatch) -> None:
@@ -1113,6 +1122,11 @@ def test_r8_a_clamped_live_output_shows_no_preview_to_another_member(w) -> None:
     found = _read_all(w, run_id, E1, live=True)
     assert _outputs(found)[1]["copy"] == {"_truncated": True} and _is_short(payload, found)
     assert "preview" in _outputs(_read_all(w, run_id, OWNER_A, live=True))[1]["copy"]
+    # A payload that is short already hides nothing, so its preview stays.
+    short = {"object": "visit", "view": "v" * 9000, "package_id": w.pkg.id}
+    run_id = _stored_run(w, short, by="event:studio.form")
+    streamed = _outputs(_read_all(w, run_id, E1, live=True))[1]
+    assert "preview" in streamed["copy"] and "preview" in streamed["start"]
 
 
 def test_r8_a_run_of_another_source_asks_no_owner_and_keeps_each_step(w, monkeypatch) -> None:

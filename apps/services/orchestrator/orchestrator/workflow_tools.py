@@ -54,6 +54,14 @@ NO_ORG = (
 )
 
 
+#: SHARE-1e: what the tool adds when the cut hid a part of the output. It names
+#: no person, no app and no record.
+HIDDEN_NOTE = (
+    "Some details of the record are hidden here. The owner of the app can see "
+    "them in a private chat with me."
+)
+
+
 def _run_org() -> str | None:
     """The org of the agent run on this frame, from the run binding.
 
@@ -83,7 +91,8 @@ def _run_reader() -> str:
         from orchestrator.executor import _verified_run_member, run_is_solo
 
         return str(_verified_run_member() or "") if run_is_solo() else ""
-    except Exception:
+    except Exception as exc:  # fail closed: nobody
+        _log.warning("workflow_tools.run_reader_failed", error=type(exc).__name__)
         return ""
 
 
@@ -182,6 +191,8 @@ def _describe(summary: dict[str, Any]) -> str:
         parts.append(f"Error: {summary['error']}")
     if summary.get("output") is not None:
         parts.append(f"Output: {json.dumps(summary['output'], default=str)[:2000]}")
+    if summary.get("hidden"):
+        parts.append(HIDDEN_NOTE)
     return " ".join(parts)
 
 

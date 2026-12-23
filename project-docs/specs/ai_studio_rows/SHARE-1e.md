@@ -17,11 +17,11 @@ Gate: AGENT-SAFE. After SHARE-1a
 - `GET /workflows/runs/{id}/stream` cuts the stored replay, the past events and the live events.
 - The chat tool `get_workflow_run` cuts the output, through `service.run_summary`.
 
-**The member of the chat tool.** It is the verified member of the run. A run with no member, or a chat that another person can read, gets the short output.
+**The member of the chat tool.** It is the verified member of the run. A run with no member, or a chat that another person can read, gets the short output. When the cut hid something, the tool says so in one sentence. It names no person, no app and no record.
 
 **What the cut covers.** The output of the trigger step is a copy of the payload. The graph that the run pinned names that step. When that graph cannot be read, the output of each step takes the cut.
 
-A later step can hold a whole copy too, because an output step can answer `{{trigger}}`. Each whole copy takes the cut, at any depth. A live event over 8000 characters shows no preview.
+A later step can hold a copy too, because an output step can answer `{{trigger}}`. A copy that equals the payload takes the cut, at any depth. A live event over 8000 characters shows no preview, unless the payload hides nothing.
 
 **The stream.** It reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
 
@@ -29,7 +29,7 @@ There is no flag, on purpose. The slice only takes data away.
 
 **An old workflow of a member who does not own the app can fail with no error.** `resolve_value` keeps an unknown reference as literal text. So a step sends the text `{{trigger.record_id}}` in place of the id, and the run can still read as succeeded. A condition on `{{trigger.actor}}` compares that text, so its result can change. No template of Studio uses these references. SHARE-1f corrects the help text of the editor.
 
-**Not here, a gap of row C8d:** a piece of the payload in a later step. One example is a text with `{{trigger.record_id}}` in it. Another is the error of a step. Each reader still sees them on a run of the owner.
+**Not here, a gap of row C8d:** a piece of the payload in a later step. One example is a text with `{{trigger.record_id}}` in it, or with the whole payload in it. Others are a copy with one more key, and the error of a step. Each reader still sees them on a run of the owner.
 
 Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py`, `runs.py` and `workflow_tools.py`.
 
