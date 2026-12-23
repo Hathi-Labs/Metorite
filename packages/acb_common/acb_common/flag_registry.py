@@ -3089,6 +3089,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU BRAIN-1 (task 6533): STUDIO_APP_INDEX_ORGS lists the org ids where
+    # each chat turn of Mira holds the index of the Studio apps that the member
+    # can open, and where the package list shows the installed apps. `*` opens
+    # every org. Empty opens none, and then no turn runs the read. Reader:
+    # `acb_common.studio_flags.app_index_on`. The read also needs STUDIO_ORGS
+    # and the pack `studio-more`, and its installed half needs
+    # PACKAGE_HOST_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # A flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/BRAIN-1.md.
+    studio_app_index_orgs: str = ""
+
     # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
     # skill of an installed Studio app loads in the chat of a member who does
     # not own the app. The member must see an approved org install of the
@@ -3319,6 +3330,16 @@ class FlagRegistry(BaseSettings):
     # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
+
+    # WS-STU BRAIN-2 (task 6534): STUDIO_RECORD_SUMS_ORGS lists the org ids
+    # where the chat tool studio_record_list also counts, sums and groups the
+    # records of a Studio app, and opens one record. `*` opens every org. Empty
+    # opens none, and a call with a new argument reads nothing. Reader:
+    # `acb_common.studio_flags.record_sums_on`. The tool also needs STUDIO_ORGS
+    # and the pack `studio-more`. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-2.md.
+    studio_record_sums_orgs: str = ""
 
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for

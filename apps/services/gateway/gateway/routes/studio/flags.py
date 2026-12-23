@@ -190,7 +190,7 @@ import functools
 from decimal import Decimal, InvalidOperation
 
 from acb_auth import agent_oauth
-from acb_common import get_settings
+from acb_common import get_settings, studio_flags
 
 
 @functools.lru_cache(maxsize=16)
@@ -305,12 +305,10 @@ def chat_tools_allowed(organization_id: str | None) -> bool:
 
 def app_skills_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org, or holds ``*``
-    (F10b-1). Default OFF. The one reader of the setting. The org comes from
-    the bound tenant of the run, never from request input (R5)."""
-    if not organization_id:
-        return False
-    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_skills_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    (F10b-1). Default OFF. The reader is ``studio_flags.app_skills_on``, which
+    the chat tools read too. The org comes from the bound tenant of the run,
+    never from request input (R5)."""
+    return studio_flags.app_skills_on(organization_id)
 
 
 def app_skill_viewer_allowed(organization_id: str | None) -> bool:
