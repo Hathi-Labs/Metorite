@@ -270,7 +270,8 @@ class TestTheGatewayHidesTheId:
         seen = {"id": "n2", "parent_project_id": SPACE}
         root = {"id": "n3", "parent_project_id": None}
         await attach_parent_hidden(None, None, [hidden, seen, root])
-        assert hidden == {"id": "n1", "parent_project_id": None, "parent_hidden": True}
+        assert hidden == {"id": "n1", "parent_project_id": None, "parent_hidden": True,
+                          "archived_root_hidden": False}
         assert seen["parent_project_id"] == SPACE and seen["parent_hidden"] is False
         assert root["parent_project_id"] is None and root["parent_hidden"] is False
 
@@ -300,7 +301,25 @@ class TestTheGatewayHidesTheId:
             await tree.require_node_precondition(None, None, object(), "W/\"x\"")
         assert caught.value.status_code == 412
         assert caught.value.detail["current"] == {
-            "id": "n1", "parent_project_id": None, "parent_hidden": True}
+            "id": "n1", "parent_project_id": None, "parent_hidden": True,
+            "archived_root_hidden": False}
+
+    async def test_the_two_flags_of_a_node_are_independent(self, monkeypatch):
+        """Task 6484. One read asks for both ids. A visible parent under a
+        hidden archive root, the reverse, and a node that filed itself."""
+        from gateway.routes.projects.tree import attach_parent_hidden
+
+        asked = self._reads(monkeypatch, {SPACE})
+        root_gone = {"id": "n1", "parent_project_id": SPACE, "archived_root_id": CHILD}
+        parent_gone = {"id": "n2", "parent_project_id": SIBLING, "archived_root_id": SPACE}
+        itself = {"id": "n3", "parent_project_id": None, "archived_root_id": "n3"}
+        await attach_parent_hidden(None, None, [root_gone, parent_gone, itself])
+        assert asked == [{SPACE, CHILD, SIBLING}], "a node that filed itself needs no read"
+        assert root_gone == {"id": "n1", "parent_project_id": SPACE, "parent_hidden": False,
+                             "archived_root_id": None, "archived_root_hidden": True}
+        assert parent_gone == {"id": "n2", "parent_project_id": None, "parent_hidden": True,
+                               "archived_root_id": SPACE, "archived_root_hidden": False}
+        assert (itself["archived_root_id"], itself["archived_root_hidden"]) == ("n3", False)
 
     async def test_a_write_that_passes_reads_no_visibility(self, monkeypatch):
         from gateway.routes.projects import tree
@@ -311,3 +330,66 @@ class TestTheGatewayHidesTheId:
         await tree.require_node_precondition(None, None, object(), None)
         assert asked == []
 
+
+class TestTheHiddenArchiveRoot:
+    """Task 6484 (row HP-3a): the chat half of A3 and A5."""
+
+    def test_the_chat_says_the_words_of_the_route(self):
+        from gateway.routes.projects.tree import HIDDEN_ARCHIVE_ROOT_REFUSED
+
+        assert G.HIDDEN_ARCHIVE_REFUSAL == HIDDEN_ARCHIVE_ROOT_REFUSED
+
+    async def test_unarchive_refuses_before_the_card_and_posts_nothing(self, monkeypatch):
+        asked = approve(monkeypatch)
+        node = {"id": CHILD, "name": "Granted", **SLICE_TWO, "archived_at": "2026-12-01",
+                "archived_root_id": None, "archived_root_hidden": True}
+        calls = fake_gateway(monkeypatch, _gateway(node, _hidden_tree()))
+        assert await skill_projects.unarchive_project(CHILD) == G.HIDDEN_ARCHIVE_REFUSAL
+        assert asked == [] and writes(calls) == []
+
+    async def test_a_null_root_with_no_flag_is_no_hidden_root(self, monkeypatch):
+        """The foreign key is SET NULL, so a null id alone means that the
+        root is gone. The card shows, and the route decides."""
+        asked = approve(monkeypatch)
+        node = {"id": CHILD, "name": "Granted", "parent_project_id": None,
+                "archived_at": "2026-12-01", "archived_root_id": None,
+                "archived_root_hidden": False}
+        calls = fake_gateway(monkeypatch, _gateway(node, _hidden_tree()))
+        await skill_projects.unarchive_project(CHILD)
+        assert len(asked) == 1
+        assert [c["path"] for c in writes(calls)] == [f"/projects/nodes/{CHILD}/unarchive"]
+
+
+class TestTheHiddenOwner:
+    """Task 6484 (row HP-3a, A7): a row of a hidden root is not org-wide."""
+
+    HIDDEN = {"name": "Bug", "project_id": None, "owner_hidden": True}
+    ORG = {"name": "Bug", "project_id": None, "owner_hidden": False}
+    OLD_ORG = {"name": "Bug", "project_id": None}
+    OURS = {"name": "Bug", "project_id": SPACE, "owner_hidden": False}
+
+    def test_the_two_null_owners_differ_by_the_flag(self):
+        rows = [self.HIDDEN, self.ORG, self.OLD_ORG, self.OURS]
+        assert [W._org_wide(r) for r in rows] == [False, True, True, False]
+        assert W._local(rows) == [self.HIDDEN, self.OURS]
+        assert [bool(W.owner_refusal(r)) for r in rows] == [True, False, False, False]
+        assert "organization" not in W.owner_refusal(self.HIDDEN).lower()
+
+    def test_a_batch_create_calls_it_a_row_that_exists_here(self):
+        from skill_projects import forms as F
+
+        spec = F.TYPE_KIND
+        assert "exists here already" in F._vocab_exists(spec, [self.HIDDEN], "bug")
+        assert "organization-wide" in F._vocab_exists(spec, [self.ORG], "bug")
+
+    async def test_the_vocabulary_read_names_no_organization_scope(self, monkeypatch):
+        def answer(call: dict) -> Any:
+            if call["path"].endswith("/types"):
+                return {"rows": [{"id": "t1", **self.HIDDEN}, {"id": "t2", **self.ORG}]}
+            return {"rows": [], "total": 0}
+
+        fake_gateway(monkeypatch, answer)
+        lines = (await skill_projects.vocabulary(CHILD)).splitlines()
+        hidden = next(line for line in lines if "t1" in line)
+        assert "org-wide" not in hidden and "a space or project that you cannot open" in hidden
+        assert "org-wide" in next(line for line in lines if "t2" in line)

@@ -131,7 +131,11 @@ def _an_open_run() -> Any:
 
 
 def _reach(n: int, *, name: str | None = SPACE) -> dict[str, Any]:
-    return {"root_id": OTHER, "root_name": name, "root_kind": "space", "projects": n}
+    """The answer of ``core.vocabulary_reach``. No name is a hidden root, and
+    then it has no id either, and the flag is true (task 6484)."""
+    hidden = name is None
+    return {"root_id": None if hidden else OTHER, "root_hidden": hidden,
+            "root_name": name, "root_kind": "space", "projects": n}
 
 
 def _gateway(
@@ -213,6 +217,50 @@ async def test_a_hidden_space_has_no_name(tool: str, monkeypatch) -> None:
     card, out, _calls = await _run(tool, monkeypatch, _gateway(_reach(4, name=None)))
     assert card["detail"].endswith(f". {_line(tool, 'the space above it', 4)}"), card["detail"]
     assert SPACE not in json.dumps(card) and SPACE not in out
+    # The null id of a hidden root is no text of the card (task 6484).
+    assert "None" not in json.dumps(card, ensure_ascii=False), card
+
+
+@pytest.mark.parametrize("tool", sorted(SEVEN))
+async def test_a_row_of_a_hidden_root_is_refused_before_the_card(
+    tool: str, monkeypatch
+) -> None:
+    """Task 6484 (row HP-3a, A7). The gateway answers 404 to the write, so no
+    card shows. The words name no space and no organization."""
+    base = _gateway(_reach(4, name=None))
+
+    def answer(call: dict) -> Any:
+        body = base(call)
+        if call["method"] == "GET" and call["path"].rsplit("/", 1)[-1] in (
+                "types", "tags", "fields"):
+            return {"rows": [{**r, "project_id": None, "owner_hidden": True}
+                             for r in body["rows"]]}
+        return body
+
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, answer)
+    out = await getattr(skill_projects, tool)(**SEVEN[tool])
+    assert asked == [] and writes(calls) == [], tool
+    assert "belongs to a space or project that you cannot open" in out, out
+    assert "organization" not in out.lower() and SPACE not in out, out
+
+
+async def test_a_merge_into_a_row_of_a_hidden_root_is_refused(monkeypatch) -> None:
+    """Task 6484. Either tag of a merge can be the hidden one."""
+    base = _gateway(_reach(4, name=None))
+
+    def answer(call: dict) -> Any:
+        body = base(call)
+        if call["method"] == "GET" and call["path"].endswith("/tags"):
+            return {"rows": [{**r, "project_id": None, "owner_hidden": True}
+                             if str(r["name"]).lower() == "p0" else r for r in body["rows"]]}
+        return body
+
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, answer)
+    out = await skill_projects.merge_tags(**SEVEN["merge_tags"])
+    assert asked == [] and writes(calls) == []
+    assert "«P0» belongs to" in out or "«p0» belongs to" in out, out
 
 
 # ── 4. A failed read never stops the tool ───────────────────────────────────
@@ -375,7 +423,10 @@ def test_the_line_names_each_kind_in_the_words_of_a_person() -> None:
     "body",
     [None, {}, {"rows": []}, {"root_id": OTHER}, {"root_id": OTHER, "projects": "5"},
      {"root_id": OTHER, "projects": True}, {"root_id": OTHER, "projects": -1},
-     {"root_id": "", "projects": 3}],
+     {"root_id": "", "projects": 3},
+     # Task 6484 (A8): a null id with no true flag is still a bad shape.
+     {"root_id": None, "projects": 3}, {"root_id": None, "root_hidden": False, "projects": 3},
+     {"root_id": None, "root_hidden": True, "projects": -1}],
 )
 def test_a_reach_answer_of_another_shape_gives_no_n(body: Any) -> None:
     assert W._reach_count(body) is None
