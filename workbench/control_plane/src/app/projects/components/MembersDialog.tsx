@@ -291,7 +291,7 @@ export function MembersView({
   );
 }
 
-/** The dialog before its answer: a wait, or why the read failed. */
+/** The dialog before its answer: a wait, or why the read failed. `stale`: above a list that did not refresh. */
 export function MembersWait({
   error,
   onRetry,
