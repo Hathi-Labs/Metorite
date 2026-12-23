@@ -43,6 +43,7 @@ const draw = (over: Partial<MembersRead> = {}, error: string | null = null) =>
       onAdd={async () => true}
       onRole={vi.fn()}
       onRemove={vi.fn()}
+      onJoin={vi.fn()}
     />,
   );
 
@@ -50,7 +51,7 @@ describe("MembersView", () => {
   it("gives a project admin the controls of this project only", () => {
     const html = draw();
     expect(html).toContain('aria-label="Add people or a group"');
-    expect(html).toContain("Remove Riya");
+    expect(html).toContain("Leave");
     expect(html).not.toContain("Remove Lena");
     expect(html).not.toContain("Remove Asha Rao");
     expect(html).toContain("Project lead");
@@ -68,6 +69,12 @@ describe("MembersView", () => {
     expect(html).toContain("Everyone at Acme");
     expect(html).toContain("Marketing is open to everyone, so this project is too");
     expect(html).not.toContain('aria-label="Who can see this project');
+  });
+  it("offers Join on an open project that I am not in, and nowhere else", () => {
+    const open = { open_here: "g", may_write: false };
+    expect(draw({ ...open, my_role: null, rows: [] })).toContain(">Join<");
+    expect(draw({ ...open, my_role: "member" })).not.toContain(">Join<");
+    expect(draw({ my_role: null, may_write: false })).not.toContain(">Join<");
   });
   it("shows a refusal in place, and an empty list in words", () => {
     expect(draw({}, "Make another person a project admin first.")).toContain('role="alert"');

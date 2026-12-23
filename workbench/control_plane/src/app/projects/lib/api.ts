@@ -217,6 +217,13 @@ export interface ProjectRow {
    * menu offers them no access item. Absent on a team node.
    */
   personal?: boolean;
+  /**
+   * WS-64 PJM-3 (D-OP-18). My role in the project, by a grant on it or above
+   * it, or null. Absent with the flag off. The sidebar draws the ones with a role.
+   */
+  my_role?: "member" | "admin" | null;
+  /** PJM-3 — everyone in the company can open it, so I can join it. */
+  open_to_all?: boolean;
   /** OP-3 — always false on a personal node, with the server's reason beside it. */
   can_write_grants?: boolean;
   grant_refusal?: string | null;
@@ -2554,7 +2561,16 @@ export const projectsApi = {
       personal?: ProjectRow[];
       /** WS-64 PJM-2 — projects have members here (`PROJECT_MEMBERS_ORGS`). */
       members_on?: boolean;
+      /** WS-64 PJM-3 — "My projects" or "All projects". Only a person who sees each project gets it. */
+      scope?: "mine" | "all";
     }>("tree"),
+
+  /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */
+  setScope: (scope: "mine" | "all") =>
+    call<{ scope: "mine" | "all" }>("my/scope", {
+      method: "PUT",
+      body: JSON.stringify({ scope }),
+    }),
 
   /** The subtree roll-up behind every dashboard and every aggregate view. */
   summary: (nodeId: string) =>
