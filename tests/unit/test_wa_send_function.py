@@ -855,6 +855,7 @@ _ALLOWED_CALLERS = frozenset({
     "apps/services/gateway/gateway/routes/whatsapp/org_handover.py",
     "tests/unit/test_wa_handover.py",
     "tests/unit/test_wa_handover_r8.py",
+    "tests/unit/test_wa_reauth_r8.py",
 })
 #: The modules that may take only some names of `org_send`, never the send.
 #: The gateway shutdown drains the pending writes, and sends nothing. The

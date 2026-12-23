@@ -793,6 +793,10 @@ async def test_a_company_send_answers_number_reauth_and_calls_no_driver_again(wo
     assert (second.sent, second.reason) == (False, "number_reauth")
     assert len(world.meta.requests) == 1 and n.counts() == (1, 0)
     _clean(events)
+    # The check of the number answers before the window and the driver.
+    _exec(world.p, "UPDATE wa_chats SET service_window_expires_at = NULL "
+          "WHERE id = CAST(:c AS uuid)", c=n.chat)
+    assert (await _company_send(n)).reason == "number_reauth"
 
 
 async def test_a_company_send_with_an_old_token_keeps_the_new_one(world):
