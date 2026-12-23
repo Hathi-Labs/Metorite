@@ -22,6 +22,16 @@
  *    reads 1 to 30 Nov, and the inputs, the heading, the table and Download
  *    come back to one range. A read that a newer read passed draws nothing,
  *    also when its body lands late.
+ * 5. **The range of a link** (ORG-USAGE-4b). The first read takes the range
+ *    of `?start=&end=`, and a new range in the query reads again. A query
+ *    with no good range reads nothing over a report that was asked for. "Last
+ *    7 days" leaves the URL alone, and the same query does not read it again.
+ *    A 422 of a link with no report on screen reads the default 7 days under
+ *    the reason, so the tab does not wait for ever. Try again after a failed
+ *    first read of a link does the same. Each start of a read of a link
+ *    gives a new `linkRead` number, which the page keys the tab on.
+ * 6. **The server's today** is the end day of the last default report. A
+ *    chosen range does not change it (`rangeToday`).
  *
  * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
  * other fault keeps the tab, and it says what happened, with Try again (fix
@@ -35,6 +45,7 @@ import {
   rangeRefusalText,
   readErrorText,
   readUsageReport,
+  usageRangeFromSearch,
   usageReportUrl,
   type UsageRange,
   type UsageReport,
@@ -58,6 +69,10 @@ export interface UsageReportState {
   rangeError: string;
   /** Read a chosen range, or the default 7 days for null. */
   setRange: (range: UsageRange | null) => void;
+  /** A new number at each start of a read of a link. It keys the tab. */
+  linkRead: number;
+  /** The end day of the last default report, or "". */
+  serverToday: string;
 }
 
 /** The setters that a read of the report writes. */
@@ -68,15 +83,27 @@ export interface UsageReaderSink {
   setRangeError: (text: string) => void;
   setError: (text: string) => void;
   setClosed: (closed: boolean) => void;
+  setLinkRead: (count: number) => void;
+  setServerToday: (day: string) => void;
 }
 
 export interface UsageReader {
   /** Read one range, or the default 7 days for null. */
   load: (want: UsageRange | null) => Promise<void>;
-  /** Refresh and Try again: read the wanted range again. */
+  /**
+   * Refresh and Try again: read the wanted range again. With no report on
+   * screen, a 422 reads the default, as the first read of a link does.
+   */
   refresh: () => Promise<void>;
   /** A new range from the tab: an old 422 reason goes at once, then it reads. */
   setRange: (range: UsageRange | null) => Promise<void>;
+  /**
+   * The range of the link in the query, or null. It reads only when the range
+   * changes, and only after the first read.
+   */
+  link: (range: UsageRange | null) => Promise<void>;
+  /** The first read, once: the range of the link, else the default. */
+  open: () => Promise<void>;
   /** True once a read of the report started. */
   asked: { current: boolean };
 }
@@ -86,15 +113,25 @@ export interface UsageReader {
  * injected fetch. The hook makes one reader for each mount.
  */
 export function createUsageReader(
-  sink: UsageReaderSink,
+  outer: UsageReaderSink,
   // Resolved at each call, so a fetch that a test stubs on the global still reaches it.
   fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
 ): UsageReader {
+  // The reader keeps the reason on screen, so the read of a link can see a 422.
+  const refusal = { current: "" };
+  const sink: UsageReaderSink = {
+    ...outer,
+    setRangeError: (text) => {
+      refusal.current = text;
+      outer.setRangeError(text);
+    },
+  };
   const seq = { current: 0 };
   const asked = { current: false };
   const hasReport = { current: false };
   // The range of the newest read, set before its fetch (fix round 1).
   const wanted: { current: UsageRange | null } = { current: null };
+  const linked: { current: UsageRange | null } = { current: null };
 
   const load = async (want: UsageRange | null) => {
     const mine = ++seq.current;
@@ -119,6 +156,8 @@ export function createUsageReader(
         hasReport.current = true;
         sink.setReport(parsed);
         sink.setShownRange(want);
+        // Only a default report ends on the server's today.
+        if (want === null) sink.setServerToday(parsed.window.end);
         sink.setRangeError("");
         sink.setError("");
       } else if (next === "close") {
@@ -145,14 +184,50 @@ export function createUsageReader(
     return load(next);
   };
 
-  return { load, refresh: () => load(wanted.current), setRange, asked };
+  // The read of a link. A link can name a range that the server refuses before
+  // a table is on screen. Then the default 7 days read under the reason.
+  const follow = async (want: UsageRange | null) => {
+    const mine = seq.current + 1;
+    await setRange(want);
+    const reason = refusal.current;
+    if (seq.current !== mine || !reason || hasReport.current || want === null) return;
+    await load(null);
+    // Only that read ran since, so no newer choice owns the reason.
+    if (seq.current === mine + 1) sink.setRangeError(reason);
+  };
+
+  // A read of a link starts, so the tab drops the dates that the admin typed.
+  const linkReads = { current: 0 };
+  const startLinkRead = () => sink.setLinkRead(++linkReads.current);
+
+  const link = async (next: UsageRange | null) => {
+    const same = next?.start === linked.current?.start && next?.end === linked.current?.end;
+    linked.current = next;
+    if (same || !asked.current || next === null) return;
+    startLinkRead();
+    await follow(next);
+  };
+
+  const open = async () => {
+    if (asked.current) return;
+    if (linked.current) startLinkRead();
+    await follow(linked.current);
+  };
+
+  // With no report on screen, the wanted range is the range of a link. A range
+  // that the admin typed needs the inputs, and they draw with a report only.
+  const refresh = () =>
+    hasReport.current || wanted.current === null ? load(wanted.current) : follow(wanted.current);
+
+  return { load, refresh, setRange, link, open, asked };
 }
 
 /**
  * @param enabled the viewer holds `admin:audit:read`.
  * @param open the Usage tab is the open tab. The report reads only then.
+ * @param search the query of the page, which can name a range (ORG-USAGE-4b).
  */
-export function useUsageReport(enabled: boolean, open: boolean): UsageReportState {
+export function useUsageReport(enabled: boolean, open: boolean, search: string): UsageReportState {
   const [checked, setChecked] = useState<boolean | null>(null);
   const [closed, setClosed] = useState(false);
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -160,11 +235,21 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
   const [error, setError] = useState("");
   const [range, setShownRange] = useState<UsageRange | null>(null);
   const [rangeError, setRangeError] = useState("");
+  const [linkRead, setLinkRead] = useState(0);
+  const [serverToday, setServerToday] = useState("");
   // The setters of useState do not change, so one reader serves the mount.
   const [reader] = useState(() =>
-    createUsageReader({ setLoading, setReport, setShownRange, setRangeError, setError, setClosed }),
+    createUsageReader({
+      setLoading,
+      setReport,
+      setShownRange,
+      setRangeError,
+      setError,
+      setClosed,
+      setLinkRead,
+      setServerToday,
+    }),
   );
-  const { load, asked } = reader;
 
   const check = useCallback(async () => {
     try {
@@ -185,14 +270,24 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     void run();
   }, [enabled, check]);
 
+  // The range of the link. This effect stays above the first read, which uses it.
+  useEffect(() => {
+    const run = async () => {
+      await reader.link(usageRangeFromSearch(search));
+    };
+    void run();
+  }, [search, reader]);
+
+  const { asked } = reader;
+
   // The report, the first time the tab opens after a 200 of the check.
   useEffect(() => {
     if (!enabled || !open || checked !== true || asked.current) return;
     const run = async () => {
-      await load(null);
+      await reader.open();
     };
     void run();
-  }, [enabled, open, checked, load, asked]);
+  }, [enabled, open, checked, reader, asked]);
 
   const shown = enabled && checked === true && !closed;
   return {
@@ -205,5 +300,7 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     range: shown ? range : null,
     rangeError: shown ? rangeError : "",
     setRange: (next) => void reader.setRange(next),
+    linkRead,
+    serverToday,
   };
 }

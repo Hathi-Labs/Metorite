@@ -225,7 +225,7 @@ describe("item 3: the ring", () => {
 describe("item 5: regions by feature state", () => {
   it("the fill reads the feature state v, keyed by the property key", () => {
     const layers = regionLayers(palette(), 50);
-    for (const l of layers) {
+    for (const l of layers.filter((x) => x.type === "fill")) {
       expect(JSON.stringify(l.paint?.["fill-color"])).toContain('["feature-state","v"]');
       expect(JSON.stringify(l.paint?.["fill-opacity"])).toContain('["feature-state","v"]');
     }
@@ -254,6 +254,39 @@ describe("item 5: regions by feature state", () => {
     const fill = regionFill(palette(), 50);
     expect(fill[0]).toBe("step");
     for (const c of palette().regionRamp) expect(isStatusHue(parseColor(c)!)).toBe(false);
+  });
+
+  it("tiny land gets a halo in its own fill colour, and light mode gets a 1 px edge (task 6429)", () => {
+    const layers = regionLayers(palette(), 50);
+    const fills = layers.filter((l) => l.type === "fill");
+    const halos = layers.filter((l) => l.type === "line" && String(l.id).endsWith("-halo"));
+    expect(halos).toHaveLength(fills.length);
+    for (const [i, h] of halos.entries()) {
+      expect(h.source).toBe(fills[i].source);
+      expect(h.minzoom).toBe(fills[i].minzoom);
+      expect(h.maxzoom).toBe(fills[i].maxzoom);
+      expect(h.filter).toEqual(fills[i].filter);
+      expect(h.paint?.["line-color"]).toEqual(fills[i].paint?.["fill-color"]);
+      expect(JSON.stringify(h.paint?.["line-opacity"])).toContain('["feature-state","v"]');
+      // A speck of 1 to 3 px reaches at least 4 px at a world zoom, and the halo is gone at zoom 7.
+      const w = h.paint?.["line-width"] as unknown[];
+      expect(w.slice(0, 4)).toEqual(["interpolate", ["linear"], ["zoom"], 0]);
+      expect(w[4] as number).toBeGreaterThanOrEqual(3); // 4 today
+      expect(1 + (w[4] as number)).toBeGreaterThanOrEqual(4);
+      expect(w[w.length - 1]).toBe(0);
+    }
+    // MapLibre rejects a layer with a key set to undefined, so no layer carries one.
+    for (const l of layers) for (const [k, v] of Object.entries(l)) expect(v, `${l.id}.${k}`).not.toBeUndefined();
+    const edges = layers.filter((l) => String(l.id).endsWith("-edge"));
+    expect(edges).toHaveLength(fills.length);
+    for (const e of edges) expect(e.paint?.["line-width"]).toBe(1);
+  });
+
+  it("dark mode draws the halo and no edge", () => {
+    const dark = palette("dark");
+    const layers = regionLayers(dark, 50);
+    expect(layers.some((l) => String(l.id).endsWith("-halo"))).toBe(true);
+    expect(layers.some((l) => String(l.id).endsWith("-edge"))).toBe(false);
   });
 
   it("no regions, no countries file", () => {

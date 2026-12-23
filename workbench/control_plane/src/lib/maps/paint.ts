@@ -151,6 +151,8 @@ export interface MapPalette {
   rampInk: string[];
   /** Five steps, light to dark, for the regions. */
   regionRamp: string[];
+  /** The 1 px edge of a filled region in light mode (MAPS-1b-polish-2). `null` in dark mode, which needs none. */
+  regionEdge: string | null;
   /** The edge of a point and a cluster: the card. */
   halo: string;
   /** The highlight ring. */
@@ -193,7 +195,13 @@ export function mapPalette(read: MapTokens, resolve?: ColorResolver): MapPalette
     family: toHex(family),
     ramp: rampRgb.map(toHex),
     rampInk: rampRgb.map(ink),
-    regionRamp: [tint(0.82), tint(0.6), tint(0.32), family, shade(0.38)].map(toHex),
+    // Light mode starts darker (task 6429): tint(0.82) was 1.16:1 against the land, and the weakest
+    // step now keeps a visible fill. Dark mode keeps its values (13:1 against the land).
+    regionRamp: (mode === "light"
+      ? [tint(0.55), tint(0.42), tint(0.28), family, shade(0.38)]
+      : [tint(0.82), tint(0.6), tint(0.32), family, shade(0.38)]
+    ).map(toHex),
+    regionEdge: mode === "light" ? toHex(shade(0.3)) : null,
     halo: toHex(tokenRgb("card")),
     ring: toHex(fg),
     outline: toHex(tokenRgb("muted-foreground")),
