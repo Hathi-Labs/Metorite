@@ -334,6 +334,7 @@ _READERS = {
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
+    "CRM_RULE_FIELDS_ORGS": ("gateway.routes.crm.flags", "rule_fields_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
@@ -433,6 +434,9 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    "CRM_RULE_FIELDS_ORGS": (
+        "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
+    ),
     "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
@@ -451,7 +455,7 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
     monkeypatch.setenv(flag, "")
-    needs = dict.fromkeys(_NEEDS.get(flag, ()), "acme,globex")
+    needs = {need: "acme,globex" for need in _NEEDS.get(flag, ())}
     for key, value in needs.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()

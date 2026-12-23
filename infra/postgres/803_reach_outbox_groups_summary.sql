@@ -1,5 +1,5 @@
 -- ============================================================================
--- 799_reach_outbox_groups_summary.sql — the outbox of Reach takes the morning
+-- 803_reach_outbox_groups_summary.sql — the outbox of Reach takes the morning
 -- push of the WhatsApp groups.
 --
 -- What: one wider CHECK on `reach_outbox` (migration 266, widened by 271, 318
@@ -19,8 +19,8 @@
 -- Idempotent per infra/postgres/README.md: the CHECK is replaced only while
 -- its definition does not yet name the new value. The guard of 330 looks for
 -- `due_summary`, and this CHECK keeps it, so a replay of 330 changes nothing.
--- The number is taken at build time (R1). On 2026-12-22 main held 796, and
--- open work held 797 (task 5663) and 798 (task 6464). Check it at merge.
+-- The number is taken at build time (R1). On 2026-12-23 main held 800, and
+-- open work held 801 (PR 4798). Check it at merge.
 -- Pinned by tests/unit/test_team_chats_day_push_r8.py, which finds this file
 -- by CONTENT, never by number (R1).
 -- ============================================================================

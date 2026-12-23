@@ -1716,6 +1716,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_recycle_r8.py.
     crm_recycle_bin_orgs: str = ""
 
+    # `crm_rule_fields_orgs` (WS-53 CRM-Q34-8, task 3702, 2026-12-22) lists the
+    # organization ids whose business rules may name one field
+    # (`crm_platform.md` §18.17.3), in the grammar of `crm_orgs`. Default empty
+    # means NO organization (fail closed). An org needs a place on
+    # `crm_answer_first_orgs` too. Off the list, a proposal takes no field and
+    # each route answers as before. The gateway reader is
+    # `gateway.routes.crm.flags.rule_fields_allowed`, and the run side is
+    # `acb_skills.crm_tools.rule_fields_org_on`. A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_rule_fields_r8.py.
+    crm_rule_fields_orgs: str = ""
+
     # `crm_saved_funnels_orgs` (CRX rung 5e, 2026-12-11) lists the organization
     # ids whose members save a funnel and pin it to the CRM Home
     # (`crm_complete.md` §7a, 5e), in the grammar of `crm_orgs`. Default empty
@@ -2452,6 +2464,16 @@ class FlagRegistry(BaseSettings):
     # applies a change. Fences: tests/unit/test_email_search_windows.py and
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
+
+    # `MAIL_SENT_VECTOR_ORGS` (task 6178) lists the organization ids whose
+    # drafts find their "how I write" Sent examples with the vector read of
+    # company search (`nearest_sent`), or `*`. Empty: off, the default, and
+    # the read sends the SQL of before. The one reader is
+    # `gateway.routes.email.transport.search.sent_vector_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs migration 733 applied first. Fence:
+    # tests/unit/test_email_sent_vector_read_r8.py.
+    mail_sent_vector_orgs: str = ""
 
     # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
     # whose Studio screens and chat may draw a map, with a comma between ids,

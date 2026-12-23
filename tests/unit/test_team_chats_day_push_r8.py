@@ -35,6 +35,7 @@ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,6 +48,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from gateway.reach import due_push, groups_push, outbox
+from gateway.reminders import loop
 from gateway.team_channels import day_counts, store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -321,6 +323,26 @@ def test_each_push_keeps_its_own_turn(monkeypatch) -> None:
 
     assert [take(k) for k in (due_push.KIND, groups_push.KIND, due_push.KIND,
                               groups_push.KIND)] == ["a", "a", "b", "b"]
+
+
+def test_the_due_tasks_of_every_org_plan_first(monkeypatch) -> None:
+    """The counts of the groups cost time, and the plan has one deadline for all
+    orgs. So no org waits for the groups of another one with its due tasks."""
+    orgs = [str(uuid.uuid4()) for _ in range(3)]
+    seen: list[tuple[str, str]] = []
+
+    def record(kind: str) -> Any:
+        async def plan_org(org: str, *_: Any) -> dict[str, int]:
+            seen.append((kind, org))
+            return {}
+        return plan_org
+
+    monkeypatch.setattr(due_push, "plan_org", record("due"))
+    monkeypatch.setattr(groups_push, "plan_org", record("groups"))
+    monkeypatch.setattr(loop, "_stopping", asyncio.Event())
+    asyncio.run(loop._plan_phase(orgs, None, {}))
+    assert [kind for kind, _ in seen] == ["due"] * 3 + ["groups"] * 3
+    assert {o for k, o in seen if k == "due"} == {o for k, o in seen if k == "groups"} == set(orgs)
 
 
 def test_r8_a_due_push_goes_before_the_groups(groups) -> None:

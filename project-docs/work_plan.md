@@ -7899,6 +7899,12 @@ and one thing that cannot be written until a second person exists.
 > `CRM_MODULE_FIND_ORGS` spends nothing, so it is the grant
 > `enforcement-flip`. The flag reloads with no restart (`docs/flag_reload.md`).
 >
+> **WS-53 — the CRM rule that names a field.** *(Registered 2026-12-22 with
+> CRM-Q34-8, task 3702.)* To build CRM-Q34-8 is AGENT-SAFE, and it ships dark.
+> A name in `CRM_RULE_FIELDS_ORGS` spends nothing, so it is the grant
+> `enforcement-flip`. The org also needs `CRM_ANSWER_FIRST_ORGS`. The flag
+> reloads with no restart (`docs/flag_reload.md`).
+>
 > **WS-53 — the weekly read of a generic module.** *(Registered 2026-11-22
 > with task 3869.)* To build it is AGENT-SAFE, and it ships dark. A name in
 > `CRM_MODULE_REREAD_ORGS` makes the mirror read each generic module in full

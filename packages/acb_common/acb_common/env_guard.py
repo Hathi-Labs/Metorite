@@ -317,6 +317,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # credits, so only the operator writes it. The `CRM_` prefix covers it
     # too, and the exact name keeps the fence if that prefix ever narrows.
     "CRM_MODULE_REREAD_ORGS",
+    # crm_platform.md CRM-Q34-8 (task 3702): the orgs whose business rules may
+    # name a field. It changes what the chat reads for the org, so only the
+    # operator writes it. The `CRM_` prefix covers it too, and the exact name
+    # keeps the fence if that prefix ever narrows.
+    "CRM_RULE_FIELDS_ORGS",
     # proactive_agent.md §13.10, MAP-2 and MAP-3 (tasks 5811 and 5812): the orgs
     # that get the sales stretch of the Company map. It changes what members of
     # the org read, so only the operator writes it (gate enforcement-flip).
@@ -428,6 +433,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.
     "MAIL_SEARCH_WINDOWS_ORGS",
+    # Task 6178: the orgs whose drafts find their Sent examples with the
+    # vector read of company search. It moves a tenant read, so only the operator writes it.
+    "MAIL_SENT_VECTOR_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.

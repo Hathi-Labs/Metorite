@@ -1,5 +1,5 @@
 -- ============================================================================
--- 798_team_channel_voice_state.sql — the state of a voice note of a group
+-- 802_team_channel_voice_state.sql — the state of a voice note of a group
 -- (Team chats TC-8b, task 6464).
 --
 -- What: `team_channel_messages.voice_state`, nullable, with no default. NULL
