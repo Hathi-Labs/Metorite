@@ -31,6 +31,10 @@ model router, `<stack>/.dev_up/model-spend.jsonl`. That log holds every call
 of the stack, and not only the calls of the robot. A round does not start when
 the log is not there.
 
+⚠️ The router writes that log only on a main that holds the spend log of
+`scripts/dev_up/run_model_router.py` (task 6522, the second pull request).
+On an older main, `run.sh` refuses every build round.
+
 ## 2. Start the stack
 
 Use a worktree of today's main. Install the web app first, in its own folder

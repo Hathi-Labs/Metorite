@@ -16,6 +16,8 @@ names, and the line counts as unpriced. A run never reads an unknown price as 0.
 
 Exit 0: under the budget. Exit 3: at or over the budget. ``--watch`` checks every 20 s and
 writes the stop file when the total reaches the budget (``build.cjs`` then presses Stop).
+``--end-file`` ends the watcher when run.sh makes that file at its exit, because a kill of the
+shell around ``uv run`` can leave the Python process alive on Windows.
 Fence: tests/unit/test_studio_builds_eval.py.
 """
 
@@ -126,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--until")
     ap.add_argument("--budget-usd", type=float)
     ap.add_argument("--watch", type=Path, help="write this stop file when the total reaches the budget")
+    ap.add_argument("--end-file", type=Path, help="with --watch: end with exit 0 when this file exists")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     since = _when(a.since) if a.since else None
@@ -135,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.budget_usd is None:
             ap.error("--watch needs --budget-usd")
         while True:
+            if a.end_file and a.end_file.exists():
+                return 0
             s = total(a.log, since, until, rates)
             if s.usd >= a.budget_usd:
                 a.watch.write_text(s.line() + "\n", encoding="utf-8")

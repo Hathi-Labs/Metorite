@@ -73,15 +73,18 @@ EOF
 }
 
 WATCH_PID=""
-stop_watch() { [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null || true; }
+WATCH_END="$OUT/.watch-end"
+# The watcher ends by itself when it sees WATCH_END: a kill of the subshell around `uv run` can
+# leave the Python process alive on Windows.
+stop_watch() { touch "$WATCH_END"; [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null || true; }
 trap stop_watch EXIT
 
 if [ "$CAPTURES_ONLY" = 0 ]; then
   [ -f "$SPEND_LOG" ] || fail "no spend log at $SPEND_LOG. Start the stack with --model on a main that writes it."
-  rm -f "$STOP"
+  rm -f "$STOP" "$WATCH_END"
   py "$HERE/spend.py" "$SPEND_LOG" --since "$START" --budget-usd "$BUDGET" > "$OUT/spend.txt" \
     || fail "the round has reached its budget: $(cat "$OUT/spend.txt")"
-  py "$HERE/spend.py" "$SPEND_LOG" --since "$START" --budget-usd "$BUDGET" --watch "$STOP" >> "$OUT/watch.log" 2>&1 &
+  py "$HERE/spend.py" "$SPEND_LOG" --since "$START" --budget-usd "$BUDGET" --watch "$STOP" --end-file "$WATCH_END" >> "$OUT/watch.log" 2>&1 &
   WATCH_PID=$!
   while IFS=$'\t' read -r slug brief; do
     [ -f "$OUT/$slug/done" ] && continue

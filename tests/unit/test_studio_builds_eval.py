@@ -156,10 +156,20 @@ def test_the_budget_exit_code(tmp_path, capsys) -> None:
     assert "USD 0.6075 over 3 calls (1 failed)" in capsys.readouterr().out
 
 
+def test_the_watcher_ends_when_the_end_file_exists(tmp_path) -> None:
+    """Mutation: drop the end-file check -> a stray watcher runs for ever after the round."""
+    end = tmp_path / "end"
+    end.write_text("", encoding="utf-8")
+    code = spend.main([str(_log(tmp_path)), "--budget-usd", "100", "--watch", str(tmp_path / "STOP"),
+                       "--end-file", str(end)])
+    assert code == 0 and not (tmp_path / "STOP").exists()
+
+
 def test_the_runner_refuses_a_build_round_with_no_budget_or_no_spend_log() -> None:
     """Mutation: drop a guard of run.sh -> a round can spend with nothing to stop it."""
     text = (HERE / "run.sh").read_text(encoding="utf-8")
     assert '--budget-usd is required for a build round' in text
     assert '[ -f "$SPEND_LOG" ] || fail "no spend log' in text
-    assert '--watch "$STOP"' in text
+    assert '--watch "$STOP" --end-file "$WATCH_END"' in text
+    assert 'stop_watch() { touch "$WATCH_END"' in text
     assert "DEV_UP_APP_URL" in text and "3429" not in text
