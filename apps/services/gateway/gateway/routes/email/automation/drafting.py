@@ -371,7 +371,7 @@ async def _nearest_sent_before(
     db: Any, account_id: str, qvec: list[float], *,
     exclude_thread_id: str | None = None, limit: int = 3,
 ) -> list[Any]:
-    """The Sent read of before task 6178, with ``MAIL_SEARCH_VECTOR_ORGS`` off.
+    """The Sent read of before task 6178, with ``MAIL_SENT_VECTOR_ORGS`` off.
     Its SQL is the SQL of before. It orders by the full vector, and the ivfflat
     index of migration 73 can take 5 to 12 s cold on a large mailbox."""
     qlit = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
@@ -394,16 +394,16 @@ async def _read_sent_fewshot(
 ) -> str:
     """The Sent mail nearest to ``qvec``, quote-stripped. "" with no vector.
 
-    With ``MAIL_SEARCH_VECTOR_ORGS`` on for the bound tenant, it is the vector
+    With ``MAIL_SENT_VECTOR_ORGS`` on for the bound tenant, it is the vector
     read of company search (``transport.search.nearest_sent``, task 6178)."""
     if qvec is None:
         return ""
     from acb_common.db import current_tenant  # noqa: PLC0415
     from gateway.routes.email.transport.search import (  # noqa: PLC0415
         nearest_sent,
-        vector_read_allowed,
+        sent_vector_allowed,
     )
-    read = (nearest_sent if vector_read_allowed(current_tenant())
+    read = (nearest_sent if sent_vector_allowed(current_tenant())
             else _nearest_sent_before)
     try:
         rows = await read(

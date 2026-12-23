@@ -854,6 +854,11 @@ VECTOR_STATEMENT_MS = 4000
 #: the session of the counts. Production, 2026-12-12: the mailbox count took
 #: 12 ms and the full-scope count 59 ms on the largest mailbox.
 VECTOR_COUNT_MS = 1000
+#: The limit of each count of :func:`nearest_sent`, in ms. Its scope is the
+#: Sent mail only, so its count can join each mail of a large mailbox and
+#: never reach the cap. A cold cache then takes longer than the counts above.
+#: A count past this limit costs the draft its examples (task 6178).
+SENT_COUNT_MS = 3000
 #: The dimension of ``email_embeddings.embedding``. The index expression of
 #: migration 733 names it, and the INDEX path must name the same expression.
 VECTOR_DIM = 1536
@@ -913,11 +918,25 @@ def vector_read_allowed(organization_id: str | None) -> bool:
     never from request input (R5). A SIGHUP reload applies a change
     (``docs/flag_reload.md``).
     """
+    return _listed("mail_search_vector_orgs", organization_id)
+
+
+def sent_vector_allowed(organization_id: str | None) -> bool:
+    """True when ``MAIL_SENT_VECTOR_ORGS`` holds the org, or holds ``*``
+    (task 6178). Default OFF. The ONE reader of the flag, with the rules of
+    :func:`vector_read_allowed`. It is its own flag, so an operator can stop
+    the Sent read of a draft and keep the read of company search.
+    """
+    return _listed("mail_sent_vector_orgs", organization_id)
+
+
+def _listed(setting: str, organization_id: str | None) -> bool:
+    """True when the comma list *setting* holds the org, or holds ``*``."""
     if not organization_id:
         return False
     from acb_common import get_settings
 
-    raw = str(getattr(get_settings(), "mail_search_vector_orgs", "") or "")
+    raw = str(getattr(get_settings(), setting, "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or str(organization_id).strip().lower() in listed
 
@@ -1015,6 +1034,7 @@ async def vector_settings(db: Any, *, indexed: bool) -> None:
 
 async def vector_scope_size(
     db: Any, owned_sql: str, where_sql: str, params: dict[str, Any], *, dated: bool,
+    limit_ms: int | None = None,
 ) -> int:
     """The vectors of the scope, up to ``VECTOR_EXACT_MAX + 1`` (task 6027).
 
@@ -1023,10 +1043,10 @@ async def vector_scope_size(
     reads the full scope. With no date, the folders leave out junk and
     trash only, so the first count stands for the scope.
 
-    It sets the LOCAL limit :data:`VECTOR_COUNT_MS` on *db* first, so a slow
-    count ends at that limit.
+    It sets the LOCAL limit *limit_ms* (:data:`VECTOR_COUNT_MS` with none) on
+    *db* first, so a slow count ends at that limit.
     """
-    await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(VECTOR_COUNT_MS)})
+    await db.execute(text(_VECTOR_LIMIT_SQL), {"ms": str(limit_ms or VECTOR_COUNT_MS)})
     params["cap"] = VECTOR_EXACT_MAX + 1
     count = (await db.execute(text(vector_count_sql(owned_sql)), params)).scalar() or 0
     if count > VECTOR_EXACT_MAX and dated:
@@ -1223,9 +1243,14 @@ async def nearest_sent(
     ``snippet``, nearest first (task 6178).
 
     It is the vector read of :func:`semantic_messages` over another scope: the
-    same count, the same two paths and the same LOCAL limits. The caller asks
-    :func:`vector_read_allowed` first, and it owns the access check of
+    same count, the same two paths and the same read limit. The caller asks
+    :func:`sent_vector_allowed` first, and it owns the access check of
     *account_id*.
+
+    The INDEX path reads the ``VECTOR_MAX_SCAN`` mails nearest to *qvec*, of
+    each folder. When few of them are Sent mail of this mailbox, the answer
+    holds fewer than *limit* rows. That is a shorter list of examples, not a
+    fault.
 
     It runs in the session of the caller. So it runs in a savepoint that
     ALWAYS rolls back: the read writes nothing, and the rollback ends each
@@ -1251,7 +1276,8 @@ async def _nearest_sent_rows(
     """The statements of :func:`nearest_sent`."""
     owned = "CAST(:aid AS uuid)"
     params: dict[str, Any] = {"aid": str(account_id), "extid": exclude_thread_id or ""}
-    count = await vector_scope_size(db, owned, _SENT_SCOPE, params, dated=True)
+    count = await vector_scope_size(db, owned, _SENT_SCOPE, params, dated=True,
+                                    limit_ms=SENT_COUNT_MS)
     if count == 0:
         return []
     indexed = count > VECTOR_EXACT_MAX

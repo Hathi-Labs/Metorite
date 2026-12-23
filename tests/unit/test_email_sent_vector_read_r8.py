@@ -1,7 +1,7 @@
 """R8 — task 6178, the Sent read of a draft on a REAL Postgres.
 
 ``_read_sent_fewshot`` gives the drafter the Sent mail nearest to the mail
-that it answers. With ``MAIL_SEARCH_VECTOR_ORGS`` on, it is the vector read of
+that it answers. With ``MAIL_SENT_VECTOR_ORGS`` on, it is the vector read of
 company search (``transport.search.nearest_sent``). It runs as the
 non-privileged app role, under FORCE RLS, on both paths.
 
@@ -13,7 +13,10 @@ non-privileged app role, under FORCE RLS, on both paths.
 * (e) The LOCAL settings end with the read, inside the caller's transaction.
 * (f) A read past its limit gives "", and the caller's transaction goes on.
 * (g) With the flag off, the read of before runs.
-* (h) The plan of the INDEX path reads the quantized index, not the ivfflat.
+* (h) A write of the caller before the read commits, after a slow read too.
+* (i) An INDEX scan that ends before it finds enough Sent mail gives the
+  mails that it found, or "", and never the mail of another folder.
+* (j) The plan of the INDEX path reads the quantized index, not the ivfflat.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -75,7 +78,7 @@ def _mail(admin: Any, org: str, acct: str, body: str, vector: str,
 
 @pytest.fixture(autouse=True)
 def vector_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "mail_sent_vector_orgs", "*", raising=False)
 
 
 @pytest.fixture(params=["exact", "index"])
@@ -196,8 +199,70 @@ async def test_a_slow_read_gives_nothing_and_the_draft_goes_on(
         assert (await db.execute(text("SELECT 1"))).scalar() == 1
 
 
+@pytest.mark.parametrize("slow", [False, True], ids=["answers", "times-out"])
+async def test_a_write_before_the_read_commits(world, path, monkeypatch, slow) -> None:
+    """A reply stores the fetched body, or a rotated token, in the same
+    transaction before this read."""
+    if slow:
+        real = email_search.vector_count_sql
+
+        def held(owned_sql: str, where_sql: str | None = None) -> str:
+            return (f"SELECT * FROM ({real(owned_sql, where_sql)}) AS slow"
+                    " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
+
+        monkeypatch.setattr(email_search, "vector_count_sql", held)
+        monkeypatch.setattr(email_search, "SENT_COUNT_MS", 300)
+    bind_tenant(world["p"].org_a)
+    async with tenant_session() as db:
+        await db.execute(text("UPDATE email_messages SET snippet = 'stored' "
+                              "WHERE account_id = CAST(:a AS uuid)"), {"a": world["mine"]})
+        got = await drafting._read_sent_fewshot(db, world["mine"], QUERY)
+        assert bool(got) is not slow, path
+    async with tenant_session() as db:
+        assert (await db.execute(text(
+            "SELECT count(*) FROM email_messages WHERE snippet = 'stored' "
+            "AND account_id = CAST(:a AS uuid)"), {"a": world["mine"]})).scalar() == 5, path
+
+
+@pytest.mark.parametrize(("near_sent", "want"), [(0, []), (1, ["found"])])
+async def test_a_short_index_scan_gives_what_it_found(
+        world, monkeypatch, near_sent, want) -> None:
+    """A scan that ends early gives only the Sent mail that it reached. The test
+    leaves the far Sent mail out of the candidates to stand for that end."""
+    p = world["p"]
+    for _ in range(12):
+        _mail(p.admin_engine, p.org_a, world["second"], "received", NEAR, folder="inbox")
+    _mail(p.admin_engine, p.org_a, world["second"], "far away", _vec(-1.0, -1.0, 1.0))
+    if near_sent:
+        _mail(p.admin_engine, p.org_a, world["second"], "found", NEAR)
+    monkeypatch.setattr(email_search, "VECTOR_EXACT_MAX", 0)
+    seen: list[int] = []
+    real = email_search._nearest_sent_rows
+
+    async def counted(*a: Any) -> list[Any]:
+        try:
+            rows = await real(*a)
+        except email_search.VectorScanShort:
+            seen.append(0)
+            raise
+        seen.append(len(rows))
+        return rows
+
+    def cut(where_sql: str, owned_sql: str, *, indexed: bool, columns: str) -> str:
+        return read_sql(where_sql + " AND em.body_text <> 'far away'", owned_sql,
+                        indexed=indexed, columns=columns)
+
+    read_sql = email_search.vector_read_sql
+    monkeypatch.setattr(email_search, "vector_read_sql", cut)
+    monkeypatch.setattr(email_search, "_nearest_sent_rows", counted)
+    assert await _read(p.org_a, world["second"]) == want
+    assert seen == [near_sent]
+
+
 async def test_with_the_flag_off_the_read_of_before_runs(world, monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "", raising=False)
+    """The flag of company search is on, as on production. It moves no draft."""
+    monkeypatch.setattr(get_settings(), "mail_sent_vector_orgs", "", raising=False)
+    monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
 
     async def never(*_a: Any, **_k: Any) -> list[Any]:
         raise AssertionError("the new read ran with the flag off")
