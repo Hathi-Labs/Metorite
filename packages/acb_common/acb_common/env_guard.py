@@ -932,6 +932,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
     # tool may point it elsewhere.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    # Task 6404: the Go image that builds the WhatsApp link service. Root runs
+    # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
+    "WA_GO_IMAGE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

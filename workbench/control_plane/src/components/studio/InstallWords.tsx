@@ -5,7 +5,8 @@
  * `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` (STU-LAND, task 5554, `lib/studio/installWordsFlag.ts`).
  *
  * The owner clicks one button in the app bar, "Install for the team" or "Installed ✓". A dialog
- * opens with six plain rows (`plainSummaryOf`) and the raw terms behind "Show the detail". The
+ * opens with six plain rows (`plainSummaryOf`) and every term in plain words behind "Show the
+ * detail" (owner decision 2026-12-23: each field with its type, each rule as a sentence). The
  * Install button of the dialog installs, and the dialog then says the result. It holds no list of
  * capabilities: a new key in the answer is a new row of the detail (`lib/studio/installWords.ts`,
  * `sectionsOf`). On an upgrade, the lines of `widens` come first, marked New. The install sends
@@ -31,8 +32,12 @@ import {
 } from "@/lib/studio/installConsent";
 import { emptyLineOf, plainSummaryOf, scopeTitle, sectionsOf, triggerLabel } from "@/lib/studio/installWords";
 
+/**
+ * One section of the detail. Each line is a whole sentence in plain words (`sectionsOf`), so a line
+ * wraps and is never cut: the member approves each term.
+ */
 function Section({ section }: { section: ConsentSection }) {
-  const { key, label, lines, detail } = section;
+  const { key, label, lines } = section;
   return (
     <div className="grid grid-cols-1 gap-0.5 py-1.5 sm:grid-cols-[11rem_1fr] sm:gap-3" data-consent-row={key}>
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
@@ -41,23 +46,9 @@ function Section({ section }: { section: ConsentSection }) {
           <span className="text-xs text-muted-foreground">{emptyLineOf(key)}</span>
         ) : (
           <ul className="flex flex-col gap-0.5">
-            {lines.map((l, i) => (
-              // A long line shows two lines, and its whole text is the title.
-              <li key={i} className="line-clamp-2 break-words" title={`${l.lead ? `${l.lead} ` : ""}${l.text}`}>
-                {l.lead ? <span className="font-medium">{l.lead}</span> : null}
-                {l.lead && l.text ? " " : null}
-                {l.text ? <span className={l.lead ? "text-muted-foreground" : undefined}>{l.text}</span> : null}
-              </li>
-            ))}
+            {lines.map((l, i) => <li key={i} className="break-words">{l.text}</li>)}
           </ul>
         )}
-        {detail ? (
-          <div className="mt-1">
-            <CollapsibleSection label="Show the detail" defaultOpen={false} keepMounted>
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">{detail}</pre>
-            </CollapsibleSection>
-          </div>
-        ) : null}
       </dd>
     </div>
   );

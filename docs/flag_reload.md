@@ -2289,6 +2289,16 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
+(`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
+owns and the apps installed for them. `GET /studio/packages?scope=seen` then
+lists the installed apps too. `*` lists every org, and the default is empty, so
+no turn runs the read. Its one reader is `acb_common.studio_flags.app_index_on`.
+
+The read of `STUDIO_APP_INDEX_ORGS` also needs `STUDIO_ORGS` and the pack
+`studio-more`. The installed half also needs `PACKAGE_HOST_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
@@ -2979,6 +2989,9 @@ closes there, and each other change needs the answer id. Each refusal comes befo
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
 parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
+`TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
+or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
+brings back the old flags, because it does no render.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

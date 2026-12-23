@@ -12,6 +12,7 @@ against the code first.
 
 | Record | Date | What it holds | Cited by |
 |---|---|---|---|
+| `projects_plain_flow_2026-12/README.md` | 2026-12 | The intent page of the plain flow: the owner's words, the approved clickable mock and the counts | `specs/one_projects_app.md` §9f |
 | `2026-11-final-review/` | 2026-11 | The final review of 2026-11-11 before the first swarm: the seams and their duplicates, the spec set, the board and swarm readiness. Its `README.md` lists each file | `specs/building_blocks.md`, D205 |
 | `2026-11-epic-research/` | 2026-11 | The research behind the epics of 2026-11-10: WhatsApp bots, knowledge everywhere, CRM complete and the CRM mirror. Its `README.md` lists each file | the spec slices WB-0, KS-0, CRX-0 and MIR-0 |
 | `crm_full_plan_2026-12/` | 2026-12 | The full CRM plan of 2026-12-09 and 2026-12-10: the evaluation, a live walk on production, the journey-log design, the screen mockups, the ladder and the owner decisions Q1 to Q10. Its `README.md` lists each file | `specs/crm_complete.md` (CRX-0, task 2733) |
