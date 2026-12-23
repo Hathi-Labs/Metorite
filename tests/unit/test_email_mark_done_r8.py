@@ -3269,7 +3269,7 @@ async def test_an_act_that_keeps_follow_up_does_not_list_it(db, monkeypatch):
     assert got.params == {"labels_before": ["Done"]}
 
 
-@pytest.mark.parametrize("act", ["fix", "dismiss"])
+@pytest.mark.parametrize("act", ["fix", "dismiss", "tick"])
 async def test_one_message_that_still_wears_the_old_label_leaves_the_act_open(
     db, monkeypatch, act,
 ):
@@ -3278,8 +3278,8 @@ async def test_one_message_that_still_wears_the_old_label_leaves_the_act_open(
     act comes again. Its job takes the label off that other message, and it
     knows nothing of the first one. So the push is not whole."""
     w = _fix_world(db, monkeypatch, flag="off", older=1)
-    old, key = ("FYI", "REPLY") if act == "fix" else ("Needs Reply", "FYI")
-    back = "FYI" if act == "fix" else "REPLY"
+    old, key = ("Needs Reply", "FYI") if act == "dismiss" else ("FYI", "REPLY")
+    back = "REPLY" if act == "dismiss" else "FYI"
     pmid = _pmid(db, w.others[0])
     for m in (w.mail, w.others[0]):
         _set_labels(db, m, [old])
@@ -3289,7 +3289,7 @@ async def test_one_message_that_still_wears_the_old_label_leaves_the_act_open(
         if act == "fix":
             await w.fix(key)
         else:
-            await _resolve(db, w.box, w.thread, dismiss=True)
+            await _act(db, w, act)[0]()
 
     async with _as_member(db, db.org_b):
         w.server.refuse_pmids = {pmid}
@@ -3528,9 +3528,8 @@ async def test_a_newsletter_that_the_member_takes_off_teaches(
     db, monkeypatch, taken,
 ):
     """(6501, 4) After a Fix, the member adds "Newsletter" in the mail client,
-    and later takes it off. Both teach. A KNOWN LIMIT with *taken*: the Fix had
-    taken one off before, so nothing tells the two removals apart, and the
-    second one teaches nothing."""
+    and later takes it off. Both teach, also when the Fix had taken one off:
+    the label leaves ``labels_before`` when it comes back."""
     w = _fix_world(db, monkeypatch, flag="off")
     _rule(db, w.box, "Newsletter", "Newsletter", None)
     worn = {"FYI", "Newsletter"} if taken else {"FYI"}
@@ -3546,8 +3545,8 @@ async def test_a_newsletter_that_the_member_takes_off_teaches(
         assert _patterns(db, w.box) == added
         w.server.remote[w.pmid] = {"Needs Reply"}
         await w.sync()
-    assert _patterns(db, w.box) == (
-        added if taken else {("LABEL_REMOVED", THEM, True)})
+    assert _patterns(db, w.box) == {("LABEL_REMOVED", THEM, True)}
+    assert w.opinion() == (["FYI"], True)
 
 
 async def test_a_sync_between_two_reads_of_converge_sends_no_old_label(
@@ -3602,3 +3601,186 @@ async def test_a_newsletter_that_a_message_still_wears_is_no_new_one(
             pair(["Newsletter", "VIP"], ["Newsletter"]),
             pair([], ["Newsletter"])], None)
     assert [old for _m, old in got] == [["Newsletter"]]
+
+
+@pytest.mark.parametrize("act", ["done", "reopen", "move_back"])
+async def test_the_member_undoes_a_newsletter_that_the_server_kept(
+    db, monkeypatch, act,
+):
+    """(6501, F1) ``converge`` sends no cleanup label. So the act takes
+    "Newsletter" off in the app, and the server keeps it. The next sync brings
+    it back. The member then takes it off in the mail client, and that teaches
+    the exclude, as on main."""
+    w = _fix_world(db, monkeypatch, flag="on")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    async with _as_member(db, db.org_b):
+        old = await _start(db, w, act)
+        worn = {old, "Newsletter"}
+        _set_labels(db, w.mail, sorted(worn))
+        w.server.remote[w.pmid] = set(worn)
+        await w.sync()
+        run, status, label = _act(db, w, act)
+        await run()
+        assert w.state() == (status, {label}, {label, "Newsletter"})
+        assert w.opinion() == (sorted(worn), True)
+        stamp = _row(db, w.box, w.thread).classified_at
+        await w.sync()
+        assert w.state()[1] == {label, "Newsletter"}
+        assert w.opinion() == ([old], True)
+        assert _row(db, w.box, w.thread).classified_at == stamp
+        w.server.remote[w.pmid] = {label}
+        await w.sync()
+    assert w.state() == (status, {label}, {label})
+    assert _patterns(db, w.box) == {("LABEL_REMOVED", THEM, True)}
+
+
+@pytest.mark.parametrize("later", ["act", "rule"])
+async def test_a_newer_act_keeps_its_list_when_a_label_comes_back(
+    db, monkeypatch, later,
+):
+    """(6501, F1) A sync read the row, and the label is back. Before it writes,
+    the member acts again: the list of that act stays whole. A status write of
+    a rule is no act, so the label leaves the list."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    async with _as_member(db, db.org_b):
+        await w.fix()
+        with db.admin_engine.connect() as c:
+            row = c.execute(text(
+                "SELECT thread_id, labels_before, labels_pushed_at FROM "
+                "email_thread_status WHERE thread_id = :t"),
+                {"t": w.thread}).one()
+        if later == "act":
+            _set_labels(db, w.mail, ["Needs Reply", "Newsletter"])
+            await w.fix("AWAITING_REPLY")
+        else:
+            await _write_automated(db, w, "AWAITING")
+        await stale_labels._forget(w.box, row, {"newsletter"})
+    with db.admin_engine.connect() as c:
+        kept = c.execute(text(
+            "SELECT labels_before FROM email_thread_status "
+            "WHERE thread_id = :t"), {"t": w.thread}).scalar_one()
+    assert kept == (
+        ["Needs Reply", "Newsletter"] if later == "act" else ["FYI"])
+
+
+async def test_a_newsletter_of_a_rule_that_the_member_takes_off_known_limit(
+    db, monkeypatch,
+):
+    """(6501, F2) A KNOWN LIMIT. The Fix took "Newsletter" off, and a rule puts
+    it on again later. The local row then has it before the sync, so no sync
+    sees it come back. The member takes it off, and that teaches nothing."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await w.fix()
+        await w.sync()
+        _set_labels(db, w.mail, ["Needs Reply", "Newsletter"])
+        w.server.remote[w.pmid] = {"Needs Reply", "Newsletter"}
+        await w.sync()
+        w.server.remote[w.pmid] = {"Needs Reply"}
+        await w.sync()
+    assert _patterns(db, w.box) == set()
+
+
+@pytest.mark.parametrize("why", ["busy", "fault"])
+async def test_a_thread_with_no_repair_is_counted(db, monkeypatch, why):
+    """(6501, F5) The rows stay busy, or the try fails. The log counts the
+    thread, as it does after the time limit."""
+    import structlog
+    from gateway.routes.email.automation import mark_done, stale_labels
+
+    async def take(*_a) -> bool:
+        if why == "fault":
+            raise RuntimeError("no connection")
+        return False
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    monkeypatch.setattr(stale_labels, "_REPAIR_DELAYS", (0,))
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        monkeypatch.setattr(mark_done, "_take_thread_rows", take)
+        with structlog.testing.capture_logs() as caps:
+            await w.sync()
+        monkeypatch.undo()
+    [line] = [c for c in caps if c["event"] == "email.stale_labels"]
+    assert (line["threads"], line["not_repaired"]) == (1, 1)
+    assert w.state()[0] == "NEEDS_REPLY"
+
+
+async def test_a_mark_with_no_proof_changes_nothing(db, monkeypatch):
+    """(6501, F6) No message refused, but the job never took "FYI" off. That
+    push is not whole. With the proof it is."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        stamp = _row(db, w.box, w.thread).classified_at
+        await stale_labels.mark_pushed(w.box, w.thread, stamp, ["Done"])
+        assert w.opinion() == (["FYI"], False)
+        await stale_labels.mark_pushed(w.box, w.thread, stamp, ["FYI"])
+        assert w.opinion() == (["FYI"], True)
+
+
+async def test_the_job_reads_the_act_again_after_the_lock(db, monkeypatch):
+    """(6501, F6) A newer act commits while the job of an open one waits for
+    the message rows. The job then sends the label of the newer act, and its
+    stamp is the newer one."""
+    from gateway.routes.email.automation import mark_done, stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    take = mark_done._take_thread_rows
+
+    async def after_a_newer_act(*a) -> bool:
+        with db.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE email_thread_status SET status = 'AWAITING', "
+                "classified_at = now(), labels_pushed_at = now(), "
+                "labels_before = ARRAY['FYI', 'Needs Reply'] "
+                "WHERE thread_id = :t"), {"t": w.thread})
+        return await take(*a)
+
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        _set_labels(db, w.mail, ["FYI"])
+        monkeypatch.setattr(mark_done, "_take_thread_rows", after_a_newer_act)
+        async with _session(db) as s:
+            stamp, state = await stale_labels.settle_open(s, w.box, w.thread)
+    assert stamp == _row(db, w.box, w.thread).classified_at
+    assert state == {w.pmid: frozenset({"Awaiting Reply"})}
+
+
+async def test_a_repair_never_waits_long_for_the_mailbox_row(db, monkeypatch):
+    """(6501, F6) A delete of the mailbox holds its row. The repair updates one
+    message row two times, so the database checks its keys and waits for that
+    row. The sync holds its own lock meanwhile, so the wait must end."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    monkeypatch.setattr(stale_labels, "_MARK_LOCK_MS", 300)
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        _set_labels(db, w.mail, ["FYI", "Newsletter"])
+        stamp = _row(db, w.box, w.thread).classified_at
+        with db.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT 1 FROM email_accounts WHERE id = "
+                           "CAST(:a AS uuid) FOR UPDATE"), {"a": w.box})
+            try:
+                got = await asyncio.wait_for(
+                    stale_labels._put_back(w.box, w.thread, stamp), 8)
+            finally:
+                tx.rollback()
+        assert got is False
+        assert await stale_labels._put_back(w.box, w.thread, stamp) is True
+    assert _labels(db, w.mail) == {"Needs Reply", "Newsletter"}

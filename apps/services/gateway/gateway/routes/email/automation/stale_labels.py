@@ -21,9 +21,9 @@ The status row now holds what decides it:
 
 Each status write sets a new ``classified_at``: the ``now()`` of its
 transaction. So the two columns count only while ``labels_pushed_at >=
-classified_at``. A write of a transaction that began later ends them, also of
-older code and with the flag off, and it does not name them. EQUAL means that
-the push did not finish.
+classified_at``. A write of a transaction that began later ends them for the
+verdict below, also of older code and with the flag off, and it does not name
+them. EQUAL means that the push did not finish.
 
 - ⚠️ A write of a transaction that began BEFORE the act and commits after it has
   an older time. The columns then read as a push that is whole: they judge a
@@ -38,9 +38,13 @@ in a sync that started after the push. A stale label teaches nothing. The local
 labels go right again, and the mail server hears nothing from here.
 
 A cleanup label that is GONE, and that ``labels_before`` names, teaches nothing
-either. The act took it off, so its absence is no news. That holds after any
-later write and with no end: nothing stored tells it from a later act of the
-member, and a false exclude would hide a sender.
+either. The act took it off, so its absence is no news, and a false exclude
+would hide a sender. This one rule reads ``labels_before`` after a later status
+write too. It ends for a label that comes back and is not stale: the label then
+leaves ``labels_before`` (:func:`_forget`), and its next removal is news.
+
+⚠️ A label that a RULE puts on again never comes back in a sync, because the
+local row has it already. So its removal still teaches nothing.
 
 Each stored time is the ``now()`` of the database. The start of the read is one
 too, plus a DURATION that the process measured (``scheduler._start_of_read``).
@@ -302,6 +306,7 @@ async def mark_pushed(
 #: start counts as a new one.
 _OPEN_SQL = """
     SELECT s.thread_id, s.status, s.classified_at, s.labels_before,
+           s.labels_pushed_at,
            COALESCE(s.labels_pushed_at >= s.classified_at
                 AND (s.labels_pushed_at = s.classified_at
                      OR CAST(:started AS timestamptz) < s.labels_pushed_at),
@@ -357,7 +362,8 @@ async def settle_stale(
       replace, such as a Newsletter that the member added, still teaches.
     - A cleanup label that the last act took off, and that is gone, teaches no
       exclude. This holds for each thread, also when nothing came back. A
-      thread with no local repair needs it at the next sync.
+      thread with no local repair needs it at the next sync. It ends when the
+      label comes back and is not stale (:func:`_forget`).
 
     The label of the status now is never in ``labels_before``. A fault of the
     read leaves the learner as before."""
@@ -395,7 +401,11 @@ async def settle_stale(
     for row in rows:
         shed[row.thread_id] = _low(row.labels_before) & _CLEANUP_LOWER
         stale = came[row.thread_id] & _low(row.labels_before)
-        if not stale or not row.late:
+        if not row.late:
+            if stale & shed[row.thread_id]:
+                await _forget(account_id, row, stale & shed[row.thread_id])
+            continue
+        if not stale:
             continue
         # The label of the status now is no news, and "Follow-up" names no
         # status. So neither is a choice of a third label.
@@ -404,16 +414,41 @@ async def settle_stale(
             hidden[row.thread_id] = stale
             continue
         whole[row.thread_id] = talk | stale
-        if time.monotonic() < deadline:
-            await _put_back(
-                account_id, row.thread_id, row.classified_at, deadline)
-        else:
+        if time.monotonic() >= deadline or not await _put_back(
+                account_id, row.thread_id, row.classified_at, deadline):
             left += 1
     if whole or hidden:
         _log.info("email.stale_labels", account_id=account_id,
                   threads=len(whole), beside_a_new_one=len(hidden),
                   not_repaired=left)
     return _without(changes, whole, hidden, shed)
+
+
+async def _forget(account_id: str, row: Any, back: set[str]) -> None:
+    """The cleanup labels *back* came back on the thread of *row*, and the
+    learner sees them. Take them out of ``labels_before``, so a later removal
+    is news again. Best effort: after a fault, that removal teaches nothing.
+
+    - Only for an act that is not late, so an open act keeps its list.
+    - ``labels_pushed_at`` names the act. A newer act has another one and wins.
+      A status write of a rule leaves it, and changes nothing here.
+    - One status row in a transaction of its own, so it is in no lock cycle."""
+    try:
+        async with _tenant_session() as db:
+            await db.execute(text(
+                f"SET LOCAL lock_timeout = {_MARK_LOCK_MS}"))
+            await db.execute(text(
+                "UPDATE email_thread_status "
+                "SET labels_before = CAST(:keep AS text[]) "
+                "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+                "AND labels_pushed_at = CAST(:at AS timestamptz)"
+            ), {"aid": account_id, "tid": row.thread_id,
+                "at": row.labels_pushed_at,
+                "keep": [lab for lab in row.labels_before
+                         if lab.lower() not in back]})
+    except Exception as exc:
+        _log.warning("email.stale_label_forget_failed", account_id=account_id,
+                     error_type=type(exc).__name__)
 
 
 #: The act of a thread, for a repair of its local labels.
@@ -489,11 +524,12 @@ async def settle_open(
 async def _put_back(
     account_id: str, thread_id: str, written_at: Any,
     deadline: float = float("inf"),
-) -> None:
+) -> bool:
     """Put the labels of the act of *written_at* on the LOCAL rows again. The
     mail server hears nothing. A newer write of the status owns the labels, so
     this then does nothing. Best effort: it gives up on a busy thread, and it
-    begins no wait that ends after *deadline* (``time.monotonic``)."""
+    begins no wait that ends after *deadline* (``time.monotonic``). False when
+    the labels can still be wrong."""
     from gateway.routes.email.automation import mark_done
 
     try:
@@ -511,8 +547,9 @@ async def _put_back(
                 act = await _act_of(db, account_id, thread_id)
                 if act is not None and act.classified_at == written_at:
                     await _repair(db, account_id, thread_id, act)
-                return
+            return True
         _log.info("email.stale_label_rows_busy", account_id=account_id)
     except Exception as exc:
         _log.warning("email.stale_label_repair_failed", account_id=account_id,
                      error=str(exc)[:160])
+    return False

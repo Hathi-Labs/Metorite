@@ -722,7 +722,8 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
   So an act on top of an open one stays open, although its calls succeed. Only
   `converge` ends it, because it sends each message each conversation label.
 - Each status write sets a new `classified_at`, the start of its transaction. So a
-  write that began after the act ends the two columns, and does not name them. That
+  write that began after the act ends the two columns for the verdict, and does not
+  name them. Only the rule about a gone cleanup label still reads them. That
   holds for a rule, the learner, older code and a time with the flag off. A write
   that began BEFORE the act has an older time. The columns then judge only a sync
   that started before that act or the end of its push.
@@ -754,7 +755,9 @@ verdict sends nothing to the mail server.
 
 A cleanup label that is gone, and that `labels_before` names, teaches no exclude.
 The last act took it off, so its absence is no news. That holds after a later write
-of a rule too, and it needs no label that came back.
+of a rule too. It ends when the label comes back and is not stale. The label then
+leaves `labels_before`, and its next removal teaches again. An open act keeps its
+list, and a newer act wins over that write.
 
 Limits that stay:
 
@@ -763,8 +766,7 @@ Limits that stay:
   until a third label, or a later status of a rule. A restart, or a flip off, between
   a whole push and its mark has the same end. So has a rule that keeps the Done
   while the push still runs.
-- **An act can stay open although nobody refused it.** Two acts come quickly, with
-  `EMAIL_MARK_DONE_ORGS` off. The push of the first one still runs when the second
+- **An act can stay open although nobody refused it.** Two acts come quickly. The push of the first one still runs when the second
   one commits. Both pushes end whole, and the second act stays open. The end of the
   first push cannot say so, because nothing stored tells if the second one ended.
   **So the flag waits for part 2b**, which pushes again.
@@ -780,8 +782,16 @@ Limits that stay:
   a label that the member set after the push.
 - An open act ends when a rule writes a status that keeps no Done. A later sync can
   then learn the old label as the choice of the member.
-- The Fix took a Newsletter off. The member adds one later and takes it off again. The
-  add teaches, and that removal teaches nothing.
+- An act took a Newsletter off, and a RULE puts one on again later. The member then
+  takes it off in the mail client, and that teaches nothing. The local row had the
+  label before the sync, so no sync saw it come back. The one place that knows is
+  `actions.mirror_label`. It runs in a block that holds message rows, and a lock on
+  the status row there is a new lock order.
+- With `EMAIL_MARK_DONE_ORGS` on, a held Done settles its own labels before the
+  verdict (`reclean_returned_labels`, task 3995). When a status label changes in the
+  same sync, a Newsletter that the member added is not learned, and it does not
+  stay. Main does that too.
+- `converge` can send two rounds and not one, when it finds a message row busy.
 - `converge` sends no cleanup label. The mail server keeps a Newsletter that a Done
   took off in the app, and the next sync learns it as a new one. Main does that too.
 - A label that a RULE could not remove at the mail server is on no list of an act.
@@ -801,6 +811,10 @@ Limits that stay:
 - Send each message its whole state, not a difference. Send the removal of the
   cleanup labels of `labels_before` too. Leave a Newsletter that the member added
   later.
+- `converge` must also send the removal of those cleanup labels. It does not today.
+  So the mail server keeps a Newsletter that a Done took off, and that is the cause
+  of the false include above.
+- When the sweep closes an act, keep `labels_before`. The rule about removals reads it.
 - Hold no session across a provider call. Limit the threads of one cycle. Back off,
   and give up at some point.
 - Each flip of an Outlook label counts in `changed`, and it starts the pipeline for
