@@ -3398,11 +3398,11 @@ async def _upsert_local_draft(
               from_address, to_addresses, cc_addresses, bcc_addresses,
               subject, body_text, snippet,
               is_read, is_starred, is_flagged, has_attachments,
-              received_at, synced_at, draft_kind)
+              draft_kind, received_at, synced_at)
            VALUES (:id, :aid, :pmid, :tid, 'drafts',
               :from_addr, :to_addrs, :cc_addrs, :bcc_addrs,
               :subject, :body, :snippet,
-              true, false, false, :has_att, now(), now(), :kind)
+              true, false, false, :has_att, :kind, now(), now())
            ON CONFLICT (account_id, provider_message_id) DO UPDATE SET
              draft_kind = COALESCE(EXCLUDED.draft_kind, email_messages.draft_kind),
              thread_id = COALESCE(EXCLUDED.thread_id, email_messages.thread_id),
