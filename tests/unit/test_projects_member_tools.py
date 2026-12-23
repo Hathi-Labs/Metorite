@@ -246,6 +246,20 @@ async def test_me_joins_an_open_project_and_no_other(monkeypatch) -> None:
     assert "You are in" in out and not asked and not writes(calls)
 
 
+async def test_an_admin_who_joins_gets_the_join_card(monkeypatch) -> None:
+    """The server refuses an admin nothing, and the card is still a Join."""
+    for members, joins in (
+        ({"open_here": GRANT, "my_role": None}, True),
+        ({"open_here": None, "my_role": None}, False),
+    ):
+        asked = approve(monkeypatch)
+        calls = _closed_to_me(monkeypatch, members, [], can_write_grants=True)
+        await skill_projects.grant_access(PID, "me")
+        card = str(asked[0])
+        assert [c["json"] for c in writes(calls)] == [{"subject": VIEWER}]
+        assert ("you join" in card) is joins and ("access widens" in card) is not joins
+
+
 async def test_me_leaves_a_project(monkeypatch) -> None:
     rows = [{"id": GRANT, "project_id": PID, "subject": VIEWER, "role": None},
             {"id": PARENT, "project_id": PID, "subject": "sam@acme.test", "role": None}]

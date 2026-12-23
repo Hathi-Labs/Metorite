@@ -2446,6 +2446,10 @@ async def grant_access(project_id: str, subject: str, role: str = "") -> str:
             f"{subject_words(clean)} can already see {data(node.get('name'))} through a "
             f"grant on it. Nothing changed.\n  project_id: {pid}"
         )
+    if not joins and isinstance(grants.get("admins"), list):
+        # A project admin or an org admin may join too, and the server refuses
+        # them nothing. The card must still say that they see it already.
+        joins, _ = await _may_join(pid, clean, role)
     path = await _project_path(node)
     who = subject_words(clean)
     impact = (

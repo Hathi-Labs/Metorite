@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ProjectRow } from "./api";
-import { joinHint, joinable, matching, mineOnly, sidebarRoots } from "./myProjects";
+import { joinHint, joinable, matching, mineOnly, sidebarRoots, treeSubtitle } from "./myProjects";
 
 const node = (id: string, over: Partial<ProjectRow> = {}): ProjectRow =>
   ({ id, name: id, my_role: null, open_to_all: false, children: [], ...over }) as ProjectRow;
@@ -35,6 +35,12 @@ describe("the sidebar", () => {
     expect(sidebarRoots(TREE, null)).toBe(TREE);
     expect(sidebarRoots(TREE, { members_on: true, scope: "all" })).toBe(TREE);
     expect(names(sidebarRoots(TREE, { members_on: true, scope: "mine" }))).not.toContain("Closed");
+  });
+  it("has a top bar line that matches what the tree holds", () => {
+    expect(treeSubtitle({})).toBe("Every space you can see");
+    expect(treeSubtitle({ members_on: true })).toBe("The projects you are in");
+    expect(treeSubtitle({ members_on: true, scope: "mine" })).toBe("The projects you are in");
+    expect(treeSubtitle({ members_on: true, scope: "all" })).toBe("Every space you can see");
   });
   it("changes no node of the full tree, which each link reads", () => {
     const before = JSON.stringify(TREE);

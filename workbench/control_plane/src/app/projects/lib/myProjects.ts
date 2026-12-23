@@ -37,6 +37,13 @@ export interface MembersFacts {
   scope?: ProjectScope;
 }
 
+/** What the top bar says that the tree holds. With members off, as before. */
+export function treeSubtitle(facts: MembersFacts): string {
+  return facts.members_on && facts.scope !== "all"
+    ? "The projects you are in"
+    : "Every space you can see";
+}
+
 /** The nodes with a role, and the nodes above them. The rest does not draw. */
 export function mineOnly(roots: readonly ProjectRow[]): ProjectRow[] {
   const out: ProjectRow[] = [];

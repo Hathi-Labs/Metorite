@@ -74,6 +74,7 @@ import {
   type ProjectScope,
   joinable,
   sidebarRoots,
+  treeSubtitle,
 } from "./lib/myProjects";
 import { clearReady, markReadyOnOpen } from "./lib/agentReady";
 import {
@@ -6550,7 +6551,8 @@ function ProjectsWorkspace() {
           }}
           onJoin={async (node) => {
             await projectsApi.grantAccess(node.id, me);
-            tree.refresh();
+            // The tree and the members of the project on screen both read again.
+            setTreeKey((k) => k + 1);
             toast.show({ variant: "success", title: `You joined “${node.name}”` });
           }}
         />
@@ -6895,7 +6897,7 @@ function ProjectsWorkspace() {
           noun: "the project tree",
         }}
         title="Projects"
-        subtitle={showHome ? HOME_NAV_LABEL : center ? `${center} Center's slice` : "Every space you can see"}
+        subtitle={showHome ? HOME_NAV_LABEL : center ? `${center} Center's slice` : treeSubtitle({ members_on: membersOn, scope: scope ?? undefined })}
         tools={
           <>
             <AppSearchButton onOpen={() => setSearching(true)} />
