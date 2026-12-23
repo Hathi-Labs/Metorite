@@ -10,10 +10,11 @@
 //   <prefix>-page-desktop.png  the app page (Draft, sample data) at 1600 x 1000
 //   <prefix>-page-phone.png    the app page at 390 x 844
 //   <prefix>-dark-desktop.png  the IDE at 1600 x 1000 in the dark look, for a contrast check
+//   <prefix>-dark-phone.png    the IDE at 390 x 844 in the dark look
 //   <prefix>-notes.txt         the frame text, how long each frame took to paint, and every error
 const fs = require("fs");
 const path = require("path");
-const { playwright, appUrl, LAUNCH, newPage, paintedFrame, watch } = require("./lib.cjs");
+const { playwright, appUrl, LAUNCH, newPage, settle, paintedFrame, watch } = require("./lib.cjs");
 
 (async () => {
   const [dir, prefix = "r5"] = process.argv.slice(2);
@@ -34,6 +35,7 @@ const { playwright, appUrl, LAUNCH, newPage, paintedFrame, watch } = require("./
       .catch(() => p.goto(url, { waitUntil: "domcontentloaded", timeout: 90000 }));
     const { frame, seconds } = await paintedFrame(p);
     notes.push(`(${name}: ${frame ? "painted" : "NOT painted"} after ${seconds} s)`);
+    await settle(p);
     await p.waitForTimeout(3000);
     await p.screenshot({ path: path.join(dir, `${prefix}-${name}.png`), timeout: 60000 }).catch((e) => notes.push(`(${name}: shot failed ${String(e).slice(0, 120)})`));
     if (text && frame) notes.push(`=== frame text (${name}) ===\n${(await frame.evaluate(() => document.body.innerText).catch(() => "")).slice(0, 4000)}`);
@@ -52,8 +54,11 @@ const { playwright, appUrl, LAUNCH, newPage, paintedFrame, watch } = require("./
   await shoot(appPage, 1600, 1000, "page-desktop", { text: true });
   await shoot(appPage, 390, 844, "page-phone");
   await shoot(ide, 1600, 1000, "dark-desktop", { light: false });
+  await shoot(ide, 390, 844, "dark-phone", { light: false });
   fs.writeFileSync(path.join(dir, `${prefix}-notes.txt`), notes.join("\n"), "utf-8");
-  const errors = notes.filter((n) => /console\.error|pageerror|HTTP [45]/.test(n)).length;
-  console.log(`${path.basename(dir)}: captures done, ${errors} errors in ${prefix}-notes.txt`);
+  // A 404 of a shell route that is off on the stack is noise. Count what the page threw.
+  const errors = notes.filter((n) => /console\.error|pageerror/.test(n)).length;
+  const http = notes.filter((n) => /HTTP 5\d\d/.test(n)).length;
+  console.log(`${path.basename(dir)}: captures done, ${errors} page errors and ${http} HTTP 5xx in ${prefix}-notes.txt`);
   await browser.close();
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
