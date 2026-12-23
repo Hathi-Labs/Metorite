@@ -1417,11 +1417,19 @@ The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
 and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
+While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
+(MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
+says "check this". It costs up to 2 more model calls for a mail with one scan,
+and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark
+(`mail_intelligence.md` §5.1).
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
 A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
-MIQ-1 gain (R-MIQ-1).
+MIQ-1 gain (R-MIQ-1). It also waits for task 6595 (a wrong total from a scan)
+and for task 6500. Until task 6500 lands, a body with no number and a scan with
+a number count twice.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
@@ -1668,7 +1676,8 @@ text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
 (`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
-Claude cloud place (CLD-3a). That record holds no credential and opens no run.
+Claude cloud place (CLD-3a), and start a task there with a prompt that they
+send on claude.ai (CLD-3b). That record holds no credential and opens no run.
 Off, the default, the read and the picker are as before, and
 `/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
@@ -2547,7 +2556,8 @@ OWNER-GATE (`enforcement-flip`).
 
 ⚠️ **Do not open it before SHARE-2c is on each box.** SHARE-2a only stores the
 level. SHARE-2b decides who may read a value, and SHARE-2c decides where the
-value may go. Until then a `restricted` field reads as a normal field. Code from
+value may go. Until SHARE-2c, the chat, the search and the export give a value to
+each viewer with the right. Code from
 before SHARE-2a ignores the level, and it drops a grant that has `reveal`.
 
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
@@ -2689,7 +2699,10 @@ OWNER-GATE (`enforcement-flip`).
 `STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
 (`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
 a Studio app, and she opens one record by its id. The door runs each read as the
-member. `*` lists every org, and the default is empty, so a call with a new
+member. The door also sums a declared list, and it gives the names
+of the groups (`ai_studio_rows/BRAIN-2b.md`). The name of a CRM customer also
+needs `STUDIO_CORE_NAMES_ORGS`. Flip it only after both slices are on
+production. `*` lists every org, and the default is empty, so a call with a new
 argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
 The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).

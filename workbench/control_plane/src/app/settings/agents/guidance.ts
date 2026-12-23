@@ -136,7 +136,7 @@ export function writeRefusal(a: {
     return "This project is archived, so its guidance cannot change.";
   }
   if (a.node.can_write_grants === false) {
-    return "Only the project lead or a Projects admin can change the guidance of this project.";
+    return "Only the project lead or a project admin can change the guidance of this project.";
   }
   return null;
 }

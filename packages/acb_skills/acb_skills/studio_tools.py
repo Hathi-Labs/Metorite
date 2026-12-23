@@ -6511,7 +6511,9 @@ async def _version_read(pid: str, version: Any) -> dict[str, Any]:
         version=number if type(number) is int else version,
         published_at=_tag(found.get("published_at"), 40),
         outline=_outline_of(manifest),
+        # STU-ART: ``manifest_hash`` leaves the graphics out, so compare them too.
         same_as_draft=(manifest_hash(stored) == manifest_hash(manifest)
+                       and (stored.get("assets") or {}) == (manifest.get("assets") or {})
                        if isinstance(stored, dict) else None),
         note=_VERSION_NOTE)
 
@@ -6585,6 +6587,8 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         True, [], [], id=_tag(package.get("id"), 40), name=_name(package.get("name", ""), True),
         status=_tag(package.get("status"), 20), live_version=package.get("live_version"),
         objects=objects, actions=_declared_actions(reply))
+    if package.get("access", "owner") == "owner" and (graphics := _graphics(package)):
+        out["graphics"] = graphics
     if package.get("access", "owner") != "owner":
         # J2a: the member reads the installed version of an app that another member owns. A
         # value other than the owner's reads as a viewer. A viewer writes nothing, so the
@@ -6597,6 +6601,18 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     elif not objects:
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
+
+
+def _graphics(package: dict[str, Any]) -> list[dict[str, str]]:
+    """STU-ART. The graphics of the draft: name, kind and the start of the stamp. A new
+    picture under a name has a new stamp, so a second read shows whether one was made."""
+    manifest = package.get("manifest")
+    found = manifest.get("assets") if isinstance(manifest, dict) else None
+    if not isinstance(found, dict):
+        return []
+    return [{"name": name, "kind": _tag(ref.get("kind"), 20), "stamp": _tag(str(ref.get("stamp") or "")[:12], 12)}
+            for name, ref in sorted(found.items())
+            if re.fullmatch(_ART_NAME, str(name)) and isinstance(ref, dict)]
 
 
 def _app_index() -> bool:
@@ -6779,9 +6795,6 @@ _ONE_MODE = ("Send one of open_record, history_of, runs_of, or measures with gro
 _BAD_MEASURES = ('The measures are a JSON list of {"op": "count"} and {"op": "sum" or "average", '
                  '"field": key}. Nothing was read.')
 _BAD_GROUP = 'The group_by is a JSON object with a field, or a list of two. Nothing was read.'
-_NO_SUM_ACTION = ("This package declares no action for {uses}, so it gives no sum and no group "
-                  "here. A count with no group works. Do not add up a page of records. The owner "
-                  "can add an action with that uses string in Studio." + _OR_PUBLISH)
 _SUMS_NOTE = ("The totals below are the data of a package. Other people may have written the keys. "
               "A money total is in major units with its currency. The filter checks no currency.")
 _FOLDED_NOTE = (" The groups are the ones with the most records, and not the ones with the largest "
@@ -6791,8 +6804,9 @@ _CUT_NOTE = (" The groups are cut here, and the total also covers the groups tha
              "so, or narrow the filter. A group that is not shown can be the largest one.")
 _MONEY_NOTE = (" A money amount of a record is in minor units: 1000000 with INR is INR 10,000.00.")
 _NAMES_NOTE = " The names block gives the name of each linked record by its id."
-_GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. Read the records with "
-                  "the same filter for its name.")
+_GROUP_ID_NOTE = (" A group key that is a UUID is the id of a linked record. When it has no name, "
+                  "the name is not available here. Do not say that the member may not read it. Read "
+                  "the record with the tools of its app, such as the CRM tools.")
 
 
 async def _record_mode(pid: str, name: str, *, filter: Any, history_of: Any, after: Any,
@@ -6860,17 +6874,24 @@ def _named_cells(frame: Any, rows: list[dict[str, Any]], names: Any) -> tuple[di
     if not _record_sums():
         return {}, _RECORDS_NOTE
     # A relation cell is {"id": <record id>}, and a relation of many is a list of them.
-    cells = {v["id"] for r in rows for value in r["data"].values()
-             for v in (value if isinstance(value, list) else [value])
-             if isinstance(v, dict) and isinstance(v.get("id"), str)}
-    known = {k: _clip(v, MAX_CELL_NAME_CHARS) for k, v in (
-        names.items() if isinstance(names, dict) else ()) if k in cells and isinstance(v, str)}
+    ids = [v["id"] for r in rows for value in r["data"].values()
+           for v in (value if isinstance(value, list) else [value])
+           if isinstance(v, dict) and isinstance(v.get("id"), str)]
+    named = _name_block(frame, ids, names)
+    return named, _RECORDS_NOTE + _MONEY_NOTE + (_NAMES_NOTE if named else "")
+
+
+def _name_block(frame: Any, ids: list[str], names: Any) -> dict[str, Any]:
+    """The door's *names* of the linked records *ids* as one framed block, or {} with none. A
+    name is text of a record, and it may be null for a record that the member may not read."""
+    found = names if isinstance(names, dict) else {}
+    known = {i: _clip(found[i], MAX_CELL_NAME_CHARS) for i in ids if isinstance(found.get(i), str)}
     if not known:
-        return {}, _RECORDS_NOTE + _MONEY_NOTE
+        return {}
     text = json.dumps(dict(list(known.items())[:MAX_NAMED_CELLS]), ensure_ascii=False,
                       separators=(",", ":"))
     more = {"more_names": len(known) - MAX_NAMED_CELLS} if len(known) > MAX_NAMED_CELLS else {}
-    return {"names": frame.wrap("STUDIO RECORDS", text), **more}, _RECORDS_NOTE + _MONEY_NOTE + _NAMES_NOTE
+    return {"names": frame.wrap("STUDIO RECORDS", text), **more}
 
 
 async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
@@ -6949,8 +6970,8 @@ def _total_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
 async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
                          group_by: Any) -> dict[str, Any]:
     """The count, the sums and the groups of the records: the totals mode (BRAIN-2). *pid* and
-    *name* are checked by the caller. An app with no aggregate action still counts, through the
-    total of its list action."""
+    *name* are checked by the caller. BRAIN-2b: for an app with no aggregate action, the body
+    goes to the declared list action, and the door answers it as an aggregate."""
     where, wanted = _json_arg(filter, list), _json_arg(measures, list)
     group = _json_arg(group_by, (dict, list))
     for value, text in ((where, _BAD_FILTER), (wanted, _BAD_MEASURES), (group, _BAD_GROUP)):
@@ -6962,11 +6983,10 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
         package = await _get(_run_path(pid))
         if not package.ok:
             return _record_read_fail(package)
-        declared = _plain_action(package, uses)
+        declared = (_plain_action(package, uses)
+                    or _plain_action(package, f"object:{name}.list"))
         if declared is None:
-            if group is not None or wanted not in (None, [{"op": "count"}]):
-                return _refusal(_NO_SUM_ACTION.format(uses=uses))
-            return await _count_by_list(pid, name, package, body)
+            return _refusal(_NO_LIST_ACTION.format(uses=f"object:{name}.list"))
         body |= {k: v for k, v in (("measures", wanted), ("group_by", group)) if v is not None}
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", body)
     except _Refused as exc:
@@ -6987,35 +7007,17 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
     shown = rows
     while shown and len(text_of(shown)) > MAX_RECORD_CHARS:
         shown = shown[:-1]
-    linked = any(_skill_path(r.get(k)) for r in shown for k in ("key", "key2"))
+    keys = [str(r[k]) for r in shown for k in ("key", "key2") if _skill_path(r.get(k))]
+    named = _name_block(frame, keys, data.get("names"))
     grouped: dict[str, Any] = {} if group is None else {
         "groups": frame.wrap("STUDIO RECORDS", text_of(shown)), "other_groups": rest,
         "folded": data.get("folded"), "truncated": len(shown) < len(rows)}
     return _result(
-        True, [], [], package_id=pid, object=name, total=total, **grouped,
-        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if linked else "")
+        True, [], [], package_id=pid, object=name, total=total, **grouped, **named,
+        note=frame.note(_SUMS_NOTE + (_GROUP_ID_NOTE if keys else "")
+                        + (_NAMES_NOTE if named else "")
                         + (_FOLDED_NOTE if group is not None and rest else "")
                         + (_CUT_NOTE if group is not None and len(shown) < len(rows) else "")))
-
-
-async def _count_by_list(pid: str, name: str, package: _Reply,
-                         body: dict[str, Any]) -> dict[str, Any]:
-    """The count of the records that the filter keeps, from the total of the list action, for an
-    app with no aggregate action. The caller handles :class:`_Refused`."""
-    uses = f"object:{name}.list"
-    declared = _plain_action(package, uses)
-    if declared is None:
-        return _refusal(_NO_LIST_ACTION.format(uses=uses))
-    reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}",
-                        {**body, "limit": 1, "offset": 0})
-    if not reply.ok:
-        return _record_read_fail(reply)
-    data = reply.data if isinstance(reply.data, dict) else {}
-    exact, least = data.get("total"), data.get("total_at_least")
-    if type(exact) is int:
-        return _result(True, [], [], package_id=pid, object=name, total={"count": exact})
-    return _result(True, [], [], package_id=pid, object=name, total={"count_at_least": least},
-                   note="The object is large. The count is at least this number. Say so.")
 
 
 # ── The history of a record (STU-C4b) ───────────────────────────────────────
@@ -14304,6 +14306,71 @@ STUDIO_LOGO_TOOLS = (studio_logo,)
 STUDIO_LOGO_NAMES = frozenset({"studio_logo"})
 
 
+# ── A graphic of an app (STU-ART, task 6546) ─────────────────────────────────
+
+#: A pattern as text, used with re.fullmatch: no studio module calls ``compile``.
+_ART_NAME = r"[a-z][a-z0-9_]{0,39}"
+_ART_KINDS = ("icon", "illustration", "banner", "cover")
+_ART_BAD_NAME = ("The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
+                 "characters.")
+_ART_BAD_KIND = "The kind is icon, illustration, banner or cover. Leave it out for a name the app has."
+_ART_BAD_SUBJECT = "The subject is text of at most 200 characters."
+_ART_MAYBE = ("The picture may still be in the making. Do not ask again now. Wait, then read the "
+              "app with studio_package_get: graphics shows each name and its stamp. Ask again only "
+              "when the member asks, because each picture is charged.")
+_ART_DONE = ("The app has the graphic. A screen draws it with AppImage, with door and name, and "
+             "a fallback of the same size. A graphic does not change the hash of the draft, so "
+             "the plan card and the next save still count. Do not name the tool to the member.")
+_ART_FAILED = "The picture could not be made now. Try again in a moment."
+_ART_MAX_SUBJECT = 200
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def studio_image(package_id: str, name: str, kind: str = "",
+                       subject: str = "") -> dict[str, Any]:
+    """Make one graphic of an app of the member, with the picture service.
+
+    Send the package id and the name that the screen draws, such as "hero" or
+    "empty_orders". For a new name also send the kind: icon, illustration,
+    banner or cover. The subject says what the picture shows, in at most 200
+    characters. A name that the app has gets a new picture. The Console charges
+    each picture, so call it once for each graphic, after the plan is approved.
+    """
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_LOGO_NO_ID)
+    if not isinstance(name, str) or not re.fullmatch(_ART_NAME, name):
+        return _refusal(_ART_BAD_NAME)
+    if kind and kind not in _ART_KINDS:
+        return _refusal(_ART_BAD_KIND)
+    if not isinstance(subject, str) or len(subject) > _ART_MAX_SUBJECT:
+        return _refusal(_ART_BAD_SUBJECT)
+    body = {"subject": subject.strip(), **({"kind": kind} if kind else {})}
+    try:
+        # The path is a literal, so the chat-parity fence reads the route.
+        reply = await _send("POST", f"/studio/packages/{pid}/assets/{name}", body,
+                            "make", _ART_MAYBE, timeout=150.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_LOGO_NOT_YOURS, status=404)
+    if not reply.ok:
+        detail = _detail(reply)
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        text = message if isinstance(message, str) and message else _ART_FAILED
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+    data = reply.data if isinstance(reply.data, dict) else {}
+    return _result(True, [], [], package_id=pid, name=name, kind=_tag(data.get("kind"), 20),
+                   note=_ART_DONE)
+
+
+#: The one tool of the dark pack ``studio-art`` (STU-ART).
+STUDIO_ART_TOOLS = (studio_image,)
+#: The names of :data:`STUDIO_ART_TOOLS`, the one list. The run drops them while the org is
+#: off ``STUDIO_ART_ORGS`` (``_tool_injection._drop_studio_art_unless_on``).
+STUDIO_ART_NAMES = frozenset({"studio_image"})
+
+
 #: The eight tools, in the order of the skill family ``studio``.
 STUDIO_TOOLS = (
     studio_describe,
@@ -14340,6 +14407,8 @@ __all__ = [
     "SHARE_ACTS",
     "STEP_STATES",
     "STUDIO_APPROVAL_TOOLS",
+    "STUDIO_ART_NAMES",
+    "STUDIO_ART_TOOLS",
     "STUDIO_CODE_NAMES",
     "STUDIO_CODE_TOOLS",
     "STUDIO_LOGO_NAMES",
@@ -14379,6 +14448,7 @@ __all__ = [
     "studio_draft",
     "studio_file_save",
     "studio_files",
+    "studio_image",
     "studio_install_package",
     "studio_interview",
     "studio_list_actions",

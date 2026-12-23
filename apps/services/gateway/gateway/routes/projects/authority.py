@@ -311,34 +311,68 @@ WITH RECURSIVE named AS (
 SELECT id, bool_or(is_admin) AS is_admin FROM named GROUP BY id
 """
 
+#: Each project that an ``org`` grant opens, on it or above it (PJM-3). It is
+#: ``core._VISIBLE_PROJECTS_SQL`` with the ``org`` arm only, and it never
+#: enters a personal tree or a sealed one. ``UNION`` ends the walk on a cycle.
+OPEN_PROJECTS_SQL = """
+WITH RECURSIVE open AS (
+    SELECT g.project_id AS id
+    FROM pm_project_grants g JOIN pm_projects gp ON gp.id = g.project_id
+    WHERE g.organization_id = CAST(:org AS uuid) AND g.subject = 'org'
+      AND gp.organization_id = CAST(:org AS uuid)
+      AND gp.sealed_at IS NULL AND gp.personal_owner IS NULL
+    UNION
+    SELECT p.id FROM pm_projects p JOIN open o ON p.parent_project_id = o.id
+    WHERE p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL AND p.personal_owner IS NULL
+)
+SELECT id FROM open
+"""
+
+#: The walk from one project up to the top, for a read that names its members.
+#: It keeps the lines of :data:`MEMBER_PROJECTS_SQL`, seen from below. It stops
+#: at a sealed project. ``owned_by`` is the owner of a personal project on the way:
+#: from there up, a grant opens the project to that person and to nobody else.
+#: So a stray grant on a personal tree never reads as a member.
+MEMBERS_UP_SQL = """up AS (
+    SELECT id, parent_project_id, name, lead, 0 AS depth,
+           lower(personal_owner) AS owned_by
+    FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+      AND sealed_at IS NULL
+    UNION ALL
+    SELECT p.id, p.parent_project_id, p.name, p.lead, up.depth + 1,
+           coalesce(up.owned_by, lower(p.personal_owner))
+    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
+    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL
+)"""
+
 #: The active people of the organization who are a project admin of one
 #: project, on it or above it. ``granted`` is true for a person with the role
 #: ``admin``, or a member of a group with that role. It is false for a person
 #: who is only a lead: the ``lead`` column opens nothing by itself, so rule 8
 #: does not count it.
-PROJECT_ADMINS_SQL = """
-WITH RECURSIVE up AS (
-    SELECT id, parent_project_id, lead, 0 AS depth FROM pm_projects
-    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
-    UNION ALL
-    SELECT p.id, p.parent_project_id, p.lead, up.depth + 1
-    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
-    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
+PROJECT_ADMINS_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}, own_groups AS (
+    SELECT id, 'group:' || slug AS subject FROM org_group
+    WHERE organization_id = CAST(:org AS uuid)
 ), roles AS (
-    SELECT g.subject FROM pm_project_grants g JOIN up ON up.id = g.project_id
+    SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
     WHERE g.organization_id = CAST(:org AS uuid) AND g.role = 'admin'
 ), who AS (
     SELECT lower(btrim(lead)) AS email, false AS granted FROM up
     WHERE nullif(btrim(lead), '') IS NOT NULL
     UNION
-    SELECT lower(subject), true FROM roles WHERE subject NOT LIKE 'group:%'
+    SELECT lower(subject), true FROM roles
+    WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned_by)
     UNION
     SELECT lower(gu.email), true
     FROM roles r
-    JOIN org_group og ON 'group:' || og.slug = r.subject
-                     AND og.organization_id = CAST(:org AS uuid)
+    JOIN own_groups og ON og.subject = r.subject
     JOIN org_group_member ogm ON ogm.group_id = og.id
     JOIN app_user gu ON gu.id = ogm.user_id
+    WHERE r.owned_by IS NULL OR lower(gu.email) = r.owned_by
 )
 SELECT lower(au.email) AS email, bool_or(who.granted) AS granted
 FROM app_user au JOIN who ON who.email = lower(au.email)
@@ -379,6 +413,30 @@ async def project_reach(db: Any, user: Any) -> ProjectReach:
     )).fetchall()
     admin = led | {str(r.id) for r in rows if r.is_admin}
     return ProjectReach(admin=admin, member=admin | {str(r.id) for r in rows})
+
+
+async def open_projects(db: Any, user: Any) -> frozenset[str]:
+    """The ids of the projects that are open to everyone in the company."""
+    rows = (await db.execute(
+        text(OPEN_PROJECTS_SQL), {"org": str(user.organization_id)},
+    )).fetchall()
+    return frozenset(str(r.id) for r in rows)
+
+
+#: The lead of one project and of each project above it, nearest first.
+LEADS_ABOVE_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}
+SELECT lower(btrim(lead)) AS lead, id AS project_id, name AS project_name, depth
+FROM up WHERE nullif(btrim(lead), '') IS NOT NULL ORDER BY depth
+"""
+
+
+async def leads_above(db: Any, organization_id: Any, project_id: Any) -> list[Any]:
+    """The rows of :data:`LEADS_ABOVE_SQL`, for the members read (rule 3)."""
+    return list((await db.execute(text(LEADS_ABOVE_SQL), {
+        "pid": str(project_id), "org": str(organization_id),
+        "max_depth": APP_WALK_MAX_DEPTH,
+    })).fetchall())
 
 
 async def project_admins(
@@ -734,6 +792,37 @@ async def personal_tree_owner(db: Any, project: Any) -> str:
     return await _tree_owner(db, str(pid)) or ""
 
 
+def _own_email_grant(user: Any, subject: Any) -> bool:
+    """Is *subject* the caller's own address, written by the caller?
+
+    ``False`` with the flag off, so Join and Leave do not exist there. A signed
+    agent never joins or leaves for its member (rule 9).
+    """
+    me = _me(user)
+    return (
+        bool(me) and members_on(user) and getattr(user, "agent", None) is None
+        and str(subject or "").strip().lower() == me
+    )
+
+
+async def assert_may_add_grant(
+    db: Any, user: Any, project: Any, subject: str, role: Any,
+) -> None:
+    """403 or return, for a new grant to *subject* on *project*.
+
+    It is :func:`assert_may_write_grant`, with one more way in: **Join**
+    (WS-64 PJM-3, rule 9). A person may add their own address as a member
+    where an ``org`` grant opens the project. They can see it already, so the
+    grant opens nothing new. It never makes a project admin, and it never
+    enters a personal tree, because :func:`open_projects` holds none.
+    """
+    if _own_email_grant(user, subject) and role in (None, "member") and (
+        str(_field(project, "id")) in await open_projects(db, user)
+    ):
+        return
+    await assert_may_write_grant(db, user, project)
+
+
 async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str) -> None:
     """403 or return, for a revoke of the grant to *subject* on *project*.
 
@@ -745,7 +834,10 @@ async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str
     """
     owner = await personal_tree_owner(db, project)
     if not owner:
-        await assert_may_write_grant(db, user, project)
+        # PJM-3 (rule 9): Leave. The removal of one's own access takes nothing
+        # from another person. ``assert_admin_remains`` keeps rule 8.
+        if not _own_email_grant(user, subject):
+            await assert_may_write_grant(db, user, project)
         return
     if str(subject or "").strip().lower() == owner:
         raise HTTPException(status_code=403, detail=PERSONAL_GRANT_REFUSED)

@@ -71,10 +71,16 @@ SHARE-1a also adds one rule to each write (:meth:`Scope.unwritable`). A read
 role never widens a write role. So a write cannot change a key that each
 matching write grant hides, also when another role shows the key.
 
-**The key ``reveal`` (SHARE-2a, task 6585).** A grant names in ``reveal`` the
-sensitive fields that its role may read. ⚠️ No rule of this module reads it yet,
-so it gives nothing. SHARE-2b reads it in :func:`scope_for`. A key in ``hide``
-and in ``reveal`` stays hidden.
+**The right to a sensitive field (SHARE-2b, task 6586).** A grant names in
+``reveal`` the sensitive fields that its role may read. :func:`scope_for` adds
+each other sensitive field to the ``hide`` of the grant. So each rule above
+binds a sensitive field with no second path, and a key in ``hide`` and in
+``reveal`` stays hidden. The owner has each right. An open object has no roles,
+so each member has the right to its ``personal`` fields.
+
+The right is not the reach. :func:`withheld_keys` names each value that leaves
+the answer of a viewer who has the right. It binds a read, a filter and a
+refusal text, and never the right to write.
 
 **One module of the grammar.** A2 (``studio_manifest.py``) and the object
 store (``gateway/studio/objects_store.py``) each call :func:`parse_access` and
@@ -94,7 +100,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from typing import Any
 
@@ -169,7 +175,7 @@ class Grant:
     where: str | None = None
     write: bool = False
     hide: tuple[str, ...] = ()
-    #: SHARE-2a. The sensitive fields that the role may read. It gives nothing until SHARE-2b.
+    #: SHARE-2a. The sensitive fields that the role may read (:func:`scope_for`).
     reveal: tuple[str, ...] = ()
 
     def stored(self) -> dict[str, Any]:
@@ -572,8 +578,26 @@ class Scope:
 _READ_ONLY = Grant("")
 
 
+def _bound(grant: Grant, sensitive: frozenset[str]) -> Grant:
+    """SHARE-2b. *grant* with each key of *sensitive* that it does not reveal in
+    its ``hide``. A grant with nothing to add stays the same object."""
+    more = sensitive - frozenset(grant.reveal) - frozenset(grant.hide)
+    return replace(grant, hide=(*grant.hide, *sorted(more))) if more else grant
+
+
+def withheld_keys(levels: Mapping[str, str], *, owner: bool, is_open: bool) -> frozenset[str]:
+    """SHARE-2b. The keys of *levels* (the level of each sensitive field of one
+    object) whose value leaves the answer of a viewer who HAS the right to it.
+
+    ⚠️ This is the ONE seam of SHARE-2c, which adds the surface of the viewer.
+    Until then no caller proves a surface. So an open object (*is_open*) gives a
+    sensitive value to its owner only, and no other key is withheld."""
+    return frozenset(levels) if is_open and not owner else frozenset()
+
+
 def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
-              rules: Sequence[Rule] = (), name: str | None = None) -> Scope:
+              rules: Sequence[Rule] = (), name: str | None = None,
+              sensitive: Collection[str] = ()) -> Scope:
     """The scope of *viewer* on an object with the stored *grants* and the
     *rules* of the object. *owner* is True when the viewer owns the package.
     The store decides it from the package row, never from the caller.
@@ -581,7 +605,12 @@ def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
     SHARE-1a: *name* is the name of the object. With ``viewer.installed``, an
     object that it does not hold gives a closed scope, and so does a call with
     no *name*. Grants that differ from the installed ones raise
-    :class:`AccessChanged`."""
+    :class:`AccessChanged`.
+
+    SHARE-2b: *sensitive* holds the keys of the sensitive fields of the object,
+    from the STORED levels. A grant that does not reveal one hides it. ⚠️ A
+    caller that reads or writes a value must pass them. A caller that asks only
+    for the row rule needs none."""
     if owner:
         return Scope(viewer.email, True)
     roles = viewer.roles
@@ -596,17 +625,19 @@ def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
         roles = roles - {EDITOR}
     if grants is None:
         return Scope(viewer.email, True)
-    return Scope(viewer.email, False, tuple(g for g in grants if g.role in roles),
+    keys = frozenset(sensitive)
+    return Scope(viewer.email, False, tuple(_bound(g, keys) for g in grants if g.role in roles),
                  access_reads(grants), tuple(rules))
 
 
 def source_scope(grants: Sequence[Grant] | None, viewer: Viewer, *, name: str,
-                 rules: Sequence[Rule] = ()) -> Scope:
+                 rules: Sequence[Rule] = (), sensitive: Collection[str] = ()) -> Scope:
     """SHARE-1a. The scope of a viewer who is not the owner on the source *name*
     of a roll-up or a lookup. Grants that differ from the installed ones give a
     closed scope, so :func:`rollup_hidden` hides the target."""
     try:
-        return scope_for(grants, viewer, owner=False, rules=rules, name=name)
+        return scope_for(grants, viewer, owner=False, rules=rules, name=name,
+                         sensitive=sensitive)
     except AccessChanged:
         return Scope(viewer.email, False)
 
@@ -625,6 +656,14 @@ def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozen
         if scope is None or not scope.shows_all(source_reads(rule)):
             out.add(rule.target)
     return frozenset(out)
+
+
+def rollup_withheld(rules: Sequence[Rule], sources: Mapping[str, frozenset[str]]) -> frozenset[str]:
+    """SHARE-2b. The roll-up and lookup targets that read a key which the
+    viewer does not get from the source (:func:`withheld_keys`). *sources* holds
+    those keys for each source."""
+    return frozenset(str(r.target) for r in rules if r.kind in (ROLLUP, LOOKUP)
+                     and sources.get(str(r.source), frozenset()) & set(source_reads(r)))
 
 
 def with_formulas(hidden: frozenset[str], rules: Sequence[Rule]) -> frozenset[str]:

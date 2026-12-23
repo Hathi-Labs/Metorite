@@ -506,8 +506,9 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(kit) > 60 and "StudioStat" in kit and "FileDrop" in kit and "useToast" in kit, kit
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
     # STU-FILE (dark): the file parts are in ``_STUDIO_FILE_RULES``, only for an org on STUDIO_FILE_UPLOAD_ORGS.
-    # STU-ART (dark): ``AppImage`` gets its rule with the tool that makes a graphic (ART-3, task 6546).
+    # STU-ART (dark): ``AppImage`` is named in ``_STUDIO_ART_RULES``, only for an org on STUDIO_ART_ORGS.
     assert [n for n in kit if n not in words] == ["AppImage", "FileField", "FileView"]
+    assert "AppImage({door,name,alt,fallback,className})" in tp._STUDIO_ART_RULES
     libs = _vendor_specs()
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.

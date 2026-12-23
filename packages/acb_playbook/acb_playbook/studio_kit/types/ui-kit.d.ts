@@ -449,6 +449,7 @@ export interface FieldSpec {
     pad?: number;
     reset?: string;
     system?: string;
+    sensitivity?: string;
 }
 
 export type FieldType = "text" | "longText" | "number" | "money" | "date" | "datetime" | "checkbox" | "select" | "multiSelect" | "person" | "relation" | "file" | "url" | "email" | "phone" | "geo" | "richText" | "rating" | "duration" | "quantity" | "percent" | "barcode" | "autonumber" | "coded";
