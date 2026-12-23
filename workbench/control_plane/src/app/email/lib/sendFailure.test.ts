@@ -98,6 +98,16 @@ describe("email-send-failure-reopens", () => {
     expect(s.composeDefaults?.to).toBe("a@x.test, b@x.test");
     expect(s.composeDefaults?.sendError).toBeUndefined();
   });
+
+  it("Undo keeps the words under a quote mark, and the signature, in the text", async () => {
+    // The split at the first `>` line folded them into the quote, so the
+    // composer added a second signature (WS-17 SG-5b part 2).
+    const text = "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar";
+    const quote = "On Mon, Lee wrote:\n> Hi.\n> Ok to ship?";
+    await useEmailStore.getState().sendEmail({ ...message, bodyText: `${text}\n\n${quote}` });
+    useEmailStore.getState().undoSend();
+    expect(useEmailStore.getState().composeDefaults).toMatchObject({ replyToBody: text, quote });
+  });
 });
 
 describe("email-send-failure-busy-composer", () => {

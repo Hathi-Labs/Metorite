@@ -1,4 +1,5 @@
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
@@ -3604,6 +3605,13 @@ export const agentRunsApi = {
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },
+
+  /** FORGE-STEER: a member steers the running agent (SW-64b). */
+  steer: (runId: string, body: AgentSteerBody) =>
+    call<unknown>(`agent-runs/${encodeURIComponent(runId)}/notices`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** A member writes one `prompt`: an answer, a reply or a Stop. */
   post: (runId: string, body: AgentPromptBody) =>

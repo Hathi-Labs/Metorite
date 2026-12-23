@@ -169,6 +169,7 @@ rollback.
 
 ⚠️ For the same reason, a rollback brings back the old
 `TEAM_CHATS_OFF_ORGS`. A company that support closed since then opens again.
+It also brings back the old `BC_CONNECTOR_ORGS`, so an org that you took out opens again.
 Check it with `infra.sh flags` (`docs/team_chats_runbook.md` §4).
 
 ## 7. What is proven, and where
