@@ -1,5 +1,5 @@
 -- ============================================================================
--- 810: a workflow run that waits for the next WhatsApp message (WB-46b-1)
+-- 816: a workflow run that waits for the next WhatsApp message (WB-46b-1)
 -- ============================================================================
 -- Spec: project-docs/specs/whatsapp_bots.md §14.3, "WB-46b. The second design
 --       pass" (task 6518).
@@ -25,7 +25,7 @@
 -- the pause second, so one transaction with both locks could deadlock with it.
 -- Each statement is idempotent, so a part that ran is safe to run again.
 --
--- The number was taken at build time (R1). On 2026-12-23 main held 803. Check
+-- The number was taken at build time (R1). On 2026-12-23 main held 811. Check
 -- it again at merge.
 --
 -- Idempotent: DROP CONSTRAINT IF EXISTS then ADD, and IF NOT EXISTS.
