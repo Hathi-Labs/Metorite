@@ -960,10 +960,10 @@ def test_r8_a_refused_write_keeps_the_row_staged(world) -> None:
 
 
 def _door(world: Any, action: str, payload: Any, *, preview: bool = False) -> tuple[int, Any]:
-    """The real action door, as Owen. A live call carries the direct proof. A
-    preview call carries ``preview=1``."""
+    """The real action door, as Owen. Each call carries the direct proof. A
+    preview call carries ``preview=1`` too."""
     where = f"/studio/apps/{world.pid}/actions/{action}"
-    headers = {} if preview else {
+    headers = {
         direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, OWEN, "POST", where)}
     request = _Request(payload, headers=headers, path=where,
                        query={"preview": "1"} if preview else None)

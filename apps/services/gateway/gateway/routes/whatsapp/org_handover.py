@@ -303,6 +303,11 @@ async def put_org_handover(
 #   trigger door, not the bus. A start ends the row ``done`` with
 #   ``to_flow``. No start runs the fallback: a task, and no reply. The stale
 #   rule ends a row that stays ``flow_due`` as ``flow_stale`` after 10 minutes.
+# * WB-46b-2, a conversation: when a run of the chat waits for a message, rule
+#   5a claims the row in the same way, and :func:`_rule_5a_resume` resumes the
+#   run in place of a start. While a run of the chat is busy, the row waits as
+#   ``received`` with ``flow_busy``, for 10 minutes at most. A row
+#   also waits behind each older row of its chat, with no such limit.
 # * A row whose transaction raises gets a try (``note_consumer_error``), in a
 #   new short transaction. On the third try it ends ``failed`` with
 #   ``consumer_error``, so a poison row never blocks the newer rows.
@@ -337,6 +342,10 @@ FLOW_CAP = 200
 TEXT_CAP = 2000
 #: A ledger row older than this is too old (rule 1).
 TOO_OLD = timedelta(hours=24)
+
+#: A row this old waits no longer for a run of its chat, and a person gets it
+#: (WB-46b-2, line b). It still waits behind an older row (line a).
+HOLD_MAX = timedelta(minutes=10)
 
 #: The actor of each write of the consumer (D-PM-4), and its ``via`` word.
 ACTOR = "system:whatsapp"
@@ -539,7 +548,7 @@ class Reply:
 @dataclasses.dataclass(frozen=True)
 class FlowStart:
     """One row that rule 5a claimed, for the one ``dispatch_event`` call after
-    the commit (WB-46a). Ids and a time only, never a text, a name or a phone.
+    the commit (WB-46a), or for the resumes in *resumes* (WB-46b-2). Ids and a time only, never a text, a name or a phone.
     The org comes from the pass, never from the message."""
     organization_id: str
     event_pk: str
@@ -547,6 +556,9 @@ class FlowStart:
     chat_id: str
     message_id: str
     received_at: datetime | None = None
+    #: ``(run_id, pause_id)`` of each run that this message resumes (WB-46b-2,
+    #: line c). Empty: the message starts runs.
+    resumes: tuple[tuple[str, str], ...] = ()
 
     def payload(self) -> dict[str, str]:
         """The payload of the event: exactly the four ids of §14.3 WB-46
@@ -694,23 +706,41 @@ async def _on_a_known_thread(
     return True
 
 
+def _may_wait(received_at: datetime | None) -> bool:
+    """True while a row may wait for a run of its chat (:data:`HOLD_MAX`)."""
+    return received_at is not None and datetime.now(UTC) - received_at < HOLD_MAX
+
+
 async def _rule_5a_claim(
     db: Any, org: str, row: Any, msg: Any, chat: Any,
 ) -> tuple[bool, FlowStart | None]:
-    """Rule 5a (WB-46a, §14.3 WB-46): claim the row for a workflow start.
+    """Rule 5a (WB-46a and WB-46b-2, §14.3 WB-46): claim the row for a
+    workflow start or a resume, or hold it for a later pass.
 
     The first item is True when the rule took the row. The second is the
     claimed :class:`FlowStart`, or None when another sweep took the row
-    first. ``(False, None)``: the rule does not match, and rule 6 goes on.
+    first, or when the row is held. ``(False, None)``: the rule does not match,
+    and rule 6 goes on.
 
     The rule matches when the four facts of decision 5 hold, the org is on
     ``WHATSAPP_BOTS_ORGS`` (decision 8), and the number is under
     :data:`FLOW_CAP`. With ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off it reads
     nothing. The cap counts under the capture lock of the number, after the
-    chat row lock, so two passes cannot both pass it."""
+    chat row lock, so two passes cannot both pass it.
+
+    The lines of WB-46b, read under the chat row lock:
+
+    * a: an older row of the chat still waits. This row waits behind it. The
+      oldest row never waits for this line, so each row ends.
+    * b: a claimed row of the chat, or a busy run. The row waits, for
+      :data:`HOLD_MAX` at most. Then a person gets it, and no run does.
+    * c: each run that waits for a message gets it, and no run starts. It
+      needs no published workflow.
+    * d: a run waits only at another gate, so a person gets the message.
+    * e: no live run, so each workflow of the event starts."""
     if not org_events.channel_events_enabled(org):
         return False, None
-    from gateway.routes.workflows import unattended
+    from gateway.routes.workflows import conversation, unattended
     from gateway.routes.workflows.catalog import CHANNEL_EVENT_TYPE, CHANNEL_SOURCE
     from gateway.routes.workflows.triggers import has_event_workflow
 
@@ -723,10 +753,23 @@ async def _rule_5a_claim(
         state = held_state(state, (await task_view(db, chat.handover_task_id)).live)
     if state is not None:
         return False, None
+    # The rows first, then the runs. Another gateway resumes a run and then ends
+    # its row, with no chat lock. So a claimed row that this read does not see
+    # any more means that the next read sees what its run did.
+    older, claimed = await org_events.chat_ahead(
+        db, row.account_id, str(chat.id), str(row.id))
+    runs = await conversation.live_runs(db, str(chat.id))
+    if older or ((claimed or runs.busy) and _may_wait(row.received_at)):
+        await org_events.hold_message_event(db, str(row.id))
+        return True, None
+    if claimed or runs.busy:
+        return False, None  # it waited long enough, so a person gets it
     flow = FlowStart(organization_id=org, event_pk=str(row.id),
                      account_id=str(row.account_id), chat_id=str(chat.id),
-                     message_id=str(msg.id), received_at=row.received_at)
-    if not await has_event_workflow(db, CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload()):
+                     message_id=str(msg.id), received_at=row.received_at,
+                     resumes=runs.waiting)
+    if not flow.resumes and (runs.any or not await has_event_workflow(
+            db, CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload())):
         return False, None
     await org_events.lock_capture(db, row.account_id)
     if await org_events.flow_starts(db, row.account_id) >= FLOW_CAP:
@@ -980,9 +1023,39 @@ async def _fallback(flow: FlowStart) -> str | None:
     return await once()
 
 
+async def _rule_5a_resume(flow: FlowStart) -> list[str]:
+    """Give the message to each run that waits for it (WB-46b-2, line c).
+    Returns the ids of the runs that this call resumed.
+
+    It takes no session. The org is the org of the pass, and the pause ids
+    come from the claim in the same org. ``resume_run`` starts each run once.
+    One resume that raises never stops the others."""
+    from gateway.routes.workflows.catalog import CHANNEL_SOURCE
+    from gateway.routes.workflows.service import resume_run
+
+    won: list[str] = []
+    for run_id, pause_id in flow.resumes:
+        try:
+            out = await resume_run(
+                run_id, resumed_by=f"event:{CHANNEL_SOURCE}",
+                organization_id=flow.organization_id, pause_id=pause_id,
+                message=flow.payload(),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # fail toward a person
+            _log_c.error("whatsapp.handover.resume_raised", error_class=type(exc).__name__,
+                         **_flow_ids(flow, run_id=run_id))
+            continue
+        if out.get("ok") is True:
+            won.append(run_id)
+    return won
+
+
 async def _rule_5a_start(flow: FlowStart) -> str | None:
-    """The one ``dispatch_event`` call of the consumer (WB-46a, rule 5a), and
-    then the end of the row. Returns the end code, or None.
+    """The one ``dispatch_event`` call of the consumer (WB-46a, rule 5a), or
+    the resumes of a conversation (WB-46b-2), and then the end of the row.
+    Returns the end code, or None.
 
     It takes no session, and it calls the door outside every
     ``tenant_session``: the run sessions then take the background gate
@@ -999,11 +1072,15 @@ async def _rule_5a_start(flow: FlowStart) -> str | None:
     from gateway.routes.workflows.triggers import dispatch_event
 
     ids = _flow_ids(flow)
-    started: list[dict[str, str]] = []
+    started: list[Any] = []
     if org_events.channel_events_enabled(flow.organization_id):
         try:
-            started = await dispatch_event(CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload(),
-                                           delivery_key=flow.delivery_key())
+            if flow.resumes:
+                started = await _rule_5a_resume(flow)
+            else:
+                started = await dispatch_event(
+                    CHANNEL_SOURCE, CHANNEL_EVENT_TYPE, flow.payload(),
+                    delivery_key=flow.delivery_key())
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # the door never raises; fail toward a person
@@ -1028,8 +1105,8 @@ async def _rule_5a_start(flow: FlowStart) -> str | None:
 async def consume_org(org: str) -> dict[str, int]:
     """One pass over ONE org, bound for the whole pass. Returns the counts.
 
-    An exception of one row never stops the pass. The replies go out one at
-    a time, so the pass holds at most one connection."""
+    It reads the new rows first, and then the held rows (WB-46b-2). An
+    exception of one row never stops the pass. The replies go out one at a time, so the pass holds at most one connection."""
     counts = {"rows": 0, "replies": 0, "failed": 0, "stale": 0}
     if not org_events.bots_enabled(org):
         return counts
@@ -1038,6 +1115,7 @@ async def consume_org(org: str) -> dict[str, int]:
         async with tenant_session(org) as db:
             counts["stale"] = await org_events.end_stale_replies(db)
             rows = await org_events.open_message_events(db, PASS_LIMIT)
+            rows += await org_events.held_message_events(db, PASS_LIMIT)
         for row in rows:
             if not org_events.bots_enabled(org):
                 break  # the flag went off during the pass

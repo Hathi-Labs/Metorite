@@ -331,7 +331,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     # CH-TEAM-2d-1 (task 6314): the level of a channel post step joins
     # studio-workflows (53 to 54).
     assert "studio_workflow_post_level" in names
-    assert len(names) == 55
+    # BRAIN-4a (task 6662): the saved versions in studio-history (55 to 56).
+    assert "studio_revisions" in names
+    assert len(names) == 56
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -361,6 +363,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-logo"]["tools"])
         # WS-STU STU-ART: the dark graphic pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-art"]["tools"])
+        # BRAIN-4a: the dark history pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-history"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 
