@@ -1169,39 +1169,47 @@ The done-whens:
 
 **WB-46b. The second design pass (2026-12-23, task 4560).** It closes the points E to K of the third Opus audit. Three words have one meaning here:
 
-- A **conversation workflow** has the trigger `channel.message` and a node `wait_for_message`. Only its runs get a `conversation_key`. A workflow with no such node keeps WB-46a: each message starts a run.
+- A **conversation workflow** has the trigger `channel.message` and a node `wait_for_message`. Only its runs get a `conversation_key`. A workflow with no such node keeps WB-46a: each message starts a run, except while a run of the chat is live.
 - A **live run** of a chat has a `conversation_key` of that chat and the status `queued`, `running` or `paused`.
-- A **held row** is a `wa_event` row that stays `received` with the code `flow_busy`. It waits for a later pass.
+- A **held row** is a `wa_event` row that stays `received` with the code `flow_busy`. It waits for a later pass. `wa_event` holds no chat id, so `org_events.py` finds the chat through `wa_messages`, by the `wamid` of the event.
 
-**What rule 5a does with a message.** It runs under the chat row lock, after rules 1 to 5. It reads the live runs of the chat, and it takes the first line that matches:
+**What rule 5a does with a message.** It runs under the chat row lock, after rules 1 to 5. It reads the live runs of the chat, and it takes the first line that matches. Facts 1 to 3 of decision 5 gate the whole table. Fact 4 (a published workflow) gates line e only, so a run that waits still gets its answer after the last workflow goes off.
 
 | # | The chat has | Rule 5a does | The end of the row |
 |---|---|---|---|
-| a | An older held row | It holds this row too, so the messages keep their order | `received`, `flow_busy` |
-| b | A live run in `queued` or `running`, or another row in `running` with `flow_due` | It holds the row | `received`, `flow_busy` |
+| a | An older held row, by `(received_at, id)` | It holds this row too, so the messages keep their order | `received`, `flow_busy` |
+| b | A live run in `queued` or `running`, a live run that is `paused` with no pending pause, or another row in `running` with `flow_due` | It holds the row | `received`, `flow_busy` |
 | c | One or more live runs that wait on `message` | It claims the row, commits, and resumes each of them. It starts no run | `done`, `to_flow` |
 | d | Only live runs that wait on another reason (`approval`, `wait`, `task`) | Nothing. Rule 6 and on take the message, so a person gets it | the end of rules 6 to 10 |
 | e | No live run | It claims the row, commits, and calls `dispatch_event`, as in WB-46a | `done`, `to_flow`, or the fallback |
 
 1. **One conversation at a time (point H).** The chat is the unit, not the workflow. While a run of the chat is live, no other workflow starts on that chat. The row has one end, because lines b to e look at all live runs together. Two conversation workflows that start on one message give two runs, and the next message resumes each one that waits.
-2. **A resume (point F).** Line c claims the row with `running`, `flow_due`, as a start does. Outside the row session, it calls `resume_run` for each pause that it read, with the `pause_id` and the four ids of the message. One resume or more that wins ends the row `done`, `to_flow`. When none wins, for example after the idle sweep, the fallback of rule 5a runs, and a person gets the message. The compare-and-set of `resume_run` starts each run once.
+2. **A resume (point F).** Line c claims the row with `running`, `flow_due`, as a start does. Outside the row session, it calls `resume_run` for each pause that it read, with the `pause_id` and the four ids of the message. Each call has its own `try`, and a raise counts as not won. One resume or more that wins ends the row `done`, `to_flow`. When none wins, for example after the idle sweep, the fallback of rule 5a runs, and a person gets the message. The compare-and-set of `resume_run` starts each run once. A crash between the resume and the end of the row ends the row `flow_stale`, as in WB-46a. This is accepted.
 3. **The cap (point E).** The 200 of WB-46a counts messages that end `to_flow`. A message that resumes a run counts as one, as a message that starts a run does. Past the cap, lines c and e do not match, and the message goes to rule 6 and on. The run that waits then ends at its idle time.
 4. **A run at another gate (point G).** Line d hands the chat to a person. Rules 3 and 4 then take each later message. The run keeps its gate. When it passes the gate and reaches `wait_for_message`, it waits, and the idle sweep ends it.
-5. **A held row (point I).** A pass reads two lists: the 20 oldest open rows that are not held, then the 20 held rows with the oldest `updated_at`. Each new hold writes `updated_at`, so the held rows take turns, and no chat blocks another one. A row that is held 10 minutes after its `received_at` is not held again. Lines a and b then read as no match, and rule 6 and on give the message to a person. A hold adds nothing to `tries`.
+5. **A held row (point I).** A pass reads two lists: the 20 oldest open rows that are not held (`error_code IS DISTINCT FROM 'flow_busy'`, because a new row has no code), then the 20 held rows with the oldest `updated_at`. Each new hold writes `updated_at`, so the held rows take turns, and no chat blocks another one. A row that is held 10 minutes after its `received_at` is not held again. Lines a and b then read as no match, and rule 6 and on give the message to a person. A hold adds nothing to `tries`.
 6. **The guards (point J).**
    - `start_run` takes `conversation_key`. On a conflict, it reads the row by `delivery_key` first. With no such row, it raises the new `ConversationBusy`, a kind of `RunRejected`. `dispatch_event` counts that match as no start, and it writes no skipped run for it. Line b makes this rare, because a claimed row of the chat reads as busy.
    - `resume_run` takes `message`, the four ids. A pause with the reason `message` resumes only with `message` and `pause_id`. Each other pause refuses `message`. The query with no `pause_id` skips the reasons `task` and `message`. So the approval door never opens a conversation.
+   - A run keeps the version that it started with. A new publish does not change it. A disabled workflow stops at the resume only for an org on `WORKFLOW_STOP_ORGS`, as today.
    - A `wait_for_message` node in a run with no `conversation_key` fails with plain words: "This step works only in a WhatsApp conversation." So a Test of the draft and a manual run end there.
-7. **The node.** `wait_for_message` is a gate in `_gate_pause`. The pause row takes the reason `message`, and its snapshot holds `expires_at`. After a resume, the output of the node is the four ids, and the variable `channel_message` holds them too. No text is in the run. Two such nodes in one flow wait for two messages. A flow with two of them on parallel branches is refused at publish, because one message cannot answer two questions.
-8. **The idle sweep.** The scan loop of `scheduler.py` ends each `message` pause past its `expires_at`. It claims the pause (`rejected`) and the run (`cancelled`, `timed_out`) in one transaction, with the same compare-and-set as `resume_run`. It runs for each org, before the list check of `WORKFLOW_UNATTENDED_ORGS`, because it only ends a run. So a flag that goes off leaves no run that waits for ever.
-9. **The editor (point K).** The catalog serves the node only to an org on `WHATSAPP_CHANNEL_EVENTS_ORGS`, as it does the topic. So the palette shows it to those orgs only. WB-47 adds the steps that ask and send.
+7. **The node.** `wait_for_message` is a gate in `_gate_pause`.
+   - `_hold_at_gate` takes its own branch for it, before the park door and the broker door. So it files no proposal and makes no decision.
+   - One transaction writes the pause row (reason `message`) and the run status `paused`. When it fails, the run ends `failed`. The other gates keep their two writes.
+   - `dispatch_event` reads `idle_timeout_minutes` from the trigger and passes it to `start_run` with the key. Each snapshot holds the minutes and `expires_at`, so a second wait has them too. A resume reads the key from the run row.
+   - After a resume, the output of the node is the four ids. `resume_run` also puts them in the run variables as `channel_message`, so the next snapshot keeps them. No text is in the run.
+   - A replay of a `set` node writes its stored output to `vars` again. Today a resume loses it, and each conversation resumes.
+   - Two such nodes in one flow wait for two messages. Publish refuses this node on a branch that is parallel to a gate node (`approval`, `wait`, `human_step`, `wait_for_message`), because only one gate gets a pause row. The two arms of one condition are not parallel.
+8. **The idle sweep.** A scan of its own, which `_scheduler_loop` calls, as it calls `scan_channel_acts`. It ends each `message` pause past its `expires_at`. It claims the pause (`rejected`) and then the run (`cancelled`, `timed_out`) in one transaction, with the same compare-and-set and the same order as `resume_run`. It runs for each org, on the unattended list or not, because it only ends a run. So a flag that goes off leaves no run that waits for ever.
+   - It also frees a key after a crash. A keyed run that is `running` for longer than `RUN_TIMEOUT_SECS` plus one minute since its last start ends `failed`. A keyed run that is `paused` with no pending pause for one minute ends the same way. `reconcile_orphaned_runs` runs only at a start of the gateway, and `runs.py` repairs the answer and not the row.
+9. **The editor (point K).** The catalog serves the node only to an org on `WHATSAPP_CHANNEL_EVENTS_ORGS`. It uses the pattern of the channel post: a meta of its own beside `NODE_TYPE_META`, `node_types_for`, and `UNOFFERED_NODE_TYPES` for the Copilot. So the palette and the search show it to those orgs only. WB-47 adds the steps that ask and send.
 
 **WB-46b is cut in two.** Each part is HIGH and dark behind `WHATSAPP_CHANNEL_EVENTS_ORGS`.
 
-| Slice | Scope | Files |
-|---|---|---|
-| WB-46b-1 | The engine: the migration, the key, the node, the resume with a message and the idle sweep | the migration, `workflows/engine/graph.py`, `engine/handlers.py`, `engine/runner.py`, `workflows/service.py`, `scheduler.py`, `triggers.py`, `catalog.py` (`NODE_TYPE_META`) |
-| WB-46b-2 | The consumer (lines a to e, the held rows) and the editor | `whatsapp/org_handover.py`, `whatsapp/org_events.py`, `workbench/control_plane/src/app/workflows/` (`lib/types.ts`, `lib/nodeVisuals.ts`, `NodePalette.tsx`, `NodeInspector.tsx`, `RunConsole.tsx`) |
+| Slice | Task | Scope | Files |
+|---|---|---|---|
+| WB-46b-1 | 6518 | The engine: the migration, the key, the node, the resume with a message and the idle sweep | the migration, `workflows/engine/graph.py`, `engine/handlers.py`, `engine/runner.py`, `workflows/service.py`, `scheduler.py`, `triggers.py`, `crud.py` (the check of the idle time), `catalog.py`, `packages/acb_skills/acb_skills/studio_tools.py`, `TriggerPanel.tsx` (the idle time) |
+| WB-46b-2 | 6519 | The consumer (lines a to e, the held rows) and the editor | `whatsapp/org_handover.py`, `whatsapp/org_events.py`, `workbench/control_plane/src/app/workflows/` (`lib/types.ts`, `lib/nodeVisuals.ts`, `NodePalette.tsx`, `NodeInspector.tsx`, `RunConsole.tsx`) |
 
 The done-whens of WB-46b-1:
 
@@ -1211,17 +1219,26 @@ The done-whens of WB-46b-1:
 - The approval door, the wait scan, the task scan and the decided scan never resume a `message` pause.
 - A run past its idle time ends `cancelled`, `timed_out`, and its pause ends `rejected`. That holds with the org off the unattended list.
 - A resume under another org finds no run (R8).
+- The node files no proposal and no decision. A failed pause write ends the run `failed`, and the key is free.
+- An idle time out of 1 to 1440 gives 422. The second wait of a run has the idle time of the first.
+- Publish refuses the node beside a parallel gate. A variable of a `set` node before the wait is there after the resume.
+- An org off the flag sees no node in the catalog, the palette and the search.
+- The fences that change: `test_workflows_start_run_org_fence.py` (it must also read `org_handover.py`), `test_workflows_human_step.py`, `test_studio_workflow_tools.py`, `test_workflows_node_offer.py`, `test_wa_handover.py` and `nodeTypes.test.ts`.
 
 The done-whens of WB-46b-2:
 
 - Two messages from one contact continue one run, and start no second run. Two chats get two runs.
-- Each line a to e has a test. Three messages in one second reach the run in their order.
+- Each line a to e has a test. Three messages, each with its own webhook, reach the run in their order. The rows of one webhook share `received_at`, so their order is not fixed.
 - Twenty-five held rows of one chat never stop a message of another chat.
 - A row that is held for 10 minutes goes to a person.
+- A message still reaches a run that waits when no workflow is published any more.
+- One resume that raises never stops the others.
 - The run list shows "Timed out". No message goes to the contact.
-- An org off the flag sees no node in the palette and no change.
+- An org off the flag sees no change.
 
-Fence of both: `tests/unit/test_channel_events_r8.py` (the same file, more tests).
+Fence of both: `tests/unit/test_channel_events_r8.py` (the same file, more tests). The commands: `eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_channel_events_r8.py tests/unit/test_wa_handover_r8.py -rs`. A skip is not a pass.
+
+WB-46b-2 builds on the fallback of task 5515, which locks the chat first and runs rules 3 to 5 again.
 
 **Not in WB-46.** The steps and the template outside the window (WB-47). A goodbye message. Any send to the contact. The group store and its retention (FO-46). The claim of a number (O6).
 
