@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The one file of the Foreman that uses the network. It reads Metorite over
- * MCP, and a tool that is not in READS is refused here. It also sends the one
+ * MCP, and a tool that is not in READS or WRITES is refused here. It also sends the one
  * call of the Foreman, `POST /foreman/sync` (FORGE-7, metorite_forge.md §4.2).
  * Both go through `send`, which holds the one network call of the program.
  *
@@ -11,7 +11,13 @@
 import { TOKEN_RE, metoriteUrl } from './connection.mjs';
 
 /** The only tools that this program may call. Each one is a read. */
-export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run']);
+export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run', 'get_task']);
+
+/**
+ * The one write over MCP (FORGE-STEER): how to reach a session that this Foreman
+ * started. It changes no task and no status.
+ */
+export const WRITES = new Set(['report_session_reach']);
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 20000;
@@ -205,6 +211,25 @@ export function createReader(token) {
     ready = true;
   }
 
+  async function call(name, args) {
+    if (!ready) await open();
+    let m = await post('tools/call', { name, arguments: args });
+    if (m === 'gone') { // the server ended the session: start a new one, one time
+      ready = false;
+      await open();
+      m = await post('tools/call', { name, arguments: args });
+    }
+    const r = m && typeof m === 'object' ? m.result : null;
+    if (!r || typeof r !== 'object') throw new MetoriteError('down');
+    const body = r.structuredContent && typeof r.structuredContent === 'object' ? r.structuredContent : firstObject(r.content);
+    if (r.isError) {
+      const wait = body && Number.isInteger(body.retry_after) && body.retry_after > 0 ? Math.min(900, body.retry_after) : undefined;
+      throw new MetoriteError(wait ? 'busy' : 'down', wait);
+    }
+    if (!body) throw new MetoriteError('down');
+    return body;
+  }
+
   return {
     /**
      * Call one read tool. Returns the object of its result.
@@ -213,22 +238,12 @@ export function createReader(token) {
      */
     async read(name, args = {}) {
       if (!READS.has(name)) throw new MetoriteError('refused');
-      if (!ready) await open();
-      let m = await post('tools/call', { name, arguments: args });
-      if (m === 'gone') { // the server ended the session: start a new one, one time
-        ready = false;
-        await open();
-        m = await post('tools/call', { name, arguments: args });
-      }
-      const r = m && typeof m === 'object' ? m.result : null;
-      if (!r || typeof r !== 'object') throw new MetoriteError('down');
-      const body = r.structuredContent && typeof r.structuredContent === 'object' ? r.structuredContent : firstObject(r.content);
-      if (r.isError) {
-        const wait = body && Number.isInteger(body.retry_after) && body.retry_after > 0 ? Math.min(900, body.retry_after) : undefined;
-        throw new MetoriteError(wait ? 'busy' : 'down', wait);
-      }
-      if (!body) throw new MetoriteError('down');
-      return body;
+      return call(name, args);
+    },
+    /** Call the one write tool. @param {string} name @param {Record<string, unknown>} args @returns {Promise<any>} */
+    async write(name, args) {
+      if (!WRITES.has(name)) throw new MetoriteError('refused');
+      return call(name, args);
     },
   };
 }
