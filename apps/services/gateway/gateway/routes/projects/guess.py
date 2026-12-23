@@ -15,7 +15,7 @@ embed call.
 2. **Like work.** Tasks that share words with the text, and the projects that
    hold them (:func:`like_scores`, over ``similar.tasks_that_share_words``).
 
-:func:`rank` joins the two scores of a project, so two signals that agree
+:func:`standings` joins the two scores of a project, so two signals that agree
 count for more than one.
 
 **What can show.** Only the projects of ``core.company_task_homes``: visible
@@ -164,45 +164,66 @@ def like_scores(words: Sequence[str], tasks: Sequence[SharedTask]) -> dict[str, 
 # ── The answer ──────────────────────────────────────────────────────────────
 
 
-def rank(homes: Sequence[Any], by_name: dict[str, Score],
-         by_task: dict[str, Score]) -> dict[str, Any]:
-    """The body of the answer (§9f.5) from the two signals."""
+class Standing(NamedTuple):
+    """One project of the answer, with its joined score and its two signals."""
+
+    score: float
+    home: Any
+    by_name: Score
+    by_task: Score
+
+
+def standings(homes: Iterable[Any], by_name: dict[str, Score],
+              by_task: dict[str, Score]) -> list[Standing]:
+    """The projects at :data:`WEAK_SCORE` or more, best first."""
     none = Score(0.0, ())
-    scored: list[tuple[float, str, Any]] = []
+    out: list[Standing] = []
     for home in homes:
-        a = by_name.get(str(home.id), none).value
-        b = by_task.get(str(home.id), none).value
-        joined = round(1 - (1 - a) * (1 - b), 3)
-        if joined >= WEAK_SCORE:
-            scored.append((joined, str(home.id), home))
-    if not scored:
+        a, b = by_name.get(str(home.id), none), by_task.get(str(home.id), none)
+        score = round(1 - (1 - a.value) * (1 - b.value), 3)
+        if score >= WEAK_SCORE:
+            out.append(Standing(score, home, a, b))
+    return sorted(out, key=lambda s: (-s.score, str(s.home.name or "").lower(), str(s.home.id)))
+
+
+def is_strong(found: Sequence[Standing], *, score: float = STRONG_SCORE,
+              lead: float = STRONG_LEAD) -> bool:
+    """True when the first project reaches *score* and leads by *lead*."""
+    if not found or found[0].score < score:
+        return False
+    second = found[1].score if len(found) > 1 else 0.0
+    return round(found[0].score - second, 3) >= lead
+
+
+def answer_of(found: Sequence[Standing]) -> dict[str, Any]:
+    """The body of the answer (§9f.5)."""
+    if not found:
         return {"strength": "none", "project": None, "why": None, "others": []}
-    scored.sort(key=lambda s: (-s[0], str(s[2].name or "").lower(), s[1]))
-    first, project_id, home = scored[0]
-    lead = first - (scored[1][0] if len(scored) > 1 else 0.0)
-    strong = first >= STRONG_SCORE and round(lead, 3) >= STRONG_LEAD
-    name, like = by_name.get(project_id, none), by_task.get(project_id, none)
-    kind, why = ("name", name) if name.value >= like.value else ("similar", like)
+    first = found[0]
+    named = first.by_name.value >= first.by_task.value
     return {
-        "strength": "strong" if strong else "weak",
-        "project": {"id": project_id, "name": home.name},
-        "why": {"kind": kind, "words": list(why.words)},
-        "others": [{"id": other_id, "name": other.name}
-                   for _score, other_id, other in scored[1:1 + MAX_OTHERS]],
+        "strength": "strong" if is_strong(found) else "weak",
+        "project": {"id": str(first.home.id), "name": first.home.name},
+        "why": {"kind": "name" if named else "similar",
+                "words": list((first.by_name if named else first.by_task).words)},
+        "others": [{"id": str(s.home.id), "name": s.home.name}
+                   for s in found[1:1 + MAX_OTHERS]],
     }
 
 
-async def guess_project(
+async def guess_standings(
     db: Any, vis: Visibility, text: str, *, exclude_task_ids: Collection[str] = (),
-) -> dict[str, Any]:
-    """The guess for *text*, as the member of *vis*. It writes nothing.
+) -> list[Standing]:
+    """The projects for *text*, best first, as the member of *vis*. It writes
+    nothing.
 
     *exclude_task_ids* is for the eval only. The route never takes it."""
     homes = await company_task_homes(db, vis)
+    if not homes:
+        return []
     words = telling_words(text)
-    tasks = (await tasks_that_share_words(db, vis, words, exclude_task_ids=exclude_task_ids)
-             if homes else [])
-    return rank(homes, name_scores(text, homes), like_scores(words, tasks))
+    tasks = await tasks_that_share_words(db, vis, words, exclude_task_ids=exclude_task_ids)
+    return standings(homes, name_scores(text, homes), like_scores(words, tasks))
 
 
 # ── The route ───────────────────────────────────────────────────────────────
@@ -235,7 +256,8 @@ async def guess_my_project(
     started = time.perf_counter()
     try:
         async with _tenant_session() as db:
-            answer = await guess_project(db, await resolve_visibility(db, user), payload.text)
+            vis = await resolve_visibility(db, user)
+            answer = answer_of(await guess_standings(db, vis, payload.text))
     except StatementError as exc:
         # The error text of a failed statement holds its binds, and the binds
         # hold the words of the member. The log must not (§9f.5 item 7).
@@ -258,9 +280,12 @@ __all__ = [
     "TEXT_CHARS",
     "WEAK_SCORE",
     "Score",
-    "guess_project",
+    "Standing",
+    "answer_of",
+    "guess_standings",
+    "is_strong",
     "like_scores",
     "name_scores",
-    "rank",
     "require_plain_flow",
+    "standings",
 ]

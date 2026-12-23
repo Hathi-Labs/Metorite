@@ -26,8 +26,8 @@ def _homes(*names: str) -> list[SimpleNamespace]:
 
 
 def _rank(text: str, homes: list, tasks: tuple = ()) -> dict:
-    return guess.rank(homes, guess.name_scores(text, homes),
-                      guess.like_scores(telling_words(text), tasks))
+    return guess.answer_of(guess.standings(
+        homes, guess.name_scores(text, homes), guess.like_scores(telling_words(text), tasks)))
 
 
 def test_a_whole_name_in_the_text_is_strong_and_says_why() -> None:

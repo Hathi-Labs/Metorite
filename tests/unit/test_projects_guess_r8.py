@@ -71,9 +71,9 @@ from tests.unit.test_task_vectors_r8 import _member_of
 pytestmark = _DB_GATE
 
 DOMAIN = "pf2-r8.test"
-#: O owns the projects. M is the caller, with no `data:org:read`. X is a second
+#: OWNER made the projects. M is the caller, with no `data:org:read`. X is a second
 #: member of the same organization. B is a member of the second one.
-O, M, X, B = (f"{n}@{DOMAIN}" for n in ("owner", "member", "other", "foreign"))
+OWNER, M, X, B = (f"{n}@{DOMAIN}" for n in ("owner", "member", "other", "foreign"))
 #: The text of each hidden case. A hidden project has this name, and a hidden
 #: task has this title.
 TEXT = "Quasar turbine overhaul"
@@ -105,13 +105,13 @@ def _set(w: Any, node: dict, **columns: Any) -> dict:
 
 
 def _node(w: Any, parent: dict | None, name: str, *, grant: str | None = None,
-          org: str | None = None, owner: str = O, **columns: Any) -> dict:
+          org: str | None = None, owner: str = OWNER, **columns: Any) -> dict:
     return _set(w, project(w.p, org or w.p.org_a, owner, parent=parent, grant=grant),
                 name=name, **columns)
 
 
 def _task(w: Any, node: dict, title: str = TEXT, *, assignee: str | None = None,
-          category: str = "todo", org: str | None = None, owner: str = O) -> str:
+          category: str = "todo", org: str | None = None, owner: str = OWNER) -> str:
     return task(w.p, org or w.p.org_a, owner, node, title=title, assignee=assignee,
                 category=category)
 
@@ -121,11 +121,11 @@ def world(promoted):
     p = promoted
     _agent_board_r8._NUMBER[0] = max(_agent_board_r8._NUMBER[0], 5_000_000)
     ns = SimpleNamespace(p=p, made=[])
-    for email in (O, M, X):
+    for email in (OWNER, M, X):
         _member_of(p, email, p.org_a)
     _member_of(p, B, p.org_b)
     ns.m = _principal(M, p.org_a, unrestricted=False)
-    ns.admin = _principal(O, p.org_a)
+    ns.admin = _principal(OWNER, p.org_a)
     ns.b = _principal(B, p.org_b, unrestricted=False)
     return ns
 
@@ -363,10 +363,11 @@ def test_r8_a_left_out_task_is_not_its_own_like_task(w: Any) -> None:
     tid = _task(w, w.pumps)
 
     async def with_it(db: Any, vis: Any) -> Any:
-        return await guess.guess_project(db, vis, TEXT)
+        return guess.answer_of(await guess.guess_standings(db, vis, TEXT))
 
     async def without(db: Any, vis: Any) -> Any:
-        return await guess.guess_project(db, vis, TEXT, exclude_task_ids=[tid])
+        return guess.answer_of(
+            await guess.guess_standings(db, vis, TEXT, exclude_task_ids=[tid]))
     assert _ids(_in_session(w, w.m, with_it)) == [w.pumps["id"]]
     assert _in_session(w, w.m, without) == NOBODY
 
@@ -432,3 +433,37 @@ def test_r8_the_log_and_an_error_hold_no_text(w: Any, monkeypatch, caplog) -> No
         _post(w, w.m, {"text": TEXT})
     assert "no_such_column" in str(caught.value), "the statement did fail"
     assert "Quasar" not in str(caught.value)
+
+
+# ── 5. The eval (`scripts/eval_project_guess.py`) ───────────────────────────
+
+
+def test_r8_the_eval_counts_and_prints_no_title_and_no_name(w: Any) -> None:
+    """Two tasks with one title in one project find each other. A lone title
+    finds nothing, because the task under test is left out."""
+    from scripts import eval_project_guess as ev
+
+    for _ in range(2):
+        _task(w, w.pumps, owner=OWNER)
+    _task(w, w.site, "Solitary unicorn banner", owner=OWNER)
+
+    async def go() -> Any:
+        async with _session(w.p):
+            return await ev.run([w.p.org_a], sample=50, seconds=120)
+    asked, notes = asyncio.run(go())
+    assert len(asked) == 3 and notes["organizations"] == 1
+    assert sorted(a.place for a in asked) == [-1, 0, 0]
+    lines = ev.report(asked, notes)
+    assert "strong: 66.7% (2/3)" in lines and "strong and right: 100.0% (2/2)" in lines
+    said = "\n".join(lines).lower()
+    for secret in ("quasar", "unicorn", "pump", "website", DOMAIN, w.pumps["id"], w.p.org_a):
+        assert secret.lower() not in said
+
+
+def test_the_eval_refuses_a_database_on_another_host(monkeypatch, capsys) -> None:
+    from scripts import eval_project_guess as ev
+
+    monkeypatch.setattr(get_settings(), "database_url",
+                        "postgresql+psycopg://u:p@db.example.test/x", raising=False)
+    assert ev.main([]) == 2
+    assert "example" not in capsys.readouterr().out
