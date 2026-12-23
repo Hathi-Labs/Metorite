@@ -8,7 +8,7 @@
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
-> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it. **Built, not merged, MIQ-9e** (task 6500, 2026-12-23): two equal orders with no number, more than 21 days apart, are two facts, and a number takes the equal facts with none of its mail and its thread (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it. **Built, not merged, MIQ-9e** (task 6500, 2026-12-23): two equal orders with no number, more than 21 days apart, are two facts, and a fact with a number and an equal one with none count once in one mail and in one thread (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -387,25 +387,29 @@ A mail with no date is in no period. The answer gives the count of those facts a
 
 With no match, the fact is a new order, and it opens a new group. The key of that group ends with a hash of the Message-ID. With no Message-ID it ends with the UTC date of the mail, and with no date with the id of the mail. A row of before keeps its key, and it still takes its reminders.
 
-**A number takes the fact with none.** An order with its number in a PDF, and a chase that repeats the amount alone, is one order. So a fact with a number takes each equal fact with none in these two cases:
+**A number and the fact with none.** An order with its number in a PDF, and a chase that repeats the amount alone, is one order. So a fact with a number and an equal fact with none are one row in these two cases:
 
 - **One mail (F1).** The two facts come from two sources: the body and a file, or two files.
 - **One real thread.** The two facts come from two mails. The source does not matter, so a body and a body join, because a chase is body text. An empty thread id is no thread.
 
-This step goes before steps 1 to 4 above. One row stays, and the order of the two writes does not matter. "We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO.
+This step goes before steps 1 to 4 above. **The fact with the higher confidence stays, and with equal confidence the one with the number.** "We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO. A scan that OCR reads badly (0.3) never takes the place of a clear body (0.9). The row then has no number, and it has the right due date.
+
+The rule is the same in each order of the writes. When the weak number came first, the clear fact takes its place. A second read of the weak fact finds the clear row and joins it again.
+
+With two weak numbers of one amount in the thread, a clear chase takes the place of neither one, because they can be two orders. It joins one of them.
 
 These cases stay apart:
 
 - Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
 - One source of one mail that gives the fact with and without a number.
 - Two mails in two threads, also inside 21 days.
-- A fact with no number that the member marked as done or dismissed. No later mail and no new version removes it.
+- A fact with no number that the member marked as done or dismissed, and then a number with the same or a higher confidence. No later mail and no new version removes a row with a mark.
 
 **Which replies join.** The sender rule is the one of the key of a fact with a number: the domain of the sender. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
 
-The row that stays is the whole fact with the number: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number. A number from a scan keeps "check this", also when the body was clear. The counts `kept` and `deleted` of the write log show the join.
+The row that stays is one whole fact: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number with the same confidence. A number is lost when only the weak fact gives it. The counts `kept` and `deleted` of the write log show the join.
 
-⚠️ The date moves too. When the PO of January takes the fact of December, the order counts in January. A period of December then no longer holds it.
+⚠️ The date moves too. When the PO of January takes the fact of December, the order counts in January. A period of December then no longer holds it. The same is true when a clear chase takes the place of a weak scan.
 
 **The window does not slide.** A fact that joins a group leaves no trace. So the code can compare a mail only with the mail of the stored row. Take three equal facts on day 0, 15 and 30, each in its own thread:
 
@@ -438,7 +442,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 5. The two orders in two pooled mailboxes, with the same Message-IDs, count as 2 in All inboxes.
 6. The order of the writes does not change points 1 and 5. The table above holds for three facts.
 7. A row with an old key takes its reminder and keeps its key. An order after 30 days gets its own row.
-8. A body with no number and a file with a number are 1 row in one mail, and it keeps its number. The same holds for two mails of one thread, in each order. In two threads they are 2 rows.
+8. A body with no number and a file with a number are 1 row in one mail. The same holds for two mails of one thread, in each order. The higher confidence stays, and with equal confidence the number. In two threads they are 2 rows.
 9. Two equal facts of one source of one mail, with and without a number, stay 2 rows.
 10. A mail with no date gives 1 row.
 11. A fact of another mailbox, or of another organization, never matches.
@@ -452,6 +456,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high: a number that comes again in a second thread keeps its row in the first thread. A chase with no number in the second thread is then a second fact.
 - Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
 - Too high or right, by the order of the writes: a reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.
+- Too high: a clear body joined an equal fact of another thread, so it has no row. A weak scan of the same mail then makes its own row.
+- Too low: a clear fact with no number came first, or took the place of a weak number. Each later equal number of the thread then joins it or takes its place, also when there are two orders.
 - Too low: a new order with no number in the thread of an old order with a number and the same amount.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
