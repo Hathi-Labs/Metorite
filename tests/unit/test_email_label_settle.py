@@ -811,17 +811,14 @@ _WRITERS = ("fix", "reply", "rules", "done", "dismiss", "task")
 #: (``test_a_slow_sign_in_beats_a_later_write_known_limit``). EM-T4a-3 PR 5 and
 #: EM-T4a-4 take these pairs out.
 _STILL_WRONG = {frozenset(p) for p in (
-    ("dismiss", "done"), ("dismiss", "rules"), ("dismiss", "task"),
-    ("done", "rules"))}
+    ("dismiss", "done"), ("dismiss", "rules"), ("done", "rules"))}
 
 
-def test_the_matrix_excuses_no_pair_with_the_fix_or_the_reply():
-    """In the orders of the matrix only. It says nothing about other orders. A
-    closed task is wrong beside a dismiss only: ``_reconcile_labels_bg`` reads
-    the labels before it waits for a row (EM-T4a-4, task 599)."""
-    assert not {"fix", "reply"} & set().union(*_STILL_WRONG)
-    assert [p for p in _STILL_WRONG if "task" in p] == [
-        frozenset(("dismiss", "task"))]
+def test_the_matrix_excuses_no_pair_with_a_split_writer():
+    """In the orders of the matrix only. It says nothing about other orders.
+    The three split writers are the Fix, the reply and, since task 6520, the
+    tick of a task."""
+    assert not {"fix", "reply", "task"} & set().union(*_STILL_WRONG)
 
 
 @_DB_GATE
@@ -1440,24 +1437,27 @@ class TestTheLabelsOnPostgres:
 
     # ── the known limits: each test asserts the wrong end of today ──
 
-    @pytest.mark.parametrize("second", ["fix", "reply"])
-    @pytest.mark.parametrize("first,held_on", [
-        ("dismiss", False), ("dismiss", True), ("done", False)])
+    @pytest.mark.parametrize("second,first,held_on", [
+        *((s, f, h) for s in ("fix", "reply") for f, h in (
+            ("dismiss", False), ("dismiss", True), ("done", False))),
+        ("task", "dismiss", False), ("task", "dismiss", True)])
     async def test_a_slow_sign_in_beats_a_later_write_known_limit(
             self, first, held_on, second, world, monkeypatch):
         """⚠️ A known limit, as on main. The label job of a dismiss, or of a
         Done by hand with the flag off, is slow at its sign-in. A Fix or a reply
         runs whole meanwhile. The older job writes last. EM-T4a-4 (task 599)
         splits ``_reconcile_labels_bg``, and it must turn this test around: the
-        label is then "Awaiting Reply"."""
+        label is then "Awaiting Reply". A tick has the same limit beside a slow
+        dismiss, and the label is then "Done"."""
         w = world
         _flag(monkeypatch, held_on)
         self._quick(w, monkeypatch)
         w.provider.during = ("authenticate", lambda: (
             self._fix(w, "AWAITING_REPLY") if second == "fix"
-            else self._reply(w)))
+            else self._writer(w, second, first)))
         await self._writer(w, first, second)
-        assert self._status(w)[0] == "AWAITING"
+        assert self._status(w)[0] == (
+            "DONE" if second == "task" else "AWAITING")
         assert self._all(w) == {"FYI" if first == "dismiss" else "Done"}
 
     # ── the tick of a task from an email (task 6520) ──

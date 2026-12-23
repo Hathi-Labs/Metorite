@@ -2559,12 +2559,12 @@ The case of the other status exists because some automated writers bring no labe
 | Fix or reply, with a Done by hand | Wrong with the flag off. With the flag on, a Fix after a Done left an old label at the provider | Right, when the sign-in of the Done is quick. ⚠️ With the flag off, wrong when it is slow and a Fix or a reply runs whole meanwhile, as on main (task 599) |
 | Dismiss and a Done by hand | Wrong with the flag off. With the flag on, a dismiss after a Done leaves an old label at the provider | The same as main |
 | Dismiss and the rules job | Wrong: two labels | The same as main |
-| Dismiss, and then a closed task | Wrong: two labels | The same as main. The dismiss reads the labels before it waits for a row (task 599) |
+| Dismiss, and then a closed task | Wrong: two labels | Right, when the sign-in of the dismiss is quick (task 6520). ⚠️ Wrong when it is slow and a tick runs whole meanwhile, as on main (task 599) |
 | Done by hand, and then the rules job | Wrong with the flag off: two labels | The same as main |
 | Rules job and a closed task, flag on | 🔴 Both wait for 10 minutes, or two labels | Right, in both orders, with the flag on and off (task 6520) |
 | Done by hand and a closed task | Right | Right |
 
-In the orders of this test, each pair that is still wrong has no Fix and no reply in it. Its writers read the labels before they wait for a row. PR 5 splits the rules job. EM-T4a-4 (task 599) splits `_reconcile_labels_bg`. They must use `label_settle`, and then they leave `_STILL_WRONG` in the test.
+In the orders of this test, each pair that is still wrong has no Fix, no reply and no tick in it. Its writers read the labels before they wait for a row. PR 5 splits the rules job. EM-T4a-4 (task 599) splits `_reconcile_labels_bg`. They must use `label_settle`, and then they leave `_STILL_WRONG` in the test.
 
 🔨 **BUILT in task 6520: the tick of a task from an email waits for no mail row.** Before it, the rules job and a tick could wait for each other for 10 minutes. The rules job held the message rows and waited for the status row. The tick held the status row in one session, and it waited in a second session for the message rows. Postgres saw no deadlock, because one of the two waits was in the application. Then the database ended the idle transaction (`_IDLE_IN_TXN_TIMEOUT_MS`), and the tick of the member was lost.
 
