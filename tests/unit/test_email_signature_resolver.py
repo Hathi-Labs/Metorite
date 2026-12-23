@@ -1864,7 +1864,9 @@ def test_6608_a_sentence_goes_out_unchanged_with_one_signature(
 @pytest.mark.parametrize("line", [
     f"Thanks, {_NAME}", f"Cheers {_NAME}", f"-- {_NAME}", f"{_NAME} (mobile)", f"{_NAME}.",
     f"{_NAME} Acme Ltd +91 98450 12345", f"{_NAME} \u0915\u0932", f"{_NAME} \u7530\u4e2d",
-    f"{_NAME} \u01c5", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
+    f"{_NAME} \u01c5", f"{_NAME} ravi@example.com", f"{_NAME} www.example.com",
+    f"{_NAME} contoso.com", f"{_NAME} mobile: +91 98450", f"{_NAME} tel:+91", f"{_NAME} m/98450",
+    f"{_NAME} ravi@localhost", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
     f"Please ask {_NAME}.",  # a named limit, as on main
     f"{_NAME}'s team will call.",  # a named limit, as on main
     f"{_NAME} Singh will call.",  # a named limit, as on main
@@ -1884,6 +1886,22 @@ def test_6608_a_form_of_two_lines_counts_before_a_word() -> None:
     body = "Hi.\n\nRavi Kumar\nAcme in Pune"
     forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
     assert drafting._signed_draft(forms, body, "new") == body
+
+
+@pytest.mark.parametrize("rest", [
+    "will.", "will...", "will, a.b", "will write to ravi@example.com", "from Contoso: Pune",
+    "will\n@home", "calls\u00a0at 5:30", "will\r\nx.y",
+])
+def test_6608_only_the_next_word_can_be_a_contact_word(rest: str) -> None:
+    """A dot at the end of a word is no inner dot, and a contact word later on
+    the line, or on the next line, does not make the sentence a contact line."""
+    for box in ("pasted", "full"):
+        forms, body = _NAME_BOXES[box], f"{_NAME} {rest}"
+        assert drafting._signed_draft(forms, body, "new") == f"{body}\n\n{forms.full}"
+        html = f"<p>{body.replace(chr(10), '<br>')}</p>"
+        assert sig.sign_html(_NAME, html) != html
+    contact = f"<p>{_NAME} <a href='mailto:ravi@example.com'>ravi@example.com</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
 
 
 def test_6608_a_live_text_and_a_reflowed_name_take_the_rule() -> None:
@@ -1941,7 +1959,8 @@ def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
     import re
 
     rnd = random.Random(6608)
-    parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will", "\u00e9vite",
+    parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will.", "\u00e9vite",
+             " ravi@example.com", " contoso.com", " tel:", " and/or",
              "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
              "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
     forms, differ = _NAME_BOXES["pasted"], 0
@@ -1953,9 +1972,11 @@ def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
         if now == main:
             continue
         differ += 1
-        assert re.search(rf"{_NAME}[ \u00a0]+[a-z\u00e9]", body), body
+        goes_on = (r"[ \u00a0]+(?=[a-z\u00e9])"
+                   r"(?![^ \u00a0\r\n]*(?:[@:/]|[^\W_]\.[^\W_]))")
+        assert re.search(_NAME + goes_on, body), body
         if now[0] != body:  # signed now: no match of the form counted
-            assert not re.search(rf"{_NAME}(?![ \u00a0]+[a-z\u00e9])", body), body
+            assert not re.search(f"{_NAME}(?!{goes_on})", body), body
     assert differ > 100
 
 

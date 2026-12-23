@@ -25524,9 +25524,13 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 The text "Ravi Kumar will call you at five." then held the signature, so the mail went out with
 none, and the HTML had the signature block inside the sentence.
 
-- **The rule.** A match of a form of ONE line does not count when white space and then a small letter
-  follow it on the same line. Each other match counts as before. A form of two or more lines counts
+- **The rule.** A match of a form of ONE line does not count when white space and then a word with
+  a small first letter follow it on the same line. Each other match counts as before. A form of two or more lines counts
   everywhere. The text is signed when any match counts, and the HTML swap takes the first one.
+- **A contact word is no sentence.** The match counts when that one next word holds `@`, `:` or `/`,
+  or a dot with a letter or a digit on both sides. So "Ravi Kumar ravi@example.com",
+  "Ravi Kumar contoso.com" and "Ravi Kumar mobile: +91…" stay signed. The dot in "will." is no
+  inner dot.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
   copy. `signatureCases.json` runs both.
 - **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
@@ -25543,12 +25547,13 @@ none, and the HTML had the signature block inside the sentence.
 - **Known limit, as on main.** "Please ask Ravi Kumar.", "Ravi Kumar's team will call" and a
   sentence that goes on after a line end still count as signed. Such a mail has no signature.
 - **Known limit, as on main.** A sentence whose next word starts with a capital ("Ravi Kumar Singh
-  will call") still counts as signed. So does one that goes on in a script with no case. The rule
+  will call") still counts as signed. So does one that goes on in a script with no case, or with a word such
+  as "says:" or "and/or". The rule
   takes only a small letter (Unicode `Ll`), because "Ravi Kumar Acme Ltd" is a contact line. A
   second signature is worse than a missing one.
 - **Known limit, the one new cost.** A contact line that goes on with a small letter gets a second
-  signature when the form is only the name. Examples are "Ravi Kumar from Contoso" and
-  "Ravi Kumar ravi@example.com" on one line.
+  signature when the form is only the name and the next word is no contact word. An example is
+  "Ravi Kumar from Contoso".
 - Fences: section 12 of `test_email_signature_resolver.py`, and
   `test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence` in `test_email_draft_kind_r8.py`
   (R8).

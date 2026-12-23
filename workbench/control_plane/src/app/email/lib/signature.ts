@@ -92,11 +92,20 @@ export async function getSignatureText(
 // Both read a match by `firstHeld`, the copy of `_first_held` in
 // `signature.py`. `signatureCases.json` runs the two (task 6608).
 
-/** White space and then a small letter, on one line. A capital can start the
- *  next part of a contact line ("Ravi Kumar Acme Ltd"), so it does not count.
- *  The list of the white space is the one of the server, because `\s` differs
- *  between the two languages. */
-const GOES_ON = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+\p{Ll}/uy;
+/** White space and then the next word, on one line. The list of the white space
+ *  is the one of the server, because `\s` differs between the two languages. */
+const NEXT_WORD = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+([^ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\r\n]+)/uy;
+/** A word of a contact line: an address, a link, a domain or a label. */
+const CONTACT_WORD = /[@:/]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
+
+/** True when the sentence goes on at `end`: the next word has a small first
+ *  letter and is no contact word. "Ravi Kumar Acme Ltd" and "Ravi Kumar
+ *  ravi@example.com" can be contact lines, so they stay signed. */
+function goesOn(body: string, end: number): boolean {
+  NEXT_WORD.lastIndex = end;
+  const word = NEXT_WORD.exec(body)?.[1] ?? "";
+  return /^\p{Ll}/u.test(word) && !CONTACT_WORD.test(word);
+}
 
 /** The index of the first match of `sig` that counts, or -1. A signature can
  *  be only a name. A form of one line does not count when the sentence goes on
@@ -104,13 +113,9 @@ const GOES_ON = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+\p{Ll}/uy;
  *  "Thanks, Ravi Kumar" and "Ravi Kumar (mobile)". */
 function firstHeld(body: string, sig: string): number {
   if (!sig) return -1;
-  const goesOn = (end: number) => {
-    GOES_ON.lastIndex = end;
-    return GOES_ON.test(body);
-  };
   let at = body.indexOf(sig);
   if (sig.includes("\n")) return at;
-  while (at >= 0 && goesOn(at + sig.length)) at = body.indexOf(sig, at + 1);
+  while (at >= 0 && goesOn(body, at + sig.length)) at = body.indexOf(sig, at + 1);
   return at;
 }
 
