@@ -21,9 +21,9 @@ with no ``org`` grant, so a person with no grant is not in the project.
   ``test_a_member_assigns_a_member``.
 * A8. ``assignees.py``: the order is ``name`` only.
   ``test_a_member_is_not_lost_behind_the_cap``.
-* A10. ``tree.py`` ``delete_grant``: no ``holds_tasks`` test, or no role test.
+* A10. ``tree.py`` ``delete_grant``: no ``got_tasks`` test, or no role test.
   ``test_undo_keeps_a_membership_in_use``.
-* A11. ``assignees.py`` ``_picker_scope``: a hidden project raises.
+* A11. ``assignees.py`` ``picker_scope``: a hidden project raises.
   ``test_members_come_first_and_the_rest_say_so``.
 * A12. ``personal.py``: no ``members_added`` in the answer of organize.
   ``test_the_delegate_decision_names_who_joined``.
@@ -190,6 +190,12 @@ class TestTheAssign:
     async def test_undo_keeps_a_membership_in_use(self, on):
         t = _closed(on)
         one, two = m._task(on, t, t.sub), m._task(on, t, t.sub)
+        # A task from before the membership is no use of it.
+        with on.admin.begin() as c:
+            c.execute(m.text(
+                "INSERT INTO pm_task_assignees (task_id, assignee, assigned_by, assigned_at)"
+                " VALUES (CAST(:t AS uuid), :w, :w, now() - interval '1 day')"),
+                {"t": m._task(on, t, t.sub), "w": OUT})
         [grant] = (await _put(on, m.PADMIN, one, OUT)).json()["members_added"]
         path = f"/nodes/{t.sub}/grants/{grant['grant_id']}?only_if_unused=true"
 

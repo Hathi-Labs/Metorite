@@ -129,8 +129,16 @@ async def test_a_bulk_card_names_the_project_that_refuses(monkeypatch) -> None:
         [{"project_id": "mine", "assignees": [NEW.upper()]}], [NEW]) == {}
 
 
-async def test_the_my_tasks_delegate_says_who_joined() -> None:
+async def test_my_tasks_says_who_joined(monkeypatch) -> None:
     core = pytest.importorskip("skill_my_tasks.core")
+
+    async def request(method: str, path: str, **_kw: Any) -> Any:
+        extra = {"members_added": [{"subject": NEW}]} if method != "GET" else {}
+        return {"id": UUID, "title": "T", "project_id": UUID, "rows": [], **extra}
+    monkeypatch.setattr(core, "_request", request)
+    assert NEW in await core.my_tasks_organize(
+        UUID, "delegate", assignee_name="N", assignee_email=NEW)
+    assert NEW in await core.my_tasks_delegate(UUID, "N", assignee_email=NEW, project_id=UUID)
     assert NEW in core._joined_line({"members_added": [{"subject": NEW}]})
     assert core._joined_line({}) == core._joined_line(None) == ""
 

@@ -1142,7 +1142,7 @@ export async function lensMoveTask(
   taskId: string,
   req: LensMoveRequest,
 ): Promise<Raw> {
-  return post(`tasks/${taskId}/move`, {
+  const moved = await post(`tasks/${taskId}/move`, {
     ...(req.projectId ? { project_id: req.projectId } : {}),
     ...(req.customFields ? { custom_fields: req.customFields } : {}),
     // `undefined` and `[]` are DIFFERENT here: undefined leaves the assignees
@@ -1151,6 +1151,8 @@ export async function lensMoveTask(
     ...(req.assignees === undefined ? {} : { assignees: req.assignees }),
     ...(req.includeSubtasks ? { include_subtasks: true } : {}),
   });
+  announceJoined(moved);
+  return moved;
 }
 
 /** What `POST /projects/tasks/{id}/nudge` answers. */

@@ -1770,8 +1770,10 @@ async def my_tasks_organize(
                             "email": assignee_email or None}
     item = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     mine = await _my_project_ids()
+    # Before the status write, which reads the item again.
+    joined = _joined_line(item)
     tail = await _status_tail(item, status, mine)
-    return f"Organized → {_fmt_item(item, mine)}{tail}"
+    return f"Organized → {_fmt_item(item, mine)}{tail}{joined}"
 
 
 async def _status_tail(

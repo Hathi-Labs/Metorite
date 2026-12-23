@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { onJoined } from "./joined";
-import { lensDelegateItem, lensOrganize, lensPatchItem } from "./lens";
+import { lensDelegateItem, lensMoveTask, lensOrganize, lensPatchItem } from "./lens";
 
 const NOTICE = "Added b@x.io to the project. Remove them in Share.";
 const row = { id: "t1", title: "T", project_id: "p1", assignees: [] };
@@ -16,13 +16,14 @@ function answers(added: boolean) {
     : {};
   vi.stubGlobal("fetch", vi.fn(async (url: string) =>
     new Response(JSON.stringify(
-      /\/(assignees|organize)$/.test(url) ? { ...row, ...extra } : row,
+      /\/(assignees|organize|move)$/.test(url) ? { ...row, ...extra } : row,
     ), { status: 200, headers: { "Content-Type": "application/json" } })));
 }
 
 const DOORS = {
   delegate: () => lensDelegateItem("t1", { assignee: { name: "B", email: "b@x.io" } }),
   patch: () => lensPatchItem("t1", { assignees: [{ name: "B", email: "b@x.io" }] }),
+  move: () => lensMoveTask("t1", { projectId: "p2", assignees: ["b@x.io"] }),
   organize: () => lensOrganize("t1", { kind: "delegate" } as never),
 };
 

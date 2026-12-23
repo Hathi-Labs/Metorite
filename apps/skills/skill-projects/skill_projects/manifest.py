@@ -1070,6 +1070,15 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # PJM-4 (one_projects_app.md §9g.3 rule 10).
+    ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
+        "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
+                          "an assign, and its card asks before each removal.",
+    },
+    ("GET", "/projects/assignees"): {
+        "project_id": "It marks the members for the picker of the app. The chat card reads the "
+                      "same answer from GET /projects/nodes/{project_id}/audience.",
+    },
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},

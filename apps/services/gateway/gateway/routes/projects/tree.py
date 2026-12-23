@@ -47,9 +47,9 @@ from gateway.routes.projects.authority import (
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
+    got_tasks,
     grant_lead,
     grant_role,
-    holds_tasks,
     lock_grants,
     members_on,
     project_admins,
@@ -2659,7 +2659,7 @@ async def delete_grant(
     """Take back one grant.
 
     *only_if_unused* is for the Undo of an assign (PJM-4). It answers 409 when
-    the person got the role ``admin`` since, or holds a task of the project.
+    the person got the role ``admin`` since, or got another task of the project.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -2670,7 +2670,7 @@ async def delete_grant(
         await lock_grants(db, user, project_id)
         found = (await db.execute(
             text(
-                "SELECT subject, role FROM pm_project_grants "
+                "SELECT subject, role, created_at FROM pm_project_grants "
                 "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
             ),
             {"gid": grant_id, "pid": project_id},
@@ -2679,7 +2679,8 @@ async def delete_grant(
             raise HTTPException(status_code=404, detail="Grant not found")
         await assert_may_revoke_grant(db, user, node, found.subject)
         if only_if_unused and (
-            found.role == "admin" or await holds_tasks(db, user, project_id, found.subject)
+            found.role == "admin"
+            or await got_tasks(db, user, project_id, found.subject, found.created_at)
         ):
             raise HTTPException(status_code=409, detail=GRANT_IN_USE)
         row = (await db.execute(

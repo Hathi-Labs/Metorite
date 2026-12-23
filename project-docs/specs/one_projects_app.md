@@ -2060,7 +2060,7 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - A hand-over of the work of a person who leaves (D63) is not touched.
 - **One answer.** `authority.assign_scope` answers the picker, the chat card and each door. The chat card names who joins the project, and it refuses a plain member before the card.
 - **Undo** puts the assignees back first, and then removes the membership. A move from My tasks waits before it writes, so its Undo cancels both. An assign from the chat has no toast.
-- **Undo keeps a membership in use.** The person can hold another task of the project by then, or be a project admin. The toast then says that they stay in the project.
+- **Undo keeps a membership in use.** The person can get another task of the project by then, or be a project admin. A task that they held before the assign does not count. The toast then says that they stay in the project.
 - **Undo of a removal** puts the person back on the task and adds no member. A plain member cannot put back a person who is not in the project.
 - **My tasks, the People dashboard and `my_tasks_delegate`** have no Undo of an assign. They say who joined the project, and that Share removes a person.
 - **A task in a project that the caller does not see** keeps the rule of today in the picker and on the card. The write decides.

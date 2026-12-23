@@ -589,8 +589,9 @@ async def admit_assignees(
 #: The 409 of an Undo that would take a membership in use. (PJM-4.)
 GRANT_IN_USE = "This person has other work or a role in the project now."
 
-#: Does one person hold a task, not archived, in one project or beneath it?
-HOLDS_TASKS_SQL = """
+#: Did one person get a task, not archived, in one project or beneath it since
+#: *since*? A task that they held before the grant is no use of the grant.
+GOT_TASKS_SQL = """
 WITH RECURSIVE down AS (
     SELECT id FROM pm_projects
     WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
@@ -601,15 +602,16 @@ WITH RECURSIVE down AS (
 SELECT 1 FROM pm_task_assignees a
 JOIN pm_tasks t ON t.id = a.task_id AND t.organization_id = CAST(:org AS uuid)
 JOIN down ON down.id = t.project_id
-WHERE lower(a.assignee) = lower(:who) AND t.archived_at IS NULL
+WHERE lower(a.assignee) = lower(:who) AND a.assigned_at >= :since
+  AND t.archived_at IS NULL
 LIMIT 1
 """
 
 
-async def holds_tasks(db: Any, user: Any, project_id: Any, who: str) -> bool:
-    """Is *who* on a task of *project_id*, or of a project beneath it?"""
-    return (await db.execute(text(HOLDS_TASKS_SQL), {
-        "pid": str(project_id), "org": str(user.organization_id), "who": who,
+async def got_tasks(db: Any, user: Any, project_id: Any, who: str, since: Any) -> bool:
+    """Did *who* get a task of *project_id*, or of one beneath it, after *since*?"""
+    return (await db.execute(text(GOT_TASKS_SQL), {
+        "pid": str(project_id), "org": str(user.organization_id), "who": who, "since": since,
     })).fetchone() is not None
 
 

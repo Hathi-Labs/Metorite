@@ -187,18 +187,18 @@ async def person_reach(
         return ReachResponse(not_reachable=await not_reachable(db, wanted))
 
 
-async def _picker_scope(db: Any, user: UserContext, project_id: str) -> AssignScope | None:
+async def picker_scope(db: Any, user: UserContext, project_id: Any) -> AssignScope | None:
     """The rule 10 answer for the picker, or ``None`` when it does not apply.
 
     Flag off, the project is not read. A project that the caller does not see
     says nothing about its members, and the answer does not tell it from no
     project (R5). The write decides.
     """
-    if not members_on(user):
+    if not project_id or not members_on(user):
         return None
     try:
         project = await load_visible_project(
-            db, await resolve_visibility(db, user), project_id)
+            db, await resolve_visibility(db, user), str(project_id))
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
@@ -252,7 +252,7 @@ async def suggest_assignees(
             params["q"] = f"%{needle}%"
         scope: AssignScope | None = None
         if project_id is not None:
-            scope = await _picker_scope(db, user, project_id)
+            scope = await picker_scope(db, user, project_id)
         order = "name"
         if scope is not None:
             # In the SQL, because the list is short: a member after row 8
