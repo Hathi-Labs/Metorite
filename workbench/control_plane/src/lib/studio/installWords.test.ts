@@ -214,7 +214,7 @@ function mutants(v: unknown): unknown[] {
   if (Array.isArray(v)) return v.flatMap((x, i) => mutants(x).map((m) => v.map((y, j) => (j === i ? m : y))));
   if (isNum(v)) return [Object.assign(Object.create(Object.getPrototypeOf(v)) as object, { text: `${v.text}1` })];
   const entries = Object.entries(v as Record<string, unknown>);
-  return entries.flatMap(([k, x], i) => [
+  return entries.flatMap(([, x], i) => [
     Object.fromEntries(entries.map(([kk, y], j) => [j === i ? `${kk}x` : kk, y])),
     ...mutants(x).map((m) => Object.fromEntries(entries.map(([kk, y], j) => [kk, j === i ? m : y]))),
   ]);
