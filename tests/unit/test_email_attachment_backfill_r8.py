@@ -1173,6 +1173,29 @@ def test_the_gate_of_a_run(box, monkeypatch, capsys, orgs, ocr, extra, code) -> 
     assert ("needs --max-files N, 20 or more" in out) == (extra[1:] in ([], ["19"]))
 
 
+def test_an_org_that_is_named_twice_runs_once(box, monkeypatch) -> None:
+    """A second pass in one run fetches a failed file again and counts a second try.
+    Mutation: ``list(args.org)`` with no dedupe."""
+    w = box
+    h.switches(monkeypatch, orgs=w.org)
+    ran: list[Any] = []
+
+    async def _seen(orgs: list[str], *_a: Any, **_kw: Any) -> Any:
+        ran.append(orgs)
+        return bf.Counter(), True
+
+    async def _counted(orgs: list[str], *_a: Any, **_kw: Any) -> Any:
+        ran.append(orgs)
+        return bf.Counter()
+
+    monkeypatch.setattr(bf, "_run", _seen)
+    monkeypatch.setattr(bf, "_estimate", _counted)
+    twice = ["--org", w.org, "--org", w.org.upper()]
+    assert bf.main([*twice, "--max-files", "20", "--without-ocr"]) == 0
+    assert bf.main([*twice, "--estimate"]) == 0
+    assert ran == [[w.org], [w.org]]
+
+
 def test_an_account_that_matches_no_mailbox_exits_with_2(box, monkeypatch, capsys) -> None:
     async def _none(*_a: Any, **_k: Any) -> list[Any]:
         return []
