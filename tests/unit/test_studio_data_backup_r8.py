@@ -32,6 +32,7 @@ from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
 from gateway.studio import backups_loop, data_backups, files_store, objects_store, packages_store
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from tests.unit._tenant_ladder import _exec_file
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -77,7 +78,7 @@ async def _call(org: str, member: str, fn: Any, **kw: Any) -> Any:
             connection_id="c1", scopes=("studio:write", "studio:release"), actor_via=VIA))
     token = bind_tenant(org)
     try:
-        return await fn(user=user, **kw)
+        return await fn(user=routes.handover_user(user), **kw)
     except HTTPException as exc:
         return exc
     finally:
@@ -163,14 +164,91 @@ def test_r8_the_backup_equals_the_data(world) -> None:
     assert {"key": "pdf", "type": "file"} in inv["fields"]
     audit = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) AND "
                           "detail->>'op' = 'package.data_backup'", p=world.pid)
-    assert [r[0] for r in audit] == [{"op": "package.data_backup", "backup": bid, "via": VIA}]
+    assert [r[0] for r in audit] == [
+        {"op": "package.data_backup", "backup": bid, "via": VIA, "counts": got["counts"]}]
+
+
+def test_r8_the_first_read_of_each_connection_writes_one_audit_row(world) -> None:
+    async def go() -> str:
+        bid = (await _export(world))["backup_id"]
+        for agent in (True, False, True, True):
+            assert (await _records(world, bid, "invoice", agent=agent, cursor="0"))["records"]
+        return bid
+
+    bid = _run(world, go)
+    rows = _admin(world, "SELECT detail, user_email, app_version FROM app_audit WHERE "
+                         "app_id = CAST(:p AS uuid) AND detail->>'op' = 'package.data_read' "
+                         "ORDER BY id", p=world.pid)
+    base = {"op": "package.data_read", "backup": bid}
+    assert sorted((tuple(r) for r in rows), key=lambda r: len(r[0])) == [
+        (base, OWEN, 1), ({**base, "via": VIA}, OWEN, 1)]
+
+
+def test_r8_a_delete_and_a_render_do_not_wait_for_the_copy_of_the_renders(
+        world, monkeypatch) -> None:
+    """Between the copy of the renders and the copy of the uploads, a member
+    renders record 2 again and deletes the record. Neither waits, and the
+    backup holds the old state. A lock on the renders makes both time out."""
+    seen: list[str] = []
+    run_sql = files_store._COPY_UPLOADS_SQL
+    real = files_store.text
+
+    async def go() -> Any:
+        _, render = await _files(world)
+        copy = files_store.copy_files_to_backup
+
+        async def between(db: Any, pid: str, bid: str) -> int:
+            async def during() -> None:
+                async with asyncio.timeout(5):
+                    seen.append(await _render(world.a, OWEN, world.pid, world.inv, world.r2,
+                                              "receipt"))
+                    async with tenant_session(world.a) as other:
+                        await objects_store.delete_record(
+                            other, OWEN, world.inv, world.r2, package_id=world.pid,
+                            viewer=Viewer(OWEN))
+
+            class Db:
+                async def execute(self, stmt: Any, params: Any) -> Any:
+                    if str(stmt) == str(real(run_sql)):
+                        await during()
+                    return await db.execute(stmt, params)
+
+            return await copy(Db(), pid, bid)
+
+        monkeypatch.setattr(files_store, "copy_files_to_backup", between)
+        return render, await _export(world)
+
+    render, got = _run(world, go)
+    assert (got["state"], got["counts"]["file"], got["counts"]["record"]) == ("ready", 2, 2)
+    assert len(seen) == 1 and seen != [render]
+    kept = _admin(world, "SELECT id::text FROM studio_backup_files WHERE backup_id = "
+                         "CAST(:b AS uuid) AND content IS NOT NULL", b=got["backup_id"])
+    assert [r[0] for r in kept] == [render]
+
+
+@pytest.mark.parametrize("state,faults,end", [
+    ("40P01", 2, "ready"), ("40001", 2, "ready"), ("40P01", 3, "failed"), ("23505", 1, "failed")])
+def test_r8_a_deadlock_runs_the_copy_again(world, monkeypatch, state, faults, end) -> None:
+    copy, runs = files_store.copy_files_to_backup, []
+
+    async def broken(db: Any, pid: str, bid: str) -> int:
+        runs.append(bid)
+        if len(runs) <= faults:
+            raise DBAPIError("x", {}, type("E", (Exception,), {"sqlstate": state})())
+        return await copy(db, pid, bid)
+
+    monkeypatch.setattr(files_store, "copy_files_to_backup", broken)
+    got = _run(world, lambda: _export(world))
+    assert got["state"] == end and len(runs) == min(faults + 1, 1 if state == "23505" else 3)
 
 
 def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkeypatch) -> None:
-    copy = files_store.copy_files_to_backup
+    """The write commits after the first statement of the copy. At READ
+    COMMITTED the later statements would copy the late record."""
+    copy = objects_store.copy_to_backup
     late: list[str] = []
 
-    async def slow(db: Any, pid: str, bid: str) -> int:
+    async def slow(db: Any, pid: str, bid: str) -> dict[str, int]:
         async with asyncio.timeout(5):
             late.append(await _record(world.a, OWEN, world.pid, "invoice", {"title": "Late"}))
         return await copy(db, pid, bid)
@@ -182,7 +260,7 @@ def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkey
     async def go() -> Any:
         before = await mark()
         assert await mark() == before  # a read changes nothing
-        monkeypatch.setattr(files_store, "copy_files_to_backup", slow)
+        monkeypatch.setattr(objects_store, "copy_to_backup", slow)
         got = await _export(world)
         page = await _records(world, got["backup_id"], "invoice")
         return before, got, page, await mark()
@@ -193,6 +271,27 @@ def test_r8_a_write_during_the_copy_does_not_wait_and_is_not_in_it(world, monkey
     kept = _admin(world, "SELECT data_mark FROM studio_data_backups WHERE id = CAST(:b AS uuid)",
                   b=got["backup_id"])[0][0]
     assert kept == before != after
+
+
+def test_r8_the_copy_knows_each_table_under_an_app(world) -> None:
+    """A new child table of the records must go into the backup, or into the
+    list of the tables that need no copy."""
+    rows = _admin(world, """
+        WITH RECURSIVE t AS (
+            SELECT 'studio_objects'::regclass::oid AS id
+            UNION SELECT c.conrelid FROM pg_constraint c JOIN t ON c.confrelid = t.id
+            WHERE c.contype = 'f' AND c.confdeltype = 'c')
+        SELECT id::regclass::text FROM t""")
+    copied = {"studio_objects", "studio_object_fields", "studio_object_counters",
+              "studio_records", "studio_record_changes", "studio_record_files"}
+    # The store computes the hot rows again from the records.
+    computed = {"studio_record_hot"}
+    assert {r[0] for r in rows} == copied | computed
+
+
+def test_the_gateway_starts_and_stops_the_daily_loop() -> None:
+    src = (_ROOT / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
+    assert "await start_studio_backups()" in src and "await stop_studio_backups()" in src
 
 
 def test_r8_an_update_and_a_delete_change_the_mark(world) -> None:
@@ -316,14 +415,14 @@ def test_r8_a_copy_that_fails_leaves_no_row_and_the_next_works(
     assert second["state"] == "ready" and second["backup_id"] != first["backup_id"]
 
 
-def test_r8_a_file_that_goes_during_the_copy_runs_the_copy_again(world, monkeypatch) -> None:
+def test_r8_an_upload_that_goes_during_the_copy_runs_the_copy_again(world, monkeypatch) -> None:
     copy, runs = files_store.copy_files_to_backup, []
 
     async def racing(db: Any, pid: str, bid: str) -> int:
         runs.append(bid)
         if len(runs) == 1:
             _admin(world, "DELETE FROM studio_record_files WHERE record_id = CAST(:r AS uuid)",
-                   r=world.r2)
+                   r=world.r1)
         return await copy(db, pid, bid)
 
     async def go() -> Any:
@@ -335,14 +434,81 @@ def test_r8_a_file_that_goes_during_the_copy_runs_the_copy_again(world, monkeypa
     assert len(runs) == 2 and got["state"] == "ready" and got["counts"]["file"] == 1
 
 
+def _stopped(w: Any, bid: str) -> None:
+    _admin(w, "UPDATE studio_data_backups SET seen_at = now() - make_interval(secs => :s) "
+              "WHERE id = CAST(:b AS uuid)", b=bid, s=data_backups.STALE_SECONDS + 1)
+
+
+@pytest.mark.parametrize("by", ["read", "loop"])
+def test_r8_a_stopped_copy_reads_as_failed_with_no_new_export(world, monkeypatch, by) -> None:
+    async def go() -> Any:
+        monkeypatch.setattr(data_backups, "launch",
+                            lambda *_: asyncio.ensure_future(asyncio.sleep(0)))
+        bid = (await _export(world))["backup_id"]
+        _stopped(world, bid)
+        if by == "loop":
+            await data_backups.drop_expired(world.a)
+            return _admin(world, "SELECT state, failure FROM studio_data_backups WHERE id = "
+                                 "CAST(:b AS uuid)", b=bid)[0]
+        got = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return got["state"], got["failure"]
+
+    assert tuple(_run(world, go)) == ("failed", "stopped")
+
+
+def test_r8_a_job_in_the_queue_is_not_a_stopped_one(world, monkeypatch) -> None:
+    monkeypatch.setattr(data_backups, "BEAT_SECONDS", 0.05)
+    monkeypatch.setattr(routes, "START_WAIT_SECONDS", 0.1)
+
+    async def go() -> Any:
+        gate = data_backups._gate()
+        for _ in range(data_backups.MAX_JOBS):
+            await gate.acquire()
+        first = await _export(world)
+        _stopped(world, first["backup_id"])
+        await asyncio.sleep(0.5)  # the job beats
+        again = await _export(world)
+        for _ in range(data_backups.MAX_JOBS):
+            gate.release()
+        await asyncio.wait(set(data_backups._JOBS), timeout=20)
+        return first, again, await _call(world.a, OWEN, routes.get_backup, package_id=world.pid,
+                                         backup_id=first["backup_id"])
+
+    first, again, done = _run(world, go)
+    assert (first["state"], again["backup_id"], again["created"]) == (
+        "running", first["backup_id"], False)
+    assert done["state"] == "ready"
+
+
+def test_r8_a_new_export_replaces_the_oldest_when_the_bytes_leave_no_room(
+        world, monkeypatch) -> None:
+    async def go() -> Any:
+        other = await _export(world, world.pid2)
+        made = [await _export(world)]
+        size = made[0]["bytes"]
+        # Room for the other app and two backups of this one.
+        monkeypatch.setattr(data_backups, "BACKUP_ORG_BYTES", other["bytes"] + 2 * size)
+        made += [await _export(world) for _ in range(3)]
+        monkeypatch.setattr(data_backups, "BACKUP_ORG_BYTES", other["bytes"] + size - 1)
+        return other, made, await _export(world)
+
+    other, made, last = _run(world, go)
+    assert [m["state"] for m in made] == ["ready"] * 4
+    # A copy that has no room even then fails, and it takes no backup away.
+    assert (last["state"], last["failure"]) == ("failed", "too_large")
+    left = {str(r[0]) for r in _admin(
+        world, "SELECT id FROM studio_data_backups WHERE state = 'ready' AND expires_at > now() "
+               "AND organization_id = CAST(:o AS uuid)", o=world.a)}
+    assert left == {other["backup_id"], made[2]["backup_id"], made[3]["backup_id"]}
+
+
 def test_r8_one_copy_runs_and_a_stopped_one_is_closed(world, monkeypatch) -> None:
     async def go() -> Any:
         with monkeypatch.context() as m:
             m.setattr(data_backups, "launch", lambda *_: asyncio.ensure_future(asyncio.sleep(0)))
             first = await _export(world)
             again = await _export(world)
-        _admin(world, "UPDATE studio_data_backups SET created_at = now() - interval '1 day' "
-                      "WHERE id = CAST(:b AS uuid)", b=first["backup_id"])
+        _stopped(world, first["backup_id"])
         third = await _export(world)
         return first, again, third, await _call(
             world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=first["backup_id"])

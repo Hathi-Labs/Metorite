@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS studio_data_backups (
     -- The hash of the data at the copy (objects_store.data_mark).
     data_mark        TEXT NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The last sign of life of the job. An old one means that its process stopped.
+    seen_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     ready_at         TIMESTAMPTZ NULL,
     -- When a migration used the backup (S3b).
     used_at          TIMESTAMPTZ NULL,

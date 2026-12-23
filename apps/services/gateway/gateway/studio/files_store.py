@@ -629,18 +629,22 @@ async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: 
 
 #: STU-MCP S3a (``ai_studio.md`` §6.9). The files of one app into a backup, with
 #: each column. A staged upload has no record, and a released one is out of its
-#: field, so neither goes in. ``FOR KEY SHARE`` stops a delete of the row until
-#: the backup commits, and then :func:`held_keys` counts the key.
+#: field, so neither goes in. A render holds its bytes in its row, so its copy
+#: needs no lock. ``FOR KEY SHARE`` stops a delete of an upload until the backup
+#: commits, and then :func:`held_keys` counts the key. The uploads go last and
+#: in id order, because a delete of one waits for the end of the copy.
 _FILE_COPY_COLUMNS = (
     "id, object_id, record_id, field_key, name, mime, size_bytes, content, created_by, "
     "created_at, app_version, source, object_key, sha256"
 )
-_COPY_TO_BACKUP_SQL = (
+_COPY_SQL = (
     f"INSERT INTO studio_backup_files (backup_id, {_FILE_COPY_COLUMNS}) "
     f"SELECT CAST(:bid AS uuid), {_FILE_COPY_COLUMNS} FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
-    "AND record_id IS NOT NULL AND released_at IS NULL FOR KEY SHARE"
+    "AND record_id IS NOT NULL AND released_at IS NULL "
 )
+_COPY_RENDERS_SQL = _COPY_SQL + "AND object_key IS NULL"
+_COPY_UPLOADS_SQL = _COPY_SQL + "AND object_key IS NOT NULL ORDER BY id FOR KEY SHARE"
 #: The bytes that a copy adds to Postgres: the renders. An upload adds a key.
 _RENDER_BYTES_SQL = (
     "SELECT coalesce(sum(size_bytes), 0) FROM studio_record_files "
@@ -659,8 +663,11 @@ async def render_bytes(db: Any, package_id: str) -> int:
 async def copy_files_to_backup(db: Any, package_id: str, backup_id: str) -> int:
     """STU-MCP S3a. Copy each file that a record of the package *package_id*
     holds into the backup *backup_id*, and answer the count. The bytes of an
-    upload stay in the object store. A row that a sweep deleted after the
-    snapshot of the caller raises 40001, and the caller runs the copy again."""
-    res = await db.execute(text(_COPY_TO_BACKUP_SQL), {
-        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})
-    return int(res.rowcount or 0)
+    upload stay in the object store. An upload that went after the snapshot of
+    the caller raises 40001, and the caller runs the copy again."""
+    count = 0
+    for sql in (_COPY_RENDERS_SQL, _COPY_UPLOADS_SQL):
+        res = await db.execute(text(sql), {
+            "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})
+        count += int(res.rowcount or 0)
+    return count

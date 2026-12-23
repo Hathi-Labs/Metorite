@@ -23,7 +23,6 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session
-from gateway.routes.apps._common import record_app_audit_in
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.packages import _no_draft, _package_id, _store_errors
@@ -38,9 +37,17 @@ NO_OBJECT = "This backup has no table of that name."
 NOT_READY = "This backup is not ready. Read its state first."
 
 
-def _gate(user: UserContext) -> None:
+def handover_user(user: UserContext = Depends(get_current_user)) -> UserContext:
+    """The caller, or 404 while the flag leaves the org out. It is a
+    dependency, so a dark route answers 404 before it reads a parameter."""
     if not flags.data_handover_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return user
+
+
+def _via(user: UserContext) -> str | None:
+    """The connection of the agent, or None for a person."""
+    return user.agent.actor_via if user.agent is not None else None
 
 
 def _backup_id(value: str) -> str:
@@ -71,20 +78,16 @@ async def _owned(db: Any, user: UserContext, pid: str) -> None:
 
 @router.post("/packages/{package_id}/backups", status_code=201)
 async def start_backup(package_id: str,
-                       user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+                       user: UserContext = Depends(handover_user)) -> dict[str, Any]:
     """Start a backup of the data of an app of the caller. A copy that runs
     already is the answer, with ``created`` false. A small copy is ready in
     this answer. For a large one, read the state again."""
-    _gate(user)
     pid = _package_id(package_id)
-    via = user.agent.actor_via if user.agent is not None else None
+    via = _via(user)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         with _store_errors():
             backup, created = await data_backups.start(db, user.email, pid, via=via)
-        if created:
-            await record_app_audit_in(db, app_id=pid, user_email=user.email, kind="action", detail={
-                "op": "package.data_backup", "backup": backup.id, **({"via": via} if via else {})})
     if created:
         job = data_backups.launch(str(user.organization_id), pid, backup.id)
         await asyncio.wait({job}, timeout=START_WAIT_SECONDS)
@@ -95,9 +98,8 @@ async def start_backup(package_id: str,
 
 @router.get("/packages/{package_id}/backups/{backup_id}")
 async def get_backup(package_id: str, backup_id: str,
-                     user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+                     user: UserContext = Depends(handover_user)) -> dict[str, Any]:
     """The state of one backup, with the count of the records of each table."""
-    _gate(user)
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
@@ -110,15 +112,13 @@ async def get_backup(package_id: str, backup_id: str,
 @router.get("/packages/{package_id}/backups/{backup_id}/records")
 async def list_backup_records(
     package_id: str, backup_id: str,
-    # Optional for the parser only: a dark route answers 404 before it names a parameter.
-    object: str = Query(default="", max_length=48),
+    object: str = Query(min_length=1, max_length=48),
     cursor: str | None = Query(default=None, max_length=36),
     limit: int = Query(default=data_backups.PAGE_RECORDS, ge=1, le=data_backups.PAGE_RECORDS),
-    user: UserContext = Depends(get_current_user),
+    user: UserContext = Depends(handover_user),
 ) -> dict[str, Any]:
     """One page of the records of one table of the backup, in id order: at most
     500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page."""
-    _gate(user)
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
@@ -134,4 +134,5 @@ async def list_backup_records(
                 "code": "no_object", "message": NO_OBJECT})
         records, after = await data_backups.list_records(db, backup, found["id"],
                                                          after=cursor or "", limit=limit)
+        await data_backups.audit_read(db, user.email, backup, _via(user))
     return {"backup_id": backup.id, "object": object, "records": records, "next_cursor": after}
