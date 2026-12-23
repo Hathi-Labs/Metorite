@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /internal/team-chats/voice, the plain body",
+  "description": "The audio of ONE voice note that the gateway asked for, or the word that it is too long. The answer is a signed 200 {}, also for a repeat.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "device",
+    "group_id",
+    "id"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "audio"
+      ]
+    },
+    {
+      "required": [
+        "too_long"
+      ]
+    }
+  ],
+  "properties": {
+    "device": {
+      "description": "The JID of the linked device that read the message. The gateway checks it against the device row of the org in the signed header.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^@\\s]+@s\\.whatsapp\\.net$"
+    },
+    "group_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^@\\s]+@g\\.us$"
+    },
+    "id": {
+      "description": "The id of the message, as the ingest body gave it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "audio": {
+      "description": "The Ogg Opus bytes of the note in base64, 16 MB at most before base64.",
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 22369624
+    },
+    "too_long": {
+      "description": "The note is over 10 minutes or 16 MB, so the service sends no audio.",
+      "const": true
+    }
+  }
+}

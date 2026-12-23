@@ -6,7 +6,7 @@
 
 > **Owner questions.** §10 holds four. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on them.
 
-> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain.
+> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
 > **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). Its flip waits for the linked share of production on the task. MIQ-9b (task 6456) is the read of the facts, and it is not built.
 
@@ -126,7 +126,7 @@ The answers came from keyword search and from one mail at a time. One answer sai
 |---|---|---|
 | R-MIQ-1 | **Measured first (D247).** Each store and each index ships dark behind its flag. It stays on only when MIQ-1 shows a gain on its named metric. The slice writes the result on its task. A gain is a positive change of the named metric over the last recorded baseline. MIQ-1 measures it on its fixture with the same seed. With no gain, the flag stays off | `test_mail_intel_eval.py` (MIQ-1) proves that the scorer is deterministic. The gain itself is advisory: the reviewer reads the task |
 | R-MIQ-2 | **A mailbox is private to its member.** Each derived row holds `organization_id` and `account_id` and has FORCE ROW LEVEL SECURITY. Each read goes through the Email app's own read with the member's `UserContext`, through `mailbox_predicate` (`routes/email/mailbox_access.py`, imported by `account_ref.py`). A shared mailbox follows its grant. The graph and the customer card never show the mail of another member (D128.3, D236.2) | `test_mail_intel_privacy_r8.py` (new in MIQ-2, each slice adds its table), `test_tenant_coverage.py` |
-| R-MIQ-3 | **Derived rows follow the mail.** A disconnect, a member purge, a mailbox purge and a history Stop remove the rows. Each new table joins the purge list of `routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716). Each new table has a foreign key to `email_accounts` or `email_messages` with ON DELETE CASCADE. So the email-child-fence of `test_email_mailbox_purge_durable.py` covers it. `stored_bytes` counts the stored text | `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py` |
+| R-MIQ-3 | **Derived rows follow the mail.** A disconnect, a member purge, a mailbox purge and a removal of older mail remove the rows. A history Stop ends the pass of MIQ-3 and keeps the rows. Each new table joins the purge list of `routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716). Each new table has a foreign key to `email_accounts` or `email_messages` with ON DELETE CASCADE. So the email-child-fence of `test_email_mailbox_purge_durable.py` covers it. `stored_bytes` counts the stored text | `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py` |
 | R-MIQ-4 | **One seam each.** Vectors go through the embed door (`kb_index/embed.py`). Background work goes through `jobs/queue.py`. Model calls count in `llm_cap`. Search goes through `gateway/retrieval/`. The re-rank is SEM-V7. Links are `kb_links` | `test_company_search_sources.py` for the registry. The rest is advisory: the reviewer checks each new import |
 | R-MIQ-5 | **Bounded background work.** A job holds no database session across a model call or a provider fetch. It keeps the session budget of task 5595 and a fetch budget for each provider. It stops and resumes with no loss | `test_email_attachment_backfill_r8.py` (MIQ-3), `test_email_index_job_r8.py` (MIQ-7) |
 | R-MIQ-6 | **Mail and file text is untrusted.** It reaches a model only inside the frame of `acb_skills.untrusted` (EM-G11d). A digest or a rollup holds no instruction text. A digest follows `company_context.md` §5 (D106). The job skips password-reset and 2FA mail, and it masks secrets before the model call | `test_email_attachment_text.py` (the frame exists). Each slice that sends text adds an injection case to `evals/email_injection/` |
@@ -154,15 +154,16 @@ The migration takes the next free number at build time (R1). It is expand-only (
 
 - **New mail** has a `received_at` in the last 24 hours, and `history_sql` does not match it. Junk, Trash and Drafts are not new mail. The job asks the folder again, so a mail that moves to Trash after the enqueue is not read. All other mail is MIQ-3.
 - The bytes come from `attachments.fetch_file_for_account`, with no session open across the provider call (R-MIQ-5).
-- The text comes from `acb_skills.attachment_tools.parse_bounded`, the confined reader. It sends a scanned PDF to `acb_skills.attachment_ocr` under its existing slot, only while `ATTACHMENT_OCR` is on. With it off, the row is `skipped` with the reason `scan_ocr_off`, and a later pass can find it.
+- The text comes from `acb_skills.attachment_tools.parse_bounded`, the confined reader. It sends a scanned PDF to `acb_skills.attachment_ocr` under its existing slot, only while `ATTACHMENT_OCR` is on. With it off, the row is `skipped` with the reason `scan_ocr_off`. That row is final. A later pass can find it by its reason, but the writer replaces a `failed` row only. A second read of these files needs a slice of its own.
 - The job keeps no bytes. It writes the text and drops the file.
 - A busy reader, a rate limit, a sign-in fault and an outage wait, with no row and no try. A file that fails gets three tries.
+- A file that the provider does not find gets three tries too, because a mail that moves gets a new provider id. Each try before the last writes `failed` with the class `gone`. The last try writes `skipped` with the reason `gone`.
 - A mailbox at its storage limit gets no row.
 - ⚠️ **Before a flip to `*`:** add a limit for this kind, in jobs or in seconds, for each org and tick. The job worker is serial. It takes up to 20 jobs of one org in a tick, and one job of this kind can take 200 seconds. So one busy mailbox can hold back the other kinds and the other orgs. A flip for one org needs a watch on the age of the queue.
 
 **Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images are `skipped` with the reason `image`, and they get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
 
-**The read.** The text route reads the stored text first, after the ownership check, so `read_email_attachment` needs no change. Only a `done` row answers. A file with a `skipped` row, a `failed` row or no row reads from the provider, as before. So a file of 401,000 characters that is readable today stays readable. The reply drafter asks for no OCR, so a text that OCR read does not answer it. The download of the original file does not change.
+**The read.** The text route reads the stored text first, after the ownership check, so `read_email_attachment` needs no change. Only a whole `done` row answers. A file with a `truncated` row, a `skipped` row, a `failed` row or no row reads from the provider, as before. A `truncated` row holds the text before the reader stopped, and it stays for the search. So a file of 401,000 characters that is readable today stays readable. The reply drafter asks for no OCR, so a text that OCR read does not answer it. The download of the original file does not change.
 
 **The measurement.** The MIQ-1 gain gates the flip, not the merge. The baseline reader names no file, so its class "find in a file" scores 0 by construction. The new reader of `test_mail_intel_file_text_r8.py` reads the stored text of the top 5 mails, and it scores 0.375 (3 of 8). The mail search is the limit: it does not read the stored text before MIQ-4 and MIQ-5.
 
@@ -172,10 +173,50 @@ FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
 
 The live mailbox of §1.1 holds about 25,000 PDF files, or 7.7 GB on the mail server. A one-time pass reads them.
 
-- It reads history mail too (`history_sql` marks it). Fetching a file is a read of the member's mail, not an automatic act on it.
-- **The fetch budget.** At most 30 files a minute for each mailbox, and at most 2 mailboxes at a time for each org. At that rate the mailbox of §1.1 takes about 14 hours. MIQ-3 measures the real rate of each provider and records it.
-- `--estimate` gives the count of files, the bytes and the hours. It fetches nothing.
-- The pass resumes from its last committed file. A Stop of the mail history stops it.
+**As built (task 5657, 2026-12-22).** The pass is the operator script `scripts/backfill_email_attachment_texts.py`, and not a job. The job worker is serial, so a pass of 14 hours would hold back the other kinds. It writes through the one writer of §5.1, so the caps and the tries are the same. There is no migration.
+
+**What it reads.** It reads all mail that MIQ-2 does not own: history, mail of more than 24 hours, and mail with no date. The newest mail comes first. Sent mail is in.
+
+- It leaves out Junk, Trash, Drafts and a mailbox with the sync off.
+- It never reads a `done` or a `skipped` row again. A `failed` row gets one try in a run, and three in all.
+- An image is `skipped` with no fetch (Q-MIQ-3).
+- A scan gets OCR while `ATTACHMENT_OCR` is on. The run refuses while it is off, unless the operator passes `--without-ocr`.
+- Fetching a file is a read of the member's mail, not an automatic act on it.
+
+**The fetch budget.** The pass starts at most 30 fetches a minute, 2 seconds or more apart, and it reads one mailbox at a time. A lock on the box refuses a second run. The limit for a later slice stays at 2 mailboxes at a time for each org. `--max-files` caps the fetches of a run, and a run needs it.
+
+**The sessions.** The pass holds one database session at a time, and none across a fetch or a parse. It waits, with no session open, while the database refuses a connect. ⚠️ It cannot see the pool of the gateway.
+
+**The faults.** A sign-in fault, a rate limit or a busy reader waits 30, 60 and 120 seconds, and the next one ends the mailbox. It writes no row and counts no try.
+
+Any other fault can come from the file or from the mailbox: a 5xx, a timeout or a 403. A file that never reads must not block the older mail, so a proof decides:
+
+- After the fault, the pass leaves that mail for this run and goes on. The file writes no row yet.
+- The next file that the provider gives, and no cache, proves that the mailbox answers. So the file that waited is the fault. It gets a `failed` row with one try, and it is final after three runs. When the read of a whole IMAP mail failed, each due file of that mail gets the try.
+- After five mails with a fault in a row, and at the end, the pass asks for the proof itself. It reads at most 3 files that it read before, and it writes nothing for them. Then it reads at most 3 due files from any place in the mailbox. These reads use the fetch budget and `--max-files`, so the script refuses a cap below 20.
+- With no proof it is an outage. No file gets a row or a try, and the mailbox ends with `faults` and exit 1.
+
+A fault of our database counts no try of a file. A run that met a fault says so in its last line. The operator waits some hours and runs it again, because three runs in one fault of the provider can make a good file final.
+
+**The other ends.** A member who pauses the mailbox ends the pass with `paused` and exit 1. The storage limit ends it, and the pass measures the mailbox at its start and after each 100 stored texts.
+
+**The resume.** Each file has its own commit, so the rows are the state. The next run reads the files that have no final row.
+
+**The Stop of the mail history.** The pass asks before each fetch if the history of the mailbox is cut (`import_window.history_cut_sql`). A cut ends the pass for that mailbox, and at most the file in flight lands. The stored rows stay.
+
+- A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
+- A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
+- A history that ended at its date is not a cut, and the pass reads it.
+- A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
+
+**The estimate.** `--estimate` gives the files, the bytes, the files with no stored size and the shortest hours. It fetches nothing, and it needs no flag. The 14 hours of §5.7 count the PDF files only. The other files that the reader takes can move the pass to about 21 hours.
+
+**The rate.** Each run prints the files, the bytes and the files a minute of each provider. Nobody measured a live provider yet. The production run does it, in this order:
+
+1. The owner answers Q-MIQ-1 and flips the flag.
+2. The operator posts the `--estimate` on the task.
+3. The operator runs `--max-files 100` for one mailbox of each provider, and posts the rate.
+4. The full pass runs between two releases, because a release changes the code under it.
 
 ### 5.3 Parts and their vectors (MIQ-4)
 
@@ -232,7 +273,7 @@ Each number is an estimate that its slice measures and writes on its task.
 
 | Item | Estimate |
 |---|---|
-| File fetch | 7.7 GB from the mail server, about 14 hours at 30 files a minute |
+| File fetch | 7.7 GB from the mail server, about 14 hours at 30 files a minute (the PDF files only) |
 | Stored text | about 150 MB, which counts toward the mailbox cap of 2 GB (EM-T6f) |
 | Part vectors | about 50 million tokens on the embed door, under USD 2. The embed door draws no customer credit (D19.2) |
 | Re-rank | SEM-V7 states its own cost |
@@ -408,7 +449,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-1 | 1 | The fixture mailbox, the question set and the scorer of §7, and the baseline | STANDARD | AGENT-SAFE (a run under USD 0.50) | none | `test_mail_intel_eval.py` (new) | The scorer is deterministic, and the baseline is on the task | — | 5654 |
 | MIQ-1b | 2 | The production check of §7 with the member | LOW | OWNER-GATE: a live customer's mailbox, with the customer | none | advisory | 10 real questions are scored on the task | MIQ-2, MIQ-9b | 5655 |
 | MIQ-2 | 2 | `email_attachment_texts`, its writer job for new mail, its caps, its purge and its count in `stored_bytes`. `read_email_attachment` reads it first | HIGH (migration, stored member data) | **Built dark 2026-12-22 (migration 796).** The flip is OWNER-GATE (Q-MIQ-1), and it waits for a gain of the MIQ-1 class "find in a file" | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_texts_r8.py`, `test_mail_intel_privacy_r8.py`, `test_mail_intel_file_text_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py`, `test_tenant_coverage.py` | A new mail with a PDF gets its text once. A second org and a second member read 0 rows. A purge removes the rows. The new reader reports its number for the MIQ-1 class "find in a file" | MIQ-1 | 5656 |
-| MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | AGENT-SAFE dark. The production run waits on Q-MIQ-1 and the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. Run `--estimate` first and post the result on the task | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` (new) | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
+| MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | **Built dark 2026-12-22.** The production run waits on Q-MIQ-1 and the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. Run `--estimate` first and post the result on the task. The rate of each live provider is part of that run | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
 | MIQ-4 | Later | `email_part_vectors`, the part writer in the embed sweep, `--parts` in the backfill script, and the HNSW indexes | HIGH (migration, index) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_email_part_vectors_r8.py` (new), `test_email_embeddings_backfill_r8.py` | A long mail and a file get parts with page numbers. A second run writes 0 rows. The MIQ-1 recall gains | MIQ-2 | 5658 |
 | MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | A question that only a PDF part answers ("the quote where we offered part X") returns the file, the page and the quote on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
 | MIQ-5a | 1 | Email search finds by meaning (§5.4). With `hybrid`, the search adds the top vector hits of the member's mailbox, with the same folder and filters, to the keyword hits, fused by rank. `query_inbox` and the Email search bar send `hybrid`. A hit found only by meaning says so | HIGH (visibility) | AGENT-SAFE dark. The flip is the owner's, after the MIQ-1 gain | `EMAIL_SEARCH_MEANING_ORGS`, and `EMAIL_SEMANTIC_SEARCH_ENABLED` (on since 2026-12-08) | `test_company_search_fusion_r8.py`, `test_email_search_meaning_r8.py`, `test_email_search_meaning.py` | A mail that does not match all the words, but is near in meaning, is returned. `invoice -acme` returns no mail that holds "acme". A second member's mail never is. The filters still bind. MIQ-1 records the recall gain | 5643 | 5690 |
@@ -462,11 +503,12 @@ cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
 |---|---|
 | Mail vectors, the sweep step and the embed call | `apps/services/email_ingestion/email_ingestion/email_embeddings.py`, `scheduler.py` (phase f) |
 | The IMAP provider, its thread id and its file fetch | `apps/services/email_ingestion/email_ingestion/providers/imap.py` |
-| History mail | `apps/services/email_ingestion/email_ingestion/import_window.py` (`history_sql`) |
+| History mail | `apps/services/email_ingestion/email_ingestion/import_window.py` (`history_sql`, `history_cut_sql`) |
 | The mailbox size | `apps/services/email_ingestion/email_ingestion/storage.py` |
 | The model budget | `apps/services/email_ingestion/email_ingestion/llm_cap.py` |
 | The file download, its cache and its text | `apps/services/gateway/gateway/routes/email/transport/attachments.py` |
 | The stored text of a file (MIQ-2) | `apps/services/gateway/gateway/routes/email/transport/attachment_texts.py`, `infra/postgres/796_email_attachment_texts.sql` |
+| The pass over the files of older mail (MIQ-3) | `scripts/backfill_email_attachment_texts.py` |
 | Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py`, `attachment_tools.py` (`parse_bounded`) |
 | Email search | `apps/services/gateway/gateway/routes/email/transport/search.py` |
 | The embed door | `apps/services/gateway/gateway/kb_index/embed.py` |

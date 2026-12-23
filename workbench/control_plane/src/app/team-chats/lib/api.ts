@@ -44,6 +44,8 @@ export interface ChatMessage {
   sender: string | null;
   body: string;
   media_name: string | null;
+  /** What became of a voice note (TC-8d). An older gateway gives none. */
+  voice?: string | null;
   edited: boolean;
 }
 

@@ -69,6 +69,29 @@ SELECT c.id::text AS id, c.title, c.kind, c.keep_days, r.added_at
 """
 
 
+#: The same rule for the whole org: who reads one active channel at least.
+_READERS_SQL = f"""
+SELECT DISTINCT lower(u.email) AS email
+  FROM app_user u
+  JOIN team_channel_readers r
+    ON r.organization_id = u.organization_id
+   AND r.user_id = u.id
+  JOIN team_channels c
+    ON c.organization_id = r.organization_id
+   AND c.id = r.channel_id
+ WHERE u.organization_id = {_BOUND_ORG}
+   AND u.status = 'active'
+   AND c.state = 'active'
+"""
+
+
+async def all_readers(db: Any) -> set[str]:
+    """Each member of the bound org who reads a channel. A job uses it to pass
+    over the others. It gives no channel, and it opens none: the read of a
+    member still asks :func:`readable_channels`."""
+    return {str(r[0]) for r in (await _execute(db, _READERS_SQL, {})).all()}
+
+
 async def readable_channels(db: Any, email: str) -> tuple[ReadableChannel, ...]:
     """The channels that the member *email* reads in the bound org, by title.
 

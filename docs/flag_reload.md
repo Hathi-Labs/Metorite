@@ -1412,6 +1412,11 @@ empty. Empty queues no job, writes no row and keeps the route as before. Only
 the storage meter reads the table then. The job also needs `JOB_QUEUE`. A switch-off keeps the stored rows, and
 no read serves them.
 
+The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
+5657). An operator starts it with `scripts/backfill_email_attachment_texts.py`,
+and no job does. A run for an org that the flag does not hold exits with 2.
+⚠️ A run reads the flag at its start only. End the process to stop it.
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
@@ -2710,6 +2715,16 @@ Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
 Each request asks it, so a reload applies at once. Any value other than empty
 is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_DAY_PUSH_ORGS` sends the morning push of the groups to each reader
+in a listed org (`team_chats.md` §7.13.5, TC-9d). It needs `TEAM_CHATS_ORGS`,
+`WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS` too. The push holds the counts of
+yesterday, and no text and no name. `*` lists every org, and the default is
+empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_day_push_allowed`. The
+send step asks it again, so a reload also stops a push that is planned. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
 `TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
 chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
@@ -2729,6 +2744,17 @@ where `TOOL_PACKS` is `*`.
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
+
+`TEAM_CHATS_VOICE_ORGS` turns the voice notes of a linked WhatsApp group into
+text for each listed org (`team_chats.md` §7.11, TC-8b). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. On, the audio goes to a
+speech service, and the org pays with its AI credits. Off, no audio is asked
+for, and the door of the audio answers a signed 404. `*` lists every org, and
+the default is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_voice_allowed`. The
+gateway asks it again before it stores the words, so a reload applies at once.
+Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
