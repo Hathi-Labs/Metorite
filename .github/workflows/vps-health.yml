@@ -261,11 +261,12 @@ jobs:
           # merge's committer date is its merge time. A slot closes here
           # 2.5 h after its start: a release needs about 70 min to publish.
           # A commit that was 6 h old at the slot, and still waits after the
-          # slot closed, means that the slot shipped nothing. A slot that
-          # ships can leave a commit up to 6 h old behind, because it ships
-          # green/main and a batch takes time.
-          # Measured on 91 releases from 2026-12-02 to 12-22: this rule finds
-          # 9 slots that shipped nothing, and it gives no false alarm. The
+          # slot closed, means that the slot did not ship it: the slot shipped
+          # nothing, or a green/main that was hours old. A healthy slot can
+          # leave a commit up to 6 h old behind, because it ships green/main
+          # and a batch takes time.
+          # Measured on the 63 slots from 2026-12-02 to 12-22: this rule finds
+          # 9 slots, each shipped nothing, and it gives no false alarm. The
           # old limit of 30 h was silent on the lost slot of 12-22 13:30.
           # GitHub starts this "hourly" job only 3 or 4 times a day, so the
           # rule must hold from one slot to the next, and not for one hour.
@@ -294,13 +295,15 @@ jobs:
                 echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. main has been red since ${red_since:0:12}. green/main holds the release."
                 echo "         Check: gh run list --workflow deploy.yml --event push --branch main"
               else
-                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The ${slot_at} UTC release slot shipped nothing."
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The ${slot_at} UTC release slot did not ship it."
                 echo "         Check: gh run list --workflow deploy.yml --event workflow_dispatch"
                 echo "         No run at the slot means that its timer did not start it (scripts/home_server/nightly_release.sh)."
               fi
               rc=1
             else
-              echo "release is ${pending} commit(s) behind main, oldest ${lag}h${RELEASE_HOLD:+ (RELEASE_HOLD=$RELEASE_HOLD)}. Normal: the ${slot_at} UTC slot left nothing old behind."
+              why="Normal: the ${slot_at} UTC slot left nothing old behind."
+              if [ "$RELEASE_HOLD" = "1" ]; then why="RELEASE_HOLD=1, so no slot ships and no alarm is raised."; fi
+              echo "release is ${pending} commit(s) behind main, oldest ${lag}h. ${why}"
             fi
           fi
 

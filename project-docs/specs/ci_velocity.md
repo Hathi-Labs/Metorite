@@ -1902,7 +1902,7 @@ The fences are `tests/unit/test_batch_verdict.py`,
   ago or more. It fails when a commit that was 6 hours old at that slot still
   waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
   the slots ran. The check then says "main has been red since <sha>. green/main
-  holds the release." Otherwise it names the slot that shipped nothing.
+  holds the release." Otherwise it names the slot that did not ship the commit.
 - **The skew is in the header.** The header of `deploy.yml` names each job
   that runs a script of the release tree on a slot run, and each script.
 - **A known limit: the ref and the status.** The health check compares the

@@ -28,7 +28,7 @@ What this file fences, in ``.github/workflows/deploy.yml``:
 
 And in ``.github/workflows/vps-health.yml``: the hourly delivery check
 compares the box with ``release``, not with ``main``. ``main`` is hours ahead
-by design. It also names a slot that shipped nothing (CIV-21b, task 2219).
+by design. It also names a slot that did not ship what waited for it (CIV-21b, task 2219).
 
 The behaviour of ``vps_apply.sh`` with a named commit is fenced next door,
 in ``test_deploy_target_ref.py``.
@@ -787,11 +787,13 @@ def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
 
 
 def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
-                        merged: str | None = None, hold: str = "") -> tuple[int, str, list[str]]:
+                        merged: str | None = None, newest: str | None = None, waiting: int = 2,
+                        hold: str = "") -> tuple[int, str, list[str]]:
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
     A curl stub gives no /version answer, so only the release check speaks.
-    `now` and `merged` (UTC) set the clock of the step and the commit time."""
+    `now` and `merged` (UTC) set the clock of the step and the commit time.
+    `newest` gives the last waiting commit its own time. `waiting` is their count."""
     import datetime as _dt
     import time
 
@@ -808,8 +810,9 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/release")
     base = _git(work, "rev-parse", "HEAD")
     shas = []
-    for n in (1, 2):
-        _git(work, "commit", "-q", "--allow-empty", "-m", f"red {n}", when=old)
+    for n in range(1, waiting + 1):
+        when = f"@{epoch(newest)} +0000" if newest and n == waiting else old
+        _git(work, "commit", "-q", "--allow-empty", "-m", f"red {n}", when=when)
         shas.append(_git(work, "rev-parse", "HEAD"))
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     if green:
@@ -848,7 +851,7 @@ def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, gr
     """green/main is ahead of release, or does not exist: the slot did not ship."""
     rc, out, _ = _run_delivery_check(tmp_path, green=green)
     assert rc == 1, out
-    assert "UTC release slot shipped nothing." in out
+    assert "UTC release slot did not ship it." in out
     assert "--event workflow_dispatch" in out
     assert "main has been red" not in out
 
@@ -872,14 +875,14 @@ def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, gr
     ("2026-12-23 08:00", "2026-12-22 23:30", "2026-12-23 05:30", True),
     ("2027-01-01 01:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
 ])
-def test_the_alarm_names_a_slot_that_shipped_nothing(
+def test_the_alarm_names_a_slot_that_did_not_ship(
     tmp_path: pathlib.Path, now: str, merged: str, slot: str, alarm: bool,
 ) -> None:
     """CIV-21b (task 2219). Before it, the alarm waited 30 h, about four slots."""
     rc, out, _ = _run_delivery_check(tmp_path, green="main", now=now, merged=merged)
     assert rc == (1 if alarm else 0), out
     assert ("::error::release is 2 commit(s) behind main" in out) is alarm
-    assert (f"The {slot} UTC release slot shipped nothing." if alarm else f"Normal: the {slot} UTC slot") in out
+    assert (f"The {slot} UTC release slot did not ship it." if alarm else f"Normal: the {slot} UTC slot") in out
 
 
 def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
@@ -892,10 +895,29 @@ def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
 
 
 @needs_bash
-def test_a_release_hold_silences_the_slot_alarm(tmp_path: pathlib.Path) -> None:
-    rc, out, _ = _run_delivery_check(tmp_path, green="main", hold="1")
+def test_the_alarm_reads_the_oldest_waiting_commit(tmp_path: pathlib.Path) -> None:
+    """main takes a merge every few minutes. A step that reads the newest one
+    stays silent for ever."""
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 17:00",
+                                     merged="2026-12-22 05:42", newest="2026-12-22 16:30")
+    assert rc == 1, out
+    assert "the oldest has waited 11h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
+
+
+@needs_bash
+def test_no_waiting_commit_gives_no_alarm(tmp_path: pathlib.Path) -> None:
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", waiting=0)
     assert rc == 0, out
-    assert "RELEASE_HOLD=1" in out
+    assert "behind main" not in out
+
+
+@needs_bash
+@pytest.mark.parametrize(("hold", "alarm"), [("1", False), ("0", True), ("", True)])
+def test_only_release_hold_1_silences_the_slot_alarm(tmp_path: pathlib.Path, hold: str, alarm: bool) -> None:
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", hold=hold)
+    assert rc == (1 if alarm else 0), out
+    assert ("RELEASE_HOLD=1, so no slot ships" in out) is not alarm
+    assert "Normal" not in out
 
 
 def test_a_stale_rerun_does_not_roll_production_back(deploy: dict) -> None:
