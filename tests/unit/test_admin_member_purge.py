@@ -684,7 +684,7 @@ def test_no_audit_table_appears_on_the_delete_side_at_all() -> None:
         f"{sorted(deleted_tables & AUDIT_TABLES)}"
     )
     # STU-MCP S3a: the backup of the data of an app belongs to the org (D63).
-    assert not any(t.startswith(("studio_data_backup", "studio_backup_")) for t in deleted_tables)
+    assert not any(t.startswith(("studio_data_backup", "studio_backup_", "studio_migration_")) for t in deleted_tables)
     kept_tables = {r.table for r in _PURGE_KEEPS}
     assert {"app_audit", "audit_event"} <= kept_tables, (
         "the two audit tables are not even reported as kept, so an admin "

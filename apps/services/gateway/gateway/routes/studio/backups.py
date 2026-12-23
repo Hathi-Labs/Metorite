@@ -9,6 +9,8 @@ Spec: ``project-docs/specs/ai_studio.md`` §6.9, "S3: the data". The store is
 * ``GET .../backups/{backup_id}/records`` reads one page of one table.
 * ``GET .../backups/{backup_id}/files`` lists one page of its files (S3a-2).
 * ``GET .../backups/{backup_id}/files/{file_id}`` gives the bytes of one file.
+* ``POST .../backups/{backup_id}/import`` stages records for a migration (S3b-1),
+  behind ``STUDIO_DATA_MIGRATE_ORGS`` too. It changes no live record.
 
 **Who.** Only the owner of the app. Each other caller gets the refusal of the
 draft routes (``packages._no_draft``). ``STUDIO_DATA_HANDOVER_ORGS`` gates each
@@ -23,14 +25,22 @@ import uuid
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.files import file_response
-from gateway.routes.studio.packages import _no_draft, _package_id, _store_errors
-from gateway.studio import data_backups
+from gateway.routes.studio.packages import (
+    _based_on,
+    _no_draft,
+    _package_id,
+    _parse_json,
+    _raw_body,
+    _store_errors,
+    _unprocessable,
+)
+from gateway.studio import data_backups, data_migrate
 from gateway.studio import packages_store as store
 
 #: How long the POST waits for a small copy. The edge stops a call after 10 s.
@@ -42,6 +52,16 @@ NO_FILE = "This backup has no such file."
 FILE_LOST = "The bytes of this file are gone from the store. A new backup does not help."
 FILE_WITHHELD = ("The app made this PDF from its records, and the app holds a sensitive field. "
                  "The file stays in the backup.")
+#: S3b-1. The most bytes of one import. The edge takes 1 MB for a whole call.
+MAX_IMPORT_BYTES = 2 * 1024 * 1024
+IMPORT_OVER_CAP = "One import holds at most 2 MB. Send fewer records in each call."
+BAD_IMPORT = ("The body is {\"tree_sha\", \"object\", \"records\", \"key\"}, with 1 to "
+              f"{data_migrate.IMPORT_RECORDS} records and a key of 1 to 128 characters. "
+              "start_over is true or false.")
+NO_TABLE = "The draft has no table of that name. Push the draft first."
+USED = "A migration used this backup, or the backup has expired. Make a new one."
+DO_NOT_FIT = "The records do not fit the draft. Nothing of this call was staged."
+STAGED_FULL = "The staged records pass the limit of the organization. Nothing of this call was staged."
 NOT_READY = "This backup is not ready. Read its state first."
 
 
@@ -49,6 +69,13 @@ def handover_user(user: UserContext = Depends(get_current_user)) -> UserContext:
     """The caller, or 404 while the flag leaves the org out. It is a
     dependency, so a dark route answers 404 before it reads a parameter."""
     if not flags.data_handover_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return user
+
+
+def migrate_user(user: UserContext = Depends(handover_user)) -> UserContext:
+    """The caller, or 404 while ``STUDIO_DATA_MIGRATE_ORGS`` leaves the org out."""
+    if not flags.data_migrate_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return user
 
@@ -212,3 +239,52 @@ async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
         # The backup names the file, and the object store has no bytes for it.
         raise HTTPException(status_code=410, detail={
             "code": "file_lost", "message": FILE_LOST}) from None
+
+
+@router.post("/packages/{package_id}/backups/{backup_id}/import")
+async def import_records(package_id: str, backup_id: str, request: Request,
+                         user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
+    """Stage records for the migration of an app of the caller (S3b-1). The body
+    is ``{"tree_sha", "object", "records", "key", "start_over"}``. Each record is
+    ``{"id", "data"}``: its new values, or null to remove it. No id means a new
+    record, and the answer gives its id. ``tree_sha`` names the draft that the
+    records fit, and another one is 409 ``draft_changed``.
+
+    It changes no live record. A record that does not fit is 422
+    ``records_do_not_fit``, and then nothing of the call is staged."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    body = _parse_json(await _raw_body(request, MAX_IMPORT_BYTES, IMPORT_OVER_CAP))
+    tree = _based_on(body.get("tree_sha"), "$.tree_sha")
+    name, records, key = body.get("object"), body.get("records"), body.get("key")
+    start_over = body.get("start_over", False)
+    if (tree is None or not isinstance(name, str) or not isinstance(records, list)
+            or not 1 <= len(records) <= data_migrate.IMPORT_RECORDS
+            or not isinstance(key, str) or not 1 <= len(key) <= 128
+            or not isinstance(start_over, bool)):
+        raise _unprocessable(BAD_IMPORT)
+    async with _tenant_session() as db:
+        with _store_errors():
+            # The row lock of the draft comes first, then the lock of the backup.
+            if await store.name_draft_tree(db, user.email, pid, tree) is None:
+                raise await _no_draft(db, user, pid)
+            package = await store.get_package(db, user.email, pid)
+            backup = await _ready(db, user, pid, bid)
+            try:
+                done = await data_migrate.stage(
+                    db, user.email, backup, package.manifest.get("objects"), name, records,
+                    key=key, via=_via(user), start_over=start_over)
+            except data_migrate.NoDraftTable:
+                raise HTTPException(status_code=404, detail={
+                    "code": "no_table", "message": NO_TABLE}) from None
+            except data_migrate.BackupUsed:
+                raise HTTPException(status_code=409, detail={
+                    "code": "backup_used", "message": USED}) from None
+            except data_migrate.TooMuch:
+                raise HTTPException(status_code=409, detail={
+                    "code": "staged_full", "message": STAGED_FULL}) from None
+            except data_migrate.DoesNotFit as exc:
+                raise HTTPException(status_code=422, detail={
+                    "code": "records_do_not_fit", "message": DO_NOT_FIT,
+                    "problems": exc.problems, "problem_count": exc.count}) from None
+    return {"backup_id": bid, "object": name, "staged": len(done.ids), "ids": done.ids,
+            "total": done.total}

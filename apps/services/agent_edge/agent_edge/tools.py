@@ -1487,6 +1487,9 @@ class Tool:
     #: STU-MCP S3a (§6.9). True for ``studio_export_data``. It shows only for an
     #: organization of ``agent_oauth.studio_handover_allowed``.
     studio_data: bool = False
+    #: STU-MCP S3b. True for ``studio_import_data``. It shows only for an
+    #: organization of ``agent_oauth.studio_migrate_allowed``.
+    studio_migrate: bool = False
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -10952,6 +10955,162 @@ STUDIO_EXPORT_DATA = Tool(
 )
 
 
+# studio_import_data (STU-MCP S3b-1, ai_studio.md §6.9, task 6508)
+
+STUDIO_IMPORT_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/import"
+#: The most records of one call. A copy of ``data_migrate.IMPORT_RECORDS``.
+#: ``test_mcp_edge_studio_import.py`` pins the two equal.
+STUDIO_IMPORT_MAX = 500
+
+TEXT_IMPORT_OFF = "The migration of app data by an agent is turned off for this organization."
+TEXT_IMPORT_RECORD = (
+    "Each record takes data with all its values, or remove true with its id. Nothing was staged.")
+#: The codes of the import route, each with its fixed text.
+_IMPORT_CODES: Mapping[str, str] = {
+    "no_table": "The draft has no table of that name. Push the draft with studio_push first.",
+    "backup_used": "This backup takes no more records, because a migration used it. Call"
+                   " studio_export_data with package_id only, to make a new one.",
+    "staged_full": "The staged records pass the limit of the organization, so nothing of this"
+                   " call was staged.",
+    "body_too_large": "This call is too large. Send fewer records in each call.",
+}
+
+_STUDIO_IMPORT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "The ready backup of studio_export_data."},
+        "tree_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                     "description": "The tree_sha that studio_push gave for the new draft."},
+        "object": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                   "description": "The table of the draft that holds the records."},
+        "records": {
+            "type": "array", "minItems": 1, "maxItems": STUDIO_IMPORT_MAX,
+            "description": "The records. A whole call holds 1 MB at most.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "pattern": _UUID_PATTERN,
+                           "description": "The id of the record in the backup. Leave it out for"
+                                          " a new record."},
+                    "data": {"type": "object",
+                             "description": "All new values of the record. A field that you leave"
+                                            " out has no value."},
+                    "remove": {"type": "boolean",
+                               "description": "True removes the record. Send it with id, and with"
+                                              " no data."}},
+                "additionalProperties": False}},
+        "start_over": {"type": "boolean",
+                       "description": "True first removes each record that you staged on this"
+                                      " backup. Send it in the first call only."},
+        "idempotency_key": {"type": "string", "pattern": idempotency.KEY_PATTERN,
+                            "description": "A new unique key for each call, such as a UUID. Send"
+                                           " the same key when you repeat a call that got no"
+                                           " answer, and no new record comes twice."},
+    },
+    "required": ["package_id", "backup_id", "tree_sha", "object", "records", "idempotency_key"],
+    "additionalProperties": False,
+}
+
+_STUDIO_IMPORT_OUTPUT: dict[str, Any] = _object({
+    "backup_id": {"type": "string"},
+    "object": {"type": "string"},
+    "staged": {"type": "integer"},
+    "total": {"type": ["integer", "null"]},
+    "ids": {"type": "array", "items": {"type": "string"}},
+    "problems": {"type": "array", "items": _object({
+        "index": {"type": ["integer", "null"]}, "id": {"type": ["string", "null"]},
+        "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
+    "problem_count": {"type": "integer"},
+})
+
+
+async def _studio_import_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_import_data``: one POST that stages records. No live record changes.
+
+    The gateway makes the id of a new record from ``key`` and the place of the
+    record, so a repeat of a call stages the same record. A record that does not fit comes back
+    as a problem and not as a tool error, as in ``studio_publish``."""
+    pid, bid, name = str(args["package_id"]), str(args["backup_id"]), str(args["object"])
+    records = []
+    for r in args["records"]:
+        gone = r.get("remove") is True
+        # One of the two, so a record with no data never reads as one to remove.
+        if gone is (r.get("data") is not None) or (gone and r.get("id") is None):
+            raise ToolError(TEXT_IMPORT_RECORD)
+        records.append({**({"id": r["id"]} if r.get("id") is not None else {}),
+                        "data": None if gone else r["data"]})
+    body = {"tree_sha": str(args["tree_sha"]), "object": name, "records": records,
+            "key": str(args["idempotency_key"]), "start_over": args.get("start_over") is True}
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError(TEXT_STUDIO_TEXT) from None
+    try:
+        answer = await gateway_write(
+            ctx.key, ctx.caller.lookup, "POST", STUDIO_IMPORT_ROUTE, json_body=body,
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_BAD_REQUEST) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if answer.status == 422 and code == "records_do_not_fit":
+        found = detail.get("problems")
+        rows = [p for p in found if isinstance(p, dict)] if isinstance(found, list) else []
+        return {"backup_id": bid, "object": name, "staged": 0, "total": None, "ids": [],
+                "problems": [{
+                    "index": _whole(p.get("index")), "id": _id(p.get("id")),
+                    "field": shaped(p.get("field"), _OBJECT_NAME_RE),
+                    "message": untrusted(p.get("message")) or untrusted("")} for p in rows],
+                "problem_count": _whole(detail.get("problem_count")) or len(rows)}
+    known = {**_BACKUP_CODES, **_IMPORT_CODES}.get(code) if isinstance(code, str) else None
+    if known is not None:
+        raise ToolError(known)
+    out = _studio_answer(answer, saves=True)
+    ids = out.get("ids") if isinstance(out, dict) else None
+    if not isinstance(ids, list) or any(_id(i) is None for i in ids):
+        raise ToolError(TEXT_BUSY)
+    return {"backup_id": bid, "object": name, "staged": len(ids), "ids": [_id(i) for i in ids],
+            "total": _whole(out.get("total")), "problems": [], "problem_count": 0}
+
+
+STUDIO_IMPORT_DATA = Tool(
+    name="studio_import_data",
+    title="Stage records for a new version of a Studio app",
+    description=(
+        branded("Stage the records of a Studio app of this member for a migration to the new"
+        " draft. It changes no live record, and no member sees a staged record. Call it only"
+        " when the member asks you to change an app that holds data. First, back up the data"
+        " with studio_export_data, and push the new draft with studio_push. Then send each"
+        " record that changes, with its id from the backup and all its new values. Send remove"
+        " true with the id to remove a record. Leave id out for a new record: ids gives each id in your"
+        " order. Send no record that stays as it is. Leave out each field that Metorite fills,"
+        " such as a formula or an automatic number, and each field that withheld names: the"
+        " record keeps its value. A file field takes the id of a file of the backup. When a"
+        " record does not fit, staged is 0 and problems names each one: correct them and send"
+        " the whole call again. A second import of a record replaces the first one.")
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_IMPORT_INPUT,
+    output_schema=_STUDIO_IMPORT_OUTPUT,
+    route=STUDIO_IMPORT_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_import_data,
+    # The route reads a raw body and no model, as PUT .../tree does.
+    edge_inputs=frozenset({"tree_sha", "object", "records", "start_over", "idempotency_key"}),
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    studio=True,
+    studio_migrate=True,
+)
+
+
 # ── claim_task (EA-6b, §9.2, EA3-34) ────────────────────────────────────────
 
 CLAIM_ROUTE = "/projects/tasks/{task_id}/claim"
@@ -17599,6 +17758,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
     # shows only for an organization of studio_folder_allowed. None publishes.
     STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH, STUDIO_EXPORT_DATA,
+    STUDIO_IMPORT_DATA,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -17665,6 +17825,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_PUBLISH_OFF
     if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
         return TEXT_EXPORT_OFF
+    if tool.studio_migrate and not agent_oauth.studio_migrate_allowed(organization_id):
+        return TEXT_IMPORT_OFF
     return TEXT_WRITES_OFF
 
 
@@ -17689,7 +17851,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     (STU-ONE-5), and ``studio_publish`` only for one of
     ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1).
     ``studio_export_data`` only for one of
-    ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a)."""
+    ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a), and
+    ``studio_import_data`` only for one of
+    ``agent_oauth.studio_migrate_allowed`` (S3b)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -17713,6 +17877,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
         return False
     if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
+        return False
+    if tool.studio_migrate and not agent_oauth.studio_migrate_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False

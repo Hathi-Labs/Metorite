@@ -191,6 +191,10 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-MCP S3a. `studio_export_data` copies the records and files of an app"
         " of the member into a backup. It changes no record (ai_studio.md §6.9)."
     ),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"): (
+        "STU-MCP S3b-1. `studio_import_data` stages the records of a migration of the"
+        " member's own app. It changes no live record (ai_studio.md §6.9)."
+    ),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}"): (
         "STU-MCP S3a. `studio_export_data` reads the state of a backup of the"
         " member's own app (ai_studio.md §6.9)."
@@ -213,9 +217,10 @@ NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 #: STU-ONE-5 (§6.5 rule 11, owner answer 0b9c93d6). The tools whose scope is
 #: ``studio:write`` in place of ``projects:write``. The one exception of
 #: rule 3. A new entry needs a spec amendment.
-#: STU-MCP S1 (§6.9) adds ``studio_publish``, and S3a ``studio_export_data``.
+#: STU-MCP S1 (§6.9) adds ``studio_publish``, S3a ``studio_export_data``
+#: and S3b ``studio_import_data``.
 STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish",
-                          "studio_export_data"})
+                          "studio_export_data", "studio_import_data"})
 
 #: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
 #: writes nothing, and it is not a route of the Projects manifest.
@@ -436,6 +441,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/packages/{package_id}/versions"),
         # STU-MCP S3a: `studio_export_data` (ai_studio.md §6.9).
         ("POST", "/studio/packages/{package_id}/backups"),
+        # STU-MCP S3b-1: `studio_import_data` (ai_studio.md §6.9).
+        ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
         # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
         ("POST", "/projects/tasks/batch"),
     }
@@ -831,7 +838,7 @@ def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list
     from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_RELEASE, STUDIO_WRITE
 
     if tool.name in STUDIO_TOOLS:
-        need = (STUDIO_RELEASE if tool.name in ("studio_publish", "studio_export_data")
+        need = (STUDIO_RELEASE if tool.name in ("studio_publish", "studio_export_data", "studio_import_data")
                 else STUDIO_WRITE)
         if tool.required_scope != need or not tool.studio:
             return [f"{tool.name}: a Studio folder tool needs {need}"]
@@ -923,6 +930,12 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # STU-MCP S3a-2. `files` of `studio_export_data` chooses the route: the
     # files of the table in place of its records. No route takes it.
     ("studio_export_data", "files"),
+    # STU-MCP S3b-1. The route reads a raw body, as `studio_push` does.
+    ("studio_import_data", "tree_sha"),
+    ("studio_import_data", "object"),
+    ("studio_import_data", "records"),
+    ("studio_import_data", "start_over"),
+    ("studio_import_data", "idempotency_key"),
     # MCP-G21. The gateway returns the whole list, and the edge pages it.
     ("list_members", "limit"),
     ("list_members", "cursor"),

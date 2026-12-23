@@ -2094,6 +2094,19 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
                  append_only=append_only, writer=writer)
 
 
+def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
+                    ) -> tuple[list[FieldSpec], tuple[str, ...]]:
+    """The fields of one object of a manifest, and the keys that a rule computes
+    (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
+    entry as the sync of a publish does, and it raises :class:`ObjectsOutOfSync`."""
+    problems: list[SyncProblem] = []
+    item = _read_entry(entry, problems, _held_of(stored))
+    if item is None:
+        raise ObjectsOutOfSync(problems)
+    return item.fields, tuple(str(r.target) for r in item.rules
+                              if r.kind in (FORMULA, ROLLUP, LOOKUP))
+
+
 def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
     """OPM-1a. The options ``append_only`` and ``writer`` of one object of the
     manifest. ``append_only`` is a boolean, and ``writer`` is None or the name

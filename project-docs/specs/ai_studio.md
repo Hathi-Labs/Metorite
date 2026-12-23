@@ -1066,9 +1066,10 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S2 | 6506 | BUILT 2026-12-23, dark behind `STUDIO_MCP_PUBLISH_ORGS`. `studio_push` with `replace`, and a refusal that names the owner of the app | HIGH, an outside write | S1 | The two files of S1, and `tests/unit/test_studio_folder_r8.py`: one overwrite makes one revision |
 | S3a-1 | 6507 | BUILT 2026-12-23, dark behind `STUDIO_DATA_HANDOVER_ORGS`. The backup job, and `studio_export_data` for the records | HIGH, a migration and data | S1 | `tests/unit/test_studio_data_backup_r8.py` (new, R8): the backup equals the data, and org A reads no backup of org B |
 | S3a-2 | 6507 | BUILT 2026-12-23, in one pull request with S3a-1, behind the same flag. The files of an export, through a download door on the edge. No answer holds the value of a sensitive field | HIGH, a new door | S3a-1 | `tests/unit/test_mcp_edge_studio_export.py`: a link of another connection, an old link and a revoked connection open nothing |
-| S3b | 6508 | `studio_import_data`, and the publish that migrates | HIGH, it changes records | S3a-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
-| S3c | 6509 | `studio_restore_data` | HIGH, it changes records | S3b | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
-| S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
+| S3b-1 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_import_data`, which stages records and changes no live one | HIGH, a migration and an outside write | S3a-1 | `tests/unit/test_studio_data_import_r8.py` (new, R8): each refusal stages nothing, and no live row changes |
+| S3b-2 | 6508 | The publish that migrates | HIGH, it changes records | S3b-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
+| S3c | 6509 | `studio_restore_data` | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
+| S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b-2 | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
 #### The flags
@@ -1174,11 +1175,11 @@ The slice also runs the real OAuth flow on the local stack. Each other fault tha
 
 | Tool | Input | Gateway route | Returns |
 |---|---|---|---|
-| `studio_import_data` | `backup_id`, `tree_sha`, `object`, `records` (each: `id?`, `data` or null), `idempotency_key` | `POST /studio/packages/{id}/backups/{backup_id}/import` | `staged`, `problems` (record, field, message) |
+| `studio_import_data` | `backup_id`, `tree_sha`, `object`, `records` (each: `id?`, with `data` or `remove` true), `start_over?`, `idempotency_key` | `POST /studio/packages/{id}/backups/{backup_id}/import` | `staged`, `total`, `ids`, `problems` (record, field, message) |
 | `studio_publish` | The input of S1, with `backup_id`, and `remove_objects` | The route of S1 | The answer of S1, with `migrated` (per object: kept, changed, added and removed) |
 
 0. **The order of the build.** S3b and S3c merge behind `STUDIO_DATA_MIGRATE_ORGS`. The R8 test of S3c runs the whole chain: overwrite, migrate and restore, then it compares the rows, the ids, the times and the bytes.
-1. **Staged, never live.** An import writes `studio_migration_rows` only. It checks each record against the manifest of the draft, with the validator of a record write. No member sees a staged record. A second import of the same record replaces the first one.
+1. **Staged, never live.** An import writes `studio_migration_rows` only. A call stages each of its records, or none of them. The id of a new record comes from `idempotency_key` and its place in the call, so a repeat makes no second record. `tree_sha` guards the call only, and the staged records stay after a new push. The publish checks each one again. `start_over` removes the staged records of the backup first. An import refuses a computed value, an auto-number and a filled field, unless the value is the value of the backup. The publish refuses a file that two records name. It checks each record against the manifest of the draft, with the validator of a record write. No member sees a staged record. A second import of the same record replaces the first one.
 2. **What a record becomes.** A staged record takes its new values. A staged null removes the record. A record with no staged row keeps its values, less the removed fields. So an agent that drops one field sends no records at all.
 3. **No silent loss.** Each record that keeps its values must fit the new shape. If one does not fit, the publish is 409 `records_do_not_fit`, with the first 50. A removed table that holds records must be in `remove_objects`, and the refusal gives its count.
 4. **The ids stay.** A changed record keeps its id, its author and its creation time. So a relation from another table stays good. A new record with an `id` that the backup does not hold is 422.

@@ -272,6 +272,8 @@ def _purge_sql(table: str) -> str:
 
 _PURGE_FILES_SQL = _purge_sql("studio_backup_files")
 _PURGE_ROWS_SQL = _purge_sql("studio_backup_rows")
+#: The records that an import staged on the backup (``data_migrate``, S3b).
+_PURGE_STAGED_SQL = _purge_sql("studio_migration_rows")
 _DROP_SQL = (
     f"DELETE FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND id = CAST(:bid AS uuid)"
@@ -559,7 +561,7 @@ async def _fail(organization_id: str, backup_id: str, why: str, extra: dict[str,
 async def _purge_step(db: Any, backup_id: str, limit: int) -> int:
     """Delete at most *limit* rows of one backup, and the backup itself after
     the last one. Answers the rows deleted, the backup counted as one."""
-    for sql in (_PURGE_FILES_SQL, _PURGE_ROWS_SQL):
+    for sql in (_PURGE_FILES_SQL, _PURGE_STAGED_SQL, _PURGE_ROWS_SQL):
         gone = int((await db.execute(text(sql), {"bid": backup_id, "n": limit})).rowcount or 0)
         if gone:
             return gone
