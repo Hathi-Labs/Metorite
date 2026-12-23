@@ -88,8 +88,8 @@ function Row({ group }: { group: BriefGroup }) {
   );
 }
 
-export default function DailyBrief() {
-  const [day, setDay] = useState<BriefDay>("today");
+export default function DailyBrief({ first = "today" }: { first?: BriefDay }) {
+  const [day, setDay] = useState<BriefDay>(first);
   const [answer, setAnswer] = useState<BriefAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);

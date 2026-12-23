@@ -86,6 +86,11 @@ member who did not get a turn waits for the next tick. The send phase of the
 tick sends the row after the reminders. The phase makes no network call, and
 it never raises.
 
+**The morning push of the groups** (TC-9d). The same phase calls
+``reach.groups_push.plan_org`` for each org, after the due tasks of EVERY org. So
+the counts of a chat never delay the plan of a due summary. In the send phase,
+they go after the due summaries of their own org.
+
 **A summary has a share of the send phase** (RX-5). A reminder fires in the tick
 after ``fire_at``, and the wait until that tick holds the send phase of the
 tick before it. So a full send phase of summaries takes the 90 s of §5.6. No
@@ -115,7 +120,7 @@ from acb_common import get_logger
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from sqlalchemy import text
 
-from gateway.reach import due_push, push_channel
+from gateway.reach import due_push, groups_push, push_channel
 from gateway.reminders import slot
 
 _log = get_logger("reminders.loop")
@@ -581,13 +586,14 @@ async def _plan_phase(orgs: list[str], now: datetime | None,
 
     turn = _plan_turn % len(orgs)
     _plan_turn += 1
-    for org in orgs[turn:] + orgs[:turn]:
+    order = orgs[turn:] + orgs[:turn]
+    for source, org in [(s, o) for s in (due_push, groups_push) for o in order]:
         if over():
             _log.info("reminders.plan_phase_over")
             break
         token = bind_tenant(org)
         try:
-            planned = await due_push.plan_org(org, now or _now(), over)
+            planned = await source.plan_org(org, now or _now(), over)
             if planned:
                 out.setdefault(org, Counter()).update(planned)
         except Exception as exc:
