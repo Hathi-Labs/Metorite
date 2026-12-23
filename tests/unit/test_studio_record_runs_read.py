@@ -290,7 +290,8 @@ def test_the_runs_are_class_a_and_they_run(rw: Any) -> None:
     assert (row["id"], row["workflow_name"], row["status"], row["trigger"]) == (
         RUN_1, "On a visit", "succeeded", "created")
     [gate] = rw.gate_calls
-    assert gate == {"object_id": oid, "record_id": rid, "package_id": pid, "viewer": Viewer(ANA)}
+    assert gate == {"object_id": oid, "record_id": rid, "package_id": pid,
+                    "viewer": Viewer(ANA, surface="chat")}
     [call] = rw.run_calls
     assert call == {"organization_id": ORG, "package_id": pid, "record_id": rid,
                     "after": RUN_2, "limit": 2, "strict": False, "shown": frozenset(),

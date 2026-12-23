@@ -149,7 +149,7 @@ NODE_TYPE_META = [
 #: CH-TEAM-2b: ``channel_post`` is never in the search or the Copilot
 #: shortlist. The catalog lists :data:`CHANNEL_POST_META` only for an org of
 #: ``channel_post.org_allowed`` (:func:`node_types_for`).
-UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post"})
+UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post", "wait_for_message"})
 
 #: The palette entry of the channel post (CH-TEAM-2b decision 7). It is not in
 #: :data:`NODE_TYPE_META`, so the search never offers it. Only
@@ -166,17 +166,37 @@ CHANNEL_POST_META: dict[str, str] = {
 }
 
 
+#: The palette entry of the node that waits for a WhatsApp message (WB-46b-1).
+#: It follows the pattern of :data:`CHANNEL_POST_META`: only an org on
+#: ``WHATSAPP_CHANNEL_EVENTS_ORGS`` gets it, as it gets the topic
+#: :data:`CHANNEL_EVENT_TOPIC`. The search and the Copilot never offer it.
+WAIT_FOR_MESSAGE_META: dict[str, str] = {
+    "type": "wait_for_message",
+    "category": "logic",
+    "label": "Wait for a message",
+    "description": (
+        "Pause the run until the same person sends the next WhatsApp message. "
+        "The run ends when no message comes in the idle time of the trigger."
+    ),
+}
+
+
 def node_types_for(organization_id: str | None) -> list[dict[str, str]]:
     """The node types of the palette of one org (CH-TEAM-2b decision 7).
 
     :data:`NODE_TYPE_META`, plus :data:`CHANNEL_POST_META` only when
-    ``channel_post.org_allowed`` opens the org. The org is the session's,
-    never request input."""
+    ``channel_post.org_allowed`` opens the org, and
+    :data:`WAIT_FOR_MESSAGE_META` only for an org with the channel events. The
+    org is the session's, never request input."""
+    from gateway.routes.whatsapp.org_events import channel_events_enabled
     from gateway.routes.workflows.channel_post import org_allowed
 
+    types = list(NODE_TYPE_META)
     if org_allowed(organization_id):
-        return [*NODE_TYPE_META, CHANNEL_POST_META]
-    return list(NODE_TYPE_META)
+        types.append(CHANNEL_POST_META)
+    if channel_events_enabled(organization_id):
+        types.append(WAIT_FOR_MESSAGE_META)
+    return types
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
 #: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and

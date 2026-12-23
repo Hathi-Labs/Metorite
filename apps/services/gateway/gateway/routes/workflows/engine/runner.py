@@ -97,6 +97,7 @@ async def execute_workflow(
     resolved_approvals: set[str] | None = None,
     elapsed_waits: set[str] | None = None,
     done_human_steps: dict[str, str] | None = None,
+    received_messages: dict[str, dict[str, str]] | None = None,
 ) -> RunOutcome:
     """Execute one compiled workflow version against a trigger payload.
 
@@ -110,6 +111,9 @@ async def execute_workflow(
     *done_human_steps* maps a human step node (STU-E4) to the id of its done
     task: a named step runs through with that task id in its output, and any
     other human step pauses its branch.
+    *received_messages* maps a ``wait_for_message`` node (WB-46b-1) to the ids
+    of the message that cleared it. Those ids are its output. In a run that is
+    a conversation, any other such node pauses.
 
     **The stop (STU-J3c-1).** When ``services.is_stopped`` is set, each node
     that is not replayed asks it first, before its gate. On True the node does
@@ -125,6 +129,11 @@ async def execute_workflow(
     resolved_approvals = resolved_approvals or set()
     elapsed_waits = elapsed_waits or set()
     done_human_steps = done_human_steps or {}
+    received_messages = received_messages or {}
+    #: What cleared a gate, added to the output of its node.
+    gate_facts = {
+        **{n: {"task_id": t} for n, t in done_human_steps.items()}, **received_messages
+    }
     paused_nodes: list[str] = []
     stopped_nodes: list[str] = []
     wait_until: dict[str, float] = {}
@@ -162,7 +171,7 @@ async def execute_workflow(
             # through without re-executing (no repeated side effects).
             if node_id in precomputed:
                 output = precomputed[node_id]
-                state[node_id] = output
+                _replay_into(state, node_id, ntype, output)
                 node_results[node_id] = {"status": "ok", "output": output, "cached": True}
                 emit(node_id, "ok", {"output": output, "cached": True})
                 await _forward_cached(ctx, ntype, output, outputs)
@@ -182,6 +191,7 @@ async def execute_workflow(
             gate = _gate_pause(
                 ntype, node_id, block, state, resolved_approvals, elapsed_waits,
                 set(done_human_steps),
+                waits_for_message=services.conversation and node_id not in received_messages,
             )
             if gate is not None:
                 paused_nodes.append(node_id)
@@ -216,8 +226,8 @@ async def execute_workflow(
                 raise _NodeFailure(node_id, message[:500]) from exc
 
             duration_ms = int((time.monotonic() - started) * 1000)
-            if ntype == "human_step" and node_id in done_human_steps:
-                output = {**output, "task_id": done_human_steps[node_id]}
+            if node_id in gate_facts:
+                output = {**output, **gate_facts[node_id]}
             state[node_id] = output
             node_results[node_id] = {
                 "status": "ok",
@@ -251,6 +261,15 @@ async def execute_workflow(
         paused_nodes=paused_nodes,
         wait_until=wait_until,
     )
+
+
+def _replay_into(state: dict[str, Any], node_id: str, ntype: str, output: Any) -> None:
+    """Put the stored output of a replayed node on the state bus. A ``set``
+    node also wrote ``vars``, and no snapshot holds them, so its stored output
+    writes them again (WB-46b-1)."""
+    state[node_id] = output
+    if ntype == "set" and isinstance(output, dict):
+        state["vars"].update(output)
 
 
 async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
@@ -327,6 +346,8 @@ def _gate_pause(
     resolved_approvals: set[str],
     elapsed_waits: set[str],
     done_human_steps: set[str] | None = None,
+    *,
+    waits_for_message: bool = False,
 ) -> dict[str, Any] | None:
     """Extra node-result fields when this gate node must PAUSE, else ``None``.
 
@@ -334,6 +355,9 @@ def _gate_pause(
     Long wait (spec F3) → ``{"resume_at": epoch}``: the schedule scanner does.
     Human step (STU-E4) → ``{"human_step": True}``: the task scan resumes it
     when its task is done.
+    Wait for a message (WB-46b-1) → ``{"message": True}``: the next message of
+    the chat resumes it. Outside a conversation it is no gate, and its handler
+    fails the run with plain words.
     A gate already cleared for this pass — and every non-gate node type —
     returns ``None`` and runs normally.
     """
@@ -341,6 +365,8 @@ def _gate_pause(
         return None if node_id in resolved_approvals else {}
     if ntype == "human_step":
         return None if node_id in (done_human_steps or set()) else {"human_step": True}
+    if ntype == "wait_for_message":
+        return {"message": True} if waits_for_message else None
     if ntype == "wait" and node_id not in elapsed_waits:
         deadline = _long_wait_deadline(block.get("config") or {}, state)
         if deadline is not None:

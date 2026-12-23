@@ -26,6 +26,14 @@ const STATUS_ICON = (status?: string) => {
   return <Icon name="Circle" className="w-3 h-3 text-muted-foreground" />;
 };
 
+/**
+ * The words of a run error. The idle end of a WhatsApp conversation is a code
+ * (`TIMED_OUT` in `conversation.py`, WB-46b), and each other error is text.
+ */
+export function runErrorText(error: string | null | undefined): string {
+  return error === "timed_out" ? "Timed out" : (error ?? "");
+}
+
 /** A recorded run's node_results, replayed in console-event shape. */
 function eventsFromDetail(detail: RunDetail): RunEvent[] {
   return [
@@ -194,7 +202,7 @@ export default function RunConsole({
               {ev.event === "run" ? (
                 <span className="text-foreground font-medium">
                   run {ev.status}
-                  {ev.error ? ` — ${ev.error}` : ""}
+                  {ev.error ? ` — ${runErrorText(ev.error)}` : ""}
                 </span>
               ) : (
                 <span className="min-w-0">
@@ -250,7 +258,7 @@ export default function RunConsole({
                 <span className="text-foreground">{run.trigger_kind}</span>
                 <span className="text-muted-foreground">v{run.version}</span>
                 <span className="text-muted-foreground truncate">
-                  {run.error ?? ""}
+                  {runErrorText(run.error)}
                 </span>
                 <span className="ml-auto text-muted-foreground shrink-0">
                   {run.started_at

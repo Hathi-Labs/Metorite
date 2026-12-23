@@ -501,6 +501,7 @@ from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_flags import app_index_on, app_roles_on, code_first_on
 from acb_common.studio_folder import (
     FolderRefused,
@@ -927,7 +928,9 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
             "units": None if f.units is None else list(f.units),
             "normal": f.stored_spec().get("normal"), "critical": f.stored_spec().get("critical"),
             "conversions": f.stored_spec().get("conversions"),
-            "format": f.format} for f in obj.fields],
+            "format": f.format,
+            # SHARE-2b. The stored level, for the title rule of the client. Absent when normal.
+            **({} if f.level == NORMAL else {"sensitivity": f.level})} for f in obj.fields],
         "rules": [r.stored() for r in obj.constraints],
         "created_at": obj.created_at, "updated_at": obj.updated_at,
     }
@@ -951,6 +954,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "access_set": list(result.access_set),
         # OPM-1a: the objects whose options (append_only, writer) changed.
         "options_set": list(result.options_set),
+        # SHARE-2a: the levels that changed. With none, the answer of before.
+        **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
     }
 
 
@@ -988,6 +993,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         "access": list(result.access_set)[:MAX_AUDIT_NAMES],
         # OPM-1a: a change of who writes what, and of append_only, too.
         "options": list(result.options_set)[:MAX_AUDIT_NAMES],
+        # SHARE-2a: a level that changed, as the object, the field and the level.
+        **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
+           if result.levels_set else {}),
     }
 
 

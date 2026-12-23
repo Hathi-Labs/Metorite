@@ -10,6 +10,12 @@
  * real frame. Only the frame of the author check walks (`cc.walk`). The frame of a member never does, because a walk
  * would move the member's own view.
  *
+ * **Junk words (task 6605).** A view that shows "undefined", "NaN" or "[object Object]" fails too. Round 5 of the
+ * Studio build eval: every view of two apps that Mira built read "No undefined yet.", the check passed them, and Mira
+ * told the member "built and live". The first view counts, so a screen with no tabs is checked as well. The walk
+ * writes one line for each word at its end, with every view that showed it, and the line names both causes: a wrong
+ * prop or key, or the text of a sample row.
+ *
  * Fence: `viewWalk.test.ts`.
  */
 import { collectLayoutFindings } from "@/lib/studio/layoutLint";
@@ -50,8 +56,8 @@ export interface WalkDriver {
   settle(): Promise<void>;
   /** The console errors since the last call. */
   takeErrors(): string[];
-  /** What the open view shows: is it blank, and the findings of the layout lint. */
-  inspect(): { blank: boolean; findings: string[] };
+  /** What the open view shows: is it blank, the findings of the layout lint, and the junk words in its text. */
+  inspect(): { blank: boolean; findings: string[]; junk: string[] };
   /** Write one error line. */
   report(line: string): void;
   /** Write a line that is no fault of the screen. It does not fail the check. */
@@ -61,6 +67,36 @@ export interface WalkDriver {
    * SDK drops a message that repeats the one before it, so two beats must never read the same.
    */
   beat?(n: number): void;
+}
+
+/** The words that only a missing value prints. "NaN" and "undefined" as whole words, and "[object Object]". */
+const JUNK = /\bundefined\b|\bNaN\b|\[object Object\]/g;
+
+/** The junk words in a text, each once, in the order that they first show. Pure. */
+export function junkWords(text: string): string[] {
+  return Array.from(new Set(text.match(JUNK) ?? []));
+}
+
+/** The junk words of the visible text of a root. `innerText` skips a hidden panel, so it wins even when it is "". */
+export function rootJunk(root: { innerText?: string; textContent?: string | null } | null): string[] {
+  if (!root) return [];
+  const text = typeof root.innerText === "string" ? root.innerText : (root.textContent ?? "");
+  return junkWords(text);
+}
+
+/** The most view names that one junk line lists. The check cuts a line at 300 characters (CHECK_ERROR_CHARS). */
+export const JUNK_VIEWS_SHOWN = 3;
+
+/**
+ * The line for one junk word and the views that show it. The word and both causes come first, and the list of views
+ * last, cut to {@link JUNK_VIEWS_SHOWN} names: the check cuts a long line, and the cut must never take the causes
+ * (review of PR 4865).
+ */
+export function junkLine(views: readonly string[], word: string): string {
+  const shown = views.slice(0, JUNK_VIEWS_SHOWN).map((v) => `"${v.slice(0, 24)}"`).join(", ")
+    + (views.length > JUNK_VIEWS_SHOWN ? `, and ${views.length - JUNK_VIEWS_SHOWN} more` : "");
+  return `A view shows "${word}": a value is missing. Check the prop names of the kit parts and the field keys, `
+    + `or change the sample row that holds it. ${views.length === 1 ? "View" : "Views"}: ${shown}.`;
 }
 
 /** The error lines for one view. Pure. `known` holds the findings that an earlier view reported already. */
@@ -90,7 +126,23 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
   const start = now();
   const seen = new Set<string>();
   const opened: string[] = [];
-  const known = new Set<string>(driver.inspect().findings);
+  const first = driver.inspect();
+  const known = new Set<string>(first.findings);
+  // Each junk word and the views that show it, in the order of the walk. One line for each word at the end, which
+  // names every view, so a repair of one view does not hide the next (review of PR 4865).
+  const junk = new Map<string, string[]>();
+  const note = (view: string, words: readonly string[]) => {
+    for (const w of words) {
+      const views = junk.get(w) ?? [];
+      if (!views.includes(view)) views.push(view);
+      junk.set(w, views);
+    }
+  };
+  // The first view has no tab to open. Its name is the innermost selected tab, which holds its page, or the page.
+  const selected = driver.tabs().filter((t) => t.selected);
+  const tabs = selected.filter((t) => !t.key.startsWith("page:"));
+  const firstName = tabs.length ? tabs[tabs.length - 1].name : selected.length ? selected[0].name : "the first view";
+  note(firstName, first.junk);
   driver.takeErrors();
   let beats = 0;
   for (;;) {
@@ -112,7 +164,9 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
     const got = driver.inspect();
     driver.beat?.((beats += 1));
     for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings }, known)) driver.report(line);
+    note(tab.name, got.junk);
   }
+  for (const [word, views] of junk) driver.report(junkLine(views, word));
   return opened;
 }
 
@@ -192,7 +246,8 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
       return held.splice(0, held.length);
     },
     inspect() {
-      return { blank: viewBlank(doc.getElementById("root")), findings: collectLayoutFindings(doc) };
+      const root = doc.getElementById("root");
+      return { blank: viewBlank(root), findings: collectLayoutFindings(doc), junk: rootJunk(root) };
     },
     note(line) {
       win.console.warn(line);

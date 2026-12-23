@@ -91,9 +91,9 @@ from gateway.routes.projects.analytics import (
     scope_clause,
 )
 from gateway.routes.projects.authority import (
-    led_projects,
     may_write_grant,
     no_lead_sql,
+    project_reach,
 )
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -719,7 +719,7 @@ async def _no_lead_hits(
 
     No root for the caller's org reads nothing. Each candidate then passes
     :func:`authority.may_write_grant`, the one rule of who may set a lead, so
-    a member who may not set the lead gets no row. The lead set is read once.
+    a member who may not set the lead gets no row. The reach is read once.
     """
     roots = app_roots_of(vis.organization_id)
     if not roots:
@@ -729,9 +729,9 @@ async def _no_lead_hits(
     )).fetchall()
     if not hits:
         return []
-    led = None if can_manage_settings(user) else await led_projects(db, user)
+    reach = None if can_manage_settings(user) else await project_reach(db, user)
     return [h for h in hits
-            if await may_write_grant(db, user, {"id": str(h.project_id)}, led=led)]
+            if await may_write_grant(db, user, {"id": str(h.project_id)}, reach=reach)]
 
 
 @router.get("/needs-attention")

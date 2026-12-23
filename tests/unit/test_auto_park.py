@@ -669,12 +669,16 @@ def test_f5_the_decided_scan_lives_in_the_one_org_loop() -> None:
 
     CH-TEAM-2f (task 6333) adds ONE more loop: ``scan_channel_reports``. The
     spec puts it beside ``scan_channel_acts``, gated by
-    ``channel_post.org_allowed`` before any read."""
+    ``channel_post.org_allowed`` before any read.
+
+    WB-46b-1 (task 6518) adds ONE more loop: ``scan_idle_conversations``. The
+    spec (``whatsapp_bots.md`` §14.3 WB-46b, point 8) reads no list for it: it
+    only ends runs, so a flag that goes off leaves no run that waits."""
     tree = ast.parse(_SCHEDULER.read_text(encoding="utf-8"))
     org_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and _name(n.func) == "_organization_ids"]
-    assert len(org_calls) == 4, "a fifth loop over the orgs"
-    for name in ("scan_channel_acts", "scan_channel_reports"):
+    assert len(org_calls) == 5, "a sixth loop over the orgs"
+    for name in ("scan_channel_acts", "scan_channel_reports", "scan_idle_conversations"):
         channel = _function(_SCHEDULER, name)
         assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
                     and _name(n.func) == "_organization_ids"]) == 1, name

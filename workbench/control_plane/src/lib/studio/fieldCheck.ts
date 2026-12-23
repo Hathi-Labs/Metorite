@@ -92,6 +92,8 @@ export interface FieldSpec {
   reset?: string;
   /** C23a. The code system of a coded field, as `ICD-10`. */
   system?: string;
+  /** SHARE-2b. The level of a sensitive field, as `personal`. A title never holds its value. */
+  sensitivity?: string;
 }
 
 export type CheckResult = { ok: true; value: unknown } | { ok: false; message: string };

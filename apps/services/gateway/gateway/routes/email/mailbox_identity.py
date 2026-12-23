@@ -22,14 +22,68 @@ from gateway.routes.email.mailbox_access import connector_predicate
 #: The slots of the categorical ramp (``--cat-1`` to ``--cat-12``).
 SLOTS = range(1, 13)
 
-#: Domains that a person uses for private mail. A mailbox there is "Personal".
+#: The free mail hosts: a stranger gets a personal address there, so the domain
+#: names no company. ONE list (``knowledge_graph.md`` §4.1), imported and never
+#: copied. A mailbox there is "Personal", and two people there are two parties.
+#:
+#: Add only a host where any person can get an address. Leave out the mail of an
+#: internet provider, a relay, and a host that also gives work addresses. A
+#: country form is here only when the provider serves its mail today: some,
+#: such as ``outlook.co.uk``, belong to other people.
+#: Fence: ``tests/unit/test_free_mail_hosts.py`` names each host.
 CONSUMER_DOMAINS = frozenset({
+    # Microsoft
     "outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com",
-    "outlook.in", "hotmail.co.uk", "live.in",
+    "windowslive.com",
+    "outlook.at", "outlook.be", "outlook.cl", "outlook.co.id", "outlook.co.il",
+    "outlook.co.nz", "outlook.co.th", "outlook.com.au", "outlook.com.br",
+    "outlook.com.pe", "outlook.com.tr", "outlook.com.vn", "outlook.cz",
+    "outlook.de", "outlook.dk", "outlook.es", "outlook.fr", "outlook.hu",
+    "outlook.ie", "outlook.in", "outlook.it", "outlook.my", "outlook.ph",
+    "outlook.pt", "outlook.sg", "outlook.sk",
+    "hotmail.be", "hotmail.ca", "hotmail.ch", "hotmail.co.il", "hotmail.co.in",
+    "hotmail.co.jp", "hotmail.co.kr", "hotmail.co.nz", "hotmail.co.th",
+    "hotmail.co.uk", "hotmail.co.za", "hotmail.com.au", "hotmail.com.br",
+    "hotmail.com.tr", "hotmail.cz", "hotmail.de", "hotmail.dk", "hotmail.es",
+    "hotmail.fi", "hotmail.fr", "hotmail.gr", "hotmail.hu", "hotmail.it",
+    "hotmail.my", "hotmail.nl", "hotmail.no", "hotmail.ph", "hotmail.se",
+    "hotmail.sg",
+    "live.at", "live.be", "live.ca", "live.cl", "live.cn", "live.co.kr",
+    "live.co.uk", "live.co.za", "live.com.ar", "live.com.au", "live.com.mx",
+    "live.com.sg", "live.de", "live.dk", "live.fr", "live.ie", "live.in",
+    "live.it", "live.nl", "live.no", "live.ru", "live.se",
+    # Google
     "gmail.com", "googlemail.com",
-    "yahoo.com", "yahoo.co.in", "ymail.com",
+    # Yahoo and AOL
+    "yahoo.com", "ymail.com", "rocketmail.com",
+    "yahoo.at", "yahoo.be", "yahoo.ca", "yahoo.co.id", "yahoo.co.il",
+    "yahoo.co.in", "yahoo.co.jp", "yahoo.co.kr", "yahoo.co.nz", "yahoo.co.th",
+    "yahoo.co.uk", "yahoo.co.za", "yahoo.com.ar", "yahoo.com.au",
+    "yahoo.com.br", "yahoo.com.co", "yahoo.com.hk", "yahoo.com.mx",
+    "yahoo.com.my", "yahoo.com.ph", "yahoo.com.sg", "yahoo.com.tr",
+    "yahoo.com.tw", "yahoo.com.vn", "yahoo.cz", "yahoo.de", "yahoo.dk",
+    "yahoo.es", "yahoo.fi", "yahoo.fr", "yahoo.gr", "yahoo.hu", "yahoo.ie",
+    "yahoo.in", "yahoo.it", "yahoo.nl", "yahoo.no", "yahoo.pl", "yahoo.pt",
+    "yahoo.ro", "yahoo.se",
+    "aol.com", "aol.co.uk", "aol.de", "aol.fr", "aim.com",
+    # Apple
     "icloud.com", "me.com", "mac.com",
-    "proton.me", "protonmail.com", "aol.com", "zoho.com", "gmx.com",
+    # India
+    "rediffmail.com", "zoho.com", "zohomail.com", "zohomail.in",
+    # Private mail services
+    "proton.me", "protonmail.com", "pm.me", "tutanota.com", "tutanota.de",
+    "tutamail.com", "tuta.io", "tuta.com", "keemail.me", "hushmail.com",
+    "fastmail.com", "fastmail.fm", "hey.com",
+    # Europe
+    "gmx.com", "gmx.net", "gmx.de", "gmx.at", "gmx.ch", "gmx.us", "gmx.co.uk",
+    "gmx.fr", "gmx.es", "web.de", "mail.com", "freenet.de", "laposte.net",
+    "libero.it", "seznam.cz", "wp.pl", "o2.pl",
+    "yandex.com", "yandex.ru", "ya.ru", "mail.ru", "inbox.ru", "list.ru",
+    "bk.ru", "rambler.ru", "ukr.net",
+    # East Asia and Brazil
+    "qq.com", "foxmail.com", "163.com", "126.com", "yeah.net", "sina.com",
+    "sohu.com", "naver.com", "hanmail.net", "daum.net",
+    "uol.com.br", "bol.com.br",
 })
 
 #: The labels that the connect wrote by itself, from the provider name. A
