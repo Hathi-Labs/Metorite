@@ -101,6 +101,8 @@ def test_a_grant_hides_each_sensitive_key_that_it_does_not_reveal() -> None:
     for no_right in (scope(None), scope(["note"]), scope(["iban"], ["iban"])):
         assert no_right.hidden_for(data) == no_right.maybe_hidden() == no_right.unwritable(data) == {"iban"}
         assert not no_right.shows_all(["iban"]) and no_right.shows_all(["note"])
+    # A reveal never lifts a `hide`, also beside another sensitive key.
+    assert scope(["iban"], ["iban"], sensitive=("iban", "note")).maybe_hidden() == {"iban", "note"}
     for with_right in (scope(["iban"]), scope(None, sensitive=())):
         assert not with_right.hidden_for(data) | with_right.maybe_hidden() | with_right.unwritable(data)
         assert with_right.shows_all(["iban"])

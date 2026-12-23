@@ -418,7 +418,7 @@ STATUS = _f("status", "select", options=["open", "done"], hot=True)
 APP: list[dict[str, Any]] = [
     {"name": "run", "fields": [_f("name", "text"), _f("cost")], "rules": [_roll("pay", "amount", "run")],
      "access": [{"role": r, "read": "all", "write": "all", **({"reveal": ["cost"]} if r != "clerk" else {})}
-                for r in ("hr", "clerk", "audit")]},
+                for r in ("hr", "clerk", "audit", "lead")]},
     {"name": "rate", "fields": [_f("grade", "text", hot=True), _f("price", level="personal")]},
     {"name": "pay", "fields": [
         _f("who", "person", hot=True), _f("note", "text"), _f("mail", "email", "personal", hot=True),
@@ -430,7 +430,7 @@ APP: list[dict[str, Any]] = [
                {"name": "p", "kind": "lookup", "target": "price", "source": "rate", "field": "price",
                 "match": [{"field": "grade", "ref": "grade"}]}],
      "access": [{"role": "hr", "read": "all", "write": "all", "reveal": REVEAL},
-                {"role": "clerk", "read": "all", "write": "all"},
+                {"role": "clerk", "read": "all", "write": "all"}, {"role": "lead", "read": "all"},
                 {"role": "audit", "read": "all", "reveal": REVEAL},
                 {"role": "mine", "read": {"where": "who = $me"}, "write": "all", "reveal": ["mail"]}]},
     {"name": "club", "fields": [_f("name", "text"), _f("cost")], "rules": [_roll("contact", "fee", "club")],
@@ -572,6 +572,8 @@ def test_r8_a_roll_up_a_lookup_and_a_formula_need_the_right_to_each_input(right)
         return _data(_with(right, lambda d, p, i: READERS["get"](d, p, i, name, viewer))).get("cost")
     # `run.cost` adds `pay.amount`. `clerk` has the right to neither.
     assert cost("run", AS_OWNER) == cost("run", HRV) == 987654987654 and cost("run", CLERK) is None
+    # `lead` reveals the target and not its input, so the target stays hidden.
+    assert cost("run", Viewer(ME, frozenset({"lead"}))) is None
     # `club.cost` adds `contact.fee` of an OPEN object, so no reveal of `cost` shows it before 2c.
     assert cost("club", AS_OWNER) == 770037700377 and cost("club", HRV) is None
     # `pay.price` reads the open table `rate`: the same.
