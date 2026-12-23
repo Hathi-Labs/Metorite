@@ -341,3 +341,23 @@ describe("task 6658: a write in the draft answers as the live door does", () => 
     });
   }
 });
+
+describe("task 6681: a history read in a draft answers as the live door does", () => {
+  // Round 5: the draft doors gave no row for object:<o>.history, and live gives ONE row {history, next}, so a screen
+  // that put the rows in a panel drew in the draft and crashed live. Mutation: drop the history arm of a door -> red.
+  const objects: Record<string, FieldSpec[]> = { request: [{ key: "title", type: "text" }] };
+  for (const [name, door] of [
+    ["refusing", makeRefusingDoor("p:h", objects, { codeFirst: true })],
+    ["draft", makeDraftDoor("p:h", objects, { codeFirst: true })],
+    ["test", makeTestDoor("p:h", objects, { codeFirst: true })],
+  ] as const) {
+    it(`the ${name} door gives one row with a history list and a next`, async () => {
+      const rows = await door.read({ action: "object:request.history", args: { id: "s1" } });
+      expect(rows).toHaveLength(1);
+      expect(Array.isArray(rows[0].history)).toBe(true);
+      expect(rows[0]).toHaveProperty("next", null);
+      expect(await door.read({ action: "object:nothing.history", args: { id: "s1" } })).toEqual([]);
+    });
+  }
+});
+

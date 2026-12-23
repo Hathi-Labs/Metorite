@@ -17,6 +17,7 @@ import { mergeInto } from "./cx";
 import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
+import { isDrawable, slotOf } from "./record";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
 import { FileFieldView, FileViewBody, deltaSign } from "./app";
 import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, placeOf, sizeText, stateAfter, typeText, viewKind, type FileFieldState } from "./fileFieldModel";
@@ -969,5 +970,32 @@ describe("task 6673: the kit Checkbox takes onCheckedChange, as the kit Switch d
     const html = renderToStaticMarkup(<blocks.Checkbox aria-label="Done" checked onCheckedChange={() => undefined} />);
     expect(html).toContain('type="checkbox"');
     expect(html).toContain("cc-checkbox");
+  });
+});
+
+describe("task 6681: a slot of the RecordPanel never takes the screen down", () => {
+  // Round 5: purchase-requests gave `activity` the rows of a history read, and every open of a request showed
+  // "The screen did not load". Mutation: return the value from slotOf as it is -> the render below throws.
+  const history = [{ history: [{ op: "create", actor: "a@x.test", at: "2026-12-01T09:30:00Z", changes: {} }], next: null }];
+  it("draws text, numbers, elements, nothing and lists of these", () => {
+    for (const v of ["a", 1, null, undefined, false, <b key="b" />, ["a", <i key="i" />, [2]]]) expect(isDrawable(v)).toBe(true);
+    for (const v of [history, { a: 1 }, [{ a: 1 }], new Date()]) expect(isDrawable(v)).toBe(false);
+  });
+  it("draws nothing for data, and logs one line that names the slot", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(slotOf("activity", history)).toBeNull();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(String(err.mock.calls[0][0])).toContain("`activity` holds data");
+    expect(slotOf("activity", <b />)).not.toBeNull();
+    err.mockRestore();
+  });
+  it("a panel with data in a slot draws, and does not throw", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const panel = (
+      <blocks.RecordPanel open title="PR-0001" activity={history as never}
+        footer={<blocks.Button>Approve</blocks.Button>} />
+    );
+    expect(() => renderToStaticMarkup(panel)).not.toThrow();
+    err.mockRestore();
   });
 });

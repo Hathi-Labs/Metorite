@@ -300,6 +300,25 @@ export function listedObject(action: string): string | null {
   return m ? m[1] : null;
 }
 
+/** The object name in `object:<name>.history`, or null (task 6681). */
+export function historyObject(action: string): string | null {
+  const m = /^object:([^.]+)\.history$/.exec(action);
+  return m ? m[1] : null;
+}
+
+/**
+ * The answer of a history read in a draft door, in the shape of the live door (task 6681): ONE row,
+ * `{history: [...changes], next}`, each change `{id, op, actor, via_kind, via_id, changes, at}`. Round 5: the draft
+ * doors gave no row, so a screen that put the rows straight into a panel drew fine in the draft and crashed live.
+ */
+export function sampleHistory(id: unknown): Row[] {
+  const at = "2026-12-01T09:30:00Z";
+  const changes = typeof id === "string" && id
+    ? [{ id: 1, op: "create", actor: SAMPLE_ME.email, via_kind: null, via_id: null, changes: {}, at }]
+    : [];
+  return [{ history: changes, next: null }];
+}
+
 /** The object name in `object:<name>.create`, `.update` or `.delete`, with its verb, or null. */
 export function writtenObject(action: string): { name: string; verb: "create" | "update" | "delete" } | null {
   const m = /^object:([^.]+)\.(create|update|delete)$/.exec(action);
@@ -370,6 +389,9 @@ export function makeRefusingDoor(
         const id = source.args?.id;
         return rowsOf(got).filter((r) => r.id === id).map((r) => ({ ...r }));
       }
+      // Task 6681: a history read answers ONE row in the live shape.
+      const traced = historyObject(source.action);
+      if (traced && objects[traced]) return sampleHistory(source.args?.id);
       return [];
     },
     async run(): Promise<ActionResult> {
@@ -442,6 +464,9 @@ export function makeDraftDoor(
     scope: `sample:${scope}`,
     ...codeFirstParts(objects, doorOpts),
     async read(source) {
+      // Task 6681: a history read answers ONE row in the live shape.
+      const traced = historyObject(source.action);
+      if (traced && objects[traced]) return sampleHistory(source.args?.id);
       const name = listedObject(source.action);
       if (!name || !objects[name]) return [];
       return storeOf(name).rows.map((r) => ({ ...r }));
@@ -541,6 +566,9 @@ export function makeTestDoor(
         const id = source.args?.id;
         return storeOf(got).rows.filter((r) => r.id === id).map((r) => shown(got, r));
       }
+      // Task 6681: a history read answers ONE row in the live shape.
+      const traced = historyObject(source.action);
+      if (traced && objects[traced]) return sampleHistory(source.args?.id);
       return [];
     },
     async run(action, given): Promise<ActionResult> {
