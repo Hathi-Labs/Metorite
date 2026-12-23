@@ -1648,12 +1648,27 @@ reads it. A reload applies a change. The flip stays OWNER-GATE
 as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
+`FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
+(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
+as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
 in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
 `PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
 reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
+
+`FORGE_STEER_ORGS` turns on the reach of a live session for each org
+(`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
+started a session reports how to reach it with `report_session_reach`. A member
+then sees "Open session" on their own run. The gateway and the edge both read
+it, so set it in both env files. The one reader is
+`acb_auth.agent_oauth.forge_steer_allowed`, and the default is empty. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
@@ -2998,6 +3013,9 @@ closes there, and each other change needs the answer id. Each refusal comes befo
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
 parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
+`TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
+or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
+brings back the old flags, because it does no render.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

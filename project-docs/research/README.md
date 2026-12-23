@@ -12,6 +12,7 @@ against the code first.
 
 | Record | Date | What it holds | Cited by |
 |---|---|---|---|
+| `signin_2026-12/` | 2026-12 | The intent page of sign-in and joining, 2026-12-23: what a person gets, Ishaan's words, the ladder, and how other products let a person join a company, with the source pages. Its `README.md` lists the files | `specs/signin_and_joining.md` |
 | `projects_plain_flow_2026-12/README.md` | 2026-12 | The intent page of the plain flow: the owner's words, the approved clickable mock and the counts | `specs/one_projects_app.md` §9f |
 | `2026-11-final-review/` | 2026-11 | The final review of 2026-11-11 before the first swarm: the seams and their duplicates, the spec set, the board and swarm readiness. Its `README.md` lists each file | `specs/building_blocks.md`, D205 |
 | `2026-11-epic-research/` | 2026-11 | The research behind the epics of 2026-11-10: WhatsApp bots, knowledge everywhere, CRM complete and the CRM mirror. Its `README.md` lists each file | the spec slices WB-0, KS-0, CRX-0 and MIR-0 |

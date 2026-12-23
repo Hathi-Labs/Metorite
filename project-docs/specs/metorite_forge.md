@@ -776,6 +776,33 @@ The instructions for an agent say: attach each file that you made for a person, 
 
 ---
 
+### 11.9 Open a live session from the card (FORGE-STEER, task 6524)
+
+The owner asked for it on 2026-12-23. A member opens, from the task card, the live session that the task started, and messages it.
+
+**The spike (STEER-0, task 6525).** Claude Code 2.1.357 on Ubuntu in WSL.
+
+| Mode | A program reads the link | `claude attach` |
+|---|---|---|
+| `claude --remote-control` | Yes | No |
+| `claude remote-control` (server) | Only for each child session | No |
+| `claude --bg --remote-control` | Yes | Yes |
+| `claude -p --remote-control` | **No.** The session has no link | No |
+
+The link is in `~/.claude/sessions/<pid>.json` and in `~/.claude/jobs/<id>/state.json`, and no page of the vendor documents it. So a missing link is normal.
+
+**Built (PR 1).**
+
+- The column `pm_agent_runs.reach` (migration 805) holds `session`, `url`, `account`, `name`, `machine` and `reported_at`.
+- `POST /projects/agent-runs/{run_id}/reach` and the MCP tool `report_session_reach` write it. Only an agent connection writes, and only for its own open run.
+- A report that names another session or another link replaces the whole value. A Resume and a reopen clear it.
+- The two run reads (the runs of a task, and one run) carry `reach` and `steers` to the run's own member only. `steers` is the newest steer of that member, with `read` true after the agent got it.
+- The flag is `FORGE_STEER_ORGS`, per org, default empty.
+
+**Next.** PR 2: `foreman watch` starts `claude --bg` with Remote Control behind its own setting, and reports the reach. PR 3: the "Open session" button and popover on the run row, and the one box that messages the running agent.
+
+Fence: `tests/unit/test_agent_reach_r8.py`.
+
 ## 12. Edge cases
 
 | What if | What happens |
@@ -909,6 +936,9 @@ The instructions for an agent say: attach each file that you made for a person, 
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
 | FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-9c | none |
 | FORGE-D2 (5955) | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
+| STEER-1 (6526) | Report how to reach a live session, and start Foreman jobs with Remote Control (§11.9) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_STEER_ORGS` | FORGE-W2 | none |
+| STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
+| STEER-3 (6528) | Owner preview of STEER-2 | 2 | LOW | AGENT-SAFE | none | STEER-2 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
 | FORGE-14 (5967) | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
@@ -1262,7 +1292,8 @@ Run these for each slice, with the files that §14 names.
 
 ## 19. Places: where an agent runs (FORGE-CLOUD, task 6532)
 
-**Status: DESIGN. The owner has not approved it. Build no slice of §19.8 before the yes on task 6532.**
+**Status: APPROVED by the owner on 2026-12-23 (task 6532, answer 5e833ac8), with the three recommendations of §19.9.**
+CLD-1 is built, dark behind `FORGE_PLACES_ORGS`. The test of a real codespace (CLD-S1) still needs its own yes.
 
 **The owner asked on 2026-12-23** to run, open and steer agent sessions in any place. A place is a PC, a company server, a remote PC or a cloud environment. The research with its sources is the CLOUD-0 comment on task 6532 (read 2026-12-23). The mock-up is `project-docs/research/forge_places_2026-12/index.html`.
 
@@ -1426,4 +1457,5 @@ Each one ships dark behind its flag, and a HIGH one never shares a pull request 
 - 2026-12-12. FORGE-W10 (task 6154): the Foreman sends its account in the `accounts` list that Metorite already stores. No migration and no flag. The masked name waits for FORGE-17.
 - 2026-12-13. FORGE-W10b (task 6154): the key `initial` of an account, the masked name on the Machines panel, and the person-only rule (owner, answer c6f2201f). The initial is person-only always. With `AGENT_ACCOUNT_PRIVACY_ORGS` on, the accounts, the use and the switch and limit names of other people go too. FLEET-9 then sees none of them. Fix round 2: on, the limit bell of an admin holds no account name either.
 - 2026-12-12. FORGE-6b (task 5959): an answer order starts a new run, and the old run goes to `abandoned` (owner, answer `aaa65129`). FORGE-6a merged (§4.9, §14.2 FORGE-6).
+- 2026-12-23. FORGE-STEER (task 6524): §11.9 records the spike and PR 1, the report of how to reach a live session.
 - 2026-12-23. FORGE-CLOUD (task 6532): §19, the design of places, the one picker, the add flows and the slices CLD-1 to CLD-9. It waits for the owner.
