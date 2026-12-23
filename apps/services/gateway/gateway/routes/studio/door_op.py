@@ -99,6 +99,11 @@ _RETRY_AFTER = re.compile(r"[0-9]{1,6}")
 #: the edge names it (AD-12). A paged op names its own key in ``Page.limit``.
 LIMIT_ARG = "limit"
 
+#: The same key of a list that pages by number (BRAIN-8a, CRM and Projects).
+#: The door lowers it before the call. A cut after the call would give 50 rows
+#: of a page of 200, and page 2 would then skip 150 rows.
+PAGE_SIZE_ARG = "page_size"
+
 #: A row limit sent as text, which the app reads as a number.
 _LIMIT_TEXT = re.compile(r"[0-9]{1,9}")
 
@@ -136,7 +141,8 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     :data:`MAX_ROWS`, so its cursor points after the last row that the door
     gives. A limit of another type goes on as it is, and the app refuses it."""
     page = door.route.page
-    key = page.limit if page is not None else LIMIT_ARG
+    key = page.limit if page is not None else (
+        PAGE_SIZE_ARG if PAGE_SIZE_ARG in args else LIMIT_ARG)
     value = args.get(key)
     out = dict(args)
     if value is None:

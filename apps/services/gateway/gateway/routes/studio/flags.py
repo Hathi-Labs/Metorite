@@ -224,6 +224,16 @@ def door_ops_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def core_reads_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_READS_ORGS`` holds the org, or holds ``*``
+    (BRAIN-8a). Default OFF. The one reader of the setting. The org comes from
+    the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_reads_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def logic_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_LOGIC_ORGS`` holds the org, or holds ``*`` (B4a).
     Default OFF. The one reader of the setting. The org comes from the

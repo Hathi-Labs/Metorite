@@ -3218,6 +3218,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # STU BRAIN-8a (task 6541): STUDIO_CORE_READS_ORGS lists the org ids where
+    # a Studio app reads CRM records and project tasks (`crm.<op>` and
+    # `projects.<op>`), as the member who uses it. `*` opens every org. Empty,
+    # the default, opens none, and the catalog and the door answer as before.
+    # The door also needs STUDIO_DOOR_OPS_ORGS. Reader:
+    # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip, after the
+    # answer on task 6541 about a copy that reaches the author of an app.
+    # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
+    studio_core_reads_orgs: str = ""
+
     # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
     # member uploads a file to a `file` field of a Studio record
     # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.

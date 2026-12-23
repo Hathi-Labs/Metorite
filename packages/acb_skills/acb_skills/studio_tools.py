@@ -90,7 +90,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
-from acb_common.app_manifests import door_op
+from acb_common.app_manifests import door_op, studio_read_op
 from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.card_body import (
     CARD_CLIP,
@@ -7571,7 +7571,9 @@ async def studio_app_read(
         if uses is None:
             return _refusal(_NO_DOOR_ACTION.format(action=name))
         ref = parse_uses(uses)
-        door = door_op(ref.app, ref.op) if ref is not None and ref.source == "manifest" else None
+        # BRAIN-8a: a core read counts here too. The route checks its flag.
+        door = ((door_op(ref.app, ref.op) or studio_read_op(ref.app, ref.op))
+                if ref is not None and ref.source == "manifest" else None)
         if door is None or door.route.cls != "A" or door.route.method != "GET":
             return _refusal(_NOT_A_DOOR_OP.format(action=name))
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{name}", dict(args or {}),
@@ -8525,6 +8527,23 @@ def _pconn(name: str) -> str:
     return known if known else _pcap(_pname(name))
 
 
+#: BRAIN-8a: what a core read of another app reads, in words. The twin is
+#: ``CORE_READ_WORDS`` in ``installWords.ts``.
+_CORE_READ_WORDS = {
+    "crm.list_leads": "CRM leads", "crm.get_lead": "CRM leads",
+    "crm.list_deals": "CRM deals", "crm.get_deal": "CRM deals",
+    "crm.list_contacts": "CRM contacts", "crm.get_contact": "CRM contacts",
+    "crm.list_organizations": "CRM companies", "crm.get_organization": "CRM companies",
+    "projects.list_tasks": "project tasks", "projects.get_task": "project tasks",
+}
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
+    """The words of the core reads of *ops*, each once, and the other ops."""
+    reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
+    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+
+
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     """The six plain rows of the install card: key, label, lines. It is the twin of
     ``plainSummaryOf`` in ``installWords.ts`` (with no purpose and no object labels, which
@@ -8597,6 +8616,10 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
             out.append(f"{text}: {_pnames(sends.get(key))}.")
     if _plist(sends.get("app_workflows")):
         out.append("Runs workflows of its own.")
+    reads, others = _core_reads(_plist(sends.get("door_ops")))
+    if reads:
+        out.append(f"Reads with the access of the person who uses it: {', '.join(reads)}.")
+    sends = {**sends, "door_ops": others}
     for key, text in (("logic", "Runs logic"), ("door_ops", "Uses actions of other apps"),
                       ("unknown", "Uses actions that this screen cannot describe")):
         if _pnames(sends.get(key)):

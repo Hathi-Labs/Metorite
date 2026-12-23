@@ -89,7 +89,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
-from acb_common.app_manifests import door_ops, every_app
+from acb_common.app_manifests import STUDIO_APPS, door_ops, every_app
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
@@ -141,9 +141,12 @@ def tool_class(read_only: bool, destructive: bool, open_world: bool) -> str:
     return "A" if read_only else "B"
 
 
-def _manifest_rows() -> list[dict[str, Any]]:
+def _manifest_rows(org: str | None = None) -> list[dict[str, Any]]:
+    """The door ops of the apps, and the core reads of BRAIN-8a while
+    ``STUDIO_CORE_READS_ORGS`` holds *org*."""
+    core = STUDIO_APPS if flags.core_reads_allowed(org) else ()
     rows: list[dict[str, Any]] = []
-    for app in every_app():
+    for app in (*every_app(), *core):
         if app.door != "ops":
             continue
         for name, op in door_ops(app).items():
@@ -153,7 +156,7 @@ def _manifest_rows() -> list[dict[str, Any]]:
                 "title": branded(op.route.title),
                 "source": "manifest",
                 "class": op.route.cls,
-                "input_schema": args_schema(app.id, name),
+                "input_schema": args_schema(app.id, name, studio=app in core),
                 "output_schema": None,
                 "connection": None,
                 "app": app.id,
@@ -320,7 +323,7 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     read opens a session for the server list of the org."""
     servers: list[dict[str, Any]] = []
     mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
-    rows = CatalogRows([*_manifest_rows(), *_integration_rows(),
+    rows = CatalogRows([*_manifest_rows(current_tenant()), *_integration_rows(),
                         *await _workflow_rows(own_names_of),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])
     rows.stale = stale
@@ -559,7 +562,13 @@ async def list_actions(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:
         return {"actions": _own_titles(mine) if own else mine}
-    rows: list[dict[str, Any]] = [*base, *mine]
+    # BRAIN-8a: this list shows a core read only to a member with the feature
+    # of its app. The door still asks the app, and the app decides.
+    closed = {app.id for app in STUDIO_APPS
+              if not user.has_permission(f"feature:{app.feature}")}
+    rows: list[dict[str, Any]] = [
+        *(r for r in base if r.get("source") != "manifest" or r.get("app") not in closed),
+        *mine]
     # B1b-2: ``stale`` is true when the cache may not hold every MCP tool.
     # B1b-5: ``servers`` names each MCP server of the member, with no tool data.
     return {"actions": _own_titles(rows) if own else rows,

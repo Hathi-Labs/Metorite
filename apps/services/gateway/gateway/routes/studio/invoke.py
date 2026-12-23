@@ -486,7 +486,13 @@ from acb_common.studio_fields import (
     title_key_of,
 )
 from acb_common.studio_flags import connection_gate_on, live_preview_on
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
+from acb_common.studio_manifest import (
+    OBJECT_OP_CLASSES,
+    RENDER_OP,
+    UsesRef,
+    parse_uses,
+    reads_core,
+)
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
     HIERARCHY,
@@ -1282,6 +1288,9 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
     if user.agent is not None:
         return OUTSIDE_AGENT, None
     door = app_manifests.door_op(ref.app, ref.op)
+    if door is None and flags.core_reads_allowed(user.organization_id):
+        # BRAIN-8a: a CRM record or a project task, as the caller.
+        door = app_manifests.studio_read_op(ref.app, ref.op)
     if door is None:
         return NOT_IN_CATALOG, None
     path = door.route.path
@@ -2250,6 +2259,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                                   logic=opened)
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
+    if (out.viewer and out.refusal is None and out.cls in ("B", "C")
+            and reads_core(package.manifest)):
+        # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
+        # CRM records or tasks as the viewer never saves for that viewer. A
+        # saved copy would reach the owner of the app.
+        out.refusal = READ_ONLY
     return package, ref
 
 

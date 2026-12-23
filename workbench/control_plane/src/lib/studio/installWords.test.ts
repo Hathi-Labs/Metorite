@@ -73,6 +73,7 @@ const CASES = JSON.parse(readFileSync(
   support_desk: Record<string, unknown>;
   support_desk_rows: Record<string, string[]>;
   shows_web: Record<string, string>;
+  core_reads: { consent: Record<string, unknown>; sends: string[] };
 };
 export const SUPPORT_DESK = CASES.support_desk;
 
@@ -83,6 +84,10 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(plainSummaryOf(SUPPORT_DESK).map((r) => r.label)).toEqual(
       ["What it does", "What it reads", "What it changes", "Who sees it", "What it sends", "Where it runs"]);
     expect(rows(SUPPORT_DESK)).toEqual(CASES.support_desk_rows);
+  });
+
+  it("says what the app reads in CRM and Projects (BRAIN-8a, the twin of `_core_reads`)", () => {
+    expect(rows(CASES.core_reads.consent).sends).toEqual(CASES.core_reads.sends);
   });
 
   it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {

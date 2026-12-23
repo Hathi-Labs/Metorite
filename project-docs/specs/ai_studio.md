@@ -240,7 +240,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
-1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it.
+1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it. A second list serves Studio only (BRAIN-8a): each CRM and Projects read that sets `studio_op`, behind `STUDIO_CORE_READS_ORGS`. Outside agents get none of these.
 2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
@@ -2183,7 +2183,7 @@ Owner ask, 2026-11-02, in chat. The design is agent-proposed, and it changes no 
 | Types in chat: "apply for leave on Friday" | Each published action is a chat tool (F10) | Not built |
 | Enters data in chat | The Form block draws as a chat card and asks for each missing field (F5). A file goes to `attachments`, then a draft record | Not built. `genui_refusal` refuses a bound action in chat today |
 | Sees one look | One renderer. The A2 validator refuses a colour, a pixel size and an unknown block | Built |
-| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS` |
+| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS`. Ten CRM and Projects reads are built dark too (BRAIN-8a) |
 | Gets a task or a reminder | A human step is a task in `pm_tasks` (E4). A need goes to the bell | Not built |
 | Starts other work when a record changes | `studio.record.*` events (C3) start a workflow | Not built |
 
@@ -2290,7 +2290,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 | Data | The route | State |
 |---|---|---|
-| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. CRM and Email wait on MCP-P2a and P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
+| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. Studio reads CRM records and project tasks (BRAIN-8a, dark). The CRM door of outside agents waits on MCP-P2a, and Email on P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
