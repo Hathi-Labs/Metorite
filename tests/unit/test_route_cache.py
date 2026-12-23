@@ -6,10 +6,12 @@ It covers ``tests/_route_cache.py`` (task 5747).
 from __future__ import annotations
 
 import inspect
+import sys
 from typing import Annotated
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, routing
+from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 
 from tests import _route_cache
@@ -102,6 +104,50 @@ def test_a_route_that_is_added_later_is_served(router) -> None:
     assert client.get("/outer/late").json() == "here"
 
 
+def _gate() -> None:
+    raise HTTPException(status_code=403)
+
+
+def _guarded(gate: Annotated[None, Depends(_gate)]) -> str:
+    return "in"
+
+
+def _behind_a_guard(inner: Annotated[str, Depends(_guarded)]) -> str:
+    return inner
+
+
+@pytest.mark.parametrize("endpoint", [_guarded, _behind_a_guard])
+@pytest.mark.parametrize("patched_first", [True, False])
+def test_a_patch_of_a_name_in_the_route_module_counts_and_ends(
+    monkeypatch, endpoint, patched_first
+) -> None:
+    """FastAPI reads the name ``_gate`` again for each app. A guard that a test
+    switched off must not stay off for the next test."""
+    router = APIRouter()
+    router.add_api_route("/x", endpoint)
+    if not patched_first:
+        assert _app(router).get("/x").status_code == 403
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.modules[__name__], "_gate", lambda: None)
+        assert _app(router).get("/x").status_code == 200
+    assert _app(router).get("/x").status_code == 403
+
+
+def test_a_guard_that_is_added_to_the_route_counts(router) -> None:
+    assert _app(router).get("/outer/inner/7").status_code == 200
+    (route,) = router.routes[0].original_router.routes
+    route.dependencies.append(Depends(_refuse))
+    assert _app(router).get("/outer/inner/7").status_code == 403
+
+
+def test_two_routers_that_share_a_route_keep_their_own_defaults() -> None:
+    as_json, as_text = APIRouter(), APIRouter(default_response_class=PlainTextResponse)
+    as_json.add_api_route("/x", lambda: "here")
+    as_text.routes.extend(as_json.routes)
+    assert _app(as_json).get("/x").text == '"here"'
+    assert _app(as_text).get("/x").text == "here"
+
+
 def test_a_bad_value_is_still_refused(router) -> None:
     _app(router).get("/outer/inner/7")
     assert _app(router).get("/outer/inner/seven").status_code == 422
@@ -109,6 +155,7 @@ def test_a_bad_value_is_still_refused(router) -> None:
 
 def test_the_cache_of_a_route_stays_small(router) -> None:
     for number in range(9):
-        assert _app(router, prefix=f"/v{number}").get(f"/v{number}/outer/inner/7").status_code == 200
-    (route,) = (r for r in router.routes[0].original_router.routes)
+        client = _app(router, prefix=f"/v{number}")
+        assert client.get(f"/v{number}/outer/inner/7").status_code == 200
+    (route,) = router.routes[0].original_router.routes
     assert len(vars(route)[_route_cache._BUILT]) == _route_cache._KEEP
