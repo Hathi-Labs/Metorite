@@ -1943,7 +1943,9 @@ def test_a_missing_persona_bullet_raises_unless_the_owner_has_none_by_design(
     case raises -> red."""
     # OA-8b: the Projects assistant joins it. No bullet joins PACK_DELEGATION_BULLETS.
     # PAR-2a: the owner of org-admin has no persona text either.
-    assert {CRM, "studio-builder", "settings-keeper", "org-admin"} == tp.NO_PERSONA_BULLETS
+    # RSA-2c: neither has the WhatsApp assistant, which owns no pack.
+    assert {CRM, "studio-builder", "settings-keeper", "org-admin",
+            "whatsapp-assistant"} == tp.NO_PERSONA_BULLETS
     assert set(_bullets()) == {EA, "projects-assistant"}
     persona = _agents_mod()._orchestrator_instructions(False)
     text = tp.persona_for(persona, [("crm-records", False)], _bullets())

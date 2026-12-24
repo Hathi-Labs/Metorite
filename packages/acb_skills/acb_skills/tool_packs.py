@@ -4482,8 +4482,11 @@ def seamless_any() -> bool:
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joins in the
 #: PR that lands RSA-2a, because 33 CRM set-up tools are in no pack yet
-#: (§10.5 item 1).
-RETIRED_OWNERS: frozenset[str] = frozenset({"email-assistant", "projects-assistant"})
+#: (§10.5 item 1). WhatsApp joined on 2026-12-24 (RSA-2c, task 6749). It owns
+#: no pack: the ``team-chats`` pack holds the real groups, and §10.7 (RSA-2c)
+#: says where each other act of that agent goes.
+RETIRED_OWNERS: frozenset[str] = frozenset(
+    {"email-assistant", "projects-assistant", "whatsapp-assistant"})
 
 #: B3. The one answer of a failed or refused load, and of a refused hand-off,
 #: for a retired owner. It names no agent and no ``call_agent``.
@@ -6742,8 +6745,10 @@ def _hold_note(owner: str, ctx: Mapping[str, Any] | None = None) -> str:
 #: raises: a forgotten entry would keep a persona line that sends work to a
 #: tool that has left. Fence: ``tests/unit/test_tool_packs_choice.py``.
 #: PAR-2a: the owner of ``org-admin`` has no persona text either.
+#: RSA-2c: neither has the WhatsApp assistant, which owns no pack.
 NO_PERSONA_BULLETS: frozenset[str] = frozenset({"crm-assistant", "studio-builder",
-                                                 "settings-keeper", "org-admin"})
+                                                 "settings-keeper", "org-admin",
+                                                 "whatsapp-assistant"})
 
 #: OA-8b fix round 1 (P2-2). The owners whose specialist tool STAYS beside a
 #: loaded pack, unless the loader reaches the owner (``via_loader``) or the run
