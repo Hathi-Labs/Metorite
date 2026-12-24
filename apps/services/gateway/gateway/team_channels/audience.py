@@ -115,7 +115,8 @@ VERIFIED_SQL = """(SELECT CASE
                  WHEN count(DISTINCT lower(l.member_email)) = 0 THEN NULL
                  WHEN count(DISTINCT lower(l.member_email)) = 1
                       AND bool_or(p.address_kind = 'wa_id' OR (sw.people_whole
-                          AND sw.people_asked_at >= COALESCE(l.linked_at, l.created_at)))
+                          AND sw.people_asked_at BETWEEN COALESCE(l.linked_at, l.created_at)
+                                                     AND clock_timestamp()))
                  THEN min(lower(l.member_email))
                  ELSE '' END
           FROM whatsapp_member_links l

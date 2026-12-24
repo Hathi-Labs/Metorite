@@ -210,7 +210,8 @@ People = list[tuple[str | None, str | None]]
 
 
 #: The first WhatsApp id of a phone after a member verified it. It never changes in
-#: that row: a phone that shows another id later moved to another person.
+#: that row: a phone that shows another id later moved to another person. An ask with
+#: a time ahead of the clock can be from before the code, so it proves nothing.
 _KEEP_ACCOUNT_SQL = f"""
 UPDATE whatsapp_member_links l
    SET wa_lid = p.wa_lid
@@ -218,7 +219,7 @@ UPDATE whatsapp_member_links l
  WHERE l.organization_id = {_BOUND_ORG}
    AND l.status = 'active'
    AND l.wa_lid IS NULL
-   AND COALESCE(l.linked_at, l.created_at) <= :at
+   AND :at BETWEEN COALESCE(l.linked_at, l.created_at) AND clock_timestamp()
    AND p.organization_id = l.organization_id
    AND p.channel_id = CAST(:cid AS uuid)
    AND p.address_kind = 'wa_id'

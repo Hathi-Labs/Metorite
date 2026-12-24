@@ -34,6 +34,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P23 | ``VERIFIED_SQL`` reads no ``wa_lid`` | ``test_a_verified_phone_that_moved_names_nobody`` |
 | P24 | the first id is replaced by a later one | ``test_a_verified_phone_that_moved_names_nobody`` |
 | P25 | a list from before the code counts | ``test_a_list_from_before_the_code_keeps_no_account`` |
+| P26 | an ask ahead of the clock counts | ``test_an_ask_ahead_of_the_clock_proves_no_account`` |
 | P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
@@ -410,6 +411,19 @@ async def test_a_list_from_before_the_code_keeps_no_account(grp) -> None:
     cid = await _link(grp)
     _admin(grp.p, grp.a, "UPDATE whatsapp_member_links SET wa_lid = NULL, linked_at = now() + "
                          "interval '1 hour' WHERE organization_id = CAST(:o AS uuid)")
+    await _post(grp, "refresh", chat_id=cid)
+    assert _admin(grp.p, grp.a, "SELECT wa_lid FROM whatsapp_member_links "
+                                "WHERE organization_id = CAST(:o AS uuid)") == (None,)
+
+
+@_DB_GATE
+async def test_an_ask_ahead_of_the_clock_proves_no_account(grp) -> None:
+    """The clock went ahead and came back, so the time of the ask says nothing."""
+    cid = await _link(grp)
+    _admin(grp.p, grp.a, "UPDATE whatsapp_member_links SET wa_lid = NULL "
+                         "WHERE organization_id = CAST(:o AS uuid)")
+    _admin(grp.p, grp.a, "UPDATE team_chat_wa_links SET people_asked_at = now() + interval "
+                         "'1 hour' WHERE organization_id = CAST(:o AS uuid)")
     await _post(grp, "refresh", chat_id=cid)
     assert _admin(grp.p, grp.a, "SELECT wa_lid FROM whatsapp_member_links "
                                 "WHERE organization_id = CAST(:o AS uuid)") == (None,)
