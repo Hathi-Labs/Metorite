@@ -15,7 +15,7 @@
  * - a failed save leaves the buttons dead (the unlock in `finally`);
  * - a past real run reads "Nothing was sent" after a safe test.
  *
- * `SAFE_SHOTS=<folder>` writes the captures.
+ * `CAPTURE_DIR=<folder>` writes the captures.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -114,7 +114,7 @@ async function open(page: Page, faults: Faults = {}): Promise<{ path: string; bo
 }
 
 async function shoot(page: Page, name: string) {
-  const dir = process.env.SAFE_SHOTS;
+  const dir = process.env.CAPTURE_DIR;
   if (!dir) return;
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
