@@ -26,10 +26,12 @@ drop on a real Postgres, in a transaction and so with no CONCURRENTLY. Only
 
 ⚠️ **Advisory, not fenced (R7):** an index that ``EXECUTE format(...)`` builds
 from pieces, such as a table name in a variable, is out of reach of a text
-scan.
+scan. One ``rls-index-ok`` line also covers each GIN index of its file, and a
+``--`` inside a string literal cuts the rest of that line from the scan.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -164,6 +166,29 @@ def test_the_frozen_pairs_are_still_in_the_ladder() -> None:
     """The frozen list names only what is there. A pair that is gone is stale."""
     found = _found()
     assert found >= _FROZEN, sorted(_FROZEN - found)
+
+
+#: The sha256 of each frozen file, with LF line ends, as the runner reads it on
+#: the box. NEVER change a value here: change the schema in a new migration.
+_FROZEN_SHA256 = {
+    "17_email_accounts.sql":
+        "a7bbaf2393f7e74a980193efc91c9c23e1b6c889dacf3d135f32cd8e89e77751",
+    "72_email_search_fts.sql":
+        "1b0c4d22ef9f9e0af1f532cc3b55ef47d194b4fd0976d8d558dcfb0f0261c34e",
+}
+
+
+def test_the_frozen_files_are_not_edited() -> None:
+    """An edit makes the runner apply the file again (``apply_migrations.sh``,
+    the ``changed`` state). That builds the dropped GIN index again, with no
+    CONCURRENTLY, and the drop file does not run a second time."""
+    assert set(_FROZEN_SHA256) == {name for name, _ in _FROZEN}
+    for name, want in _FROZEN_SHA256.items():
+        data = (_LADDER / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(data).hexdigest() == want, (
+            f"{name} changed. The deploy would apply it again and build the GIN "
+            "index of FS-4 again. Put your change in a new migration."
+        )
 
 
 def test_the_drop_file_drops_each_frozen_index_concurrently() -> None:
