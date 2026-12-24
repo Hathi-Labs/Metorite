@@ -14,6 +14,7 @@ senders, rules) and tests keep addressing the runner seam.
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import Any
 
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
@@ -667,18 +668,15 @@ async def _unsigned_reply_to(
 
 
 async def _save_forward_copy(
-    mail: OneBlock | RuleRun, account_id: str, draft_pid: str, *,
-    email: dict[str, str], to: str, subject: str, body: str,
+    db: Any, *, account_id: str, draft_pid: str, email: dict[str, str],
+    to: str, subject: str, body: str,
     cc: list[str] | None, bcc: list[str] | None,
 ) -> None:
     """The local copy of a FORWARD draft that the provider holds."""
-    async def _save(db: Any) -> None:
-        await _upsert_local_draft(
-            db, account_id, draft_pid, kind="forward", thread_id=None,
-            owner_email=await _draft_from_address(db, account_id, email),
-            to_email=to, subject=subject, body=body, cc=cc, bcc=bcc)
-
-    await mail.write(_save)
+    await _upsert_local_draft(
+        db, account_id, draft_pid, kind="forward", thread_id=None,
+        owner_email=await _draft_from_address(db, account_id, email),
+        to_email=to, subject=subject, body=body, cc=cc, bcc=bcc)
 
 
 async def _draft_in_own_block(
@@ -938,10 +936,12 @@ async def _apply_rule_actions(
                     cc=fcc, bcc=fbcc,
                 )
                 if fwd_pid and account_id:
-                    await _save_forward_copy(
-                        mail, account_id, fwd_pid, email=email,
-                        to=a["to_address"], subject=fwd_subject, body=fwd,
-                        cc=fcc, bcc=fbcc)
+                    # `partial`, because the write can wait for the final
+                    # block, and this loop then holds a later action.
+                    await mail.write(partial(
+                        _save_forward_copy, account_id=account_id,
+                        draft_pid=fwd_pid, email=email, to=a["to_address"],
+                        subject=fwd_subject, body=fwd, cc=fcc, bcc=fbcc))
             elif t == "NOTIFY_ME":
                 await _notify_me(db, a, email, message_id, user_email=user_email,
                                  account_id=account_id, rule_id=rule_id)

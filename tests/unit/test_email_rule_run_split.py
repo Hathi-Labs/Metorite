@@ -628,6 +628,38 @@ async def test_a_short_block_with_no_connection_loses_no_write(
     assert _audit(world) == [("r-1", "APPLIED", ["LABEL", "ARCHIVE"])]
 
 
+async def test_two_forward_copies_that_wait_keep_their_own_words(
+    world, monkeypatch,
+) -> None:
+    """The copy of each forward waits for the final block. It must not take the
+    values of the last action."""
+    saved: list[tuple[str, str]] = []
+
+    async def _copy(_db, _acc, pid, *, to_email, **_kw):
+        saved.append((pid, to_email))
+
+    ids = iter(["d-1", "d-2"])
+    monkeypatch.setattr(world.box, "create_draft",
+                        AsyncMock(side_effect=lambda **_kw: next(ids)))
+    monkeypatch.setattr(actions_mod, "_upsert_local_draft", _copy)
+    monkeypatch.setattr(actions_mod, "_draft_from_address",
+                        AsyncMock(return_value="box@t4a2.test"))
+    world.rules = [_rule({**_FORWARD, "content": "a"},
+                         {**_FORWARD, "content": "b", "to_address": "two@x.test"})]
+    drafts, left = world.box.create_draft, [4]  # two tries of each copy
+
+    def _fail(w: _World, _n: int) -> Exception | None:
+        late = drafts.await_count and not saved and left[0]
+        left[0] -= bool(late)
+        return PoolTimeout("full") if late else None
+
+    world.w.fail = _fail
+    await _job()
+    assert left == [0]
+    assert saved == [("d-1", "ops@x.test"), ("d-2", "two@x.test")]
+    assert _audit(world) == [("r-1", "APPLIED", ["FORWARD", "FORWARD"])]
+
+
 @_NO_CONNECTION
 async def test_a_new_id_that_waits_lands_in_the_final_block(world, error) -> None:
     world.rules = [_rule("ARCHIVE")]

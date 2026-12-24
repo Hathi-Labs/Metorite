@@ -47,11 +47,11 @@ NOT_REPEATED = frozenset({"REPLY", "DRAFT_EMAIL", "FORWARD", "CALL_WEBHOOK"})
 #: The History text of such an action until its run ends. A row that keeps it
 #: is of a run that stopped in the middle. The SQL below holds it, so it has no
 #: quote and no colon.
-RUN_NOT_ENDED = ("Metorite stopped before this action ended, so its result is "
+RUN_NOT_ENDED = ("This run stopped before the action ended, so its result is "
                  "not known. Check the email, and run the rule again if you "
                  "need it.")
 #: The History text of an action that got no database connection.
-NO_DATABASE = ("The action did not run, because Metorite was busy. Open the "
+NO_DATABASE = ("The action did not run, because the app was busy. Open the "
                "email and run the rule again.")
 
 _MARKER = json.dumps([{"error": RUN_NOT_ENDED}])
