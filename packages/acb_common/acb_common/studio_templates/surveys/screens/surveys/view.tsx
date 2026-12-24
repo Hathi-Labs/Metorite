@@ -248,11 +248,11 @@ function StoredWork(props: ViewProps & { off: boolean }) {
           <CardContent><Textarea readOnly rows={Math.min(12, mine.length + 1)} aria-label="Work that is not saved" value={mine.join("\n")} onFocus={(e) => e.currentTarget.select()} /></CardContent>
         </Region>
       ) : null}
-      {none ? <p className="text-sm text-muted-foreground">{none}</p> : null}
       {card("Problems", problems.length, problems.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={<>{shots(c)}<Solve {...props} check={c} /></>} /></li>))}
       {card("Checklist", rest.length, rest.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={shots(c)} /></li>))}
       {card("Measurements", form.readings.length, form.readings.map((r) => <li key={r.id}><ReadingRow reading={r} /></li>))}
       {card("Photos with no item", free.length, free.map((p, i) => <li key={p.id} className="rounded-lg border border-border px-3 py-1.5"><StoredFile door={door} object="survey_photo" record={p.id} field="photo" file={p.file} label={p.label || `Photo ${i + 1}`} detail={[p.by, whenText(p.at)].filter(Boolean).join(", ")} /></li>))}
+      {none ? <p className="text-sm text-muted-foreground">{none}</p> : null}
     </>
   );
 }

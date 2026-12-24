@@ -1493,9 +1493,12 @@ def test_r8_one_save_of_a_survey_holds_the_work_of_the_site_through_the_door(wor
         # One line more than a save holds.
         status, out = await step(3, "work saved", lists={"checks": answers, "readings": work["readings"] * 3})
         assert status == 422 and out["code"] == "too_many_lines", out
-        note = {"checks": [{"id": checks[6].id, "data": {"label": "Item 7", "answer": "problem", "note": "Cracked sheet"}}]}
+        note = {"checks": [{"id": checks[6].id, "data": {"label": "Item 7", "answer": "problem", "note": "Cracked sheet"}},
+                           # An answer whose item left comes back as an item of its own, in the same save.
+                           {"data": {"label": "Shade in the day", "answer": "ok", "position": 41, "answered_by_email": ANA}}]}
         status, out = await step(3, "finished", lists=note, status="in review")
         assert status == 200, out
+        assert [c.data["label"] for c in await kids("survey_check")][-1] == "Shade in the day" and (await survey()).data["item_count"] == 41
         # The place is taken: nothing of the second save lands.
         fix = {"readings": [{"id": (await kids("survey_reading"))[0].id, "data": {"label": "Side 1", "value": 13.8, "was": "13.5 m", "corrected_by": "Ana"}}]}
         status, out = await step(3, "work saved", lists=fix)
@@ -1600,6 +1603,14 @@ def test_r8_the_store_holds_the_steps_and_the_rules_of_a_survey_from_each_door(w
             await set_to(rid, status="accepted")
             free = await make("S-BBBB2", surveyor=None)
             assert await _ship_refused(set_to(free, status="in progress")) == "started_has_a_surveyor"
+            # Planned again: the dates, the review and the reason of the first visit go.
+            again = await make("S-EEEE2", {})
+            stamps = {"started_at": "2026-12-20T08:00:00Z", "finished_at": "2026-12-20T09:00:00Z", "reviewed_at": "2026-12-20T10:00:00Z", "reviewed_by": "Ben", "reviewed_by_email": BEN}
+            await set_to(again, status="in progress", **stamps)
+            await set_to(again, status="cancelled", reason="Rain")
+            await set_to(again, status="planned", day="2026-12-28", reason=None, **dict.fromkeys(stamps))
+            kept = (await objects_store.query_records(db, package_id=pid, object_id=ids["survey"], viewer=Viewer(ANA), filter=[{"field": "code", "op": "eq", "value": "S-EEEE2"}])).records[0].data
+            assert kept["status"] == "planned" and [k for k in (*stamps, "reason") if kept.get(k) is not None] == []
             for n in range(6):
                 await make(f"S-CCC{n}2", {"answer": "ok"})
             monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
