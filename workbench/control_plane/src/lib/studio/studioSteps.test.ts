@@ -138,6 +138,29 @@ describe("the app and the reads", () => {
   });
 });
 
+describe("a render of a record (BRAIN-3)", () => {
+  const REQ = "4b8e2f19-0c6d-4a57-9b3e-71d5c8a6f240";
+  const made = {
+    ok: true, errors: [], diff: [], saved: true, status: 200, request_id: REQ, package_id: PKG, object: "claim",
+    record_id: REQ, file_id: REQ, size_bytes: 9, file_name: "x", note: "n",
+  };
+  const label = (result: unknown, status: "running" | "done" = "done") => describeToolStep({
+    name: "studio_record_update", args: { request_id: REQ }, status,
+    result: typeof result === "string" ? result : JSON.stringify(result),
+  }).label;
+
+  // Mutation: drop the `studio_record_update` case of `describeOne` -> red.
+  it("a resend that made a PDF says so, also when the stream cut the result", () => {
+    expect(label(made)).toBe("Made a PDF");
+    expect(label(JSON.stringify(made).slice(0, -20))).toBe("Made a PDF");
+  });
+  it("each other update keeps its words", () => {
+    expect(label({ ok: true, errors: [], diff: [], saved: true, status: 200, record: "x" })).toBe("Updated a record");
+    expect(label("", "running")).toBe("Updating a record");
+    expect(label({ ...made, ok: false, saved: false })).not.toBe("Made a PDF");
+  });
+});
+
 describe("no Studio step shows a raw tool name", () => {
   const names = [
     "studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_interview", "studio_plan",

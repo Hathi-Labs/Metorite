@@ -1633,8 +1633,8 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "studio_shared_skills", "crm_member_targets",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
-_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, and the calendar "
-                      "connections")
+_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
+                      "connections, and the access to each company project")
 #: What a purge changes in rows that stay (``purge_member_rows``): the
 #: summaries of the member's chats that stay (``clear_for_member``), the
 #: address on the org CRM rules (``crm_rules.scrub_member``) and in the CRM

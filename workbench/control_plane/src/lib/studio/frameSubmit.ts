@@ -24,8 +24,10 @@
  *    browser's implicit submission does. With a button, the browser clicks the first one itself, and
  *    the first rule takes that click when it is an explicit submit button. With two or more fields,
  *    the browser submits nothing, and neither does this file.
- *  - The listeners are on `window`, in the bubble phase, so each handler of the screen runs first. A
- *    screen that calls `preventDefault` in its own click or key handler keeps that choice.
+ *  - The submit listeners are on `window`, in the bubble phase, so each handler of the screen runs first. A
+ *    screen that calls `preventDefault` in its own click or key handler keeps that choice. One more click
+ *    listener runs in the capture phase, first of all, and notes which control was a submit button when the
+ *    click started (`createClickGate`, task 6671).
  *  - The `submit` event that this file sends has no default action, so the frame never navigates.
  *
  * The decisions are pure (`submitOfClick`, `submitOfEnter`), so the node vitest holds them. The real
@@ -132,19 +134,52 @@ function send(plan: SubmitPlan, submitter: Element | null, win: Window & typeof 
   form.dispatchEvent(ev);
 }
 
+/**
+ * The submit buttons of the clicks in flight, taken when each click STARTS (the capture phase on the window,
+ * before any listener of the screen). Task 6671, round 5: Mira drew "Edit" (type="button") and, in its place, a
+ * Save button (type="submit") once the editor opened. React reused the same <button>, so when the click reached
+ * the window in the bubble phase it was a submit button in a form, and the shim saved the quote the member only
+ * meant to open. A browser does the same with allow-forms (it reads the type after the listeners), but the shim
+ * is the only submit path of the frame, so it keeps to what the member pressed: a control submits only when it is
+ * a submit control both at the start of the click and when the click bubbles to the window.
+ */
+export function createClickGate(): { start: (el: ControlLike | null | undefined) => void; pressed: (el: ControlLike | null | undefined) => boolean } {
+  const armed = new WeakSet<object>();
+  return {
+    start(el) {
+      // Each click decides again: a click that never bubbled (the screen stopped it) leaves no stale arm.
+      if (!el) return;
+      if (isSubmitControl(el)) armed.add(el);
+      else armed.delete(el);
+    },
+    pressed(el) {
+      if (!el || !armed.has(el)) return false;
+      armed.delete(el);
+      return true;
+    },
+  };
+}
+
 const INSTALLED = "__ccFrameSubmit";
 
 /**
- * Install the two listeners on the window of the frame, once. Returns a function that removes them
+ * Install the three listeners on the window of the frame, once. Returns a function that removes them
  * (for a test). A second call returns a no-op.
  */
 export function installFrameSubmit(win: Window & typeof globalThis): () => void {
   const flags = win as unknown as Record<string, unknown>;
   if (flags[INSTALLED]) return () => undefined;
   flags[INSTALLED] = true;
-  const onClick = (e: MouseEvent) => {
+  const gate = createClickGate();
+  const controlOf = (e: Event) => {
     const target = e.target instanceof win.Element ? e.target : null;
-    const el = target?.closest("button, input") as (HTMLButtonElement | HTMLInputElement) | null;
+    return target?.closest("button, input") as (HTMLButtonElement | HTMLInputElement) | null;
+  };
+  const onClickStart = (e: MouseEvent) => gate.start(controlOf(e));
+  const onClick = (e: MouseEvent) => {
+    const el = controlOf(e);
+    // A control that became a submit button during this click (the screen swapped it) does not submit.
+    if (!gate.pressed(el)) return;
     const plan = submitOfClick(el, e.defaultPrevented);
     if (!plan) return;
     e.preventDefault();
@@ -157,9 +192,11 @@ export function installFrameSubmit(win: Window & typeof globalThis): () => void 
     e.preventDefault();
     send(plan, null, win);
   };
+  win.addEventListener("click", onClickStart, true);
   win.addEventListener("click", onClick);
   win.addEventListener("keydown", onKey);
   return () => {
+    win.removeEventListener("click", onClickStart, true);
     win.removeEventListener("click", onClick);
     win.removeEventListener("keydown", onKey);
     flags[INSTALLED] = false;

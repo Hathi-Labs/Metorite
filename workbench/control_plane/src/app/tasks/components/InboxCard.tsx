@@ -14,6 +14,7 @@ import { detectDateHint, originEmailHref, relativeTime, snoozeOptions } from "..
 import { AttachmentChips } from "./AttachmentComposer";
 import { ContextMenu, type CtxItem } from "./ContextMenu";
 import { InboxOrigin } from "./InboxOrigin";
+import { InboxDoneButton } from "./InboxDoneButton";
 import { useCardActions } from "../lib/useCardActions";
 import { REMOVE_LABEL } from "../lib/removal";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
@@ -256,7 +257,7 @@ export function InboxCard({
       />
 
       <div className="min-w-0 flex-1 cursor-pointer">
-        <p data-ux="member" className="text-sm leading-snug text-foreground">{item.title}</p>
+        <p data-ux="member" className="break-words text-sm leading-snug text-foreground">{item.title}</p>
         <HintRow hint={hint} />
         {item.notes && (
           <p className="mt-1 flex items-start gap-1 text-xs leading-snug text-muted-foreground">
@@ -356,6 +357,7 @@ export function InboxCard({
           on touch and desktop. A personal row: Move to project, Delete. A
           board row: Not mine, Open on board. */}
       <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
+        <InboxDoneButton id={item.id} title={item.title} />
         {actions.map((a) => (
           <button
             key={a.id}

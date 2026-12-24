@@ -925,6 +925,8 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # never leaks into learned prefs.
             # SG-5a: each side drops the form that it holds.
             forms = await _account_forms(db, account_id)
+            # Task 6661: the text before the strip, for the second compare.
+            sent_new = sent_text
             # Task 6457: a sent text can be a live read of a draft, with the
             # signature in the spacing of such a read.
             spaced = draft_stale_body_on()
@@ -943,8 +945,15 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
             ), {"aid": account_id, "tid": thread_id})
+        # Task 6661: a line end at the signature name makes it read as a
+        # signature in one text only, so the two strips differ. `_fold_own`
+        # folds the white space BEFORE its strip, for a form of ONE line only,
+        # and it takes no `spaced`. So the first compare stays: its `spaced`
+        # strips cover a form of two or more lines in a live read. The model
+        # never gets the folded text.
         if not original.strip() or \
-                _normalize_text(original) == _normalize_text(sent_text):
+                _normalize_text(original) == _normalize_text(sent_text) or \
+                _fold_own(forms, drafted) == _fold_own(forms, sent_new):
             return  # unchanged → nothing to learn
 
         async with _tenant_session() as db:

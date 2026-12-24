@@ -343,6 +343,13 @@ _FOCUS_LOG = (
     "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
     "the tools, and the door adds nothing before then."
 )
+#: WS-64 PF-2 (task 6577). The guess under the capture box.
+_GUESS = (
+    "WS-64 PF-2: the guess that the capture box shows while a member types "
+    "(one_projects_app.md §9f.5). The chat finds the project itself, through "
+    "projects_tree and find_tasks, and then files the task. An agent names the "
+    "project of its task."
+)
 #: SW-121a: the stand-in record. SW-121c (task 5039) gives the chat its three
 #: tools (one read, and two class C writes with one card each: a stand-in is a
 #: grant, so D169 keeps each write off a held chat). Q24f keeps each route off
@@ -757,6 +764,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
         Route("PATCH", "/projects/my/focus-sessions/{session_id}", "", "X", reason=_FOCUS_LOG),
         Route("GET", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
+        # ── guess.py (WS-64 PF-2) ────────────────────────────────────────────
+        Route("POST", "/projects/my/guess", "", "X", reason=_GUESS),
         # ── calendar.py · search.py · export.py · delta.py ───────────────────
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),

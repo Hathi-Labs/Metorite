@@ -92,10 +92,11 @@ import {
 import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
-import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
+import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
 import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
+import { secretsOf } from "@/lib/studio/heldState";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
@@ -149,7 +150,7 @@ function DetailCell({ model, door, selected, onPick }: {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Detail</h2>
         <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r, names) }))} onChange={onPick} />
+          options={all.map((r) => ({ value: String(r.id), label: recordName(model.fields, r, names) }))} onChange={onPick} />
       </div>
       {record ? <StudioDetail fields={model.fields} record={record} names={names} />
         : rows.error && rows.data === undefined
@@ -211,7 +212,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
           of their own under the title, at the right end, and "Back to the list" stays beside the title. */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          {recordTitle(fields, pane.row, names)}
+          {recordName(fields, pane.row, names)}
         </h2>
         <span className="shrink-0 @4xl:hidden">
           <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
@@ -323,7 +324,9 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
-export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, embedded = false, filesKey = null, untitled = false }: AppFrameProps) {
+export default function AppFrame({ pkg, detail: given, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, embedded = false, filesKey = null, untitled = false }: AppFrameProps) {
+  // SHARE-2c-2: the objects say which sensitive fields this member reads. With no level it is `given`.
+  const detail = useMemo(() => readableDetail(given), [given]);
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
@@ -347,7 +350,9 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
   const built = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
-  const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
+  // SHARE-2c-2: a typed value of a sensitive field never goes into the page address.
+  const secrets = useMemo(() => secretsOf(detail.objects), [detail.objects]);
+  const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page, secrets);
 
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
   const { data: session } = useSession();

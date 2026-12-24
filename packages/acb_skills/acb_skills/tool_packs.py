@@ -1844,8 +1844,12 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok. A create gives the new record in res.data.record, so its id is
-  res.data.record.id. After a write, read the lists again. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
+  not ok. Turn Save off when useChangesLeft(door, saving).left is 0.
+  A create gives the new record in res.data.record, so its id is
+  res.data.record.id. After a write, read the lists again. A history read,
+  door.read({action: "object:<o>.history", args: {id}}), gives ONE row:
+  rows[0].history lists {op, actor, at, changes}, and changes is {field: {old,
+  new}}. Draw text from each; never give these rows to a slot such as activity. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
   shows a page, and a More button when the page is full. A total or a count
   covers every row, never one page: read pages of 100 with offset until a page
   is short or the offset passes 10000, then filter and add up.

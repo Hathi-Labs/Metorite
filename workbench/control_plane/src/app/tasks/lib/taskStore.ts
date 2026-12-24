@@ -175,6 +175,69 @@ function sync(promise: Promise<unknown>): void {
 type Setter = (partial: Partial<TaskState> | ((s: TaskState) => Partial<TaskState>)) => void;
 type Getter = () => TaskState;
 
+/** `disposeLive`'s answer for a refused write. An empty answer alone does not
+ *  say that: the write can land and the read after it fail. */
+const REFUSED: MyTask[] = [];
+
+/** MW-1. The gateway refused a Done, so the toast must not say "Marked done"
+ *  beside the failure. Take this act's Undo down. A later act's Undo stays, and
+ *  it must not draw the refused Done again. */
+function withdrawDone(set: Setter, id: string, snap: UndoSnapshot | null): void {
+  if (!snap) return;
+  const before = snap.items.find((i) => i.id === id);
+  set((s) => {
+    // An Undo got there first, and it put the counts back.
+    if (!s.clarifiedThisSession.has(id)) return {};
+    const clarifiedThisSession = new Set(s.clarifiedThisSession);
+    clarifiedThisSession.delete(id);
+    const patch = {
+      clarifiedThisSession,
+      processedThisSession: Math.max(0, s.processedThisSession - 1),
+    };
+    const current = s.undoSnapshot;
+    if (current === snap) return { ...patch, undoSnapshot: null };
+    if (before && current?.items.find((i) => i.id === id)?.disposition === "DONE") {
+      // In place: the writes of that act know their snapshot by identity.
+      current.items = current.items.map((i) => (i.id === id ? before : i));
+      current.processed -= 1;
+    }
+    return patch;
+  });
+}
+
+// MW-1. A list read that started before a Done (or before its Undo) landed
+// holds the old row. These say which rows such a read may not draw over.
+let _reads = 0;
+const _held = new Map<string, { writing: number; landed: number }>();
+
+/** Hold the row of `id` until `write` answers, and against older reads. */
+function holdRow(id: string, write: Promise<unknown>): void {
+  const row = _held.get(id) ?? { writing: 0, landed: 0 };
+  row.writing += 1;
+  _held.set(id, row);
+  const land = () => {
+    row.writing -= 1;
+    row.landed = ++_reads;
+  };
+  void write.then(land, land);
+}
+
+/** The whole list, with each held row as the store has it now. A read that
+ *  starts after the write landed wins. */
+async function readItems(get: Getter): Promise<MyTask[]> {
+  const since = ++_reads;
+  const read = await fetchItems("all");
+  const held = new Set<string>();
+  for (const [id, row] of _held) if (row.writing > 0 || row.landed > since) held.add(id);
+  if (!held.size) return read;
+  const local = new Map(get().items.filter((i) => held.has(i.id)).map((i) => [i.id, i]));
+  const ids = new Set(read.map((i) => i.id));
+  return [
+    ...read.map((i) => local.get(i.id) ?? i),
+    ...[...local.values()].filter((i) => !ids.has(i.id)),
+  ];
+}
+
 /** After a live write is refused: read the truth back, best-effort. */
 async function refetchAfterFailure(set: Setter): Promise<void> {
   try {
@@ -217,7 +280,7 @@ function disposeLive(
           ? err.message
           : `Couldn't file ${ids.length === 1 ? "the item" : "the selection"}.`,
       );
-      return [] as MyTask[];
+      return REFUSED;
     },
   );
 }
@@ -2538,8 +2601,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const write = cascade
       ? cascade.then(
           (done) => {
-            set((s) => ({ items: s.items.map((i) => (i.id === id ? done.item : i)) }));
-            return [done.item];
+            set((s) => ({ items: s.items.map((i) => (i.id === id ? (done.item ?? i) : i)) }));
+            return done.item ? [done.item] : [];
           },
           async (err: unknown) => {
             await refetchAfterFailure(set);
@@ -2558,11 +2621,17 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       priorRead && write
         ? {
             id,
-            plan: Promise.all([priorRead, write]).then(([before, rows]) =>
-              before && (disposition === "DONE" || dispositionMovesStatus(before, disposition))
-                ? statusRevertPlan(before, rows.find((r) => r.id === id)?.statusId)
-                : null,
-            ),
+            plan: Promise.all([priorRead, write]).then(async ([before, rows]) => {
+              if (!before || !(disposition === "DONE" || dispositionMovesStatus(before, disposition)))
+                return null;
+              // MW-1. A Done can land and its read fail. Undo then asks again.
+              const after =
+                rows.find((r) => r.id === id) ??
+                (disposition === "DONE" && rows !== REFUSED
+                  ? await lensGetItem(id).catch(() => null)
+                  : null);
+              return statusRevertPlan(before, after?.statusId);
+            }),
             wasClosed: priorRead.then((before) => closesTask(before?.statusCategory ?? "")),
           }
         : undefined;
@@ -2595,6 +2664,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       };
     });
     if (write) {
+      if (disposition === "DONE") holdRow(id, write);
       get().markTriaged([id], write);
       const snap = get().undoSnapshot;
       if (cascade) {
@@ -2611,10 +2681,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                 .map((c) => get().refreshItem(c.task_id)),
             );
           },
-          () => undefined,
+          () => withdrawDone(set, id, snap),
         );
       } else if (disposition === "DONE") {
-        void write.then(() => nameTheDoneStatus(set, get, id, snap));
+        void write.then((rows) =>
+          rows === REFUSED ? withdrawDone(set, id, snap) : nameTheDoneStatus(set, get, id, snap),
+        );
       }
     }
   },
@@ -2698,14 +2770,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // hide that the rest completed. Undo puts each subtask's exact prior
       // status back (`cascadeRevert`).
       const write = cascade.then((done) => {
-        const byId = new Map(done.map((d) => [d.item.id, d.item]));
+        const rows = done.flatMap((d) => (d.item ? [d.item] : []));
+        const byId = new Map(rows.map((r) => [r.id, r]));
         set((s) => ({ items: s.items.map((i) => byId.get(i.id) ?? i) }));
         const closed = done.reduce((sum, d) => sum + d.cascaded, 0);
         const snap = get().undoSnapshot;
         if (snap?.cascadeRevert && closed) {
           set({ undoSnapshot: { ...snap, label: `${snap.label} · and ${closed} subtask${closed === 1 ? "" : "s"}` } });
         }
-        return done.map((d) => d.item);
+        return rows;
       });
       get().markTriaged(ids, write);
       return;
@@ -3029,8 +3102,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // failed read on a wake leaves the real rows in place.
     if (get().backend !== "live") return;
     try {
-      const items = await fetchItems("all");
-      set({ items });
+      set({ items: await readItems(get) });
     } catch {
       /* keep current */
     }
@@ -3804,7 +3876,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (result === "blocked") blocked.add(statusRevert.id);
       if (result === "closed") closedAgain.add(statusRevert.id);
     });
-    const after = (write: () => Promise<unknown>) => sync(statusFirst.then(write));
+    const after = (write: () => Promise<unknown>) => {
+      const writes = statusFirst.then(write);
+      if (statusRevert) holdRow(statusRevert.id, writes);
+      sync(writes);
+    };
     // D-PM-38 (S5) — the subtasks a complete closed with the parent go back
     // too, each to its EXACT prior status, after the parent's own status and
     // only while each still holds the status the cascade set (If-Match).
@@ -3946,7 +4022,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               if (prior && REOPENING.has(prior)) keptClosed.push(id);
               return get().refreshItem(id);
             }
-            return apiPatchItem(id, { disposition: prior ?? null }).catch(() => {});
+            // MW-1. An Undo can come before the write answers, and that late
+            // answer draws the closed row again. So a status write is read back.
+            return apiPatchItem(id, { disposition: prior ?? null })
+              .catch(() => {})
+              .then(() => (statusRevert ? get().refreshItem(id) : undefined));
           }),
         ).then(() => {
           if (keptClosed.length) get().reportSyncFailure(STAYS_CLOSED);
@@ -3985,7 +4065,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   hydrate: async () => {
     try {
       const [items, projects, orgPeople, myRoot] = await Promise.all([
-        fetchItems("all"),
+        readItems(get),
         fetchProjects(),
         fetchPeople().catch(() => [] as Person[]),
         // S6b repair. The personal root's id, so Clarify can tell a task

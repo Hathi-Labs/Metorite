@@ -40,11 +40,11 @@ from acb_auth import UserContext, agent_oauth, get_current_user, require_feature
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends
 from gateway.db import tenant_session as _tenant_session
+from gateway.no_echo import NoEchoRoute
 from gateway.routes.box_health import (
     BoxHealthIn,
     ForemanSeen,
     _box_caller,
-    _NoEchoRoute,
     require_box_health,
     store_report,
 )
@@ -63,7 +63,7 @@ from pydantic import (
 router = APIRouter(
     prefix=agent_oauth.FOREMAN_SYNC_ROUTE, tags=["foreman"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
-    route_class=_NoEchoRoute,
+    route_class=NoEchoRoute,
 )
 
 

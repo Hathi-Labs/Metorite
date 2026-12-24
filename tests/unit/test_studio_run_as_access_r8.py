@@ -157,6 +157,11 @@ def test_a_suspend_ends_each_consent_and_the_way_back_gives_none(both) -> None:
 def test_a_removal_ends_each_consent(both) -> None:
     _run(both, lambda: _act(both, members.remove_member, MIA))
     assert _left(both) == (False, False, True)
+    # The audit row of each consent that ended (``_run_as._record_consent_end``).
+    rows = _ended(both)
+    assert sorted(r["scope"] for r in rows) == sorted([OPS, "org"])
+    assert all((r["op"], r["consent"], r["run_as"], r["org"]) == (
+        "package.run_as_consent", False, MIA_LOW, str(both.a)) for r in rows)
 
 
 def test_an_override_deny_ends_each_consent(both) -> None:

@@ -1945,6 +1945,10 @@ def test_6608_the_html_of_a_gmail_draft_takes_the_rule() -> None:
     for html in (f"<div>Thanks,<br>{_NAME} <div>founder, Acme</div></div>",
                  f"<table><tr><td>{_NAME}</td> <td>sales lead</td></tr></table>",
                  f"<table><tr><th>{_NAME}</th> <TD style='x'>sales lead</TD></tr></table>",
+                 # No block closes after the name here, so only the next tag ends the line.
+                 f"<table><caption>{_NAME}</caption> <th>sales lead</th></table>",
+                 f"<table><caption>{_NAME}</caption> <TD>sales lead</TD></table>",
+                 f"<div>{_NAME} <DIV>founder</DIV></div>",
                  f"<div>{_NAME} <p>founder</p></div>", f"<div>{_NAME} <hr/>founder</div>"):
         assert sig.sign_html(_NAME, html) == html
     for html in (f"<div>{_NAME} <b>will</b> call.</div>", f"<div>{_NAME} <time>today</time></div>"):
@@ -1976,6 +1980,15 @@ def test_6608_only_a_compare_folds_the_white_space_first() -> None:
     split = "Please ask Ravi\nKumar."
     assert drafting._fold_draft(_NAME, split) == "please ask ."
     assert drafting._fold_draft(_NAME, split, seal=True) == "please ask ravi kumar."
+
+
+def test_6661_a_compare_leaves_a_form_of_two_lines_in_the_text() -> None:
+    """The compare squashes a form of one line only. A form of two lines,
+    squashed, would take the same words out of a sentence of the member."""
+    forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
+    assert drafting._fold_own(forms, "Please ask Ravi Kumar Acme.") == (
+        "please ask ravi kumar acme.")
+    assert drafting._fold_own(forms, "Hi.\n\nRavi Kumar\nAcme") == "hi."
 
 
 @pytest.mark.parametrize("sentence", ["so {} will call you at five.", "{} will call you."])

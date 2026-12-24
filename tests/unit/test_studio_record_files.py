@@ -597,15 +597,16 @@ def test_the_i1a_gate_refusal_is_404_and_the_route_calls_the_door_helper(
     calls: list[Any] = []
 
     async def _needs(db: Any, member: str, manifest: dict[str, Any], action: str,
-                     preview: bool = False, *, org: Any) -> bool:
-        calls.append((member, action, org))
+                     preview: bool = False, *, org: Any, install: Any) -> bool:
+        calls.append((member, action, org, install))
         return True
 
     assert files._needs_connection.__module__ == "gateway.routes.studio.invoke"
     monkeypatch.setattr(files, "_needs_connection", _needs)
     world.reach = _viewer()
     assert _call() == (404, "Not found")
-    assert calls == [(ANA, "show", ORG)]
+    # SHARE-1f: with the roles off, no install goes with the call, as before.
+    assert calls == [(ANA, "show", ORG, None)]
     assert "record" not in world.trace and "file" not in world.trace
 
 

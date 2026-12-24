@@ -596,6 +596,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
+    # tenant must not open it for another org, so only the owner writes it.
+    "PLAIN_FLOW_ORGS",
     # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
     # a project in an org. A tenant must not set it, so only the owner writes it.
     "PROJECT_MEMBERS_ORGS",
@@ -705,6 +708,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # CLI-3a: FORGE_CLI_ORGS shows the CLI versions of each machine of an org.
+    # A tenant must not open it for another org, so only the owner writes it.
+    "FORGE_CLI_ORGS",
     # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.

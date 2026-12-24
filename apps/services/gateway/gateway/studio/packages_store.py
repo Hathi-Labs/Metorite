@@ -369,7 +369,7 @@ from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
 from gateway.studio import assets_store as assets_store
-from gateway.studio import code_right, objects_store, tool_gaps
+from gateway.studio import code_right, data_backups, objects_store, tool_gaps
 
 _log = get_logger("gateway.studio.packages_store")
 
@@ -5421,6 +5421,8 @@ class DeletePreview:
     #: The sidebar entry of the owner: an active private install of the owner
     #: (PKG-8a fix round 2). The dialog alone reads it, and the token does not.
     own_entries: int = 0
+    #: The backups of the data that go with the app (STU-MCP S3a).
+    data_backups: int = 0
 
     @property
     def fields(self) -> int:
@@ -5538,7 +5540,8 @@ async def _preview(db: Any, current: Package) -> DeletePreview | None:
     return DeletePreview(
         id=current.id, name=current.name, slug=current.slug, objects=found,
         versions=versions, installs=installs, other_member_installs=other,
-        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own)
+        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own,
+        data_backups=await data_backups.count(db, current.id))
 
 
 async def _admin_package(db: Any, pid: str, *, for_update: bool = False) -> Package | None:
@@ -5705,7 +5708,12 @@ async def _purge_chunk(db: Any, pid: str, size: int,
     ``cut`` is True when the records purge ran out of time after the history
     purge removed rows. The step made progress, so it counts as a full chunk,
     and the budget check of :func:`delete_package` decides. Else a
-    ``StoreBusy`` of either purge raises."""
+    ``StoreBusy`` of either purge raises.
+
+    STU-MCP S3a: the backups of the data go before both. A full chunk of them
+    counts as ``cut``, so the cascade never meets a large backup."""
+    if await data_backups.purge_chunk(db, pid, limit=size) >= size:
+        return 0, 0, True
     history = await objects_store.purge_record_changes(db, pid, limit=size, deadline=end_at)
     try:
         gone = await objects_store.purge_records(db, pid, limit=size, deadline=end_at)
