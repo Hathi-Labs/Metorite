@@ -290,20 +290,24 @@ When the stored part is HTML alone, the mail stays in the text fill, but the job
 | With no finance | One screen. The mail gets the new mark, so the next batch makes no call | None after the read |
 | A scan with no stored text, or a file that is gone | No model call and no try. The mail gets the new mark. Task 6570 reads the stored text of a scan later | None after the read |
 | It fails 3 times | The mail leaves the batch. The facts that it has stay in each answer | `waiting`, then `gave_up` |
-| The fourth late file of one read, and each one after it | The job reads 3 and leaves the rest | `gave_up` |
+| More than 3 late files at one time | The job reads 3 and moves the mark past the others. No later batch reads those | None after the read |
 
-⚠️ **Why a mail with more than 3 late files counts in `gave_up`.** The files of one open have one `created_at`. So one mark cannot say which of them the job read, and a next read cannot start at the fourth file. The number then says that a part of the mail is missing. A file that comes after that is not read.
+**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. A later task owns the read of every file.
 
 The limits of a late file:
 
-- `created_at` is the time at which the transaction of the row STARTED. When that transaction starts before the batch read and commits after it, the file is lost. No writer waits for a provider inside that transaction, so the gap is the time of the write.
+- `created_at` is the time at which the transaction of the row STARTED. When that transaction starts before the batch read and commits after it, the file is lost. No writer waits for a provider inside that transaction, so the gap is the time of the write and of its wait for a lock.
 - The counter of the tries is one for each mail. A mail that failed twice at its first read has one try for its late file.
 - A mail that failed 3 times is in `gave_up`, and the job does not read its late files.
+- One fault in a file stops the read of the whole mail. A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
+- Three runs at the same time can store one order twice. Run A reads the mail as new, and run B finishes it during the model calls of A. Then a file lands, and a third run gives it up. A sees 3 tries and stores its own facts of the text. The model can name one order in two ways, so two facts can stay. This is very rare.
 - A late file with NO number makes a second row, when the number of its mail keeps its row in another mail.
 - Before this slice, the mark was the time of the write. A file that landed during that read stays lost.
 - The fill reads only mail with no text. An Outlook mail that got its text before this slice has a row for its files only after a member opens it. Task 6724 holds the count.
 
 ⚠️ **At the release** the job reads each file that is late on that day, one time. `late_files` of SQL 1 is the upper bound of those mails, and `--estimate` gives them as `late`. They run under the 50 % rule of the daily calls, 2 or more in each batch.
+
+⚠️ **A new cost for Outlook.** A newsletter with an unsubscribe link and a normal attachment had no file row, so the job skipped it with no call. The fill now stores that row, also for a picture that is not inline. So each such new mail costs one screen. Gmail and IMAP do this already.
 
 **The acceptance of MIQ-9i:**
 
@@ -318,16 +322,24 @@ The limits of a late file:
 9. 12 new mails do not block 2 late ones, and late mail does not block new mail.
 10. Two runners on one late file give one row, also when their answers differ.
 11. The count of a period, `read` and `--estimate` hold late mail. No mail is in two numbers.
-12. **Advisory: measured on 2026-12-24, with no fence.** The test data was one mailbox of 56,000 mails and 56,000 file rows on the scratch database, with JIT off. The job had read 44,800 of the mails. The first time of each row is the first read after a change of the data.
+12. The files of one mailbox do not count, and do not cost, in another mailbox of the organization.
+13. A mail with 5 files gives 3 files, a PDF first and then by name, at the first read and at a late read. The log line gives 2 files that stay out. The mail is in no number, and no later batch reads it.
+14. **Advisory: measured on 2026-12-24, with no fence.** The scratch database, with JIT off. The first time of each cell is the first read after a change of the data. Each mail has one PDF, and the job had read 80 % of the mails.
 
-    | The mailbox | The late query | The whole read step of a batch | The count of §6.2 |
+    | The mailbox | The late query, before | The late query, now | The count of §6.2, now |
     |---|---|---|---|
-    | No late file | 195 ms, then 124 to 130 ms | 154 to 226 ms | 165 to 198 ms |
-    | No late file, and no statistics | 215 ms, then 130 to 177 ms | 157 to 230 ms | 227 to 263 ms |
-    | 1,267 mails with a late file | 168 ms, then 145 to 153 ms | 172 to 232 ms | 214 to 247 ms |
-    | 17,830 mails with a late file | 309 ms, then 218 to 258 ms | 276 to 345 ms | 214 to 240 ms |
+    | One mailbox of 56,000 mails, no late file, no statistics | 256 ms, then 160 to 167 ms | 264 ms, then 207 to 214 ms | 357 ms, then 293 to 299 ms |
+    | The same, with statistics | 276 ms, then 221 to 232 ms | 190 ms, then 160 to 173 ms | 210 ms, then 188 to 204 ms |
+    | The same, 44,800 late mails, no statistics | Not measured. The same outer array took 4,300 ms | 204 ms, then 182 to 198 ms | 190 ms, then 159 ms |
+    | The same, 44,800 late mails, with statistics | 353 ms, then 279 to 312 ms | 226 ms, then 207 to 238 ms | 201 ms, then 182 to 192 ms |
+    | One mailbox of 2,000 mails, in an organization of 20 | 74 ms, then 50 to 80 ms | 20 ms, then 6 to 10 ms | See the next row |
+    | Two such mailboxes, together | Not measured | Not measured | 31 ms, then 17 to 18 ms (before: 128 ms, then 101 ms). No statistics: 54 ms, then 38 to 39 ms |
+    | All 20 such mailboxes, together | 1,110 ms, then 1,081 ms | 209 ms, then 174 ms | Not measured |
+    | All 20, each file late, no statistics | 1,337 ms, then 1,337 ms | 414 ms, then 349 ms | Not measured |
 
-    Before this slice, the read step had only the query of the new mail, which took 10 to 16 ms here. The late query touches about 140 MB of pages in each cycle of 5 minutes. It reads the file rows of the whole organization. If that shows in production, the index is `email_messages (account_id, id) INCLUDE (insights_at, insights_tries, organization_id) WHERE insights_at IS NOT NULL`. In a trial, it took the last row of the table from 214 to 249 ms down to 141 to 199 ms. It needs a migration, and nobody made one.
+    "Before" is the first form of this slice. It read the files of the whole organization. The runs with 44,800 late mails, and the second row, had shorter mail texts for the new form. So compare the times inside one row with care.
+
+**The form of the late query.** The read is bound to one mailbox, so its cost follows the mails of that mailbox and not the files of the organization. A form that joins the mails with their files is not safe. With old statistics, it took 31 to 34 s on the first mailbox of the table. An array of the late mails is not safe either: 4.3 s when each mail was late. If the time shows in production, task 6707 holds the index.
 
 **A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.
 
@@ -783,7 +795,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 | Key | What it counts |
 |---|---|
 | `waiting` | The mail that the job has not finished and that no free filter skips. A mail with a late file is in it too (MIQ-9i, §5.1a). It stops at 1,000, and `more` is then true |
-| `gave_up` | The mail that failed 3 times, the mail with nothing to read after 14 days, and the mail with more late files than one read takes (§5.1a). Some or all of its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
+| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Some or all of its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
 | `off` | The mailboxes with Insights off. Their mail is in no other number |
 
 - The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them to `waiting`, but a mail with nothing to read after 14 days moves to `gave_up`. A mail of the last hour, and a mail with no text yet, can hold a fact too.
@@ -805,7 +817,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 - A Gmail mail whose large body part Google refused. It has one space for a text, and the job marks it as empty.
 - A mail whose files have no row. An Outlook mail that got its text before MIQ-9i has none until a member opens it. The same is true after the reply drafter fetched the text alone (§5.1a). Task 6724 owns the repair. When the row comes, the mail is in `waiting`.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
-- The fourth file of a mail and each file after it, at the first read. The job reads at most 3 files of a mail. With more than 3 LATE files, the mail is in `gave_up` (§5.1a).
+- ⚠️ The files of a mail above the third one. The job reads at most 3 files in one read, a PDF first and then by name (§5.1a). An order that is only in another file is not in the total, so the total is too low, and none of the three numbers shows it. The fixed text of the tool names the limit of 3 files.
 - A mail that the job marked as read while one of its files gave no words.
 - A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
 
