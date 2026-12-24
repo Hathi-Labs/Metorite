@@ -231,7 +231,7 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     clean = not (unknown or faults or plan.left or changed)
     if clean:
         await stale_labels.mark_pushed(account_id, thread_id, stamp, _TALK)
-    if sent or clean:
+    if sent:
         async with _tenant_session() as db:
             now = await stale_labels._act_of(db, account_id, thread_id)
         if getattr(now, "classified_at", None) != stamp:

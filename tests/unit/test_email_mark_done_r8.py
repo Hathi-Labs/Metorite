@@ -5477,10 +5477,9 @@ async def test_a_mailbox_that_refuses_stops_the_sweep(
     assert _tries(db, "more-01") == (False, None)
 
 
-async def test_a_message_that_cannot_be_read_stops_its_thread(db, monkeypatch):
-    """(6501, 2b, the worst fault) One read fails, so nobody knows if the member
-    set a label there. The sweep sends nothing for the thread, and goes on with
-    the next one."""
+async def test_a_fault_of_one_thread_stops_no_other_one(db, monkeypatch):
+    """(6501, 2b) No message of a thread can be read. The sweep sends nothing
+    there, counts one try, and goes on with the next thread."""
     w = _fix_world(db, monkeypatch, flag="off")
     _more_open_acts(db, w, 2)
     w.server.read_fault = _Answer(500)
@@ -6216,3 +6215,129 @@ async def test_two_quick_acts_have_two_old_labels_known_limit(db, monkeypatch):
         w.server.remote[w.pmid] = {"Needs Reply"}
         await _sweep(w)
     assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+
+
+async def test_the_sweep_adds_no_second_name_of_the_label(db, monkeypatch):
+    """(6501) The message wears "To Reply", an old name of the label of the act,
+    and the old status label. The sweep takes the old label off, and it does not
+    put "Needs Reply" beside "To Reply"."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[w.pmid] = {"To Reply", "FYI"}
+        await _sweep(w)
+    assert w.server.remote[w.pmid] == {"To Reply"}
+    assert w.state()[1] == {"Needs Reply"}
+
+
+@pytest.mark.parametrize("pushed,start,shown", [
+    (None, -1, True), (10, 5, True), (None, 5, False)])
+async def test_a_read_from_before_the_push_repairs_the_whole_thread(
+    db, monkeypatch, pushed, start, shown,
+):
+    """(6501, F2) Only an older mail wore the old label, so the act put its
+    label on the newest one, which wore none. A read that began before the act,
+    or before the end of its push, cannot show a removal by the member. Its
+    repair puts that label back in the app. A read from after an open act can
+    show one, so the repair then takes only the old label off. *pushed* and
+    *start* are the seconds after the act."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    _set_labels(db, w.mail, [])
+    w.server.remote[w.pmid] = set()
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        assert w.state()[1] == {"Needs Reply"}
+        act = _row(db, w.box, w.thread).classified_at
+        if pushed:
+            with db.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE email_thread_status SET labels_pushed_at = "
+                    "classified_at + make_interval(secs => :s) "
+                    "WHERE thread_id = :t"), {"t": w.thread, "s": pushed})
+        _set_labels(db, w.mail, [])
+        _set_labels(db, w.others[0], ["FYI"])
+        old = SimpleNamespace(thread_id=w.thread, categories=["FYI"])
+        await stale_labels.settle_stale(
+            w.box, [(old, [])], act + timedelta(seconds=start))
+    assert _labels(db, w.others[0]) == set()
+    assert w.state()[1] == ({"Needs Reply"} if shown else set())
+
+
+async def test_a_newer_act_wins_also_when_a_message_refused(db, monkeypatch):
+    """(6501, 2b.3) One message refuses the sweep. The other one gets the label
+    of the older act after the member clicked again. The server must show the
+    newer act there, although the older one is not whole."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.refuse_pmids = {_pmid(db, w.others[0])}
+        w.server.pause = (lambda p, *_a: p == w.pmid, entered, release)
+        sweep = asyncio.create_task(_sweep(w))
+        try:
+            await asyncio.wait_for(entered.wait(), 30)
+            await w.fix("AWAITING_REPLY")
+        finally:
+            release.set()
+        await asyncio.wait_for(sweep, 60)
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+    assert _tries(db, w.thread) == (True, 0)
+
+
+async def test_the_sweep_repairs_the_app_where_the_server_is_right(
+    db, monkeypatch,
+):
+    """(6501) The label arrived, and a late sync wrote the old one over the app.
+    The sweep sends nothing, and it repairs the local row before the act
+    closes."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[w.pmid] = {"Needs Reply"}
+        _set_labels(db, w.mail, ["FYI"])
+        await _sweep(w)
+    assert w.server.calls == []
+    assert w.state() == _FIXED
+    assert w.opinion() == (["FYI"], True)
+
+
+async def test_a_message_that_cannot_be_read_keeps_the_act_open(
+    db, monkeypatch,
+):
+    """(6501) One message of two gives a fault. The other one gets its label.
+    The act stays open, because the old label can still be on the first one."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    other, read = _pmid(db, w.others[0]), w.server.message_labels
+
+    async def one_fault(pmid: str):
+        if pmid == other:
+            raise _Answer(500)
+        return await read(pmid)
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.message_labels = one_fault
+        await _sweep(w)
+        assert w.state() == _FIXED
+        assert w.server.remote[other] == {"FYI"}
+        assert w.opinion() == (["FYI"], False)
+        assert _tries(db, w.thread) == (True, 1)
+        w.server.message_labels = read
+        _age(db, w.thread, 61)
+        await _sweep(w)
+    assert w.server.remote[other] == set()
+    assert w.opinion() == (["FYI"], True)
+
+
+async def test_a_follow_up_label_is_no_third_status(db, monkeypatch):
+    """(6501) "Follow-up" names no status. When it is at the server and not in
+    the app, it does not stop the sweep, and it stays there."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[w.pmid].add("Follow-up")
+        await _sweep(w)
+    assert w.server.remote[w.pmid] == {"Needs Reply", "Follow-up"}
+    assert w.opinion()[1] is True
