@@ -27,6 +27,8 @@ from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
 from gateway.studio import data_publish
 
+from tests.unit import test_studio_data_backup_r8 as backup
+from tests.unit import test_studio_file_upload_r8 as upload
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -69,8 +71,15 @@ pytestmark = _DB_GATE
 
 @pytest.fixture(autouse=True)
 def self_on(world, monkeypatch) -> None:  # noqa: F811
-    """The owner approves their own version for the org (STU-CF-1a)."""
+    """The owner approves their own version for the org (STU-CF-1a). OWEN and BEN hold
+    ``studio:publish``."""
     monkeypatch.setattr(get_settings(), "studio_self_install_orgs", world.a)
+    real = upload._user
+
+    def user(org: str, email: str, grants: Any = None) -> Any:
+        return real(org, email, upload.PUBLISHER if email in (OWEN, BEN) else upload.STUDIO)
+    for module in (upload, backup):
+        monkeypatch.setattr(module, "_user", user)
 
 
 def _installs(w: Any) -> dict[str, int]:
@@ -303,6 +312,8 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
         for files in ('{"listing.json": "{}"}', '{"lib/a.ts": "1"}', None):
             with world.p.admin_engine.begin() as c:
                 from sqlalchemy import text
+                # The trigger refuses new files of a stored version.
+                c.execute(text("SET LOCAL session_replication_role = replica"))
                 c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto' "
                                "WHERE app_id = CAST(:p AS uuid) AND version = 1"),
                           {"f": files, "p": world.pid})
