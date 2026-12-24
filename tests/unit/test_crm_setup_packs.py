@@ -134,10 +134,8 @@ def test_the_flag_turns_each_pack_on_with_the_crm_records(box, on, monkeypatch) 
     ("which setup questions are open?", "crm-mapping"),
     ("is the Zoho sync healthy?", "crm-sync"), ("sync zoho now", "crm-sync"),
     ("delete the lead Acme", "crm-more"), ("Delete the Acme deal", "crm-more"),
-    ("add the contact Priya to the deal", "crm-more"), ("edit the deal stages", "crm-setup"),
+    ("edit the deal stages", "crm-setup"),
     ("add a stage called Demo to the deal pipeline", "crm-setup"),
-    ("make Priya the main contact of the Acme deal", "crm-more"),
-    ("take the contact Ravi off the Acme deal", "crm-more"),
     ("show my crm views", "crm-more"),
 ])
 def test_a_plain_request_loads_its_pack(words: str, slug: str, on) -> None:
@@ -169,6 +167,8 @@ _DAILY = (
     "add a meeting with the contact for the Acme deal",
     "add the contact's phone number to the deal",
     "make sure we contact them before the deal closes",
+    "add a task to call the main contact of the deal", "who is the main contact of the deal?",
+    "call the main contact for the Acme deal",
 )
 
 

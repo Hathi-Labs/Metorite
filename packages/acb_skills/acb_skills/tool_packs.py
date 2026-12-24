@@ -539,18 +539,15 @@ _STAGE_ACT = re.compile(
     r"(?![^.?!\n]{0,60}\b(?:projects?|boards?|tasks?|workflows?|apps?|plans?|filters?"
     r"|deal(?!s?\s+pipeline))\b)"
 )
-#: RSA-2a. "delete the lead Acme", "delete the Acme deal", "add the contact Priya to the deal".
-#: "contact" must be the object: "add a task to contact Ravi about the deal" is no match.
+#: RSA-2a. "delete the lead Acme", "delete the Acme deal".
+#: No cue reads the contacts of a deal: each form also caught a task or a question about a
+#: contact, and pushed a pack out. The model loads ``crm-more`` for those by its catalog line.
 #: A note, a task or a call of a deal is no match: ``crm-records`` logs it.
 _CRM_RECORD_ACT = re.compile(
     r"(?i)\bdelete\s+(?:the|this|that|my|our)\s+"
     r"(?:(?!(?:on|from|of|in|to|for|about|with|and)\b)[^\s.?!]+\s+){0,3}(?:lead|deal)\b"
     r"(?!\s+(?:notes?|tasks?|calls?|comments?|stages?|status(?:es)?|fields?|views?|forms?|files?"
     r"|activity|meetings?|reports?|magnets?|table|object|app|tracker|pipeline|contacts?)\b)"
-    r"|\b(?:add|put|remove|take)\s+(?:(?:the|a|this|another|new)\s+){0,2}contact\s+"
-    r"(?:[^\s.?!]+\s+){0,3}?(?:to|on|off|from)\s+(?:the|this|that)\s+(?:[^\s.?!]+\s+){0,3}?deal\b"
-    r"|\b(?:main|primary)\s+contact\s+(?:of|on|for)\s+(?:the|this|that)\s+"
-    r"(?:[^\s.?!]+\s+){0,3}?deal\b"
 )
 
 # ── RSA-2a (task 4564): the four packs of the CRM set-up ─────────────────────
@@ -3696,8 +3693,7 @@ PACKS: dict[str, Pack] = {
         rules=_CRM_MORE_RULES,
         references=(_CRM_RECORD_ACT,),
         words=("crm view", "crm views", "view of the leads", "view of the deals", "crm digest",
-               "crm digests", "weekly crm digest", "crm records", "contacts of the deal",
-               "contact of the deal"),
+               "crm digests", "weekly crm digest", "crm records"),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
         quiet_on=("studio",),
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
@@ -4521,11 +4517,6 @@ RETIRED_OFF = (
     "run. An admin can turn them on."
 )
 
-#: The lines of the rules of a pack that send work to the owner by
-#: ``call_agent``, outside :attr:`Pack.handoff_swap`, as ``(old, new)`` pairs
-#: for each pack. :func:`_rules_block` swaps them in a run that retires the
-#: owner, so the rules name no retired agent. Each old line must stand
-#: exactly once in the rules (:func:`swap_retired_text`).
 #: RSA-2a. What each CRM set-up pack holds, for the rules of ``crm-records`` in a run that
 #: retires CRM. :func:`_rules_block` names a pack only while the loader offers it.
 _CRM_SETUP_LINES: dict[str, str] = {
@@ -4535,6 +4526,11 @@ _CRM_SETUP_LINES: dict[str, str] = {
     "crm-more": "crm-more (a delete, the contacts of a deal, saved views)",
 }
 
+#: The lines of the rules of a pack that send work to the owner by
+#: ``call_agent``, outside :attr:`Pack.handoff_swap`, as ``(old, new)`` pairs
+#: for each pack. :func:`_rules_block` swaps them in a run that retires the
+#: owner, so the rules name no retired agent. Each old line must stand
+#: exactly once in the rules (:func:`swap_retired_text`).
 RETIRED_RULES_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     # RSA-2a: a run that retires CRM can load the delete, so "No delete." is not true of the
     # chat. :data:`_CRM_SETUP_LINES` names each set-up pack that the run can load.
