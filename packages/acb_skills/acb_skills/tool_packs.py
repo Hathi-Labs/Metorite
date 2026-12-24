@@ -536,16 +536,21 @@ _STAGE_ACT = re.compile(
     r"(?:new\s+)?(?:(?:deal|sales|pipeline)\s+stages?|stages?|lead\s+status(?:es)?|lost\s+reasons?)"
     r"|(?:change|edit|reorder)\s+(?:(?:the|our|my|all)\s+)?"
     r"(?:(?:deal|sales|pipeline)\s+stages|stages|lead\s+statuses|lost\s+reasons))\b"
-    r"(?![^.?!\n]{0,60}\b(?:projects?|boards?|tasks?|workflows?|apps?|deal)\b)"
+    r"(?![^.?!\n]{0,60}\b(?:projects?|boards?|tasks?|workflows?|apps?|plans?|filters?"
+    r"|deal(?!s?\s+pipeline))\b)"
 )
 #: RSA-2a. "delete the lead Acme", "delete the Acme deal", "add the contact Priya to the deal".
+#: "contact" must be the object: "add a task to contact Ravi about the deal" is no match.
 #: A note, a task or a call of a deal is no match: ``crm-records`` logs it.
 _CRM_RECORD_ACT = re.compile(
     r"(?i)\bdelete\s+(?:the|this|that|my|our)\s+"
     r"(?:(?!(?:on|from|of|in|to|for|about|with|and)\b)[^\s.?!]+\s+){0,3}(?:lead|deal)\b"
     r"(?!\s+(?:notes?|tasks?|calls?|comments?|stages?|status(?:es)?|fields?|views?|forms?|files?"
-    r"|activity|meetings?|reports?|table|object|app|tracker|pipeline|contacts?)\b)"
-    r"|\b(?:add|put|make|remove|take)\s+[^.?!\n]{0,40}?\bcontact\b[^.?!\n]{0,40}?\bdeal\b"
+    r"|activity|meetings?|reports?|magnets?|table|object|app|tracker|pipeline|contacts?)\b)"
+    r"|\b(?:add|put|remove|take)\s+(?:(?:the|a|this|another|new)\s+){0,2}contact\s+"
+    r"(?:[^\s.?!]+\s+){0,3}?(?:to|on|off|from)\s+(?:the|this|that)\s+(?:[^\s.?!]+\s+){0,3}?deal\b"
+    r"|\b(?:main|primary)\s+contact\s+(?:of|on|for)\s+(?:the|this|that)\s+"
+    r"(?:[^\s.?!]+\s+){0,3}?deal\b"
 )
 
 # ── RSA-2a (task 4564): the four packs of the CRM set-up ─────────────────────
@@ -560,8 +565,8 @@ No CRM agent exists to hand a task to.
 - Stages: crm_edit_status adds or changes a deal stage or a lead status, hides it, or
   resets the order. crm_order_statuses takes every name once, in the new order. For one
   deal pipeline only, send pipeline. crm_edit_lost_reason does the lost reasons.
-- crm_delete_status and crm_delete_lost_reason have no Undo, and the CRM refuses while a
-  record uses the row. To take a row out of the pickers only, hide it.
+- crm_delete_status and crm_delete_lost_reason have no Undo. The CRM refuses a stage in
+  use. Records lose a deleted lost reason. To clear the pickers only, hide the row.
 - Fields of a form, in Native mode: read crm_field_layout first. crm_edit_field adds or
   changes a field, never its type. crm_retire_field keeps the values.
   crm_edit_field_section and crm_delete_field_section do the sections. crm_order_fields
@@ -580,8 +585,8 @@ No CRM agent exists to hand a task to.
   3. Show the card crmSetupPath with "hitl": true: each pipeline, its stages in order, a
      win chance for each open stage, then a won and a lost stage.
   4. After Apply, call crm_apply_setup with the pipelines of Apply, unchanged.
-  "Undo this setup" sends undo_change_set with the id of the latest set-up. When the
-  member says "I'll set it up myself", stop.
+  "Undo this setup" sends undo_change_set with the id of the latest set-up. On
+  "I'll set it up myself", stop.
 - crm_settings reads the mode and who can open the CRM. You cannot change the mode or
   the access. Give [Setup and sync](/crm?tab=settings&section=setup) or
   [Access](/crm?tab=settings&section=access).
@@ -4521,14 +4526,21 @@ RETIRED_OFF = (
 #: for each pack. :func:`_rules_block` swaps them in a run that retires the
 #: owner, so the rules name no retired agent. Each old line must stand
 #: exactly once in the rules (:func:`swap_retired_text`).
+#: RSA-2a. What each CRM set-up pack holds, for the rules of ``crm-records`` in a run that
+#: retires CRM. :func:`_rules_block` names a pack only while the loader offers it.
+_CRM_SETUP_LINES: dict[str, str] = {
+    "crm-setup": "crm-setup (stages, lost reasons, form fields, business rules)",
+    "crm-mapping": "crm-mapping (the Zoho field map and the set-up questions)",
+    "crm-sync": "crm-sync (the Zoho sync)",
+    "crm-more": "crm-more (a delete, the contacts of a deal, saved views)",
+}
+
 RETIRED_RULES_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
-    # RSA-2a: a run that retires CRM can load the four set-up packs, so the rules say where
-    # a delete and the set-up are.
+    # RSA-2a: a run that retires CRM can load the delete, so "No delete." is not true of the
+    # chat. :data:`_CRM_SETUP_LINES` names each set-up pack that the run can load.
     "crm-records": (
         ("  to complete it, reopen it or set its due date. No delete.",
-         "  to complete it, reopen it or set its due date. More CRM work is in packs that\n"
-         "  load_skill_tools loads: crm-more (a delete, the contacts of a deal, saved views),\n"
-         "  crm-setup, crm-mapping and crm-sync."),
+         "  to complete it, reopen it or set its due date. These tools delete no record."),
     ),
     "projects": (
         ("  Else give the set to projects-assistant with call_agent. Do not make the\n"
@@ -6945,6 +6957,11 @@ def _rules_block(
             if block.count(line) != 1:
                 raise RuntimeError(f"pack {found.slug!r} rules have no single {line[:40]!r}")
             block = block.replace(line, found.loader_route, 1)
+        more = [line for slug, line in _CRM_SETUP_LINES.items()
+                if slug in set(offered) - set(held_slugs)]
+        if found.slug == "crm-records" and more:
+            block += "\n- For this CRM work, load the pack with load_skill_tools first: " + (
+                "; ".join(more) + ".")
     elif found.handoff_swap and not set(owner_packs(found.owner)) <= set(held_slugs):
         line, route = found.handoff_swap
         if found.loader_route and found.owner in set(via_loader):

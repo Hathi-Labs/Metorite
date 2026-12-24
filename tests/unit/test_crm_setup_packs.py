@@ -135,6 +135,8 @@ def test_the_flag_turns_each_pack_on_with_the_crm_records(box, on, monkeypatch) 
     ("is the Zoho sync healthy?", "crm-sync"), ("sync zoho now", "crm-sync"),
     ("delete the lead Acme", "crm-more"), ("Delete the Acme deal", "crm-more"),
     ("add the contact Priya to the deal", "crm-more"), ("edit the deal stages", "crm-setup"),
+    ("add a stage called Demo to the deal pipeline", "crm-setup"),
+    ("make Priya the main contact of the Acme deal", "crm-more"),
     ("take the contact Ravi off the Acme deal", "crm-more"),
     ("show my crm views", "crm-more"),
 ])
@@ -161,6 +163,12 @@ _DAILY = (
     "take a look at the notes on the deal", "remove the deal from my list",
     "delete the note on the deal", "delete the deal note", "add a stage to the project",
     "delete the stage Demo from the project board",
+    "add a task to contact Ravi about the deal", "add a task to call the contact about the deal",
+    "make a call with the contact and move the deal to Won", "remove the stage filter",
+    "add a note that the contact likes the deal", "delete the lead magnet",
+    "add a meeting with the contact for the Acme deal",
+    "add the contact's phone number to the deal",
+    "make sure we contact them before the deal closes",
 )
 
 
@@ -188,13 +196,24 @@ def test_the_set_up_chat_reads_first_so_its_pack_stays() -> None:
     assert "1. Call crm_settings first. Then ask" in rules
 
 
-def test_the_rules_of_the_records_say_where_a_delete_is() -> None:
-    """Only a run that retires CRM reads the new line. Mutation: drop the swap -> the rules
-    say "No delete." while the loader offers the delete -> red."""
+def test_the_rules_of_the_records_name_only_a_pack_that_the_run_can_load() -> None:
+    """Review round 2. In a run that retires CRM, the rules name a set-up pack only while the
+    loader offers it. Off the flag, the text is the text of before. Mutation: name the packs
+    with no look at the offer -> red."""
     found = tp.PACKS["crm-records"]
-    assert "No delete." in found.rules and "crm-more" not in found.rules
-    swapped = tp.swap_retired_text(found.rules, (CRM,), {CRM: tp.RETIRED_RULES_SWAPS["crm-records"]})
-    assert "No delete." not in swapped and all(slug in swapped for slug in PACKS)
+
+    def block(retired: tuple[str, ...], offered: tuple[str, ...], held: tuple[str, ...]) -> str:
+        return tp._rules_block(found, False, held_slugs=held, via_loader=(), ctx=None,
+                               retired=retired, offered=offered)
+
+    records = ("crm-records",)
+    off = block((), PACKS, records)
+    assert "No delete." in off and not any(slug in off for slug in PACKS)
+    none = block((CRM,), (), records)
+    assert "No delete." not in none and "delete no record" in none
+    assert not any(slug in none for slug in PACKS)
+    one = block((CRM,), PACKS, (*records, "crm-more"))
+    assert "crm-setup (" in one and "crm-more (" not in one
 
 
 @pytest.mark.parametrize("words", ["add a stage", "change the business rules"])
