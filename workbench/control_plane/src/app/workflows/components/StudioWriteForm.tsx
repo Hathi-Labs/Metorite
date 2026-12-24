@@ -41,16 +41,18 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   GONE_RECORD_MESSAGE,
+  FIXED_VALUES_NOTE,
   LOADING_ROLE_NOTE,
   NOT_OWNER_NOTE,
   NO_FIELD_LINE,
+  NO_START_NOTE,
   NO_RECORDS_LINE,
   RECORD_PAGE,
   SAVED_FAILED_MESSAGE,
-  STUDIO_WRITE_NOTES,
   actionPatch,
   addField,
   addableFields,
+  blockedNote,
   canGetRecord,
   dataDrafts,
   dataEdit,
@@ -67,6 +69,8 @@ import {
   recordPatch,
   recordReadKey,
   recordsFailedText,
+  refErrors,
+  refProblem,
   removeField,
   savedRecordState,
   stepNote,
@@ -75,11 +79,13 @@ import {
   uneditableReason,
   unlistedLine,
   updateEdit,
+  writeNotes,
   type PackageView,
   type ShapeEdge,
   type ShapeNode,
   type WriterRole,
 } from "../lib/studioWrite";
+import type { RecordWrite } from "../lib/types";
 
 const LABEL = "text-[10px] font-medium text-muted-foreground uppercase tracking-wide";
 const PACKAGES_KEY = "/api/studio/packages";
@@ -98,6 +104,8 @@ export default function StudioWriteForm({
   ownerEmail,
   nodes,
   edges,
+  recordWrite,
+  started = true,
 }: {
   nodeId: string;
   config: Record<string, unknown>;
@@ -106,6 +114,10 @@ export default function StudioWriteForm({
   ownerEmail: string;
   nodes: ShapeNode[];
   edges: ShapeEdge[];
+  /** BRAIN-5c: a record change can start the step. Absent: each text is the old one. */
+  recordWrite?: RecordWrite | null;
+  /** BRAIN-5c: a trigger of the workflow can start the step. */
+  started?: boolean;
 }) {
   const isOwner = role === "owner";
   const packageId = textOf(config, "package_id");
@@ -138,9 +150,21 @@ export default function StudioWriteForm({
   const note = offer ? stepNote(offer.verb, config) : null;
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
 
+  const blocked = blockedNote(recordWrite);
+  // Each line says why the step does not run today, so it stands above the form.
+  const alerts = recordWrite && (blocked || !started) && (
+    <div className="space-y-1">
+      {[blocked, started ? null : NO_START_NOTE].map((line) => line && (
+        <p key={line} role="note" className="text-[10px] text-warning">
+          {line}
+        </p>
+      ))}
+    </div>
+  );
+
   const notes = (
     <div className="space-y-1">
-      {STUDIO_WRITE_NOTES.map((line) => (
+      {writeNotes(recordWrite, isOwner).map((line) => (
         <p key={line} className="text-[10px] text-muted-foreground">
           {line}
         </p>
@@ -170,6 +194,7 @@ export default function StudioWriteForm({
         <p role="note" className="text-[10px] text-muted-foreground">
           {role === "loading" ? LOADING_ROLE_NOTE : role === "other" ? ownerNote(ownerEmail) : reason}
         </p>
+        {alerts}
         <dl className="space-y-1" aria-label="Values of this step">
           {lines.map((line) => (
             <div key={line.label}>
@@ -195,6 +220,7 @@ export default function StudioWriteForm({
 
   return (
     <div className="space-y-3">
+      {alerts}
       <div>
         <span className={LABEL}>Package</span>
         <div className="mt-1">
@@ -284,8 +310,14 @@ export default function StudioWriteForm({
         </p>
       )}
 
+      {recordWrite && offer && fields && (
+        <p role="note" className="text-[10px] text-muted-foreground">
+          {FIXED_VALUES_NOTE}
+        </p>
+      )}
       {offer && fields && offer.verb === "update" && (
         <UpdateForm
+          checkRefs={!!recordWrite}
           key={`change:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -295,6 +327,7 @@ export default function StudioWriteForm({
       )}
       {offer && fields && offer.verb === "create" && (
         <DataForm
+          checkRefs={!!recordWrite}
           key={`create:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -448,7 +481,10 @@ function UpdateForm({
   data,
   title,
   onApply,
+  checkRefs,
 }: {
+  /** BRAIN-5c: a `{{` shows its message at the field at once, and not only on the button. */
+  checkRefs: boolean;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
@@ -457,7 +493,8 @@ function UpdateForm({
   const formId = useId().replace(/:/g, "");
   const [added, setAdded] = useState<string[]>(() => initialAdded(fields, data));
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const keep = new Set(added);
@@ -532,9 +569,10 @@ function UpdateForm({
         onDraft={(key, d) => {
           setDrafts((prev) => ({ ...prev, [key]: d }));
           setStatus(null);
-          if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+          const now = { ...drafts, [key]: d };
+          if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
         }}
-        onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+        onBlur={(key) => setError(key, problem(drafts, key))}
         onSubmit={submit}
       />
     </div>
@@ -547,7 +585,10 @@ function DataForm({
   data,
   title,
   onApply,
+  checkRefs,
 }: {
+  /** BRAIN-5c: as in `UpdateForm`. */
+  checkRefs: boolean;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
@@ -555,7 +596,8 @@ function DataForm({
 }) {
   const formId = useId().replace(/:/g, "");
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const setError = (key: string, message: string | null) =>
@@ -590,9 +632,10 @@ function DataForm({
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         setStatus(null);
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+        const now = { ...drafts, [key]: d };
+        if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+      onBlur={(key) => setError(key, problem(drafts, key))}
       onSubmit={submit}
     />
   );

@@ -2,9 +2,13 @@
  * The rules of the Studio write form (WFC-4a-2a and WFC-4a-2b-1, `ai_studio.md` §14).
  *
  * A Studio write step adds one record to an app, or changes one record. The
- * step runs only when a schedule starts the workflow, and only after the owner
+ * step runs when a schedule starts the workflow, and only after the owner
  * approves the card of the Human approval step above it. It runs as the OWNER
  * of the workflow, and the package must be one that the owner owns.
+ *
+ * BRAIN-5c: when the catalog holds `record_write`, a record change starts the
+ * step too, and the words of the form say so. Without it, each text is the old
+ * one.
  *
  * A create holds `package_id`, `action` and `data`, and never a `record_id`:
  * publish ties no rule to the verb, so a create that holds a record id would
@@ -44,7 +48,8 @@ import {
   type PackageDetail,
 } from "@/lib/studio/realDoor";
 
-import type { NodeType } from "./types";
+import { STUDIO_EVENT_TYPES, filterOf, isStudio } from "./eventTriggers";
+import type { NodeType, RecordWrite, TriggerSpec } from "./types";
 
 /**
  * Every config key that the form writes: the keys of `graph.STUDIO_WRITE_KEYS`.
@@ -115,6 +120,41 @@ export const SCHEDULE_NOTE = "This step runs only when a schedule starts the wor
 export const TEST_RUN_NOTE = "A Test run stops at this step.";
 export const VISIBLE_NOTE = "Each member who can open this workflow can read these values.";
 export const STUDIO_WRITE_NOTES = [SCHEDULE_NOTE, TEST_RUN_NOTE, VISIBLE_NOTE] as const;
+
+/** The notes of the form. With a `RecordWrite`, a record change starts the step too (BRAIN-5c). */
+export function writeNotes(recordWrite: RecordWrite | null | undefined, isOwner: boolean): string[] {
+  if (!recordWrite) return [...STUDIO_WRITE_NOTES];
+  const n = recordWrite.open_cards_max;
+  return [
+    `A record change or a schedule can start this step. ${isOwner ? "You approve" : "The owner approves"} each write on a card.`,
+    `At most ${n} cards wait at a time. While ${n} cards wait, a new record change starts no run.`,
+    "A Test run, a manual run and a webhook stop before the write.",
+    VISIBLE_NOTE,
+  ];
+}
+
+/** Why the step cannot run in this org yet, or null. The reason is the sentence of the gateway. */
+export function blockedNote(recordWrite: RecordWrite | null | undefined): string | null {
+  return recordWrite?.blocked ? `This step cannot run yet. ${recordWrite.blocked} You can still build and save it.` : null;
+}
+
+/** The line above the values. BRAIN-5b refuses a value of the record that changed. */
+export const FIXED_VALUES_NOTE = "Type fixed values here. The step cannot copy a value from the record that changed.";
+
+/** What the form says when no trigger can start the write. */
+export const NO_START_NOTE =
+  "Nothing starts this step yet. Open the trigger at the top of the page. Then add a schedule, or an event of Studio records.";
+
+/** True when an enabled trigger can start a Studio write: a schedule, or a record change. */
+export function startsRecordWrite(triggers: readonly TriggerSpec[]): boolean {
+  return triggers.some((t) => {
+    if (!t.enabled) return false;
+    if (t.kind === "schedule") return true;
+    if (t.kind !== "event" || !isStudio(t) || filterOf(t).op === "breach") return false;
+    const type = String(t.config.event_type ?? "");
+    return type === "" || STUDIO_EVENT_TYPES.some((e) => e.value === type);
+  });
+}
 
 /** What the form says when a value holds `{{`. */
 export const LITERAL_ONLY_MESSAGE =
@@ -257,6 +297,16 @@ function strings(value: unknown): string[] {
 }
 
 const hasRef = (value: unknown): boolean => strings(value).some((s) => s.includes("{{"));
+
+/** The message of a field whose draft holds `{{`, or null (BRAIN-5c). */
+export function refProblem(drafts: Drafts, key: string): string | null {
+  return hasRef(drafts[key]) ? LITERAL_ONLY_MESSAGE : null;
+}
+
+/** The fields whose stored value holds `{{`, so an open form shows them before a publish. */
+export function refErrors(fields: readonly FieldSpec[], drafts: Drafts): Record<string, string> {
+  return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, LITERAL_ONLY_MESSAGE]));
+}
 
 export type DataEdit =
   | { ok: true; patch: { data: Record<string, unknown>; record_id?: undefined } }
@@ -607,6 +657,26 @@ export function studioWriteChangePair(): ChainDrop {
 /** The drops of a chain in graph order. */
 export function chainOf(drop: ChainDrop): ChainDrop[] {
   return [drop, ...(drop.then ?? [])];
+}
+
+/**
+ * What an approval says when it clears a Studio write and a record change can
+ * start it (BRAIN-5c), else null. The owner gets a task card, so the text of
+ * the approvals inbox is wrong here.
+ */
+export function writeApprovalNote(
+  nodeId: string,
+  nodes: readonly ShapeNode[],
+  edges: readonly ShapeEdge[],
+  recordWrite: RecordWrite | null | undefined,
+  isOwner: boolean,
+): string | null {
+  if (!recordWrite) return null;
+  const writes = new Set(nodes.filter((n) => n.type === "studio_write").map((n) => n.id));
+  if (!edges.some((e) => e.source === nodeId && writes.has(e.target))) return null;
+  return `The run pauses here, and ${isOwner ? "you get" : "the owner of the workflow gets"} a card in My Tasks. `
+    + "The card shows the app and the write, and it does not show this message. "
+    + "Yes writes the record. No, or no answer in 7 days, stops the run.";
 }
 
 // -- the shape check (the twin of `_validate_studio_writes`) -------------------

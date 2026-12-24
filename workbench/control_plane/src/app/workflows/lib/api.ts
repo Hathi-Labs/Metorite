@@ -219,10 +219,12 @@ export async function generateModule(body: {
 // ── Semantic catalog search + Workflow Copilot ──────────────────────────────
 
 export async function searchCatalog(
-  q: string, kinds?: string[],
+  q: string, kinds?: string[], recordWrite = false,
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q });
   if (kinds?.length) params.set("kinds", kinds.join(","));
+  // BRAIN-5c: the owner of the workflow asks for the record steps too.
+  if (recordWrite) params.set("record_write", "true");
   return json(await fetch(`${BASE}/catalog/search?${params}`, OPTS));
 }
 

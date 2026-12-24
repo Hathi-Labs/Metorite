@@ -342,6 +342,43 @@ export function setFilterKey(
 }
 
 /**
+ * Pick the app of a Studio trigger (BRAIN-5c). A kind of record belongs to one
+ * app, so another app drops it.
+ */
+export function setStudioApp(triggers: TriggerSpec[], index: number, packageId: string): TriggerSpec[] {
+  return setFilterKey(setFilterKey(triggers, index, "package_id", packageId), index, "object", "");
+}
+
+type PickOption = { value: string; label: string };
+
+/** *options*, with a stored value that they do not hold, so the picker never hides it. */
+function withStored(options: PickOption[], stored: string): PickOption[] {
+  return stored && !options.some((o) => o.value === stored)
+    ? [...options, { value: stored, label: `${stored} (not in your list)` }]
+    : options;
+}
+
+/** The options of the app picker of a Studio trigger. While the list loads, a stored id shows alone. */
+export function studioAppOptions(
+  apps: readonly { id: string; name: string }[] | undefined,
+  stored: string,
+): PickOption[] {
+  const any = { value: "", label: "Any app" };
+  if (!apps) return stored ? [any, { value: stored, label: "Your app" }] : [any];
+  return withStored([any, ...apps.map((a) => ({ value: a.id, label: a.name || a.id }))], stored);
+}
+
+/** The options of the picker of the kind of record: the objects of the app, by their labels. */
+export function studioRecordOptions(
+  objects: readonly { name: string; label?: string | null }[] | undefined,
+  stored: string,
+): PickOption[] {
+  const any = { value: "", label: "Any kind of record" };
+  if (!objects) return stored ? [any, { value: stored, label: stored }] : [any];
+  return withStored([any, ...objects.map((o) => ({ value: o.name, label: o.label || o.name }))], stored);
+}
+
+/**
  * The list as the editor saves it. Each Studio filter value is trimmed, and an
  * empty value or an empty filter is left out. The gateway answers 422 for an
  * empty or untrimmed value, so the panel does not send one.

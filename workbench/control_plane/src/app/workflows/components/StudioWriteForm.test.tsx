@@ -26,7 +26,7 @@ import { createRealDoor, readActions, type PackageDetail } from "@/lib/studio/re
 
 import NodeInspector, { type StudioWriteContext } from "./NodeInspector";
 import { recordGetSource, recordListSource, type WriterRole } from "../lib/studioWrite";
-import type { WorkflowGraphNode } from "../lib/types";
+import type { Catalog, WorkflowGraphNode } from "../lib/types";
 
 beforeEach(() => clearAll());
 
@@ -52,11 +52,11 @@ const ctx = (role: WriterRole, withApproval = true): StudioWriteContext => ({
   edges: withApproval ? [{ source: "a", target: "w" }] : [{ source: "x", target: "w" }],
 });
 
-const draw = (n: WorkflowGraphNode, studioWrite?: StudioWriteContext) =>
+const draw = (n: WorkflowGraphNode, studioWrite?: StudioWriteContext, catalog: Catalog | null = null) =>
   renderToStaticMarkup(
     createElement(NodeInspector, {
       node: n,
-      catalog: null,
+      catalog,
       upstreamIds: [],
       issues: [],
       triggerKinds: [],
@@ -326,5 +326,80 @@ describe("the source of the form", () => {
   it("takes no free text and no JSON", () => {
     expect(src).not.toMatch(/<(input|select|textarea|button)\b/);
     expect(src).not.toContain("JSON.parse");
+  });
+});
+
+/**
+ * BRAIN-5c. With `record_write` in the catalog, the form says that a record
+ * change starts the step, why it cannot run yet, and that a value is fixed.
+ *
+ * Mutations (each was run, and each turned this block red):
+ * M5. Draw `STUDIO_WRITE_NOTES` in each case: "says what starts the step".
+ * M6. Drop `refErrors` from the first state: "names a stored reference at its field".
+ */
+describe("a record change can start the step (BRAIN-5c)", () => {
+  const on = (blocked: string | null = null): Catalog => ({
+    node_types: [], condition_ops: [], agents: [], integrations: [], tools: [], modules: [],
+    record_write: { open_cards_max: 5, blocked },
+  });
+  const off: Catalog = { ...on(), record_write: undefined };
+  const CARDS = "Approval cards of workflows are off for this organization, so the owner of the workflow cannot approve the write.";
+
+  it("changes nothing without the key", () => {
+    seed();
+    const context = { ...ctx("owner"), started: false };
+    expect(draw(write(stored), context, off)).toBe(draw(write(stored), ctx("owner")));
+    const ref = { ...stored, data: { title: "Fix {{trigger.door}}" } };
+    expect(draw(write(ref), context, off)).not.toContain("remove the {{ marks");
+  });
+
+  it("says what starts the step, who approves, and the five cards", () => {
+    seed();
+    const html = draw(write(stored), { ...ctx("owner"), started: true }, on());
+    expect(html).toContain("A record change or a schedule can start this step. You approve each write on a card.");
+    expect(html).toContain("At most 5 cards wait at a time.");
+    expect(html).toContain("The step cannot copy a value from the record that changed.");
+    expect(html).not.toContain("only when a schedule");
+    expect(html).not.toContain("cannot run yet");
+    expect(html).not.toContain("Nothing starts this step yet");
+  });
+
+  it("says why it cannot run yet, and that no trigger starts it", () => {
+    seed();
+    const html = draw(write(stored), { ...ctx("owner"), started: false }, on(CARDS));
+    expect(html).toContain(`This step cannot run yet. ${CARDS}`);
+    expect(html).toContain("Nothing starts this step yet.");
+    expect(html).toContain("Use these values");
+  });
+
+  it("names a stored reference at its field", () => {
+    seed();
+    const ref = { ...stored, data: { title: "Fix {{trigger.door}}" } };
+    const html = draw(write(ref), ctx("owner"), on());
+    expect(html).toContain("remove the {{ marks");
+    expect(html).toContain('aria-invalid="true"');
+    seedRecords();
+    const edit = { ...change, data: { title: "Fix {{trigger.door}}" } };
+    expect(draw(write(edit), ctx("owner"), on())).toContain("remove the {{ marks");
+  });
+
+  it("gives another member the reason and no form", () => {
+    seed();
+    const html = draw(write(stored), ctx("other"), on());
+    expect(html).toContain("Only the owner of this workflow can set this step");
+    expect(html).toContain("The owner approves each write on a card.");
+    expect(html).not.toContain("Use these values");
+  });
+
+  it("tells the owner where the card of the approval is", () => {
+    const gate: WorkflowGraphNode = {
+      id: "a", type: "approval", position: { x: 0, y: 0 }, data: { label: "Approve", config: { message: "OK?" } },
+    };
+    const html = draw(gate, ctx("owner"), on());
+    expect(html).toContain("you get a card in My Tasks");
+    expect(html).not.toContain("Approvals inbox");
+    // An approval that clears no write, and an org with the flag off, keep the old text.
+    expect(draw(gate, ctx("owner", false), on())).toContain("appears in the Approvals inbox");
+    expect(draw(gate, ctx("owner"), off)).toBe(draw(gate, ctx("owner")));
   });
 });

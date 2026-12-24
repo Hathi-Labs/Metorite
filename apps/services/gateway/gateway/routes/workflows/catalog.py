@@ -24,7 +24,13 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.brand import branded
 from fastapi import Depends
-from gateway.routes.workflows.core import _log, _tenant_session, iso, router
+from gateway.routes.workflows.core import (
+    _log,
+    _tenant_session,
+    iso,
+    router,
+    studio_write_on,
+)
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
 
@@ -144,7 +150,9 @@ NODE_TYPE_META = [
 #: ``NODE_TYPE_META`` and in ``graph.NODE_TYPES``, so a stored graph still draws,
 #: validates and publishes as before. ``pm_task`` and ``pm_lifecycle`` cannot
 #: run (``service._MEMBER_BLIND_WRITE_TYPES``: every run door refuses them).
-#: ``studio_write`` has no form yet (WFC-4a-2). The Copilot prompt forbids the
+#: ``studio_write`` has a form for the owner of the workflow only. The palette
+#: search of that owner finds it through :func:`search_steps_for` (BRAIN-5c).
+#: The Copilot shortlist does not. The Copilot prompt forbids the
 #: two task types by name. Fence: ``tests/unit/test_workflows_node_offer.py``.
 #: CH-TEAM-2b: ``channel_post`` is never in the search or the Copilot
 #: shortlist. The catalog lists :data:`CHANNEL_POST_META` only for an org of
@@ -197,6 +205,51 @@ def node_types_for(organization_id: str | None) -> list[dict[str, str]]:
     if channel_events_enabled(organization_id):
         types.append(WAIT_FOR_MESSAGE_META)
     return types
+
+#: The palette search rows of the pair "approval, then a Studio write" (BRAIN-5c).
+#: ``studio_write`` stays in :data:`UNOFFERED_NODE_TYPES`, so the Copilot never
+#: gets it. Only :func:`search_steps_for` gives these rows, and only to the editor.
+#: The keys are the drops of ``NodePalette.tsx``, and no key is a node type.
+RECORD_WRITE_STEPS: list[dict[str, str]] = [
+    {
+        "type": "studio_write.create",
+        "category": "tool",
+        "label": "Add a record",
+        "description": "Write a new record in a Studio app, after you approve it.",
+    },
+    {
+        "type": "studio_write.update",
+        "category": "tool",
+        "label": "Change a record",
+        "description": "Write a change to a record in a Studio app, after you approve it.",
+    },
+]
+
+
+def search_steps_for(organization_id: str | None) -> list[dict[str, str]]:
+    """The extra steps of the palette search of one org (BRAIN-5c). Empty with
+    ``WORKFLOW_STUDIO_WRITE_ORGS`` off. The org is the session's (R5)."""
+    return list(RECORD_WRITE_STEPS) if studio_write_on(organization_id) else []
+
+
+def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
+    """What the editor says about a Studio write of a record change, or None
+    with ``WORKFLOW_STUDIO_WRITE_ORGS`` off (BRAIN-5c).
+
+    ``open_cards_max`` is the cap of open cards. ``blocked`` is the plain
+    sentence of the first other switch that is off, or None when the step can
+    run. ``record_write`` owns both, so the editor says what a run says. This
+    is the offer and no check: each run and each write asks again."""
+    from gateway.routes.workflows import record_write  # late: it imports service seams
+
+    if not studio_write_on(organization_id):
+        return None
+    code = record_write.flag_refusal(str(organization_id))
+    return {
+        "open_cards_max": record_write.OPEN_CARDS_MAX,
+        "blocked": None if code is None else record_write.WORDS[code],
+    }
+
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
 #: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
@@ -442,10 +495,14 @@ async def get_catalog(
         ).fetchall()
     from gateway.routes.workflows.core import parse_jsonb
 
+    org = getattr(user, "organization_id", None)
+    # BRAIN-5c: off the flag, the key is absent, so the answer is as before. It
+    # is no entry of `node_types`, because the chat tool of Mira lists those.
+    record_write = record_write_for(org)
     return {
-        "node_types": node_types_for(getattr(user, "organization_id", None)),
+        "node_types": node_types_for(org),
         "condition_ops": CONDITION_OPS,
-        "event_topics": event_topics(getattr(user, "organization_id", None)),
+        "event_topics": event_topics(org),
         "agents": _agent_entries(),
         "integrations": _offered_integrations(),
         "tools": [_tool_entry(s) for s in list_tools()],
@@ -461,4 +518,5 @@ async def get_catalog(
             }
             for m in modules
         ],
+        **({} if record_write is None else {"record_write": record_write}),
     }

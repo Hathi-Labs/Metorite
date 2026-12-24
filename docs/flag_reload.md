@@ -3149,7 +3149,8 @@ The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays o
 
 The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
 `gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
-each write asks it. So a flip to off also stops a write that waits on its card. A
+each write asks it. The catalog of the workflow editor asks it too, and then the
+editor says what starts the step, and which other list stops it. So a flip to off also stops a write that waits on its card. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books

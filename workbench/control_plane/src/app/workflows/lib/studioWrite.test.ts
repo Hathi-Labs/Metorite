@@ -35,10 +35,12 @@ import {
   RECORD_PAGE,
   STRAY_RECORD_NOTE,
   STUDIO_WRITE_KEYS,
+  STUDIO_WRITE_NOTES,
   UPDATE_VERB,
   actionPatch,
   addField,
   addableFields,
+  blockedNote,
   canGetRecord,
   chainOf,
   createOffers,
@@ -59,7 +61,10 @@ import {
   recordPatch,
   recordReadKey,
   recordsFailedText,
+  refErrors,
+  refProblem,
   removeField,
+  startsRecordWrite,
   savedRecordState,
   stepNote,
   storedSummary,
@@ -73,6 +78,8 @@ import {
   updateEdit,
   updateFields,
   updateOffers,
+  writeApprovalNote,
+  writeNotes,
   writeOffers,
   writerRole,
 } from "./studioWrite";
@@ -556,5 +563,60 @@ describe("the shape check", () => {
 
   it("says nothing for a node that is not a write", () => {
     expect(names("a", [n("a", "approval")], [])).toEqual([]);
+  });
+});
+
+/**
+ * BRAIN-5c. Mutations (each was run, and each turned this block red):
+ * M9. Take each event source in `startsRecordWrite`: "a webhook, a form and a breach start no write".
+ * M10. Drop the `{{` test of `refProblem`: "finds a reference while the owner types".
+ */
+describe("a record change starts the step (BRAIN-5c)", () => {
+  const ready = { open_cards_max: 5, blocked: null };
+  const event = (config: Record<string, unknown>, enabled = true) => ({ kind: "event" as const, enabled, config });
+
+  it("keeps the old notes without the answer of the gateway", () => {
+    expect(writeNotes(undefined, true)).toEqual([...STUDIO_WRITE_NOTES]);
+    expect(writeNotes(null, false)).toEqual([...STUDIO_WRITE_NOTES]);
+    expect(blockedNote(undefined)).toBeNull();
+    expect(blockedNote(ready)).toBeNull();
+  });
+
+  it("takes the number of cards from the gateway", () => {
+    expect(writeNotes({ ...ready, open_cards_max: 7 }, true).join(" ")).toContain("At most 7 cards");
+  });
+
+  it("knows which trigger starts a write", () => {
+    expect(startsRecordWrite([])).toBe(false);
+    expect(startsRecordWrite([{ kind: "schedule", enabled: true, config: { cron: "0 9 * * *" } }])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio" })])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio", event_type: "studio.record.updated" })])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio" }, false)])).toBe(false);
+  });
+
+  it("a webhook, a form and a breach start no write", () => {
+    expect(startsRecordWrite([{ kind: "webhook", enabled: true, config: {} }])).toBe(false);
+    expect(startsRecordWrite([event({ source: "crm", event_type: "crm.lead.created" })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio.form" })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio", filter: { op: "breach", timer: "late" } })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio", event_type: "studio.record.breached" })])).toBe(false);
+  });
+
+  it("finds a reference while the owner types, and in a stored value", () => {
+    const fields = dataFields(ticket);
+    const drafts = dataDrafts(fields, { title: "Fix {{trigger.door}}" });
+    expect(refProblem(drafts, "title")).toBe(LITERAL_ONLY_MESSAGE);
+    expect(refProblem(drafts, "done")).toBeNull();
+    expect(refErrors(fields, drafts)).toEqual({ title: LITERAL_ONLY_MESSAGE });
+    expect(refErrors(fields, dataDrafts(fields, { title: "Fix the door" }))).toEqual({});
+  });
+
+  it("gives the approval its own words only above a write", () => {
+    const nodes = [{ id: "a", type: "approval" }, { id: "w", type: "studio_write" }, { id: "o", type: "output" }];
+    const above = [{ source: "a", target: "w" }];
+    expect(writeApprovalNote("a", nodes, above, ready, true)).toContain("you get a card in My Tasks");
+    expect(writeApprovalNote("a", nodes, above, ready, false)).toContain("the owner of the workflow gets a card");
+    expect(writeApprovalNote("a", nodes, [{ source: "a", target: "o" }], ready, true)).toBeNull();
+    expect(writeApprovalNote("a", nodes, above, undefined, true)).toBeNull();
   });
 });
