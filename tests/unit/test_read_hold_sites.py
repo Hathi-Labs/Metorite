@@ -82,6 +82,8 @@ SITES: dict[str, str] = {
     _INJECT + "_add_crm_facts_block": "held: a delegated or a covered run, no chat",
     _INJECT + "_skill_mcp_map": "held: a skill with a server tool, which can write",
     _INJECT + "_keep_skill_packs": "held: a skill with a server tool, which can write",
+    _ORCH + "app_tools.py::load_app_action_tools":
+        "write: the mail agent gets no app write, and keeps each app read (566)",
     _INJECT + "_inject_agent_tools": "write: the memory stores, in the email agent",
     _INJECT + "_delegated_no_egress":
         "held: a child run of a chat that read mail gets no connected system",

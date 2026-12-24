@@ -653,6 +653,16 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_celebrations.py.
     celebrations_orgs: str = ""
 
+    # ── Keep the act, and no promise with no act (task 2874) ────────────────
+    #
+    # CHAT_ACT_RULES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and the rules of the email pack are byte-identical.
+    # On, the pack adds six rules about the acts of the chat. It is prompt
+    # text only, and it changes no tool and no card. The one reader is
+    # `acb_skills.tool_packs._act_rules_on`. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). Fence: tests/unit/test_email_act_rules.py.
+    chat_act_rules_orgs: str = ""
+
     # ── A card checks that its object did not change (HRD-10a) ──────────────
     #
     # CHAT_CARD_PRECONDITION_ORGS: a comma list of organization ids, or `*`.
@@ -4033,14 +4043,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_workflows_author_gate.py, test_workflows_author_gate_r8.py.
     workflow_studio_gate_orgs: str = ""
 
-    # BRAIN-5 (ai_studio_rows/BRAIN-5.md, task 6686): the orgs where a workflow
-    # may write to a Studio app after the yes of its owner. BRAIN-5a builds the
-    # stop limit only: one workflow starts at most 20 runs in 60 seconds, and
-    # 500 in a day, from Studio record events. `*` is every org. Empty, the
-    # default, sets no limit on record events. The one reader is
+    # BRAIN-5 (ai_studio_rows/BRAIN-5.md, tasks 6686 and 6687): the orgs where a
+    # workflow may write to a Studio app after the yes of its owner. BRAIN-5b
+    # opens the write of a run that a record change started, and it needs
+    # AUTO_PARK_ORGS, DECISIONS_ORGS, WORKFLOW_UNATTENDED_ORGS and STUDIO_ORGS.
+    # BRAIN-5a is the stop limit: one workflow starts at most 20 runs in 60
+    # seconds, and 500 in a day, from Studio record events. `*` is every org.
+    # Empty, the default, has no write and no limit. The one reader is
     # `gateway.routes.workflows.core.studio_write_on`. A flip is gate
     # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
-    # tests/unit/test_workflows_triggers_r8.py, test_crm_events.py.
+    # tests/unit/test_workflows_triggers_r8.py, test_crm_events.py,
+    # test_studio_workflow_write_r8.py.
     workflow_studio_write_orgs: str = ""
 
     # H-328 part (b): the orgs whose UNATTENDED workflow runs may start. A
