@@ -1874,7 +1874,7 @@ def _door_record(scope: Any, app_obj: Any, exc: BaseException | None, code: str)
     """Record one door failure (D1 or D2). Never raises. An exception that
     `_answers_busy` names writes none: its 503 is an answer (§4.1)."""
     try:
-        if exc is not None and db_busy.is_db_unavailable(exc):
+        if exc is not None and _answers_busy(scope.get("method"), exc):
             return
         template = _route_template(scope)
         method = scope.get("method")
