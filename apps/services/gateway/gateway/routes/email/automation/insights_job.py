@@ -510,13 +510,18 @@ _MARK_READ_SQL = text(
     "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
     "AND insights_at IS NULL")
 
-_ADD_TRY_SQL = text(
+_ADD_TRY = (
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
     "insights_busy_since = NULL, "
     "insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN now() "
     "ELSE insights_at END "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    "RETURNING insights_tries")
+    "{unread}RETURNING insights_tries")
+# A mail that another runner finished gets no try from this one (MIQ-9l). Else
+# a complete mail can count in ``gave_up``.
+_ADD_TRY_SQL = text(_ADD_TRY.format(unread="AND insights_at IS NULL "))
+# For :func:`_write_mail`, whose good sources marked the mail just before.
+_ADD_LAST_TRY_SQL = text(_ADD_TRY.format(unread=""))
 
 
 # One counted wait. The first wait starts the clock. A wait past
@@ -539,10 +544,20 @@ _CLEAR_BUSY_SQL = text(
     "AND insights_busy_since IS NOT NULL")
 
 
-# The mail of a write, locked to the end of the transaction, so its tries do not
-# change and a delete waits. It is the lock that an UPDATE of the row takes.
+# The parents of the facts, locked to the end of the transaction. The foreign
+# keys of an INSERT take the same locks. ⚠️ Keep this order: the mailbox lock,
+# the org, the account, the mail. The purges and the disconnect lock the org or
+# the account first, and their cascade takes the mail after it. With the mail
+# first here, the two stop each other. KEY SHARE waits for a delete only, so the
+# sync still writes its columns of the account.
+_LOCK_ORG_SQL = text(
+    "SELECT 1 FROM organization WHERE id = CAST(:org AS uuid) FOR KEY SHARE")
+_LOCK_ACCOUNT_SQL = text(
+    "SELECT 1 FROM email_accounts WHERE id = CAST(:aid AS uuid) FOR KEY SHARE")
+# The mail of the write. Its tries and its mark do not change, and a delete
+# waits. It is the lock that an UPDATE of the row takes.
 _LOCK_MAIL_SQL = text(
-    "SELECT insights_tries FROM email_messages "
+    "SELECT insights_tries, insights_at FROM email_messages "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     "FOR NO KEY UPDATE")
 
@@ -721,8 +736,15 @@ async def _write_mail(account_id: str, message_id: str,
     """Write the facts of each source of one mail, in ONE transaction, through
     the one writer (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
 
-    A restart in the middle stores nothing. The lock of the mailbox comes
-    first, also for a mail with no amount (``insights_store.lock_mailbox``).
+    A restart in the middle stores nothing. The locks come first, in one order,
+    also for a mail with no amount: ``insights_store.lock_mailbox``, the org,
+    the account and the mail (:data:`_LOCK_ORG_SQL`).
+
+    **Another runner can finish the mail during the model calls** (the hook and
+    the backfill script). The batch takes only mail with no mark. So a mark here,
+    with tries left, is the mark of a complete read. This write then stores
+    nothing and adds no try. Two answers of a model can name one order in two
+    ways. When the other runner GAVE UP, this write goes on.
 
     * An error with tries left raises, and rolls back each source. The caller
       adds the try, and a later batch reads the whole mail again.
@@ -732,7 +754,8 @@ async def _write_mail(account_id: str, message_id: str,
     * An opt-out during the writes stores nothing, on each try.
 
     ⚠️ A lost connection or a failed commit is no error of one source. It raises
-    on the last try too, and the mail then keeps no fact.
+    on the last try too, and the mail then keeps no fact. When only the answer of
+    the commit is lost, the facts and the mark stay, and no try is added.
 
     *stats* and the log lines count a fact only after the commit."""
     #: The numbered facts of the sources before (MIQ-9j).
@@ -741,10 +764,16 @@ async def _write_mail(account_id: str, message_id: str,
     failed: list[str] = []
     async with _tenant_session() as db:
         await lock_mailbox(db, account_id)
-        mail = (await db.execute(_LOCK_MAIL_SQL, {
+        await db.execute(_LOCK_ORG_SQL, {"org": current_tenant()})
+        box = (await db.execute(_LOCK_ACCOUNT_SQL, {"aid": account_id})).fetchone()
+        mail = None if box is None else (await db.execute(_LOCK_MAIL_SQL, {
             "aid": account_id, "mid": message_id})).fetchone()
         if mail is None:
             _log.info("email.insights.mail_gone", account_id=account_id,
+                      message_id=message_id)
+            return
+        if mail.insights_at is not None and mail.insights_tries < MAX_TRIES:
+            _log.info("email.insights.already_read", account_id=account_id,
                       message_id=message_id)
             return
         last_try = mail.insights_tries + 1 >= MAX_TRIES
@@ -766,7 +795,7 @@ async def _write_mail(account_id: str, message_id: str,
             done.append((att_id, result))
         ids = {"aid": account_id, "mid": message_id}
         if failed:
-            await db.execute(_ADD_TRY_SQL, {**ids, "max_tries": MAX_TRIES})
+            await db.execute(_ADD_LAST_TRY_SQL, {**ids, "max_tries": MAX_TRIES})
         else:
             # The mail is read: its wait, if any, is over.
             await db.execute(_CLEAR_BUSY_SQL, ids)

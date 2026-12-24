@@ -72,14 +72,16 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import offboard
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills.untrusted import has_marker_shape
 from email_ingestion import body_backfill, llm_cap, scheduler
 from email_ingestion.persist import upsert_message
 from gateway import decide_features
+from gateway.routes import operator as operator_door
 from gateway.routes.email import core as email_core
-from gateway.routes.email import scheduler_hooks
+from gateway.routes.email import scheduler_hooks, teardown
 from gateway.routes.email.automation import assistant as assistant_mod
 from gateway.routes.email.automation import insights as insights_route
 from gateway.routes.email.automation import insights_job as job
@@ -1823,9 +1825,151 @@ class TestTheStoredText:
             assert _row(w.p.admin_engine, mid).insights_at is not None
             at = next(n for n, s in enumerate(w.sql) if "pg_advisory_xact_lock" in s)
             assert "set_config" in w.sql[at - 1]  # The tenant, so the session is new.
-            assert "FOR NO KEY UPDATE" in w.sql[at + 1] and "SAVEPOINT" in w.sql[at + 2]
+            # The parent before the child, as each delete does.
+            for n, (table, lock) in enumerate((
+                    ("organization", "FOR KEY SHARE"), ("email_accounts", "FOR KEY SHARE"),
+                    ("email_messages", "FOR NO KEY UPDATE")), start=1):
+                assert re.search(rf"FROM {table} .*{lock}$", w.sql[at + n]), w.sql[at + n]
+            assert "SAVEPOINT" in w.sql[at + 4]
             assert not [s for s in w.sql[:at] if re.match(r"INSERT|UPDATE|DELETE", s)]
         assert self._refs(w) == ["INV-204"]
+
+    @staticmethod
+    async def _someone_waits(w) -> bool:
+        """True when a session of the database waits for a lock. 10 s at most."""
+        for _ in range(200):
+            with w.p.admin_engine.connect() as c:
+                if c.execute(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                        "AND datname = current_database()")).scalar_one():
+                    return True
+            await asyncio.sleep(0.05)
+        return False
+
+    @pytest.mark.parametrize("what", ["member", "org"])
+    async def test_the_delete_of_a_mailbox_and_a_write(self, w, monkeypatch, what):
+        """The real plan reads of the two purges lock the account, and the org
+        before it. The write starts then, and the cascade comes last. With the
+        mail locked before its parents, the two stop each other."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        org, slug = w.p.org_a, f"o-{uuid.uuid4().hex[:8]}"
+        if what == "org":
+            with w.p.admin_engine.begin() as c:
+                org = str(c.execute(text(
+                    "INSERT INTO organization (slug, display_name) VALUES (:s, :s) "
+                    "RETURNING id"), {"s": slug}).scalar_one())
+        box = _box(w.p, org, w.tag)
+        _message(w.p.admin_engine, org=org, aid=box.aid)
+        planned, waited, llm = asyncio.Event(), [], email_core._llm_json
+
+        async def _late(*a, **k):
+            await planned.wait()
+            return await llm(*a, **k)
+        monkeypatch.setattr(email_core, "_llm_json", _late)
+
+        async def _plan(db, scope_org):
+            if what == "org":
+                # ``plan_org_teardown`` up to its record. The role of this suite may
+                # not call the function that writes it.
+                await db.execute(text(operator_door.ORG_LOCK_SQL), {"org": scope_org})
+                plans = await teardown.read_teardown_plans(db, teardown.OrgScope(scope_org))
+            else:
+                plans = await teardown.read_teardown_plans(db, teardown.MemberScope(box.owner))
+            assert len(plans) == 1
+            planned.set()
+            waited.append(await self._someone_waits(w))
+
+        async def _delete():
+            if what == "org":
+                return await offboard.purge_tenant_organization(slug=slug, before_delete=_plan)
+            async with email_core._tenant_session() as db:
+                await _plan(db, org)
+                await db.execute(text("DELETE FROM email_accounts WHERE "
+                                      + teardown.MEMBER_MAILBOXES_WHERE), {"email": box.owner})
+        async with _as_app(w.p, org):
+            stats, _gone = await asyncio.wait_for(
+                asyncio.gather(job.run_batch(box.aid), _delete()), 60)
+        assert waited == [True]  # Else the two did not meet.
+        assert (stats.failed, stats.facts) == (0, 0)
+        assert "email.insights.mail_gone" in [name for name, _kw in w.log]
+        with w.p.admin_engine.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM email_accounts "
+                                  "WHERE id = CAST(:a AS uuid)"), {"a": box.aid}).scalar_one() == 0
+
+    async def test_the_sync_of_the_account_does_not_wait(self, w, monkeypatch):
+        """A sync writes the state of the account while a write is open."""
+        self._three(w, monkeypatch)
+        real = store.write_facts
+
+        async def _sync(db, aid, *a, **k):
+            res = await real(db, aid, *a, **k)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("SET LOCAL lock_timeout = '2s'"))
+                c.execute(text("UPDATE email_accounts SET sync_status = 'idle', "
+                               "updated_at = now() WHERE id = CAST(:a AS uuid)"), {"a": aid})
+            return res
+        monkeypatch.setattr(job, "write_facts", _sync)
+        assert (await self._run(w)).failed == 0
+        assert self._refs(w) == ["INV-204", "INV-300", "INV-400"]
+
+    @pytest.mark.parametrize("case", ["number", "source", "answer", "gave-up"])
+    async def test_another_runner_finished_the_mail(self, w, monkeypatch, case):
+        """The other runner reads and writes the mail during the model call of
+        this one. The first complete read wins, and a complete mail gets no try.
+        When the other runner gave up, this one stores its facts."""
+        Model(monkeypatch)
+        mid, _fid = self._mail(w, body=_INVOICE, name="po.pdf", text=_SEE)
+        depth, real = [0], store.write_facts
+        if case == "gave-up":
+            self._tried(w, mid, 2)
+
+        async def _facts_of(source, _domains, _stats):
+            inner = depth[0] == 1
+            if not depth[0]:
+                depth[0] = 1
+                await job.run_batch(w.box.aid)
+                depth[0] = 2
+                if case != "gave-up":
+                    assert self._refs(w) == ["INV-204"]
+            if (case == "answer" and not inner) or (case == "gave-up" and inner):
+                raise job._BadAnswer
+            # Another number for the same order.
+            return [store.Fact(fact_type="invoice", title="Invoice", quote="q", confidence=0.9,
+                               ref="INV-204" if inner else "INV-205", currency="INR",
+                               amount=Decimal(5000))]
+
+        async def _write(db, *a, **k):
+            if case == "source" and depth[0] == 2:
+                await db.execute(text("SELECT 1/0"))
+            return await real(db, *a, **k)
+        monkeypatch.setattr(job, "_extract", _facts_of)
+        monkeypatch.setattr(job, "write_facts", _write)
+        stats = await self._run(w)
+        row = _row(w.p.admin_engine, mid)
+        assert depth == [2] and row.insights_at is not None
+        if case == "gave-up":
+            assert self._refs(w) == ["INV-205"]
+            assert (stats.facts, row.insights_tries) == (1, 3)
+            return
+        assert self._refs(w) == ["INV-204"]
+        assert (stats.facts, row.insights_tries) == (0, 0)
+        assert stats.failed == (case == "answer")
+        if case != "answer":
+            assert "email.insights.already_read" in [name for name, _kw in w.log]
+
+    async def test_a_new_version_starts_with_an_empty_mark(self, w, monkeypatch):
+        """No batch takes a mail with a mark, so the skip of a complete mail
+        stops no second read."""
+        self._three(w, monkeypatch)
+        await self._run(w)
+        monkeypatch.setattr(job, "VERSION", "fin-99")
+        assert (await self._run(w)).read == 0
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                           "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        stats = await self._run(w)
+        assert (stats.read, stats.facts) == (1, 3)
+        assert {f["extractor_version"] for f in _facts(w.p.admin_engine, w.box.aid)} == {"fin-99"}
 
     @pytest.mark.parametrize("case", ["one-mail", "two-mails"])
     async def test_two_runners_on_one_mail(self, w, monkeypatch, case):
@@ -1878,15 +2022,7 @@ class TestTheStoredText:
             res = await real(db, *a, **k)
             if runner.get() == "a" and not a_wrote.is_set():
                 a_wrote.set()
-                for _ in range(200):
-                    with w.p.admin_engine.connect() as c:
-                        if c.execute(text(
-                                "SELECT count(*) FROM pg_stat_activity WHERE "
-                                "wait_event_type = 'Lock' AND datname = current_database()"
-                                )).scalar_one():
-                            blocked.append(True)
-                            break
-                    await asyncio.sleep(0.05)
+                blocked.append(await self._someone_waits(w))
             return res
         monkeypatch.setattr(job.insights_screen, "screen", _screen)
         monkeypatch.setattr(job, "_extract", _facts_of)
@@ -2125,6 +2261,9 @@ class TestTheStoredText:
         assert plain
         marks: dict[Any, str] = {}
         for _read in (1, 2):
+            with w.p.admin_engine.begin() as c:  # The write skips a mail with a mark.
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
             for _mid, _plan, row, files in mails:
                 async with _as_app(w.p, w.p.org_a):
                     await job._one_message(w.box.aid, row, files, None, job.BatchStats())
@@ -2235,7 +2374,8 @@ class TestTheMailWaitsForItsText:
         assert w.model.calls == [] and self._state(w, mid) == (False, 0)
         await self._fill(w, body_text=_INVOICE)
         await self._run(w)
-        assert self._files_of(w) == [fid, None]
+        # One commit gives the two rows one time, so their order says nothing.
+        assert set(self._files_of(w)) == {fid, None}
         assert {f["ref"] for f in _facts(w.a, w.box.aid)} == {"INV-204", "INV-9"}
 
     async def test_one_space_is_empty(self, w):
