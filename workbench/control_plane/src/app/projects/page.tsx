@@ -1221,10 +1221,6 @@ function ProjectsWorkspace() {
   /** #918. Moves on each `loadProject`, so a column read of the old
    *  question drops its rows. */
   const readGen = useRef(0);
-  // The project that is open NOW, for a reload that outlives its render. The
-  // render sets it, as it sets `refreshRef`.
-  const openProjectId = useRef<string | null>(null);
-  openProjectId.current = selected?.id ?? null;
   // The order board of each project that this page opened (`openBoardId`).
   const [knownBoards, setKnownBoards] = useState<Record<string, string | null>>({});
   /**
@@ -2764,10 +2760,6 @@ function ProjectsWorkspace() {
 
   const loadProject = useCallback(
     async (project: ProjectRow) => {
-      // A save that the member started in another project ends here with that
-      // project. Its reload must not take the screen from the project that is
-      // open now (task 6725).
-      if (project.id !== openProjectId.current) return;
       // #918: a column read that started before this one is stale now.
       readGen.current += 1;
       const gen = readGen.current;
@@ -2855,6 +2847,22 @@ function ProjectsWorkspace() {
   useEffect(() => {
     if (selected && !onMyTasks) void loadProject(selected);
   }, [selected, loadProject, onMyTasks]);
+
+  /**
+   * Read the open board again, after a write.
+   *
+   * A write ends some time after the member made it. By then the member can
+   * have another project open, or another filter, sort or view. So the reload
+   * asks what the page asks NOW, and never what it asked when the write
+   * started. `loadProject` from the closure of the write asks the old
+   * question, and its answer takes the screen (task 6725). Only the effect
+   * above and `refreshSurface` call `loadProject`. Fence: `board.test.ts`.
+   */
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  reloadRef.current = async () => {
+    if (selected) await loadProject(selected);
+  };
+  const reloadBoard = useCallback(() => reloadRef.current(), []);
 
   /**
    * Fetch the next page of tasks and add it to what is on screen.
@@ -3444,7 +3452,7 @@ function ProjectsWorkspace() {
       // The selection is KEPT: a sweep is usually several passes over the same
       // set ("these fifty: status, then owner, then tag"), and clearing after
       // each would make the second pass a re-selection.
-      if (selected) await loadProject(selected);
+      await reloadBoard();
       taskUndo.bulkAssigned(request, before, outcome.results, () => refreshRef.current());
     } catch (err) {
       setBulkNotice(String((err as Error).message));
@@ -4257,7 +4265,7 @@ function ProjectsWorkspace() {
       if (prefillAssignee) {
         await taskUndo.assignNew(created, [prefillAssignee], () => refreshRef.current());
       }
-      await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
       setError(String((err as Error).message));
     }
@@ -5034,12 +5042,12 @@ function ProjectsWorkspace() {
             const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
             if (board) await projectsApi.setPositions(board.id, writes);
           }
-          if (selected) await loadProject(selected);
+          await reloadBoard();
         });
         if (asked) return;
       } catch (err) {
         setError(String((err as Error).message));
-        if (selected) await loadProject(selected);
+        await reloadBoard();
         return;
       }
     }
@@ -5059,17 +5067,17 @@ function ProjectsWorkspace() {
             ? `Moved to ${statuses.find((s) => s.id === status)?.name ?? "a new lane"}`
             : "Task moved",
           after: async () => {
-            if (selected) await loadProject(selected);
+            if (selected) await reloadBoard();
             else await refreshRef.current();
           },
         });
       }
       const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
       if (board) await projectsApi.setPositions(board.id, writes);
-      if (selected) await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
       setError(String((err as Error).message));
-      if (selected) await loadProject(selected);
+      await reloadBoard();
     }
   }
 
@@ -5665,7 +5673,7 @@ function ProjectsWorkspace() {
         // key drives fields and tags, and `loadProject` the lanes and tasks.
         onBoardStale={() => {
           setTreeKey((k) => k + 1);
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
     </div>
@@ -5980,7 +5988,7 @@ function ProjectsWorkspace() {
           statuses={statuses}
           onOpenTask={(id) => void openTaskById(id)}
           onResolved={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6131,13 +6139,13 @@ function ProjectsWorkspace() {
               sort={tableSort}
               onSort={setTableSort}
               projectId={selected.id}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               onSaved={(fresh) =>
                 setTasks((current) =>
                   current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
                 )
               }
-              onReload={() => void loadProject(selected)}
+              onReload={() => void reloadBoard()}
               onSelect={(task) => void openWithStatuses(task)}
             />
           ) : mode === "board" ? (
@@ -6173,11 +6181,11 @@ function ProjectsWorkspace() {
               projectName={projectName}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               // A rename writes one title and the board must redraw it. Same
               // answer as `onCreated` today; a separate prop because they are
               // separate events (see TaskBoard's Props).
-              onRenamed={() => void loadProject(selected)}
+              onRenamed={() => void reloadBoard()}
               onArchive={(taskId, archived) =>
                 void setTaskArchived(taskId, archived)
               }
@@ -6225,7 +6233,7 @@ function ProjectsWorkspace() {
               taskTypes={taskTypes}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               selected={picked}
               onToggle={toggleSelection}
               // The list builds the next selection from the rows it DRAWS
@@ -6346,7 +6354,7 @@ function ProjectsWorkspace() {
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else if (selected) void loadProject(selected);
+        else void reloadBoard();
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6487,7 +6495,7 @@ function ProjectsWorkspace() {
         onClose={() => setAskingTasks(null)}
         onFinished={() => {
           // Each started run is a pill on its card: read the project again.
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
 
@@ -6706,7 +6714,7 @@ function ProjectsWorkspace() {
           // A rename or merge rewrites task rows, so the board is stale until
           // it reloads — the chips would otherwise show a name no card carries.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6723,7 +6731,7 @@ function ProjectsWorkspace() {
           // lane, and a rename changes what every card reads. Either way the
           // task rows on screen are stale until they reload.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
