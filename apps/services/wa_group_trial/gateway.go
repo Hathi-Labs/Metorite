@@ -76,6 +76,9 @@ type message struct {
 	Body        string `json:"body"`
 	MediaName   string `json:"media_name"`
 	ReplyToID   string `json:"reply_to_id"`
+	// MentionsMe is true when a new message mentions this device (tag.go). It
+	// is on the wire only when it is true.
+	MentionsMe bool `json:"mentions_me,omitempty"`
 }
 
 type verdict int

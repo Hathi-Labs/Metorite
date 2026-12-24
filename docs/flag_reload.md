@@ -3025,6 +3025,17 @@ Its one reader is `gateway.team_channels.flags.team_chats_voice_allowed`. The
 gateway asks it again before it stores the words, so a reload applies at once.
 Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_REPLY_ORGS` lets Mira answer in a linked WhatsApp group, when a
+person of the company tags her (`whatsapp_assistant_channel.md` §19.3, FO-71b).
+It needs `TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too, and it needs no
+`TEAM_CHANNELS_ORGS`. On, the gateway stores who tagged her. Off, it stores no
+tag, so a later flip answers no old message. `*` lists every org, and the
+default is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_reply_allowed`. A
+reload applies a change. Any value other than empty is OWNER-ONLY
+(`work_plan.md` §6 D4), because an answer reaches real people.
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).
