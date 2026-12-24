@@ -420,7 +420,8 @@ async def park_with_decision(
 
     *record_write* (BRAIN-5b) is True for the write of a record change. The
     description then shows each value, and the payload binds
-    :data:`APP_VERSION`. A gate with no write below it, or an app with no
+    :data:`APP_VERSION`. BRAIN-5d: the step may take values of that record.
+    ``record_values`` reads them here, and only the description holds one. A gate with no write below it, or an app with no
     version, then refuses the park.
     """
     from gateway.routes.projects.core import load_default_status
@@ -451,11 +452,16 @@ async def park_with_decision(
         from gateway.routes.studio.invoke import WorkflowPlanRefused, plan_workflow_write
 
         config = block.get("config") if isinstance(block.get("config"), dict) else {}
+        values = None
+        if record_write:
+            from gateway.routes.workflows import record_values
+
+            values = record_values.of(config, org=org, run_id=run_id, member=who)
         try:
             plan = await plan_workflow_write(
                 db, member=who, package_id=config.get("package_id"),
                 action=config.get("action"), data=config.get("data"),
-                record_id=config.get("record_id"))
+                record_id=config.get("record_id"), resolve=values)
         except WorkflowPlanRefused as refused:
             # WFC-4a-2b-2 fix round: a delete, or a verb and a record id
             # that disagree. The gate fails the run with its own words.
@@ -483,7 +489,7 @@ async def park_with_decision(
             description = await card_detail(
                 db, member=who, workflow_name=workflow_name,
                 package_id=str(config.get("package_id")), plan=plan,
-                record_id=config.get("record_id"))
+                record_id=config.get("record_id"), values=values and values.found)
             app_version = int(plan.version)
     if record_write and app_version is None:
         raise ParkRefused(WRITE_UNRESOLVED)

@@ -1760,7 +1760,8 @@ def test_a_refusal_ends_cancelled_and_a_fault_ends_failed() -> None:
     from gateway.routes.workflows.engine.runner import _only_refused
 
     for code in record_write.WORDS:
-        assert record_write.is_refusal(code) is (code != record_write.CARD_FAILED)
+        assert record_write.is_refusal(code) is (
+            code not in (record_write.CARD_FAILED, record_write.WRITE_FAILED))
     assert not record_write.is_refusal("no_such_code") and not record_write.is_refusal(None)
     error, ok = {"status": "error"}, {"status": "ok"}
     assert _only_refused(["a"], {"a": error, "b": ok})
