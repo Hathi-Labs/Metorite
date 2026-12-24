@@ -3026,10 +3026,11 @@ error 190 marks the number `reauth_needed`. Its sends and its media fetch then
 wait for a new token. `*` lists every org, and the default is empty. Empty
 means that no number is marked. A new token clears a mark with the flag on or
 off. ⚠️ If the flag goes off while a company number is marked, the sweep spends
-its three tries and the open media ends failed. Connect the number again first. Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and
-only the gateway reads it, so the env file of the edge does not need it. A
-reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after
-the owner preview of WA-C4b.
+its three tries and the open media ends failed. Connect the number again first.
+Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
+gateway reads it, so the env file of the edge does not need it. A reload applies
+a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
+preview of WA-C4b.
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

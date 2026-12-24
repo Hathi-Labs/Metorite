@@ -1203,8 +1203,8 @@ async def test_the_approval_row_of_a_refused_broadcast_ends_failed(
         assert (out["ok"], out["status"], out["error"]) == (False, "failed", reauth.WORDS_SEND)
         assert json.loads(row.result)["result"]["failed"] == 2
         assert n.state() == MARKED and len(world.meta.requests) == (0 if marked else 1)
-        audits = _one(world.p, "SELECT string_agg(a::text, ' ') AS t FROM audit_event a "
-                      "WHERE target = :t", t=target).t
+        audits = _one(world.p, "SELECT string_agg(a::text, ' ') AS found FROM audit_event a "
+                      "WHERE target = :t", t=target).found
         assert audits
         _clean(out, row.result, audits)
     finally:
