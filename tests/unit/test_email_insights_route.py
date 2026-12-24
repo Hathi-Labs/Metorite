@@ -1465,7 +1465,7 @@ class TestTheMailThatWaits:
         assert (await u.read())["unread"] == {**NONE, "gave_up": 4}
         out = await u.tool(monkeypatch)
         assert out[2].startswith("Mail of this period that Insights could not read: 4.")
-        assert "too low" in out[2]
+        assert "so a total can be wrong" in out[2]
 
     async def test_a_mailbox_with_insights_off_is_named(self, u, monkeypatch):
         shut = _mailbox(u.admin, org=u.org, owner=u.owner, label="off", opted_in=False)
