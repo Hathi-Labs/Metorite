@@ -139,7 +139,7 @@ describe("the panel", () => {
     expect(parseView(query.get("view"))).toBe("keys");
     expect(query.get(SERVICE_PARAM)).toBe("whatsapp");
     const mine = panelPlan({ ...base, setup_href: sent }, true, "Dana@x.test");
-    expect(mine.openLabel).toBe("Disconnect in API keys");
+    expect(mine.openLabel).toBe("Manage this number");
     expect(mine.href).toBe(sent);
     expect(mine.memberNote).toBe("You manage this connection.");
     expect(mine.disconnect).toBe(false);
@@ -164,7 +164,7 @@ describe("the panel", () => {
     );
     // A row with no owner and a viewer with no address never reads "You".
     expect(managesLine({ ...row, owner: null }, "")).toBe("The owner manages this connection.");
-    expect(openAppLabel("whatsapp")).toBe("Disconnect in API keys");
+    expect(openAppLabel("whatsapp")).toBe("Manage this number");
     expect(openAppLabel("email")).toBe("Open in Email");
   });
 

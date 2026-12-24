@@ -56,6 +56,21 @@ from gateway.routes.workflows.service import (
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+#: What a run says when its approval ended with no resume. The person of the
+#: approval reads the reason on the Approvals page.
+APPROVAL_REJECTED = "approval rejected"
+#: True by the claim of ``resume_run``: one transaction settles the pause and
+#: moves the run. So a pause that is still ``pending`` proves that no node
+#: after THAT gate ran. The steps before it did run, and a new run does them
+#: again, so the words never say only "run it again".
+APPROVAL_FAILED = (
+    "This run stopped at its last approval. No step after that approval ran. "
+    "The steps before it ran already, so check their results before you run "
+    "the workflow again."
+)
+#: The final states of the approval row that leave the run with no way on.
+_DEAD_APPROVALS = {"rejected": APPROVAL_REJECTED, "failed": APPROVAL_FAILED}
+
 
 class RunRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -464,8 +479,13 @@ def _sse(event: dict[str, Any]) -> str:
 async def _reconcile_rejected_pause(
     run_id: str, status: str, error: str | None
 ) -> tuple[str, str | None]:
-    """If the pause's approvals-inbox proposal was rejected, the run is over:
-    mark it cancelled (and the pause rejected). Best-effort on read.
+    """If the pause's approvals-inbox proposal was rejected, or was approved
+    and its resume failed, the run is over: mark it cancelled (and the pause
+    rejected). Nobody can approve that proposal again. Best-effort on read.
+
+    ``conversation.py`` ends the run of a chat in the same two cases. Each
+    UPDATE names the status that it read, as ``resume_run`` does. So a resume
+    that wins the row keeps the run (task 6742).
 
     The best-effort `except` wraps the `async with`: an exception mid-write
     rolls the transaction back and the caller keeps the stored status, same
@@ -493,22 +513,34 @@ async def _reconcile_rejected_pause(
                     {"id": action_id},
                 )
             ).fetchone()
-            if action is None or action.status != "rejected":
+            reason = _DEAD_APPROVALS.get(action.status) if action is not None else None
+            if reason is None:
                 return status, error
-            await db.execute(
-                text(
-                    "UPDATE workflow_run_pauses SET status = 'rejected', "
-                    "resolved_at = now() WHERE id = :id"
-                ),
-                {"id": str(pause.id)},
-            )
-            await db.execute(
-                text(
-                    "UPDATE workflow_runs SET status = 'cancelled', "
-                    "error = :error, finished_at = now() WHERE id = :id"
-                ),
-                {"id": run_id, "error": "approval rejected"},
-            )
-            return "cancelled", "approval rejected"
+            won = (
+                await db.execute(
+                    text(
+                        "UPDATE workflow_run_pauses SET status = 'rejected', "
+                        "resolved_at = now() WHERE id = :id AND status = 'pending' "
+                        "RETURNING id"
+                    ),
+                    {"id": str(pause.id)},
+                )
+            ).fetchone()
+            if won is None:
+                return status, error
+            moved = (
+                await db.execute(
+                    text(
+                        "UPDATE workflow_runs SET status = 'cancelled', "
+                        "error = :error, finished_at = now() "
+                        "WHERE id = :id AND status = 'paused' RETURNING id"
+                    ),
+                    {"id": run_id, "error": reason},
+                )
+            ).fetchone()
+            if moved is None:
+                await db.rollback()
+                return status, error
+            return "cancelled", reason
     except Exception:
         return status, error
