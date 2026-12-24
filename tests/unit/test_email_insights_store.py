@@ -1871,6 +1871,23 @@ class TestSentAgainOrOrderedAgain:
                 == (refs[0], due, "payable", "INV-77 due 5 Jan")
             assert row["confidence"] == pytest.approx(0.9)
 
+    @pytest.mark.parametrize(("one", "two", "stays"), [
+        ("due", "direction counterpart", 0), ("direction counterpart", "due", 1),
+        ("due", "direction", 0), ("direction", "due", 1),
+        ("due", "due direction", 1), ("due direction", "due counterpart", 0),
+        ("direction", "direction counterpart", 1), ("direction", "counterpart", 0)])
+    async def test_a_due_date_goes_before_more_fields(self, b, one, two, stays):
+        """The kept fact is one whole fact with its own quote. No field moves to it."""
+        whole = {"due": date(2027, 1, 5), "direction": "payable", "counterpart": "Acme"}
+        want = [{"ref": ref, "quote": f"{ref} for INR 5,000", "due_on": None, "direction": None,
+                 "counterpart": None} | {
+                     "due_on" if k == "due" else k: whole[k] for k in has.split()}
+                for ref, has in (("INV-77", one), ("77", two))]
+        res = await b.write(b.mail(0), *(self.order(fact_type="invoice", **w) for w in want))
+        (row,) = b.rows()
+        assert {k: row[k] for k in want[stays]} == want[stays]
+        assert (res.written, res.kept) == (1, 1)
+
     async def test_equal_forms_in_one_source_keep_the_first(self, b):
         def bill(ref: str, **over: Any) -> Fact:
             return self.order(ref, fact_type="invoice", **over)
@@ -2016,6 +2033,23 @@ class TestSentAgainOrOrderedAgain:
         for version, ref in (("fin-1", "77"), ("fin-2", "P.O. 77"), ("fin-2", "PO-77")):
             assert (await b.write(second, self.order(ref), version=version)).written == 1
             assert [(r["id"], r["state"]) for r in b.rows()] == ids
+
+    async def test_a_done_row_goes_before_an_older_open_one(self, b):
+        """One body gave "PO 1" and "PO-1" before the release, and the member marked the
+        newer row as done. A new version joins that row, so the mark stays."""
+        mid = b.mail(0)
+        await b.write(mid, self.order("PO 1"))
+        await b.write(mid, self.order("PO-9"))
+        with b.p.admin_engine.begin() as c:  # The writer of before made this row.
+            done = c.execute(text(
+                "UPDATE email_insights SET ref = 'PO-1', state = 'done', "
+                "created_at = created_at + interval '1 day', "
+                "dedupe_key = replace(dedupe_key, 'po-9', 'po-1') "
+                "WHERE account_id = CAST(:a AS uuid) AND ref = 'PO-9' RETURNING id"),
+                {"a": b.home.aid}).scalar_one()
+        assert sorted(r["state"] for r in b.rows()) == ["done", "open"]
+        await b.write(mid, self.order("PO 1"), self.order("PO-1"), version="fin-2")
+        assert [(r["id"], r["state"]) for r in b.rows()] == [(done, "done")]
 
     async def test_an_open_order_goes_before_a_dismissed_one(self, b):
         """The member dismissed one row of a double. A later version of the mail with

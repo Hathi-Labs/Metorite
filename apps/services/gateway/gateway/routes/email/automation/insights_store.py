@@ -952,9 +952,9 @@ def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     ⚠️ Both spellings meet one key, and the upsert of one source replaces the fields of
     the row. "77" with no due date then takes the due date of "INV-77" away. The fact
-    with more fields stays, because the windows and the totals read them. With equal
-    counts the first one stays. No field moves to it, because its quote does not hold
-    that field (D-EM-41)."""
+    with a due date stays, or the overdue answer loses the order. Then the one with more
+    fields stays, and else the first. No field moves to it, because its quote does not
+    hold that field (D-EM-41)."""
     best: dict[tuple[Money, str], dict[str, Any]] = {}
     for row in rows:
         if row["amount"] is not None:
@@ -965,8 +965,10 @@ def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["amount"] is None or (_money(r), r["ref"].lower()) in stay]
 
 
-def _filled(row: dict[str, Any]) -> int:
-    return sum(row[k] is not None for k in ("direction", "counterpart", "due_on"))
+def _filled(row: dict[str, Any]) -> tuple[bool, int]:
+    """A due date goes before any count of fields. See :func:`_one_spelling`."""
+    return row["due_on"] is not None, sum(
+        row[k] is not None for k in ("direction", "counterpart"))
 
 
 async def _stored_key(db: Any, row: dict[str, Any], joins: dict[str, Any]) -> str:
