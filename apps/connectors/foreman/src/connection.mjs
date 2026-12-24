@@ -1,11 +1,12 @@
 // @ts-check
 /**
- * The stored connection of this machine to Metorite: one box token, for this
- * OS user alone. This file uses no network.
+ * The stored connection of this machine to Metorite: one box token, and the
+ * runner token of the sync in a second file. Both are for this OS user alone. This file uses no network.
  *
- * Linux and macOS: `connection.json` has mode 0600, and a read refuses a link,
+ * Both files have the same rules.
+ * Linux and macOS: the file has mode 0600, and a read refuses a link,
  * a second hard link, another owner or a looser mode.
- * Windows: the token in `connection.json` is encrypted with the Windows data
+ * Windows: the token in the file is encrypted with the Windows data
  * protection of this user (DPAPI, CurrentUser), through Windows PowerShell.
  * A mode has no meaning there, and an access list alone would leave the text
  * readable in a backup or a copy of the disk.
@@ -63,6 +64,14 @@ const BAD_STORE = 'The saved sign-in of this machine is not safe to use or does 
 
 export const connectionFile = () => path.join(homeDir(), 'connection.json');
 
+/**
+ * The second token of a seat (FORGE-7a, metorite_forge.md §4.2): `box:runner`, for the sync of the Foreman alone.
+ * It has the rules of the first one, and its own file. No job and no MCP file ever names this file.
+ */
+export const runnerFile = () => path.join(homeDir(), 'connection-runner.json');
+export const NO_RUNNER = 'This machine has no runner token. Run: foreman connect --runner';
+const BAD_RUNNER = 'The saved runner token of this machine is not safe to use or does not open. Run: foreman connect --runner';
+
 // ---- Windows data protection ----
 
 // Both texts are fixed. The secret goes in on stdin and comes out on stdout. The
@@ -86,26 +95,58 @@ function powershell(script, input, timeout = 30000) {
 
 // ---- The store ----
 
-/**
- * Save the connection of this machine. The caller has checked the token.
- * @param {{token:string,email:string,machine:string}} c
- */
-export function saveConnection({ token, email, machine }) {
-  if (!TOKEN_RE.test(token)) throw new Error(BAD_STORE);
+/** The two fields of a sealed token, for the file of a token. @param {string} token @param {string} bad */
+function sealed(token, bad) {
+  if (!TOKEN_RE.test(token)) throw new Error(bad);
   let secret = token;
   if (WIN) {
-    const sealed = powershell(PS_PROTECT, token);
-    if (!sealed || !/^[A-Za-z0-9+/=]{40,}$/.test(sealed)) throw new Error('Windows could not protect the token, so Foreman did not save it. Run the command again as the same Windows user.');
-    secret = sealed;
+    const text = powershell(PS_PROTECT, token);
+    if (!text || !/^[A-Za-z0-9+/=]{40,}$/.test(text)) throw new Error('Windows could not protect the token, so Foreman did not save it. Run the command again as the same Windows user.');
+    secret = text;
   }
-  writeJson(connectionFile(), { version: 1, email, machine, savedAt: new Date().toISOString(), protection: WIN ? 'windows-user' : 'file-0600', secret });
+  return { protection: WIN ? 'windows-user' : 'file-0600', secret };
+}
+
+/**
+ * Save the connection of this machine. The caller has checked the token.
+ * @param {{token:string,email:string,machine:string,organizationId?:string|null}} c
+ */
+export function saveConnection({ token, email, machine, organizationId }) {
+  writeJson(connectionFile(), { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt: new Date().toISOString(), ...sealed(token, BAD_STORE) });
+}
+
+/** Save the runner token. The caller has checked it. The file names no person, because nothing proves one. @param {string} token */
+export function saveRunner(token) {
+  writeJson(runnerFile(), { version: 1, kind: 'runner', savedAt: new Date().toISOString(), ...sealed(token, BAD_RUNNER) });
+}
+
+/** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */
+export const hasRunner = () => stampOf(runnerFile()) !== null;
+
+/** Delete the runner token alone. Returns true when there was one. */
+export function forgetRunner() {
+  try { fs.unlinkSync(runnerFile()); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+}
+
+/** A text that changes at each save of a file, or null with no file. @param {string} file */
+function stampOf(file) {
+  try { const s = fs.lstatSync(file); return `${s.mtimeMs}.${s.size}`; } catch { return null; }
+}
+
+/** The stamp of both sign-ins. It changes when a person connects, disconnects or saves a runner token. */
+export const seatStamp = () => `${stampOf(connectionFile())}|${stampOf(runnerFile())}`;
+
+/** The organization that `foreman connect` saved, or null for a sign-in of an older Foreman. @returns {string|null} */
+export function savedOrganization() {
+  const id = readJson(connectionFile(), null)?.organizationId;
+  return typeof id === 'string' && UUID.test(id) ? id : null;
 }
 
 /** The connection with no secret: who, which machine, and a stamp that changes at each save. Null when there is none. */
 export function connectionInfo() {
   const file = connectionFile();
-  let stamp;
-  try { const s = fs.lstatSync(file); stamp = `${s.mtimeMs}.${s.size}`; } catch { return null; }
+  const stamp = stampOf(file);
+  if (stamp === null) return null;
   const c = readJson(file, null);
   if (!c || typeof c.email !== 'string' || typeof c.machine !== 'string') return { email: '', machine: '', stamp };
   return { email: c.email, machine: c.machine, stamp };
@@ -129,21 +170,36 @@ function readPrivate(file) {
  * @returns {string}
  */
 export function loadToken(file = connectionFile(), timeoutMs = 30000) {
-  if (!fs.existsSync(file)) throw new Error(NOT_CONNECTED);
+  return openToken(file, timeoutMs, undefined, NOT_CONNECTED, BAD_STORE);
+}
+
+/** Read the runner token, with the same checks. @returns {string} */
+export const loadRunner = () => openToken(runnerFile(), 30000, 'runner', NO_RUNNER, BAD_RUNNER);
+
+/** The one reader of both files. A file of the other kind does not open. */
+function openToken(file, timeoutMs, kind, none, bad) {
+  if (!fs.existsSync(file)) throw new Error(none);
   let token = null;
   try {
     const c = JSON.parse(readPrivate(file));
+    if (c.kind !== kind) throw new Error(bad);
     const secret = c && typeof c.secret === 'string' ? c.secret : '';
     if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret, timeoutMs) : null;
     else token = secret;
   } catch { token = null; }
-  if (!token || !TOKEN_RE.test(token)) throw new Error(BAD_STORE);
+  if (!token || !TOKEN_RE.test(token)) throw new Error(bad);
   return token;
 }
 
-/** Delete the saved connection. Returns true when there was one. */
+/** Delete both saved tokens. Returns true when there was one. A failure on one file does not keep the other. */
 export function forgetConnection() {
-  try { fs.unlinkSync(connectionFile()); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+  let had = false;
+  let failed = null;
+  for (const file of [runnerFile(), connectionFile()]) {
+    try { fs.unlinkSync(file); had = true; } catch (e) { if (e.code !== 'ENOENT') failed = e; }
+  }
+  if (failed) throw failed;
+  return had;
 }
 
 // ---- The MCP configuration of one job ----

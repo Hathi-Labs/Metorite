@@ -87,6 +87,7 @@ from gateway.routes.email.automation.insights_extract import (
     file_source,
 )
 from gateway.routes.email.automation.insights_store import (
+    Money,
     insights_enabled,
     opt_in_sql,
     write_facts,
@@ -698,16 +699,23 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
 
 
 async def _write(account_id: str, message_id: str, attachment_id: str | None,
-                 facts: list[Any], stats: BatchStats) -> None:
-    """One write, in its OWN session, through the one writer (H-249)."""
+                 facts: list[Any], stats: BatchStats,
+                 numbers: set[Money]) -> None:
+    """One write, in its OWN session, through the one writer (H-249).
+
+    *numbers* holds the numbered facts that the earlier writes of this mail
+    committed. This write reads them, and it adds its own (MIQ-9j). ⚠️ It adds
+    them after the session closed. A number whose commit failed must never
+    drop the equal fact of the text."""
     async with _tenant_session() as db:
         result = await write_facts(db, account_id, message_id, attachment_id,
-                                   VERSION, facts)
+                                   VERSION, facts, numbers=frozenset(numbers))
         if result.refused is None:
             # The mail is read: its wait, if any, is over.
             await db.execute(_CLEAR_BUSY_SQL, {"aid": account_id, "mid": message_id})
     if result.refused == "not_opted_in":
         raise _OptedOut
+    numbers.update(result.numbers)
     stats.facts += result.written
     stats.kept += result.kept
     stats.drops["write_dropped"] += result.dropped
@@ -715,7 +723,7 @@ async def _write(account_id: str, message_id: str, attachment_id: str | None,
 
 async def _write_scans(account_id: str, message_id: str,
                        scans: list[tuple[str | None, list[Any]]],
-                       stats: BatchStats) -> None:
+                       stats: BatchStats, numbers: set[Money]) -> None:
     """The writes of the files that OCR read, after the body.
 
     ⚠️ The body write marked the mail read, also with no fact. So a scan whose
@@ -726,7 +734,7 @@ async def _write_scans(account_id: str, message_id: str,
     failed: Exception | None = None
     for att_id, facts in scans:
         try:
-            await _write(account_id, message_id, att_id, facts, stats)
+            await _write(account_id, message_id, att_id, facts, stats, numbers)
         except _OptedOut:
             raise
         except Exception as exc:
@@ -834,11 +842,14 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body. ⚠️ This holds for one
     # key only. A scan with a number takes the equal body fact that has none
-    # (MIQ-9e, ``insights_store``).
+    # (MIQ-9e, ``insights_store``). ``numbers`` tells each write which numbers
+    # the mail gave before it, also a number whose row is in another mail
+    # (MIQ-9j).
     found.append((None, body_facts))
+    numbers: set[Money] = set()
     for att_id, facts in found:
-        await _write(account_id, mid, att_id, facts, stats)
-    await _write_scans(account_id, mid, scans, stats)
+        await _write(account_id, mid, att_id, facts, stats, numbers)
+    await _write_scans(account_id, mid, scans, stats, numbers)
 
 
 @dataclass

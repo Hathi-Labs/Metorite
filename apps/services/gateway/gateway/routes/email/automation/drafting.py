@@ -2886,6 +2886,11 @@ class ComposeAssistRequest(BaseModel):
     to: list[str] | None = None
     cc: list[str] | None = None     # forward: the people who are copied
     subject: str = ""
+    # SG-5c (``email_app_master_plan.md`` §23.3.6 answer e): the signature of
+    # the result. It is not ``mode``, because a reply from another mailbox is
+    # new mail to the server (decision 8). None reads as ``new``: a browser tab
+    # from before the release, and ``edit_draft`` of the chat.
+    kind: Literal["new", "reply", "forward"] | None = None
 
 
 #: The prompt text around the parts that ``plan_draft`` fits: the lines that
@@ -2931,8 +2936,8 @@ class _ComposeStep:
             query=f"{req.subject or ''} {req.body or ''}")
         # The form that the text in the composer holds, so the strips below
         # find it and the result carries it again, once. A text with none gets
-        # the form of new mail. SG-5c makes the composer name the kind.
-        self.signature = held_form(forms, req.body)
+        # the form of the kind, and "" in ``none`` mode (SG-5c).
+        self.signature = draft_form(forms, req.body, req.kind)
         # Reply/forward: load the FULL reply context (the message being replied
         # to + thread + direction/recipients) via the ONE shared builder — the
         # same one /draft-reply uses — in its phased form. This is what was

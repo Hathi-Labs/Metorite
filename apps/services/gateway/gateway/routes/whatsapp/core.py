@@ -38,12 +38,16 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # owns the number, read through a SECURITY DEFINER resolver. The two post-sync
 # hooks then open `_tenant_session()` under that binding.
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.no_echo import NoEchoRoute
 from pydantic import BaseModel
 
 _log = get_logger("gateway.whatsapp")
 
 router = APIRouter(
     prefix="/whatsapp", tags=["whatsapp"],
+    # Four connect routes take a Meta token in the body, so no 422 of this
+    # package sends the refused value back (WS-20 WA-C4a, A13).
+    route_class=NoEchoRoute,
     # Org access control: the whole surface needs `feature:whatsapp`, so a new
     # endpoint added here is gated by default. The provider webhook is exempt —
     # it arrives from Meta with no session and no internal token, and it
@@ -87,6 +91,10 @@ class WhatsAppAccountModel(BaseModel):
     # While it is false, the UI offers no start and no reconnect advice,
     # because the retry route answers 400 and a reconnect imports nothing.
     history_sync_available: bool = False
+    # WS-20 WA-C4b: Meta refused the stored token, so the owner connects the
+    # number again. `reauth.needs_reconnect` sets it. A screen and the
+    # assistant read this field and never the word of `sync_status`.
+    needs_reconnect: bool = False
 
 
 class WhatsAppChatModel(BaseModel):
@@ -160,10 +168,19 @@ async def _provider_for_account(db: Any, account_id: str):
     credentials. Unscoped (no user filter) —
     the callers are the send path (already user-scoped upstream) and background
     webhook tasks (no request user).
+
+    WS-20 WA-C4a (``reauth.py``): a number whose token Meta refused raises
+    ``NumberNeedsReauth`` (409) before the decrypt. The driver carries
+    ``account_ref``, the row and the exact ciphertext that it uses. Each module
+    that calls this gives the error of a driver call to ``reauth.note_refusal``
+    after its session closed.
     """
+    from gateway.routes.whatsapp import reauth
     from sqlalchemy import text
+    from whatsapp_ingestion.providers.base import AccountRef
     row = (await db.execute(
-        text("""SELECT credentials_encrypted, phone_number_id, provider
+        text("""SELECT credentials_encrypted, phone_number_id, provider,
+                       id, organization_id, sync_status
                 FROM wa_accounts WHERE id = :id"""),
         {"id": account_id},
     )).fetchone()
@@ -172,11 +189,16 @@ async def _provider_for_account(db: Any, account_id: str):
     from whatsapp_ingestion.providers.factory import retired_reason
     if (reason := retired_reason(getattr(row, "provider", None))) is not None:
         raise HTTPException(status_code=409, detail=reason)
+    if reauth.is_held(row):
+        raise reauth.NumberNeedsReauth()
     from acb_llm.key_store import get_key_store
     store = get_key_store()
     creds = json.loads(store.decrypt(row.credentials_encrypted))
     provider = _instantiate_provider(
         getattr(row, "provider", None) or "cloud_api", creds)
+    provider.account_ref = AccountRef(
+        account_id=str(row.id), organization_id=str(row.organization_id),
+        ciphertext=row.credentials_encrypted)
     return provider, store, row
 
 

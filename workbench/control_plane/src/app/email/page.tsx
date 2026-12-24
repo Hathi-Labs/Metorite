@@ -840,6 +840,7 @@ export default function EmailPage() {
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
             quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -857,6 +858,7 @@ export default function EmailPage() {
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
             quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -867,6 +869,7 @@ export default function EmailPage() {
             to: "",
             subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
             quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt ?? NO_DATE}\nSubject: ${email.subject}\n\n${quoteSrc}`,
+            kind: "forward",
           });
           break;
         }
@@ -1632,6 +1635,7 @@ export default function EmailPage() {
         defaultSubject={composeDefaults?.subject}
         defaultCc={composeDefaults?.cc}
         replyToBody={composeDefaults?.replyToBody}
+        kind={composeDefaults?.kind}
         keptBody={composeDefaults?.keptBody}
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}

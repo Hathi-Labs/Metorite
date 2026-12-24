@@ -48,6 +48,7 @@ from gateway.routes.projects.authority import (
     attach_can_delete,
     attach_can_write_grants,
     got_tasks,
+    grant_creator,
     grant_lead,
     grant_role,
     lock_grants,
@@ -1730,10 +1731,15 @@ async def create_node_in(
         # locked out of the thing it just created. It is an ordinary grant
         # row: the importer writes `group:<slug>` instead (§7.1), and
         # removing this one is how scoping starts.
-        await insert_row(db, "pm_project_grants", {
-            "project_id": project_id, "subject": "org",
-            "created_by": actor(user),
-        })
+        # PJM-5 (D-OP-18 rule 11): with members on, it starts members-only.
+        if not members_on(user):
+            await insert_row(db, "pm_project_grants", {
+                "project_id": project_id, "subject": "org",
+                "created_by": actor(user),
+            })
+    if kind == "project" and tree_owner is None:
+        # Rule 11: the maker of a space, a project or a sub-project runs it.
+        await grant_creator(db, values["organization_id"], project_id, actor(user))
     # PJM-1 (D-OP-18 rule 3). A lead named at the create can open it.
     await grant_lead(db, user, row)
 

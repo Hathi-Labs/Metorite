@@ -29,6 +29,9 @@
  * the browser goes there. The gateway sends the browser back to
  * `?mcp_connected=` or `?mcp_connect_error=`, and this view shows a toast and
  * clears the query.
+ *
+ * WS-20 WA-C4b: a company WhatsApp number whose sign-in Meta refused offers
+ * "Connect again", which opens `WhatsAppReconnectDialog` with one token field.
  */
 
 import { useRouter, useSearchParams } from "next/navigation";
@@ -48,14 +51,18 @@ import * as api from "../lib/api";
 import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   appPills,
+  companyNumberCopy,
+  companyNumberToReconnect,
   connectDialogCopy,
   consentReturn,
+  GRANT_REFUSED,
   disconnectCopy,
   disconnectFailure,
   filterConnections,
   heldSwitches,
   mcpConnect,
   mcpName,
+  numberAgainNote,
   serverToOpen,
   OWN_APP_NEEDED,
   ownClientBody,
@@ -94,10 +101,12 @@ import ApiKeysView, { BOOKS_STATUS_KEY } from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
+import WhatsAppReconnectDialog from "./WhatsAppReconnectDialog";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
 import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
+import { needsKey } from "@/lib/shell/needs";
 import { mcpBriefKey, mcpUseKey, panelRead } from "../lib/mcpUse";
 
 export const CONNECTIONS_KEY = "integrations:connections";
@@ -168,6 +177,8 @@ export default function ConnectionsView({
   const { access } = useAccess();
   const grantRefusal = useGrantRefusal();
   const searchParams = useSearchParams();
+  // WS-20 WA-C4b: the company number whose token dialog is open.
+  const [numberAgain, setNumberAgain] = useState<Connection | null>(null);
   const returned = useRef(false);
   const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
 
@@ -316,6 +327,26 @@ export default function ConnectionsView({
    */
   function refusedText(err: unknown, fallback = "The request failed."): string {
     return grantRefusal(err) ?? (err instanceof Error ? err.message : fallback);
+  }
+
+  /** WS-20 WA-C4b: save the new token. Null when it worked, else the words of the refusal. */
+  async function reconnectNumber(row: Connection, token: string): Promise<string | null> {
+    const id = companyNumberToReconnect(row, access);
+    if (!id) return GRANT_REFUSED;
+    try {
+      await api.reconnectCompanyNumber(id, token);
+    } catch (err) {
+      return refusedText(err);
+    }
+    toast.show({
+      key: "integrations-number-reconnect",
+      variant: "success",
+      title: companyNumberCopy(rowLabel(row)).done,
+    });
+    invalidateConnections();
+    // The bell row of the number goes away at once, not at the next poll.
+    invalidate(needsKey());
+    return null;
   }
 
   async function disconnect() {
@@ -587,6 +618,8 @@ export default function ConnectionsView({
           setOpenId(row.id);
           void askConnect(name, usesOwnApp(name));
         }}
+        numberToReconnect={(row) => companyNumberToReconnect(row, access)}
+        onNumberReconnect={setNumberAgain}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -655,7 +688,7 @@ export default function ConnectionsView({
           busy={busy}
           testing={testing}
           onClose={() => {
-            if (confirming || askingConnect) return;
+            if (confirming || askingConnect || numberAgain) return;
             setOpenId(null);
           }}
           // INT-UX: the bare address is Browse with the catalog on, so a row link stays here.
@@ -676,9 +709,19 @@ export default function ConnectionsView({
           connecting={connecting}
           onApiReconnect={() => void reconnectApi(open.provider)}
           reconnecting={reconnecting === open.provider}
+          onNumberReconnect={companyNumberToReconnect(open, access) ? () => setNumberAgain(open) : undefined}
+          numberNote={numberAgainNote(open, access)}
           onAddOffice={onAddOffice ? () => onAddOffice(mcpName(open) ?? open.label) : undefined}
         />
       )}
+      {/* Mounted only while open, so the token leaves the state on close. */}
+      {numberAgain ? (
+        <WhatsAppReconnectDialog
+          name={rowLabel(numberAgain)}
+          onSave={(token) => reconnectNumber(numberAgain, token)}
+          onClose={() => setNumberAgain(null)}
+        />
+      ) : null}
       {/* The dialog waits for the status, so its row never reads "Connect" first. */}
       {apiAgain && (books.data !== undefined || books.error) ? (
         <ConnectApiModal

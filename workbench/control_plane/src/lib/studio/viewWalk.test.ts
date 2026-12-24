@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { junkLine, junkWords, rootJunk, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
+import { junkLine, junkWords, PANEL_STUCK_NOTE, recordName, rootJunk, skippedLine, viewLines, walkViews, WALK_CAP_MS } from "./viewWalk";
 import type { WalkDriver, WalkTab } from "./viewWalk";
 
 /** A fake frame: one tablist per group. Opening a tab selects it in its group and may add tabs. */
@@ -173,12 +173,157 @@ describe("a view that shows a missing value", () => {
     expect(line.length).toBeLessThanOrEqual(300);
     expect(line).toContain('"undefined"');
     expect(line).toContain("change the sample row");
-    expect(line).toContain("and 12 more");
+    // Two names of 39 characters fill the 90 that the names may take (JUNK_NAMES_CHARS, review of PR 4954).
+    expect(line).toContain("and 13 more");
   });
   it("still writes the lines when the walk stops at its time cap", async () => {
     // Mutation: write the junk lines only on the normal end of the loop -> red.
     const f = fake({ groups: [["A", "B", "C", "D"]], views: { B: { junk: ["NaN"] } }, tickMs: WALK_CAP_MS });
     await walkViews(f.driver, f.now);
     expect(f.lines).toContain(junkLine(["B"], "NaN"));
+  });
+});
+
+// Task 6667 (round 5 of the Studio build eval): purchase-requests passed the check, and in Live every open of a request
+// ended on "The screen did not load". The panel draws only after a click, and the walk opened no record. Mutation: drop
+// the loop over `offers` in walkViews -> these cases go red.
+type Panel = { errors?: string[]; junk?: string[]; tabs?: Record<string, { errors?: string[]; junk?: string[] }>; stuck?: boolean };
+
+/** A fake frame with views that offer records, and one panel that a click opens. `log` holds each step in order. */
+function recordFake(spec: { groups: string[][]; offers: Record<string, string[]>; panel?: Panel; tickMs?: number }) {
+  let clock = 0;
+  const lines: string[] = [];
+  const notes: string[] = [];
+  const log: string[] = [];
+  const selected = new Map<number, string>();
+  spec.groups.forEach((g, i) => selected.set(i, g[0]));
+  let current = spec.groups[0][0];
+  const pending: string[] = [];
+  const trace: string[] = [];
+  let panel: string | null = null;
+  let panelTab = "Details";
+  const tabsOfPanel = () => ["Details", ...Object.keys(spec.panel?.tabs ?? {})];
+  const driver: WalkDriver = {
+    tabs: () => spec.groups.flatMap((g, gi) => g.map((name) => ({
+      key: `${gi}:${name}`,
+      name,
+      selected: selected.get(gi) === name,
+      open: () => { selected.set(gi, name); current = name; log.push(`view ${name}`); },
+    }))),
+    async settle() { clock += spec.tickMs ?? 100; trace.push("s"); },
+    beat: () => { trace.push("b"); },
+    takeErrors: () => pending.splice(0, pending.length),
+    inspect: () => ({ blank: false, findings: [], junk: [] }),
+    report: (l) => lines.push(l),
+    note: (l) => notes.push(l),
+    openers: () => (panel ? [] : (spec.offers[current] ?? []).map((kind) => ({
+      kind,
+      open: () => { panel = kind; panelTab = "Details"; log.push(`open ${kind} in ${current}`); pending.push(...(spec.panel?.errors ?? [])); },
+    }))),
+    panelTabs: () => (panel ? tabsOfPanel().map((name) => ({
+      key: `panel:${name}`,
+      name,
+      selected: panelTab === name,
+      open: () => { panelTab = name; log.push(`panel ${name}`); pending.push(...(spec.panel?.tabs?.[name]?.errors ?? [])); },
+    })) : []),
+    panelJunk: () => (panel ? (panelTab === "Details" ? spec.panel?.junk : spec.panel?.tabs?.[panelTab]?.junk) ?? [] : []),
+    async closePanel() {
+      clock += spec.tickMs ?? 100;
+      if (spec.panel?.stuck) return false;
+      log.push("close");
+      panel = null;
+      return true;
+    },
+  };
+  return { driver, lines, notes, log, trace, now: () => clock };
+}
+
+const SLOT = "RecordPanel: `activity` holds data, not something to draw.";
+
+describe("the walk opens one record of each kind (task 6667)", () => {
+  it("opens a row after the views, from the view that showed it, and names that view in an error", async () => {
+    const f = recordFake({ groups: [["Board", "Table", "Calendar"]], offers: { Table: ["row"] }, panel: { errors: [SLOT] } });
+    expect(await walkViews(f.driver, f.now)).toEqual(["Table", "Calendar"]);
+    // The click runs after the last view, so a click that changes the screen hides no view.
+    expect(f.log).toEqual(["view Table", "view Calendar", "view Table", "open row in Table", "close"]);
+    expect(f.lines).toEqual([`View "${recordName("Table", "row")}": ${SLOT}`]);
+    expect(recordName("Table", "row")).toBe("Table (opened row)");
+  });
+
+  it("opens one of each kind, the first view included, and nothing for a screen that offers none", async () => {
+    const f = recordFake({ groups: [["Board", "Table"]], offers: { Board: ["card"], Table: ["row", "card"] } });
+    await walkViews(f.driver, f.now);
+    expect(f.log).toEqual(["view Table", "view Board", "open card in Board", "close", "view Table", "open row in Table", "close"]);
+    expect(f.lines).toEqual([]);
+    const none = recordFake({ groups: [["Board", "Table"]], offers: {} });
+    await walkViews(none.driver, none.now);
+    expect(none.log).toEqual(["view Table"]);
+  });
+
+  it("opens each tab of the panel, and names the tab in an error and in a junk line", async () => {
+    const f = recordFake({
+      groups: [["Board"]],
+      offers: { Board: ["row"] },
+      panel: { tabs: { Activity: { errors: ["Cannot read properties of undefined (reading 'map')"], junk: ["undefined"] } } },
+    });
+    await walkViews(f.driver, f.now);
+    expect(f.log).toEqual(["open row in Board", "panel Activity", "close"]);
+    expect(f.lines[0]).toBe(`View "Board (opened row) / Activity": Cannot read properties of undefined (reading 'map')`);
+    expect(f.lines[1]).toBe(junkLine(["Board (opened row) / Activity"], "undefined"));
+  });
+
+  it("writes a fault that the panel repeats once for the record (corpus run: a slot logs on each render)", async () => {
+    const f = recordFake({ groups: [["Board"]], offers: { Board: ["row"] }, panel: { errors: [SLOT, SLOT], tabs: { Activity: { errors: [SLOT, "other"] } } } });
+    await walkViews(f.driver, f.now);
+    expect(f.lines).toEqual([`View "Board (opened row)": ${SLOT}`, 'View "Board (opened row) / Activity": other']);
+  });
+
+  it("beats after each settle of a record, so the check never stores a quiet ok in the middle (review of PR 4954)", async () => {
+    const f = recordFake({
+      groups: [["Home", "Requests"], ["Open", "Closed"]],
+      offers: { Closed: ["row"] },
+      panel: { tabs: { Items: {}, Files: {}, Activity: { errors: ["late tab fault"] } } },
+    });
+    await walkViews(f.driver, f.now);
+    expect(f.log.filter((s) => s.startsWith("panel"))).toEqual(["panel Items", "panel Files", "panel Activity"]);
+    expect(f.trace.join("")).not.toContain("ss");
+  });
+
+  it("keeps the whole name of an opened record in a junk line (review of PR 4954)", () => {
+    const name = "Leave balances / Table (opened row) / Activity";
+    expect(junkLine([name, "Requests / Board (opened card)"], "undefined")).toContain(`"${name}", "Requests / Board (opened card)"`);
+  });
+
+  it("stops opening records when a panel stays open, with a note that does not fail the check", async () => {
+    const f = recordFake({ groups: [["Board", "Table"]], offers: { Board: ["card"], Table: ["row"] }, panel: { stuck: true } });
+    await walkViews(f.driver, f.now);
+    expect(f.log.filter((s) => s.startsWith("open"))).toEqual(["open card in Board"]);
+    expect(f.notes).toEqual([PANEL_STUCK_NOTE]);
+    expect(f.lines).toEqual([]);
+  });
+
+  it("keeps time for one record: the views stop early and the record still opens", async () => {
+    const views = Array.from({ length: 12 }, (_, i) => `V${i}`);
+    const f = recordFake({ groups: [views], offers: { V0: ["row"] }, tickMs: 1_000 });
+    const opened = await walkViews(f.driver, f.now);
+    expect(opened.length).toBeLessThan(views.length - 1);
+    expect(f.notes[0]).toMatch(/^The view check stopped at its time cap/);
+    expect(f.log).toContain("open row in V0");
+  });
+
+  it("notes a record that the cap left unopened", async () => {
+    const f = recordFake({ groups: [["A", "B"]], offers: { A: ["row"], B: ["card"] }, tickMs: 3_000 });
+    await walkViews(f.driver, f.now, WALK_CAP_MS);
+    expect(f.log.filter((s) => s.startsWith("open"))).toEqual(["open row in A"]);
+    expect(f.notes).toContain("The view check stopped at its time cap before it opened a card.");
+  });
+
+  it("the kit marks the parts that the walk opens", () => {
+    const walk = readFileSync(path.join(__dirname, "viewWalk.ts"), "utf8");
+    const table = readFileSync(path.join(__dirname, "kit/dataTable.tsx"), "utf8");
+    const board = readFileSync(path.join(__dirname, "kit/kanban.tsx"), "utf8");
+    expect(walk).toContain("[data-cc-open]");
+    expect(table).toContain('data-cc-open={onRowClick ? "row" : undefined}');
+    expect(board).toContain('data-cc-open={onItemClick ? "card" : undefined}');
   });
 });
