@@ -15,6 +15,7 @@ Run::
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from itertools import pairwise
 from pathlib import Path
@@ -292,7 +293,13 @@ def test_a_higher_tier_holds_all_that_the_tier_below_holds(eng):
         rows = conn.execute(text(
             "SELECT plan_slug, features, ai_tiers FROM seat_tier_current ORDER BY rank"
         )).all()
-        known = set(conn.execute(text("SELECT slug FROM tier_catalog")).scalars())
+    # From the files, not the table: other suites add their own tiers to it.
+    known: set[str] = set()
+    for path in _MIGRATION.parent.glob("*.sql"):
+        for block in re.findall(
+            r"INSERT INTO tier_catalog\b.*?;", path.read_text(encoding="utf-8"), re.S
+        ):
+            known |= set(re.findall(r"\(\s*'(tier-[a-z-]+)'", block))
     assert [r[0] for r in rows] == ["core", "pro", "max"]
     for low, high in pairwise(rows):
         assert set(low[1]) < set(high[1]), (low[0], high[0])
