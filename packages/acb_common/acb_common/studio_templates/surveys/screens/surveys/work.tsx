@@ -47,7 +47,7 @@ export function WorkCard(props: WorkProps) {
     <Card role="region" aria-label="Work on the site">
       <CardContent className="flex flex-col gap-4 pt-4">
         <SaveBar {...props} work={work} top />
-        <Tabs tabs={tabs} activeTab={tab} onTabChange={(id) => props.onTab(id as Tab)} chrome="inline" dense />
+        <div className="min-w-0 overflow-x-auto"><Tabs tabs={tabs} activeTab={tab} onTabChange={(id) => props.onTab(id as Tab)} chrome="inline" dense /></div>
         <fieldset disabled={props.busy || props.off} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
           {tab === "checklist" ? <ChecklistTab {...props} work={work} /> : tab === "measure" ? <MeasureTab {...props} work={work} /> : tab === "photos" ? <PhotosTab {...props} work={work} /> : <FinishTab {...props} work={work} />}
         </fieldset>
