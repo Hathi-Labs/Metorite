@@ -1,9 +1,9 @@
 """WhatsApp providers — the transport seam.
 
-Two transports implement the seam: ``cloud_api`` (the official Meta WhatsApp
-Business Cloud API) and ``whatsmeow`` (a personal number paired by QR through the
-local bridge). The ABC + factory keep the boundary explicit so triage/AI layers
-stay transport-blind, exactly as the email vertical does with its provider ABC.
+One transport implements the seam: ``cloud_api``, the official Meta WhatsApp
+Business Cloud API. The ABC + factory keep the boundary explicit so triage/AI
+layers stay transport-blind, exactly as the email vertical does with its
+provider ABC.
 """
 
 from whatsapp_ingestion.providers.base import (  # noqa: F401

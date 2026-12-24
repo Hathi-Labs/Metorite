@@ -1,6 +1,6 @@
 # One Projects app — My Tasks becomes a view, and the phone shows the work
 
-**Status: ACTIVE, 2026-10-23. §9g (project members and roles, task 6503, D-OP-18) is written 2026-12-23. PJM-1 to PJM-3 are BUILT 2026-12-23 (tasks 6511 to 6513, migrations 811 and 815), dark. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
+**Status: ACTIVE, 2026-10-23. PF-2 of §9f (the guess, task 6577, D274) is BUILT 2026-12-23, no migration, dark behind `PLAIN_FLOW_ORGS`. Its eval has not run on real tasks. §9g (project members and roles, task 6503, D-OP-18) is written 2026-12-23. PJM-1 to PJM-3 are BUILT 2026-12-23 (tasks 6511 to 6513, migrations 811 and 815), dark. ARC-1 is BUILT 2026-11-09 (task 1545, no migration): the Archive chip of My tasks lists the member's archived tasks across projects, and Restore works for one task or many (§9b.4). MOB-2 is BUILT 2026-11-07 (task 1537, no migration): the List draws a phone row at 390 px and 360 px, behind the compact-chrome flag (§9b.4). PJP-14 is BUILT 2026-11-04 (task 1605, no migration): a ready agent task is not New (D170 amendment, §4.2). INB-1 is BUILT 2026-11-03 (D170, task 1522, no migration): the task inbox holds only captures, and assigned untriaged work shows in My tasks as New. OP-12b is BUILT 2026-10-30 (task 1108, UI only, no migration): one name and one heading for the private space (§4.1, D-OP-2).** The owner accepted D-OP-1 to D-OP-8 (§8). Owner directive of 2026-10-23, recorded in §1.
 Verified against code on 2026-10-23, at `origin/main` `f206f5251`. Board row
 **WS-64**. OP-1 is merged (#1255), dark behind `NEXT_PUBLIC_PROJECTS_COMPACT_CHROME`. OP-7 is merged (#1258), and done-when 4 is met (visual review passed 2026-10-23 at 390 and 1280 px, light, compact, changed accent). OP-6a is merged (#1260). OP-8 is merged (#1261), with fix round 1 (D-OP-14 and the lead write of D-OP-11). OP-6c is merged (#1262): `nudge_task`, `export_tasks` and `attach_to_task`, with eval cases PO-15 to PO-17 and an R8 test (`test_projects_nudge_attach_r8.py`). OP-6b is BUILT 2026-10-24, with fix round 1, in review: `grant_access` and `revoke_access`, with eval cases PO-18 to PO-20 and an R8 test (`test_projects_grant_tools_r8.py`). The OP-3 precondition of task #304 is BUILT 2026-10-24: each node of a private tree carries `personal_owner` (migration 297). OP-6d is BUILT 2026-10-24: `report_recipients`, `add_report_recipient`, `remove_report_recipient` and `set_report_schedule`, with eval cases PO-21 to PO-25 and an R8 test (`test_projects_report_delivery_r8.py`). OP-6 now owes no route, and `PENDING_OP6` is empty. OP-6e is BUILT 2026-10-24 (task #301): `waiting_agent_requests` lists the agent requests that wait for the member, with a card link for each, and answers none. The archive approval is class X (reason: D-OP-13, EA3-40), with eval cases PO-26 and PO-27 and an R8 test (`test_projects_agent_requests_r8.py`). OP-2 is BUILT 2026-10-24, dark, with fix round 2. OP-3 is BUILT 2026-10-24 (task #297), dark behind the OP-2 flag: the server half and the sidebar half. OP-10 is BUILT 2026-10-24, with fix rounds 1 and 2 (D-OP-16): a folder becomes a project through `POST /projects/nodes/{id}/convert`, with the tree menu entry, the chat tool `convert_folder_to_project`, eval case PO-28 and an R8 test (`test_projects_folder_convert.py`). OP-2b is BUILT 2026-10-24 and meets §4.3. OP-5 is not built. OP-4 is BUILT 2026-10-24 (task #298), dark behind the OP-2 flag, with fix round 2: the /tasks redirect keeps the NS-4b `fill.*` keys and opens capture through the `capture` ShellJob, and `chatLink` no longer rewrites /tasks. Post-merge fixes are BUILT 2026-10-25, with no migration. #128 has a stopgap: the board and My work read again on a chat write, and on focus or on a return to the tab (at most once in 15 s). #8 is fixed: the page closes the phone drawer only when it opened it. #11 is fixed: a move refreshes My work and the open panel. The feed names the app My work, and "Show all" opens `/projects?app=my-today`. "New task" falls back to `/tasks?do=capture` for a member with `feature:tasks` and no `feature:projects`. The visible "My Tasks" labels of Email, Notes and the chat cards now say My work. The labels of the two lists are renamed (WS-64, 2026-10-27, labels only): Inbox is now "My task inbox", and "My Next Actions" is now "My tasks". The internal ids `my-inbox`, `my-next`, `INBOX` and `NEXT` stay. The same change keeps archived projects out of the summaries, My work and every picker (§9, OP-11 slice 1). OP-11 "My tasks" is IN PROGRESS. Its server half is BUILT 2026-10-27, with no migration: one "mine" (`core.mine_clause`), `scope=mine` on the list and the calendar, `GET /projects/my/summary`, `subject=me` on Analytics, and the MCP edge fixes of audit P1-3 and P1-4 (§9 OP-11, "The server half"). Its UI half is BUILT 2026-10-27 on branch `ws64-op11-my-tasks-ui`, with fix round 1, behind the My work flag: the My tasks roll-up space with the project tabs, the chips, a board by stage, a project chip on each row, and the old list ids as aliases (§9 OP-11, "The UI half"). The Timeline tab is not built.
 
@@ -1603,7 +1603,7 @@ Each fence is advisory until its slice builds.
 
 ## 9d. Personal work: Done in the inbox, a task with no project, the two space names, and My tasks in the sidebar (2026-11-18)
 
-**Status:** 📋 SPEC. Nothing is built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
+**Status:** 🔨 MW-1 is built (task 3753, not merged). MW-2 to MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
 
 ### 9d.1 The owner's asks
 
@@ -1702,7 +1702,7 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 
 ### 9d.6 Fences
 
-- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row. `tests/unit/test_chat_parity.py` stays green, because the request already exists.
+- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row (`app/tasks/lib/inboxDone.test.ts`). `tests/unit/test_chat_parity.py` stays green, because the request already exists.
 - MW-2: a vitest of the chip-to-disposition rule. An R8 test that the create route stores the disposition that it takes.
 - MW-3: a vitest that each name and tip comes from its one constant, and that the rail draws no native `title`.
 - MW-4: `lib/nav.test.ts` (`LIVE_SET`), and a vitest of the active rule for `app=my-tasks`.
@@ -1794,7 +1794,7 @@ Each fence is advisory until its slice builds (R7).
 
 ## 9f. The plain flow: plain words, the guess before Enter, and the sort card (2026-12-23)
 
-**Status:** SPEC, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
+**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. Its eval has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
 
 **Intent page.** `project-docs/research/projects_plain_flow_2026-12/README.md` holds the owner's words, the mock and the counts. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -1860,7 +1860,7 @@ The fewest steps from capture to done. The app shows a guess, and the member con
 
 ### 9f.5 The guess (PF-2)
 
-`POST /projects/my/guess` takes `{text}`, at most 500 characters. It writes nothing. The answer is:
+`POST /projects/my/guess` takes `{text}`, at most 500 characters. A longer text gets a 422, and the route does not cut it. So a screen sends the first 500 characters. It writes nothing. The answer is:
 
 ```text
 { strength: "strong" | "weak" | "none",
@@ -1869,20 +1869,26 @@ The fewest steps from capture to done. The app shows a guess, and the member con
   others: [{id, name}] }          at most 2
 ```
 
-1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt.
+1. **It ranks and does not ask a model.** The first signal is a project name, or a clear part of it, in the text. The second is the projects of tasks that share words with the text. That is a new read in `similar.py`. It takes tasks of all types, and it reuses the visibility clause and the word rules of that file. Epic 1607 keeps the one clarifier, so this route adds no prompt. Four rules bind the words:
+   - **Title only.** A like task matches on its title, and not on its description. On synthetic data, a read of the descriptions took more than ten times as long.
+   - **Whole words in any script.** A vowel sign stays in its word, so Hindi and Tamil names work.
+   - **A short word needs the whole name.** A word below 3 characters counts only when the text holds the whole name as one phrase. "Vitamin C or D" does not find the project "C D". A name of one letter is never strong by itself.
+   - **A known limit.** Japanese, Chinese and Thai put no space between words. The guess finds a name there only when a space or a sign stands around it. A test of the letters alone gives wrong answers: the name of Tokyo (東京都) holds the name of Kyoto (京都). So the guess misses the project, and the screen shows "To sort".
 2. **It answers only projects where the member may add a task.** The rule has three parts: `vis.project_clause`, no archived project or parent, and no space or folder (`core.assert_holds_tasks`). The guess answers no personal project and no Area. The rule binds the similar tasks too, because an assignee can see a task in a project that is closed to them. The organization comes from the session (R5). The `why` words come from the member's own text, so they show nothing about a hidden task.
 3. **It makes no embed call.** It uses the text search only, so it costs nothing and does not wait. The target is 300 ms at p95.
-4. **A strong guess has a bar and a gap.** The first project must pass a score, and it must lead the second one by a margin. PF-2 sets both numbers from the eval, and states them in this section.
+4. **A strong guess has a bar and a gap.** The first project must reach a score of **0.75**, and it must lead the second one by **0.25**. Both run from 0 to 1, and they are `STRONG_SCORE` and `STRONG_LEAD` in `guess.py`. ⚠️ **They are starting values.** The eval has not run, because no reduced production copy was on the build PC on 2026-12-23. With these values, the whole name of a project is strong. One shared word of a task title is never strong. Run the eval before PF-3 shows a guess. Then set both numbers from its last table, and write them here with the shares.
 5. **The eval comes before the screen.** It takes tasks that people filed on company boards, hides the project, and asks for it again. The new read takes a list of task ids to leave out, so a task never counts as its own similar task. It reports the share of strong guesses and the share of them that are right. The bar is 80% right. The script is `scripts/eval_project_guess.py` (new). It runs on the reduced production copy, and its report holds counts only.
-6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`.
-7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. PF-3 adds one line for each filing: kept, changed or none.
+6. **The flag is `PLAIN_FLOW_ORGS`**, default empty. Off, the route answers 404 before any SQL. The screens read that 404 as off, and they keep the capture line and the panel of today. A screen draws the controls of today until the route answers 200. The route does not need `SIMILAR_TASKS_ORGS` or `TASK_VECTORS_ORGS`. A body that is not JSON gets a 422 while the flag is off, because the server reads the JSON first. It runs no SQL either.
+7. **The log holds no text.** One line for each guess holds the strength, the kind and the time. Each refused body gets a 422 that holds none of its text (`gateway/no_echo.py`). Fence: `tests/unit/test_projects_guess_body.py`. PF-3 adds one line for each filing: kept, changed or none.
+8. **A weak guess fills `project` too.** `project` is the best one, and `others` holds at most two more. So a weak answer can hold three projects. A screen shows two: `project` first, then the first of `others`. It reads `strength` before it files, and it never files a weak guess.
+9. **The chat has no tool for it.** The route is class X in the manifest of Projects. The chat finds a project through its own tools and then files the task.
 
 ### 9f.6 The capture line (PF-3)
 
 One shared component draws the line under each capture box: To sort, My tasks, My Day (`MyDayCapture.tsx`) and Quick Capture. The interaction in one sentence: the member types, the line says where the task goes, and Enter files it there.
 
 1. **A strong guess.** "Goes to Website redesign · You · Tomorrow", then "Enter to add · Tab to change". Each part is a button that opens its own picker. The project picker is `WherePicker`.
-2. **A weak guess.** "Goes to To sort", with up to two projects to press. A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
+2. **A weak guess.** "Goes to To sort", with up to two projects to press: `project`, then the first of `others` (§9f.5 item 8). A person in the line has no effect there, because a private task cannot go to a colleague. The line says so: "Pick a project to give this to Ravi". In My tasks, MW-2 rules: the line reads "Goes to My tasks", and the task never lands in To sort (§9d.3 item 2).
 3. **What the words set.** `#` picks a project, as today. `@` picks a person. A date word sets the due date. "Ask", "tell" or "remind" before the name of one member sets that person. The app shows the person before Enter, and offers only people who can open the project. When two members match the name, the person stays "You".
 4. **Enter never waits.** The request starts 250 ms after the last key. When no answer has arrived, the line goes where a weak guess goes. The app does not move the task when the answer comes later.
 5. **The member's pick wins.** A guess that arrives after a pick changes nothing. An answer for an older text is dropped.
@@ -1945,7 +1951,7 @@ Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then 
 
 ## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
-**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-6 is BUILT 2026-12-23 (task 6647). Its deletes of old grants run with the flag off too. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 
@@ -2059,6 +2065,13 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The doors** are the create of a task, the write of its assignees, the bulk act and the move with an assignee. An import, a recurrence and a workflow keep their rule of today.
 - **A signed agent never adds a member.** `tasks._refuse_agent_assignees` stands (MCP-G21).
 - A hand-over of the work of a person who leaves (D63) is not touched.
+- **One answer.** `authority.assign_scope` answers the picker, the chat card and each door. The chat card names who joins the project, and it refuses a plain member before the card.
+- **Undo** puts the assignees back first, and then removes the membership. A move from My tasks waits before it writes, so its Undo cancels both. An assign from the chat has no toast.
+- **Undo keeps a membership in use.** The person can get another task of the project by then, or be a project admin. A task that they held before the assign does not count. The toast then says that they stay in the project.
+- **Undo of a removal** puts the person back on the task and adds no member. A plain member cannot put back a person who is not in the project.
+- **My tasks and the People dashboard** have no Undo of an assign. They say who joined the project, and that Share removes a person.
+- **`my_tasks_delegate` and `my_tasks_organize`** ask with a card before a hand-over adds a person (D-OP-9). A hand-over that adds nobody has no card, as today.
+- **A task in a project that the caller does not see** keeps the rule of today in the picker and on the card. The write decides.
 
 **11. A new space** starts members-only, and no `org` grant is written. The creator of each new space, project and sub-project gets a grant with the role `admin`. A template does the same. A personal project gets its owner's grant, as today. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
 
@@ -2066,23 +2079,41 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 
 `flags.project_members_allowed` is the one reader of the flag, and `authority.members_on` asks it for a caller. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`).
 
+**13. The end of a role.** A grant names a slug or an address, and it outlives the group or the person. So the act that ends the group or the person ends the grant, in the same transaction.
+
+- **A deleted group** loses each project grant of its slug (`authority.drop_group_grants`). A new group with the same slug starts with no project. A grant to a group, in Share or in an import, locks the row of the group. So it waits for a delete that runs.
+- **A removed person** loses each grant on the company projects (`authority.end_person_roles`). The removal, the change of status to `removed` and the purge all call it. A new invitation of the same address gives no old project role.
+- **The lead** is a project admin (rule 3). So the lead of a removed person becomes empty, and the timeline of the project records it. The "No lead" finding of Needs attention then shows the project to an org admin. This part runs only while the flag holds the organization.
+- **A suspension keeps the roles**, because the person can come back.
+- **The personal tree keeps its grants.** The seal closes it (D63), and an unseal gives it back whole.
+- **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
+- The two deletes run in each organization, with the flag on or off.
+- **The record.** The timeline of each project gets the line "Revoked" with the subject, as for a normal revoke. The purge also counts the grants.
+- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A delete of one project uses the same order, so it cannot deadlock with them. A revoke in Share uses it only with the flag on. A delete of a project with sub-projects locks the parent first, so it can still meet a deadlock. Then the database stops one act, that act changes nothing, and a retry works.
+- **Old rows.** This rule cleans nothing that ended before it shipped. The switch-over (§9g.4) clears a lead or a grant of a removed person, and a grant of a group that is gone.
+
 ### 9g.4 The switch-over (PJM-5)
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
 
-1. `--org <id>` with no other option is the dry run. It writes nothing. For each project with an `org` grant, it lists:
+1. `--org <id>` with no other option is the dry run. It does the work of the apply in one transaction and rolls it back, so its list is the list of the apply. It locks the projects of the company for that moment. It writes nothing. For each project with an `org` grant, it lists:
    - each person that it would add, with the role and the reason
    - each person who would lose sight of the project, with a mark for a person who changed a task there in the last 90 days
    - a warning when the project would have no project admin
+   - each person who holds an open task there and may not sign in now, such as an invited person. The run does not add them
+   - each team channel whose group stops reading a project. An org admin then gives the group the project in Share
+   - each open project under a personal or a sealed project. The run leaves it open, because with no grant it would read as personal
 2. `--apply` refuses while the flag does not hold the company. It does the work in one transaction:
    - It adds the active people of the company who worked in the tree of the project in the last 90 days. That means they created a task, were assigned one, or commented.
    - It adds each person who holds an open task there, at any age.
    - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
    - It never lowers a role that exists. It never touches a personal project or a sealed one.
    - It removes the `org` grant.
+   - It ends the old roles that rule 13 did not reach: a lead or a grant of a removed person, and a grant of a group that is gone. The dry run lists them, and only listed rows go. A personal and a sealed tree keep theirs. An undo does not put them back.
+   - It keeps a grant to an address with no account, because an admin may name a person before the invitation. The dry run lists those.
    - It writes an undo record before it commits.
-3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open.
-4. `--undo <run id>` puts each `org` grant back. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
+3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open. After an undo, the company can run it again.
+4. `--org <id> --undo <run id>` puts each `org` grant back. `--apply` and `--undo` need `--by <email>`, for the record and the timeline. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote. A row stays when it is the only way in, because its project moved into a closed space.
 
 **Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space in most trees. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
 
@@ -2105,6 +2136,7 @@ Rung 1 of this section is "I add a person to my project, and they can do the wor
 | **PJM-3** | 6513 | 2 | Rule 9. `my_role` and `open_to_all` on the tree, the sidebar filter, Browse projects, Join and Leave, the switch and its setting | A person who is not an admin sees only their projects. Join adds one, and Leave removes it. An admin moves the switch, and it holds after a reload and on a second device. The chat joins and leaves | HIGH UI · AGENT-SAFE, dark |
 | **PJM-4** | 6514 | 1 | Rule 10 | The three groups draw. At each door of rule 10, the add and the assign commit together or not at all, and Undo reverses both. A plain member gets 403 for the same act, and assigns a colleague in an open project. A signed agent adds nobody | HIGH UI · AGENT-SAFE, dark |
 | **PJM-5** | 6515 | 3 | Rule 11 and §9g.4 | R8 proves the dry run writes nothing, and the apply adds each class of person. A second apply refuses, and a project that was opened again stays open. An undo keeps a role that changed after the run. A sealed tree, a personal tree and another org are untouched | HIGH · AGENT-SAFE to build. The run and the flip are OWNER-GATE |
+| **PJM-6** | 6647 | 3 | Rule 13 | R8 proves the delete of a group and each door that removes a person. A new group or a new invitation gives no old role. Another organization, a suspended person and a personal tree are untouched | HIGH · AGENT-SAFE. Before the first flip |
 
 PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 only. Its run waits for PJM-2, PJM-3 and the owner's preview of them.
 
@@ -2123,6 +2155,7 @@ PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 
 - PJM-3: a vitest of the filter of the tree, and R8 for `my_role`, Join and Leave.
 - PJM-4: R8 for the one transaction, and a vitest of the groups.
 - PJM-5: `tests/unit/test_project_members_switch_r8.py` (new).
+- PJM-6: `tests/unit/test_project_roles_end_r8.py` (new).
 
 Each fence is advisory until its slice builds (R7).
 

@@ -93,8 +93,9 @@ function packagePaths(): Map<string, string[]> {
  * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
+// STU-ART-4: `assets/{name}` with no query makes, uploads and deletes a graphic. The route is the owner's only.
 // STU-FILE Q2 (task 5774): the upload of a file (`objects/<name>/files?field=`) refuses a viewer with 403 `read_only`.
-const OWNER_ROUTES = /^\/(objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(assets\/\$\{[^}]+\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the

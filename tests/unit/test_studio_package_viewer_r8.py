@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -1531,6 +1532,36 @@ def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
         "note": ["list", "get"], "slip": ["list", "get"]}
 
 
+@pytest.mark.parametrize("cores", [(True, False), (False, True)], ids=["old", "newer"])
+def test_r8_can_and_the_door_count_each_version_that_reads_core_records(cworld, cores) -> None:
+    """BRAIN-8b. The installed version reads no core record, and another version does: an
+    older one, or a newer one that the member does not have. Mutation: ``core_app``
+    without ``ever_reads_core``."""
+    w = cworld
+    first, second = cores
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app(core=first)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        before = (await _can(w, pid))["note"]["verbs"]
+        for name, body in (("save_draft", _can_manifest(w.cmid, core=second)), ("publish", {})):
+            status, got = await _call(name, w.a, OWEN, pid, payload=body)
+            assert status == 200, got
+        if first:
+            # The upgrade takes the core read out. The other case stays on version 1.
+            status, got = await _call("install_package", w.a, OWEN, pid,
+                                      payload={"scope": OPS}, grants=PUBLISHER)
+            assert status in (200, 201), got
+            await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        can = await _can(w, pid)
+        return before, can, {n: await _verbs_of_the_door(w, pid, ANA, n) for n in ("note", "slip")}
+
+    before, can, door = _run(w, go)
+    assert ("create" in before) is not first
+    assert {n: can[n]["verbs"] for n in door} == door == {
+        "note": ["list", "get"], "slip": ["list", "get"]}
+
+
 def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
         cworld, monkeypatch) -> None:
     """Flag off, or another org on it: the answer of before, key for key. The owner
@@ -1765,3 +1796,113 @@ def test_r8_the_bell_reads_each_app_with_the_roles_of_its_own_install(world, mon
 
     rid, (none, mapped, changed) = _run(w, go)
     assert (none, mapped, changed) == ([], [rid], [])
+
+
+def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypatch) -> None:
+    """BRAIN-8a and BRAIN-8b: the owner decided on 2026-12-23 that an app that reads
+    CRM records or tasks saves nothing for another member. An upgrade that takes the
+    read out opens no write, because an old tab can hold what the old version read.
+    The same app with no such read in any version saves."""
+    w = rworld
+    core = {"id": "deal", "uses": "crm.get_deal"}
+    for flag in ("studio_door_ops_orgs", "studio_core_reads_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+
+    async def saves() -> tuple[list[tuple[int, Any]], int]:
+        got = [await _write_door(w.a, ANA, w.app, action, body) for action, body in (
+            ("note_create", {"data": {"text": "copy"}}),
+            ("note_update", {"id": w.note, "data": {"text": "copy"}}))]
+        async with tenant_session(w.a) as db:
+            obj = await objects_store.get_object_by_name(db, "note", package_id=w.app)
+            assert obj is not None
+            n = (await db.execute(text(
+                "SELECT count(*) FROM studio_records WHERE object_id = CAST(:o AS uuid)"),
+                {"o": obj.id})).scalar_one()
+        return _codes(got), int(n)
+
+    async def go() -> list[tuple[list[tuple[int, Any]], int]]:
+        await _map(w, w.app, {"+editor": [ANA]})
+        out = [await saves()]
+        await _publish_v2(w, lambda doc: doc["actions"].append(core))
+        out.append(await saves())
+        await _publish_v2(w, lambda doc: None)
+        out.append(await saves())
+        owner = await _write_door(w.a, OWEN, w.app, "note_create", {"data": {"text": "own"}})
+        assert owner[0] == 200, owner
+        return out
+
+    plain, with_core, after = _run(w, go)
+    assert [s for s, _ in plain[0]] == [200, 200]
+    refused = [(403, invoke.READ_ONLY)] * 2
+    assert with_core == (refused, plain[1])
+    assert after == (refused, plain[1])
+
+
+# ── BRAIN-3: the render of the chat, for a viewer with a role that writes ──
+
+
+@pytest.fixture
+def docworld(request, monkeypatch):
+    """:func:`rworld`, with a file field on ``slip`` and its render, and each flag of
+    the chat render on."""
+    plain = _roles_manifest
+
+    def with_render(mid: str) -> dict[str, Any]:
+        doc = plain(mid)
+        slip = next(o for o in doc["objects"] if o["name"] == "slip")
+        slip["fields"].append({"key": "doc", "type": "file"})
+        doc["actions"].append({"id": "slip_pdf", "uses": "object:slip.render"})
+        return doc
+
+    monkeypatch.setattr(sys.modules[__name__], "_roles_manifest", with_render)
+    for flag in ("app_requests_orgs", "studio_chat_render_orgs", "studio_documents_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+    w = request.getfixturevalue("rworld")
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e"),
+                  {"e": OWEN})
+
+
+def test_r8_a_viewer_with_a_writing_role_makes_no_pdf_from_the_chat(
+        docworld, monkeypatch) -> None:
+    """BRAIN-3 beside SHARE-1a. Ana's role ``clerk`` writes ``slip``, and a render stays
+    ``read_only`` on the ask, on the spend and on a direct call, until SHARE-1c. Two guards
+    hold it. Mutation: read ``viewer and not writes`` in the render branch of
+    ``refusal_for``, and drop the type guard of ``_held_render`` -> red."""
+    from gateway import app_requests, pdf_render
+    from gateway.routes.studio import invoke as door
+
+    w = docworld
+    renders: list[int] = []
+
+    async def fake(*_a: Any, **_k: Any) -> bytes:
+        renders.append(1)
+        return b"%PDF-1.7\n%%EOF"
+
+    monkeypatch.setattr(pdf_render, "render_pdf", fake)
+    body = {"id": w.slip, "field": "doc"}
+
+    async def go() -> Any:
+        await _map(w, w.app, {"clerk": [OPS]})
+        wrote = await _write_door(w.a, ANA, w.app, "slip_update",
+                                  {"id": w.slip, "data": {"text": "by Ana"}})
+        _status, got = await _write_door(w.a, OWEN, w.app, "slip_pdf", body,
+                                         query={"ask": "1"}, direct=False)
+        rid = json.loads(got.body)["request_id"]
+        async with tenant_session(w.a) as db:
+            await app_requests.decide(db, org=w.a, member=OWEN, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        ana = [await _write_door(w.a, ANA, w.app, "slip_pdf", body, query={"ask": "1"}, direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False),
+               await _write_door(w.a, ANA, w.app, "slip_pdf", body)]
+        made = len(renders)
+        owen = await _write_door(w.a, OWEN, w.app, "slip_pdf", None, query={"request_id": rid},
+                                 direct=False)
+        return wrote, ana, made, owen
+
+    wrote, ana, made, owen = _run(w, go)
+    assert wrote[0] == 200, wrote
+    assert _codes(ana) == [(403, door.READ_ONLY)] * 3 and made == 0
+    assert owen[0] == 200, owen

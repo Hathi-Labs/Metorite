@@ -8,8 +8,8 @@
  * the render check of the draft (`DraftScreenChecker`) fails a screen that logs an error.
  *
  * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
- * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), or when the app
- * declares it by id. The shape test alone needs no context. The names of the objects add the test of an
+ * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), when it is a core
+ * read ({@link CORE_READS}), or when the app declares it by id. The shape test alone needs no context. The names of the objects add the test of an
  * object that the app does not hold.
  */
 
@@ -21,6 +21,24 @@ const OBJECT_VERBS = ["list", "get", "aggregate", "tree", "history", "runs", "cr
 const OBJECT_SOURCE = /^object:([a-z][a-z0-9_]{0,47})\.([a-z]+)$/;
 /** The other kinds of source. A door of sample rows gives no row for them, and that is not a fault. */
 const OTHER_SOURCE = /^(integration|logic|workflow|manifest|mcp):/;
+
+/**
+ * BRAIN-8b. The core reads: the reads of CRM records and project tasks that an app may run with the access
+ * of the member. The ONE list of the page. It equals the `studio_op` rows of
+ * `acb_common/app_manifests/{crm,projects}.py`. Fence: `tests/unit/test_studio_core_reads.py`.
+ */
+export const CORE_READS: readonly string[] = [
+  "crm.list_leads", "crm.get_lead",
+  "crm.list_deals", "crm.get_deal",
+  "crm.list_contacts", "crm.get_contact",
+  "crm.list_organizations", "crm.get_organization",
+  "projects.list_tasks", "projects.get_task",
+];
+
+/** BRAIN-8b. Does `action` name a core read? */
+export function isCoreRead(action: unknown): boolean {
+  return typeof action === "string" && CORE_READS.includes(action);
+}
 
 export interface DoorContext {
   /** The names of the objects that the app declares. Absent: the test does not check the object. */
@@ -62,7 +80,7 @@ export function unknownActionMessage(action: unknown, ctx: DoorContext = {}): st
     }
     return null;
   }
-  if (OTHER_SOURCE.test(action)) return null;
+  if (OTHER_SOURCE.test(action) || isCoreRead(action)) return null;
   const g = guess(action);
   if (g) {
     const call = g.verb === "list" || g.verb === "get"

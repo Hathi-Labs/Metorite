@@ -332,6 +332,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
     manifest_hash,
+    reads_core,
     validate_manifest,
 )
 
@@ -369,7 +370,7 @@ from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
 from gateway.studio import assets_store as assets_store
-from gateway.studio import code_right, objects_store, tool_gaps
+from gateway.studio import code_right, data_backups, objects_store, tool_gaps
 
 _log = get_logger("gateway.studio.packages_store")
 
@@ -555,6 +556,16 @@ _VERSION_COPY_SQL = (
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
+
+#: BRAIN-8b. The distinct ``uses`` of the actions of each version of one
+#: package of the bound org.
+_VERSION_USES_SQL = (
+    "SELECT DISTINCT a.one ->> 'uses' FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
+    "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+)
 
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
@@ -1769,6 +1780,17 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         bound = (await db.execute(text(_CREATE_LOCK_SQL), {"m": m, "mid": manifest_id})).first()
     if bound is None or not bound[0]:
         raise PackageStoreError("A create needs a session bound to a tenant")
+
+
+async def ever_reads_core(db: Any, package_id: str) -> bool:
+    """BRAIN-8b. True when some version of the package *package_id* of the
+    bound org declares a core read (``studio_manifest.reads_core``).
+
+    A tab can stay open on an old version after an upgrade, and the door gets
+    no version from it that it can trust. So the no-save rule of a viewer asks
+    each version, and not only the one that is installed now."""
+    rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
+    return reads_core({"actions": [{"uses": str(r[0])} for r in rows]})
 
 
 async def get_package(db: Any, member: str, package_id: str, *,
@@ -4991,6 +5013,13 @@ class NamedTree:
     live: PackageVersion | None
 
 
+async def live_version(db: Any, package_id: str) -> int | None:
+    """The live version of the package now (STU-MCP S3b-2). The caller holds the
+    row lock of :func:`name_draft_tree`, so no publish changes it after this read."""
+    return (await db.execute(text("SELECT live_version FROM apps WHERE id = CAST(:pid AS uuid)"),
+                             {"pid": package_id})).scalar_one()
+
+
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
                           ) -> NamedTree | None:
     """Lock the draft of *member* and name it by its ``tree_sha`` (STU-MCP S1,
@@ -5421,6 +5450,8 @@ class DeletePreview:
     #: The sidebar entry of the owner: an active private install of the owner
     #: (PKG-8a fix round 2). The dialog alone reads it, and the token does not.
     own_entries: int = 0
+    #: The backups of the data that go with the app (STU-MCP S3a).
+    data_backups: int = 0
 
     @property
     def fields(self) -> int:
@@ -5538,7 +5569,8 @@ async def _preview(db: Any, current: Package) -> DeletePreview | None:
     return DeletePreview(
         id=current.id, name=current.name, slug=current.slug, objects=found,
         versions=versions, installs=installs, other_member_installs=other,
-        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own)
+        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own,
+        data_backups=await data_backups.count(db, current.id))
 
 
 async def _admin_package(db: Any, pid: str, *, for_update: bool = False) -> Package | None:
@@ -5705,7 +5737,12 @@ async def _purge_chunk(db: Any, pid: str, size: int,
     ``cut`` is True when the records purge ran out of time after the history
     purge removed rows. The step made progress, so it counts as a full chunk,
     and the budget check of :func:`delete_package` decides. Else a
-    ``StoreBusy`` of either purge raises."""
+    ``StoreBusy`` of either purge raises.
+
+    STU-MCP S3a: the backups of the data go before both. A full chunk of them
+    counts as ``cut``, so the cascade never meets a large backup."""
+    if await data_backups.purge_chunk(db, pid, limit=size) >= size:
+        return 0, 0, True
     history = await objects_store.purge_record_changes(db, pid, limit=size, deadline=end_at)
     try:
         gone = await objects_store.purge_records(db, pid, limit=size, deadline=end_at)

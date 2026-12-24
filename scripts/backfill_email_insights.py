@@ -28,6 +28,17 @@ mode ``enforce``, ``llm_slot`` still stops each mailbox at
 budget of the day (rules, triage, drafts). Run it in ``log``, the
 production mode (§13.6), or at a quiet hour.
 
+**The mail with no text yet (task 6692).** The job reads a mail when its text
+or its HTML is there. After 14 days it reads the files alone. The sync loop
+fetches the text, and this script does not. So ``waiting_text`` counts the mail
+that waits, and ``no_text`` counts the mail with nothing to read after 14 days.
+The estimate of the cost leaves both out, and the run ends. When mail waits,
+the last line says to run the script again.
+
+**A mailbox with Insights off.** A run reads none of its mail. The estimate
+counts it all the same, because the owner reads the cost before the opt-in. So
+the keys ``off_*`` name its part of the numbers, and the last lines leave it out.
+
     uv run python scripts/backfill_email_insights.py --estimate --org <uuid>
     uv run python scripts/backfill_email_insights.py --org <uuid> --max-calls 2000
     uv run python scripts/backfill_email_insights.py --org <uuid> --max-calls 500 --batch 10 --pause 1
@@ -78,24 +89,72 @@ def _cost(candidates: int, files: int) -> dict[str, Any]:
     }
 
 
+async def _is_on(db: Any, acct: str) -> bool:
+    """True when a run reads the mail of this mailbox: Insights is on there."""
+    from gateway.routes.email.automation.insights_job import _OPT_IN_SQL
+
+    row = (await db.execute(_OPT_IN_SQL, {"aid": acct})).fetchone()
+    return bool(row is not None and row.on_)
+
+
 async def _estimate(orgs: list[str]) -> dict[str, Any]:
     from gateway.db import tenant_session
     from gateway.routes.email.automation.insights_job import count_pending
 
-    total = {"rows": 0, "skipped": 0, "candidates": 0, "files": 0}
+    total = {"rows": 0, "skipped": 0, "waiting_text": 0, "no_text": 0,
+             "candidates": 0, "files": 0}
+    # The part of the numbers above that no run reads.
+    parts = ("waiting_text", "no_text", "candidates")
+    total |= {"off_mailboxes": 0, **{f"off_{k}": 0 for k in parts}}
     for org in orgs:
         got = dict.fromkeys(total, 0)
         for acct in await _account_ids(org):
             async with tenant_session(org) as db:
                 pending = await count_pending(db, acct)
-            for k in got:
+                on = await _is_on(db, acct)
+            for k in ("rows", "skipped", *parts, "files"):
                 got[k] += getattr(pending, k)
+            if not on:
+                got["off_mailboxes"] += 1
+                for k in parts:
+                    got[f"off_{k}"] += getattr(pending, k)
         got.update(_cost(got["candidates"], got["files"]))
         print(f"{org}: " + " ".join(f"{k}={v}" for k, v in got.items()), flush=True)
         for k in total:
             total[k] += got[k]
     total.update(_cost(total["candidates"], total["files"]))
     return total
+
+
+async def _count_left(org: str, acct: str, got: dict[str, int]) -> None:
+    """Add the mail of one mailbox that a run left, because its text is not
+    there. A mailbox with Insights off adds nothing, because no later run reads
+    it. The run can end before it opens a mailbox, so this asks the database."""
+    from gateway.db import tenant_session
+    from gateway.routes.email.automation.insights_job import count_pending
+
+    async with tenant_session(org) as db:
+        if not await _is_on(db, acct):
+            return
+        pending = await count_pending(db, acct)
+    got["waiting_text"] += pending.waiting_text
+    got["no_text"] += pending.no_text
+
+
+def _last_lines(total: dict[str, Any]) -> None:
+    """The end of an estimate and of a run. The lines about mail with no text
+    hold only the mailboxes that a run reads."""
+    if off := total.get("off_mailboxes", 0):
+        print(f"Of these, {off} mailbox(es) have Insights off, with "
+              f"{total['off_candidates']} candidate(s). No run reads them.")
+    lost = total["no_text"] - total.get("off_no_text", 0)
+    waiting = total["waiting_text"] - total.get("off_waiting_text", 0)
+    if lost:
+        print(f"{lost} mail(s) have no text and no file to read after 14 days, "
+              "so Insights could not read them.")
+    if waiting:
+        print(f"{waiting} mail(s) wait for their text, and nothing read them. "
+              "Run this script again when the sync has fetched the text.")
 
 
 def _ready(org: str) -> bool:
@@ -136,7 +195,7 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
         if stats.read == 0 or stats.stopped in ("opted_out", "budget", "max_calls"):
             if stats.stopped == "max_calls":
                 got["capped"] += 1
-            break
+            return used
         idle = idle + 1 if stats.read == stats.busy else 0
         if pause_s > 0:
             await asyncio.sleep(pause_s)
@@ -146,7 +205,8 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
 async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> dict[str, int]:
     from acb_common.db import bind_tenant, release_tenant
 
-    keys = ("batches", "read", "calls", "facts", "skipped", "failed", "busy", "capped")
+    keys = ("batches", "read", "calls", "facts", "skipped", "failed", "busy", "capped",
+            "waiting_text", "no_text")
     total = dict.fromkeys(keys, 0)
     for org in orgs:
         got = dict.fromkeys(keys, 0)
@@ -154,10 +214,10 @@ async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> d
         try:
             for acct in await _account_ids(org):
                 left = max_calls - total["calls"] - got["calls"]
-                if left <= 0:
-                    break
-                await _run_mailbox(acct, batch=batch, pause_s=pause_s,
-                                   budget=left, got=got)
+                if left > 0:
+                    await _run_mailbox(acct, batch=batch, pause_s=pause_s,
+                                       budget=left, got=got)
+                await _count_left(org, acct, got)
         finally:
             release_tenant(token)
         print(f"{org}: " + " ".join(f"{k}={v}" for k, v in got.items()), flush=True)
@@ -186,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.estimate:
         total = asyncio.run(_estimate(args.org))
         print("total: " + " ".join(f"{k}={v}" for k, v in total.items()))
+        _last_lines(total)
         return 0
     if args.max_calls is None or args.max_calls < 1:
         print("A run needs --max-calls N (1 or more). Run --estimate first.")
@@ -197,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     total = asyncio.run(_run(args.org, args.batch, args.pause, args.max_calls))
     print("total: " + " ".join(f"{k}={v}" for k, v in total.items()))
+    _last_lines(total)
     return 0
 
 

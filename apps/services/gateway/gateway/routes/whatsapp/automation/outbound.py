@@ -22,6 +22,7 @@ from uuid import uuid4
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
     _get_db,
     _provider_for_account,
@@ -55,11 +56,21 @@ async def _record_outbound(
     )
 
 
+def _nothing_sent(words: str, total: int) -> dict[str, Any]:
+    """The refusal that the broker reads: the row ends ``failed``."""
+    return {"ok": False, "error": words, "sent": 0, "failed": total, "total": total}
+
+
 async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     """Perform an approved broadcast: send the message to each target chat.
 
     Runs at approval time (or auto-apply, which broadcast never is). One failed
     recipient never aborts the rest — the result reports per-target outcomes.
+    One case stops the rest (WS-20 WA-C4a): Meta refuses the token of the
+    number. Each other target would fail the same way, so they count as failed.
+    With nothing sent, the result says ``ok: False``, and the broker marks the
+    row ``failed``. ⚠️ Raise nothing for that case: ``broker.execute`` has no
+    ``try``, so a raise leaves the row ``approved`` for ever.
     """
     payload = proposal.payload or {}
     account_id = payload["account_id"]
@@ -69,9 +80,13 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     # H4: Action Broker handler — runs at approval/apply time, outside the
     # proposing request; no ambient tenant may be inherited. H4 threads an
     # explicit tenant through the proposal payload (or the wa_accounts row).
+    refused: Exception | None = None
     db = await _get_db()
     try:
-        provider, _store, _row = await _provider_for_account(db, account_id)
+        try:
+            provider, _store, _row = await _provider_for_account(db, account_id)
+        except reauth.NumberNeedsReauth:
+            return _nothing_sent(reauth.WORDS_SEND, len(targets))
         sent, failed = 0, 0
         for t in targets:
             try:
@@ -80,13 +95,22 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
                     db, account_id, t.get("chat_id"), wamid, text_body)
                 sent += 1
             except Exception as exc:
+                if reauth.is_refusal(exc, provider):
+                    refused, failed = exc, len(targets) - sent
+                    break
                 _log.warning("whatsapp.broadcast.target_failed",
                              target=t.get("wa_chat_id"), error=str(exc)[:120])
                 failed += 1
         await db.commit()
-        return {"sent": sent, "failed": failed, "total": len(targets)}
     finally:
         await db.close()
+    if refused is not None:
+        outcome = await reauth.note_refusal(refused, provider)
+        if not sent:
+            return _nothing_sent(
+                reauth.WORDS_SEND_STALE if outcome == reauth.STALE
+                else reauth.WORDS_SEND, len(targets))
+    return {"sent": sent, "failed": failed, "total": len(targets)}
 
 
 def register_whatsapp_handlers() -> None:

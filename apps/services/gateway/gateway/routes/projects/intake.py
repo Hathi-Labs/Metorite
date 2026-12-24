@@ -72,7 +72,6 @@ from gateway.routes.projects.core import (
     CLIENT_TASK_SOURCES,
     TRIAGE_CATEGORY,
     Page,
-    TaskModel,
     _tenant_session,
     acting_task_source,
     actor,
@@ -94,6 +93,8 @@ from gateway.routes.projects.core import (
     router,
     row_to_dict,
     status_owner_id,
+    task_row,
+    task_rows,
     task_visibility_clause,
     update_row,
     wire,
@@ -297,9 +298,9 @@ def _require_queue_state(wrapper: Any) -> None:
         )
 
 
-def _shape(task_row: Any, wrapper_row: Any) -> dict[str, Any]:
+async def _shape(db: Any, vis: Any, task: Any, wrapper_row: Any) -> dict[str, Any]:
     return {
-        "task": row_to_dict(task_row, TaskModel),
+        "task": await task_row(db, vis, task),
         "intake": row_to_dict(wrapper_row, IntakeModel),
     }
 
@@ -512,7 +513,7 @@ async def capture_intake(
             # A chat date has no time, so it takes the one date seam (RX-5).
             due_at=await stored_due(db, actor(user).lower(), payload.due_at),
         )
-        result = _shape(task, wrapper)
+        result = await _shape(db, vis, task, wrapper)
 
     await emit("pm.intake.captured", {
         "task_id": result["task"]["id"],
@@ -558,8 +559,7 @@ async def list_intake(
         )).fetchall()
 
         out = []
-        for row in rows:
-            item = row_to_dict(row, TaskModel)
+        for row, item in zip(rows, await task_rows(db, vis, rows), strict=True):
             item["intake"] = {
                 "id": str(row.intake_id),
                 "task_id": item["id"],
@@ -724,7 +724,7 @@ async def accept_intake(
         # (§4.3.1 item 2). The words are "planned".
         if user.agent is None:
             await writeback_on_triaged(db, current_tenant(), task_id)
-        result = _shape(moved["row"], wrapper)
+        result = await _shape(db, vis, moved["row"], wrapper)
 
     await emit("pm.intake.accepted", {"task_id": task_id})
     return result
@@ -782,7 +782,7 @@ async def decline_intake(
             task_id=task_id, body="Declined at intake",
             meta={"intake": "declined"},
         )
-        result = _shape(task, wrapper)
+        result = await _shape(db, vis, task, wrapper)
 
     await _bump_review_cleared(user, cleared)
     await emit("pm.intake.declined", {"task_id": task_id})
@@ -863,7 +863,7 @@ async def duplicate_intake(
         if user.agent is None:
             await writeback_on_triaged(db, current_tenant(), task_id,
                                        duplicate_of_task_id=original)
-        result = _shape(task, wrapper)
+        result = await _shape(db, vis, task, wrapper)
         if payload.attach:
             count = await report_count(db, vis, original)
             # SF-4 review (P2-1). The bug's row holds a short label only: no
@@ -972,7 +972,7 @@ async def undo_duplicate_intake(
         )
         # SW-18f (task 5946). A task that still waits asks again.
         woken = await _restore_review_bell(db, user, task_id, line)
-        result = _shape(restored, wrapper)
+        result = await _shape(db, vis, restored, wrapper)
         result["link_removed"] = removed
         result["link_kept"] = kept
 
@@ -1015,7 +1015,7 @@ async def snooze_intake(
             task_id=task_id, body="Snoozed at intake",
             meta={"intake": "snoozed", "until": until.isoformat()},
         )
-        result = _shape(task, wrapper)
+        result = await _shape(db, vis, task, wrapper)
 
     await emit("pm.intake.snoozed", {
         "task_id": task_id, "until": until.isoformat(),

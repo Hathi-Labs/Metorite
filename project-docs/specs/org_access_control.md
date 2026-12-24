@@ -280,7 +280,6 @@ Gating happens **at the router** wherever a prefix has one audience, so a new en
 | Exempt | Why | Its own auth |
 |---|---|---|
 | `/whatsapp/webhook` | Meta calls it | verify-token (GET), signature (POST) |
-| `/whatsapp/bridge/*` | the Go bridge posts inbound messages | `X-Bridge-Secret`, constant-time compare |
 | `/email/oauth/{provider}/callback` | browser redirect from the provider | HMAC-signed `state` |
 | `/email/webhook/microsoft` | Graph change notification | `validationToken` echo + `clientState` |
 | `/notes/meetings/{id}/live/segment` | meeting-bot worker's ASR callback | `MEETING_BOT_TOKEN` |
@@ -438,7 +437,7 @@ Both took no caller identity at all. Same IDOR family as the memory API that BO-
 
 `require_authenticated(public=...)` is now attached once at `FastAPI(dependencies=[...])`, so **a route added tomorrow is covered without anyone remembering anything**. It asks only "who are you" — `require_permission` and the feature gates still answer "may you", and a member with an empty permission set passes authentication and then fails authorization, which is the correct sequence.
 
-`gateway.main.PUBLIC_ROUTES` is the complete list of anonymous-reachable templates: `/health`, the three provider webhook receivers, the signed agent webhook, the two OAuth callbacks, the Graph notification, the Meta webhook, the four WhatsApp bridge endpoints, and the two meeting-bot callbacks. Every one authenticates itself by another means or is a liveness probe.
+`gateway.main.PUBLIC_ROUTES` is the complete list of anonymous-reachable templates: `/health`, the three provider webhook receivers, the signed agent webhook, the two OAuth callbacks, the Graph notification, the Meta webhook, and the two meeting-bot callbacks. Every one authenticates itself by another means or is a liveness probe.
 
 Two things keep the list honest, both tested: a `PUBLIC_ROUTES` entry matching no live route fails (a typo is dead text; a stale entry is a hole held open), and a coverage test asserts **every** route in the assembled app carries the guard — if a router is ever included in a way that bypasses the app-level dependency, that test fails rather than the endpoint quietly opening.
 

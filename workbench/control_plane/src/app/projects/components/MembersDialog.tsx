@@ -444,6 +444,7 @@ export function MembersDialog({
           title={asking.copy.title}
           body={asking.copy.body}
           confirmLabel={asking.copy.confirmLabel}
+          icon={asking.copy.icon}
           onCancel={() => setAsking(null)}
           onConfirm={() => {
             const { go } = asking;
