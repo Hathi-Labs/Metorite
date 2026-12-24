@@ -263,11 +263,13 @@ def test_the_three_writes_follow_the_two_reads_in_the_record_tools() -> None:
 def test_each_write_tool_takes_the_package_the_object_and_the_body_fields_only() -> None:
     """The body fields of the door: ``data`` and ``id`` (``record_id`` here),
     and the ``request_id`` of the resend. No org, member or confirm. F10b-2b:
-    one optional ``action``, empty by default."""
+    one optional ``action``, empty by default. BRAIN-3: the update tool also
+    takes ``pdf_field``, empty by default (``test_studio_chat_render.py``)."""
     assert set(inspect.signature(st.studio_record_create).parameters) == {
         "package_id", "object", "data", "request_id", "action"}
     assert set(inspect.signature(st.studio_record_update).parameters) == {
-        "package_id", "object", "record_id", "data", "request_id", "action"}
+        "package_id", "object", "record_id", "data", "request_id", "action", "pdf_field"}
+    assert inspect.signature(st.studio_record_update).parameters["pdf_field"].default == ""
     assert set(inspect.signature(st.studio_record_delete).parameters) == {
         "package_id", "object", "record_id", "request_id", "action"}
     for fn in TOOLS.values():

@@ -38,7 +38,7 @@ from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.no_person import no_person_scope
 from fastapi import Request
-from gateway.routes.studio import core_write, door_op
+from gateway.routes.studio import core_write, door_op, invoke
 from gateway.studio import packages_store
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -534,9 +534,26 @@ async def test_the_body_of_a_resend_changes_nothing(live, deal):
     assert float(_row(live, "crm_deals", deal)["amount"]) == 13000
 
 
+async def test_a_spend_takes_no_step_of_an_object_write_or_of_a_render(live, deal, monkeypatch):
+    """BRAIN-3 and BRAIN-F1: the stamps of a render and of a file write are read by their own
+    steps only. Mutation: read ``_stamps`` in ``_spend_core_call`` -> red."""
+    used: list[str] = []
+    for name in ("_stamps", "_record_unmoved", "_moved_since_ask", "_run_spend", "_run_render",
+                 "_render_read", "_open_or_find", "_close_render"):
+        monkeypatch.setattr(invoke, name, lambda *a, _n=name, **k: used.append(_n))
+    rid = await _approved(live, OWNER, "refresh", {"record_id": deal, "amount": 13500})
+    # The stamp is the plain one of the CRM, with no version of the app.
+    held = (await _request(live, OWNER, rid))["call"]["if_match"]
+    assert held and " " not in held and "=" not in held
+    r = await _spend(live, OWNER, "refresh", rid)
+    assert r.status_code == 200, r.text
+    assert used == [] and float(_row(live, "crm_deals", deal)["amount"]) == 13500
+
+
 async def test_an_approval_binds_the_action_the_app_and_the_member(live, deal):
     rid = await _approved(live, OWNER, "refresh", {"record_id": deal, "amount": 14000})
-    for r in (await _spend(live, OWNER, "todo", rid),
+    # `keep` is an object write, as the resend of a record tool of Mira names one.
+    for r in (await _spend(live, OWNER, "todo", rid), await _spend(live, OWNER, "keep", rid),
               await _spend(live, OWNER, "refresh", rid, pid=live.pkg_alone),
               await _spend(live, VIEWER, "refresh", rid)):
         assert r.status_code in (404, 409), r.text

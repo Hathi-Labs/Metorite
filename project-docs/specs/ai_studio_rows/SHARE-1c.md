@@ -2,12 +2,18 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-1a
+Gate: AGENT-SAFE. Each part names its own gate
 
 ## What
 
-**The chat half of C8b (task 6552).** The skill pack of a member who does not own the app (F10b-3) holds only reads today. With a write role, the pack also holds the create, update and delete actions of the objects that the role writes. Each write opens the class C card of B2c-2a, for that member. The ask checks the write grant before the card opens, and the spend resolves the roles again. The role map route gets a chat twin with a card that names each person and team added or removed, and its parity row.
+**The chat half of C8b (task 6552).** The audit of 2026-12-23 split this row in three. Build from the parts, and not from this row.
+
+- [SHARE-1c-1](SHARE-1c-1.md): the door opens an ask and a spend for a member with a write role.
+- [SHARE-1c-2](SHARE-1c-2.md): Mira reads what the member may do, and offers the write.
+- [SHARE-1c-3](SHARE-1c-3.md): the chat twin of the dialog "Who can edit".
+
+Two facts bind all three. Create and update are class B, and delete is class C. Only an approved org install loads a skill pack. A team install uses the general Studio tools.
 
 ## Done when
 
-R8: a member with a write role asks Mira for a new record, approves the card, and the record commits. A role that goes between the ask and the approval gives a refusal, and nothing is written. A member with no role gets a pack with reads only. The parity ledger holds the twin
+Each of the three parts is on main with its own proof. A member with a write role asks Mira for a new record and approves the card. Then the record commits

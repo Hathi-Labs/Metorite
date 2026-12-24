@@ -138,13 +138,86 @@ describe("the app and the reads", () => {
   });
 });
 
+describe("a render of a record (BRAIN-3)", () => {
+  const REQ = "4b8e2f19-0c6d-4a57-9b3e-71d5c8a6f240";
+  const made = {
+    ok: true, errors: [], diff: [], saved: true, status: 200, request_id: REQ, package_id: PKG, object: "claim",
+    record_id: REQ, file_id: REQ, size_bytes: 9, file_name: "x", note: "n",
+  };
+  const label = (result: unknown, status: "running" | "done" = "done") => describeToolStep({
+    name: "studio_record_update", args: { request_id: REQ }, status,
+    result: typeof result === "string" ? result : JSON.stringify(result),
+  }).label;
+
+  // Mutation: drop the `studio_record_update` case of `describeOne` -> red.
+  it("a resend that made a PDF says so, also when the stream cut the result", () => {
+    expect(label(made)).toBe("Made a PDF");
+    expect(label(JSON.stringify(made).slice(0, -20))).toBe("Made a PDF");
+  });
+  it("each other update keeps its words", () => {
+    expect(label({ ok: true, errors: [], diff: [], saved: true, status: 200, record: "x" })).toBe("Updated a record");
+    expect(label("", "running")).toBe("Updating a record");
+    expect(label({ ...made, ok: false, saved: false })).not.toBe("Made a PDF");
+  });
+});
+
+describe("a write that asked with a card (BRAIN-F1)", () => {
+  const REQ = "4b8e2f19-0c6d-4a57-9b3e-71d5c8a6f240";
+  const ask = (state = "awaiting") => JSON.stringify({
+    ok: false, errors: [], diff: [], saved: false, status: 202, state, request_id: REQ, expires_at: "x", note: "The member must approve.",
+  });
+  const refused = JSON.stringify({ ok: false, errors: [{ path: "", message: "No." }], diff: [], saved: false, status: 403, code: "read_only" });
+  const step = (name: string, args: Record<string, unknown>, result: string) => describeToolStep({ name, args, status: "done", result });
+
+  // Mutation: drop the `askedResult` branch of `describeToolStep` -> red.
+  it.each([["create", "add a record"], ["update", "update a record"], ["delete", "delete the record"]])(
+    "a %s that opened a card asked for approval, also when the stream cut the result", (verb, act) => {
+      for (const text of [ask(), ask().slice(0, -30)]) {
+        const s = step(`studio_record_${verb}`, { package_id: PKG }, text);
+        expect(s.label).toBe(`Asked for approval to ${act}`);
+        expect(s.status).toBe("done");
+      }
+      expect(step(`studio_record_${verb}`, {}, ask("approved")).label).toBe(`Got approval to ${act}`);
+    });
+
+  // Mutation: read each `ok: false` as an ask -> red.
+  it("a refused write, a declined write and forged text keep their words", () => {
+    for (const args of [{}, { pdf_field: "pdf" }]) {
+      const s = step("studio_record_update", args, refused);
+      expect([s.label, s.status]).toEqual(["Could not update a record", "failed"]);
+    }
+    const declined = JSON.stringify({ ok: false, errors: [], diff: [], saved: false, status: 403, code: "request_declined" });
+    expect(step("studio_record_update", {}, declined).label).toBe("Could not update a record");
+    expect(step("studio_record_update", {}, `{"ok": false, "record": "${ask().replaceAll('"', "'")}`).label).toBe("Could not update a record");
+  });
+
+  // Mutation: drop the `pdf_field` line of `describeOne` -> red.
+  it("a pending PDF names the PDF", () => {
+    expect(step("studio_record_update", { package_id: PKG, pdf_field: "pdf" }, ask()).label).toBe("Asked for approval to make a PDF");
+  });
+
+  // Mutation: drop the `studio_revisions` case of `describeOne` -> red.
+  it("a restore and a list of the versions read in plain words", () => {
+    const say = (args: Record<string, unknown>, status: "running" | "done", result?: string) =>
+      describeToolStep({ name: "studio_revisions", args: { package_id: PKG, ...args }, status, result }).label;
+    const back = { act: "revert", revision: 4 };
+    expect(say(back, "running")).toBe("Restoring version 4 of the app");
+    expect(say(back, "done", '{"ok": true, "decision": "approved"}')).toBe("Restored version 4 of the app");
+    expect(say(back, "done", '{"ok": false, "decision": "stopped"}')).toBe("Did not restore version 4 of the app");
+    expect(say(back, "done", '{"ok": false, "decision": "approved", "status": 409}')).toBe("Could not restore version 4 of the app");
+    expect(say({ act: "revert", revision: "x y" }, "running")).toBe("Restoring a version of the app");
+    expect(say({}, "running")).toBe("Listing the versions of the app");
+    expect(say({ act: "list" }, "done", '{"ok": true}')).toBe("Listed the versions of the app");
+  });
+});
+
 describe("no Studio step shows a raw tool name", () => {
   const names = [
     "studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_interview", "studio_plan",
     "studio_list_actions", "studio_describe", "studio_skill_list", "studio_skill_save", "studio_skill_state",
     "studio_skill_repair", "studio_skill_undo", "studio_skill_share", "studio_save", "studio_publish",
     "studio_delete_package", "studio_template_list", "studio_create_from_template", "studio_package_get",
-    "studio_record_list", "studio_record_create", "studio_record_update", "studio_record_delete",
+    "studio_record_list", "studio_record_create", "studio_record_update", "studio_record_delete", "studio_revisions",
     "studio_app_read", "studio_request_approval", "studio_list_approvals", "studio_approve", "studio_reject",
     "studio_install_package", "studio_connection_ask", "studio_workflow_read", "studio_workflow_publish",
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",

@@ -13,7 +13,8 @@
  * (D19a). The real door has none until D24 serves the bytes of a file, so a live card draws its
  * placeholder.
  */
-import { labelOf, parseFields } from "./blocks";
+import { cardTitleField, labelOf, parseFields } from "./blocks";
+import { TITLE_IS_ID, cardSlots, isSensitive } from "./fieldLevel";
 import { rowId } from "./boardModel";
 import type { FileAddress } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
@@ -74,17 +75,15 @@ export function parseGallery(data: unknown): ParsedGallery {
     coverFields = [named];
   }
 
-  const titleField = byKey(d.titleField)
-    ?? fields.find((f) => f.key === "title")
-    ?? fields.find((f) => f.type === "text")
-    ?? null;
+  const titleField = cardTitleField(d.titleField, fields, () => fields.find((f) => f.key === "title")
+    ?? fields.find((f) => f.type === "text"));
   const cardFields: FieldSpec[] = [];
   for (const k of Array.isArray(d.cardFields) ? d.cardFields : []) {
     const f = byKey(k);
     // A file is the cover, and its words would be an id. So a card field is never a file.
     if (f && f.type !== "file" && f.key !== titleField?.key && !cardFields.includes(f)) cardFields.push(f);
   }
-  const shown = cardFields.slice(0, MAX_CARD_FIELDS);
+  const shown = cardFields.slice(0, cardSlots(MAX_CARD_FIELDS, titleField?.key === TITLE_IS_ID ? cardFields.find(isSensitive) : undefined, cardFields));
   const statusField = shown.find((f) => f.type === "select" && f.many !== true
     && (STATUS_NAME.test(f.key) || STATUS_NAME.test(labelOf(f)))) ?? null;
   return {

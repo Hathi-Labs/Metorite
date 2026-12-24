@@ -972,8 +972,10 @@ async def open_request(
     BRAIN-8c: *change* is the change of a core write (:func:`clean_change`),
     with names in place of ids. It goes in ``request.card.change``. *undo_in* is
     the server's name of the app that holds the record, for the class line.
-    *class_line* is a sentence of the server in place of that line, for a change
-    that a member cannot simply undo.
+
+    BRAIN-3 and BRAIN-8c: *class_line* takes the place of the line of
+    :data:`CLASS_LINES`, for a change that its class describes wrongly. It is a
+    server constant, never a text of the caller. The class of the request stays *cls*.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)

@@ -787,7 +787,8 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
     # PAR-14 (task 5117) then paid the five profile deletes, so settings is 0.
-    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (0, 5)
+    # FO-70d (task 6492) deleted the two call actions, so whatsapp is 3.
+    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (0, 3)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "member-only"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [

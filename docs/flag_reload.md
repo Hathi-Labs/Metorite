@@ -2196,6 +2196,14 @@ the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
 approves the captures (D218).
 
+`PLAIN_FLOW_ORGS` opens `POST /projects/my/guess`, the project that a typed
+line most likely belongs to (`one_projects_app.md` §9f.5, D274). `*` lists every
+org, and the default is empty. Empty means that the route answers 404 with no
+SQL, and the screens keep the controls of today. Its one reader is
+`gateway.routes.projects.flags.plain_flow_allowed`. The route makes no model
+call and needs no other flag. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`, task 6580).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
@@ -2428,6 +2436,17 @@ Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
 `STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
 stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CHAT_RENDER_ORGS` lets Mira make the PDF of one Studio record from the
+chat (`ai_studio_rows/BRAIN-3.md`). The member approves one card first. The door
+then makes the PDF and writes it in a file field of the record. `*` lists every
+org, and the default is empty. Empty means that the door opens no card for a
+render, and the tool refuses `pdf_field`.
+
+The one reader of `STUDIO_CHAT_RENDER_ORGS` is
+`acb_common.studio_flags.chat_render_on`. The render also needs `STUDIO_ORGS`,
+`STUDIO_DOCUMENTS_ORGS` and `APP_REQUESTS_ORGS`. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -2510,8 +2529,8 @@ a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
-`needs_connection`. `*` lists every org, and the default is empty. Empty
-means the connections change nothing. Its one reader is
+`needs_connection`. Company search then reads no such app (BRAIN-6). `*` lists
+every org, and the default is empty. Empty means the connections change nothing. Its one reader is
 `acb_common.studio_flags.connection_gate_on`, and each call asks it. A reload
 applies a change. A flip stays OWNER-GATE (`enforcement-flip`), after the
 pre-check of the I1a row.
@@ -2560,6 +2579,36 @@ reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
 `APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
+back up its records and files. The MCP edge shows `studio_export_data`, which
+gives the records and the files of that backup to the agent of the owner. `*`
+lists every org, and the default is empty. Empty means that the edge hides the
+tool, and that each backup route and the download door `GET /files/studio`
+answer 404, to a person too.
+
+Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
+`gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
+`STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
+while the two files hold different values of that flag. A reload applies a change.
+The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
+A flip to off deletes no backup: the daily loop deletes each one after its 30
+days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
+it, because the records of an app then leave Metorite.
+
+`STUDIO_DATA_MIGRATE_ORGS` opens the migration of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3b). For each listed org, the owner of an app may
+stage records with the import route, and the MCP edge shows `studio_import_data`.
+The publish route then takes `backup_id` and `remove_objects`, and so does
+`studio_publish`: it migrates the records in the transaction of the publish.
+`*` lists every org, and the default is empty. Empty means that the edge hides
+the tool and the inputs, and each route answers 404, to a person too. Its one reader is
+`acb_auth.agent_oauth.studio_migrate_allowed`, which
+`gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
+`STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
+flag while the two files hold different values of that one. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`), and it waits for S3c.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -2592,8 +2641,18 @@ OWNER-GATE (`enforcement-flip`).
 ⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
 decides who may read a value, and SHARE-2c-1 decides where the value may go.
 Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
-from before SHARE-2c-2 can title a card with a value. Code from before SHARE-2a
-ignores the level, and it drops a grant that has `reveal`.
+from before SHARE-2c-2 can title a card with a value, and a save there can clear a
+hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
+has `reveal`.
+
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
+facts hold.
+
+- A saved view can store a filter value of a `personal` field. A change of a view can lose
+  a hidden condition.
+- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
+  That view then fails for each reader with no right.
+- The words for the builder do not explain a level.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
@@ -2793,6 +2852,23 @@ Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
 The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
 page reads the fact `studio_screen_click_writes` at the next shell read. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SEARCH_DEFAULT_ORGS` lets company search read a Studio app that says
+nothing about search (`ai_studio_rows/BRAIN-6.md`, task 6539). For each listed
+org, an app with no `shell.search` key joins with its first 3 objects that have
+a text field and a declared read. An empty list in the manifest still says no.
+
+For `STUDIO_SEARCH_DEFAULT_ORGS`, `*` lists every org, and the default is
+empty. Its one reader is
+`gateway.routes.studio.flags.search_default_allowed`, and each search asks it.
+The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
+`sensitivity` of each personal field. A level also binds the installs of an
+older version. An empty `shell.search` list works only for the installs that
+take the new version.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

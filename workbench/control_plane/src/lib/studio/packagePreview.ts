@@ -6,6 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
+import { cardSlots, idName, isSensitive, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
@@ -37,7 +38,7 @@ export function previewControls(access: PackageAccess, actions: readonly Declare
 export const VIEWER_NO_OBJECT = "This app has no object to show yet. Its owner adds one in Studio.";
 
 /** The fields of an object row of the gateway, as the blocks read them. */
-export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
+export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<ObjectRow, "name" | "label">>): FieldSpec[] {
   const out: FieldSpec[] = [];
   for (const f of object.fields ?? []) {
     if (!f || typeof f.key !== "string" || !FIELD_TYPE_LIST.includes(f.type as FieldType)) continue;
@@ -51,7 +52,8 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
       to: f.to ?? undefined,
       ...extrasOf(f as unknown as Record<string, unknown>),
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
-      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity } : {}),
+      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity, record: object.label || object.name } : {}),
+      ...((f as { reads?: unknown }).reads === true ? { reads: true } : {}),
     });
   }
   return out;
@@ -134,10 +136,11 @@ export function objectBoardBlock(
 ): ReturnType<typeof boardBlock> | null {
   const groupBy = boardGroupKey(fields, computed, groupKey);
   if (!groupBy) return null;
-  const titleKey = titleKeyOf(fields.filter((f) => f.key !== groupBy));
-  const cardFields = fields
-    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true)
-    .slice(0, MAX_CARD_FIELDS).map((f) => f.key);
+  const title = titleFieldOf(fields.filter((f) => f.key !== groupBy));
+  const titleKey = titleSlot(title);
+  const listed = fields
+    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true);
+  const cardFields = listed.slice(0, cardSlots(MAX_CARD_FIELDS, title, listed)).map((f) => f.key);
   return boardBlock({
     fields, groupBy, ...(titleKey ? { titleField: titleKey } : {}), cardFields,
     ...(canUpdate ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
@@ -153,24 +156,33 @@ export function missingObjectNote(
   return `No object named ${wanted}. Showing ${objects[0].label ?? objects[0].name}.`;
 }
 
-/** The field that names a record: the first text field, else the first field. */
-export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
-  return (fields.find((f) => f.type === "text" && !f.many) ?? fields[0])?.key ?? null;
+/** SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`). */
+export function readableDetail<D extends { access: "owner" | "viewer"; objects: ObjectRow[] }>(detail: D): D {
+  const objects = withReads(detail.objects, readsFor(detail.access));
+  return objects === detail.objects ? detail : { ...detail, objects: objects as ObjectRow[] };
 }
 
-/** SHARE-2b. True for a personal or a restricted field. The twin of `level != NORMAL` in `record_title`. */
-export const isSensitive = (f: FieldSpec | undefined): boolean => (f?.sensitivity ?? "normal") !== "normal";
+/**
+ * The words on the SCREEN that name a record: a heading, an option of a select, a dialog. SHARE-2c-2: a record with
+ * a sensitive title reads as its object and the last marks of its id (`idName`). Each other record reads `recordTitle`.
+ */
+export function recordName(
+  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
+): string {
+  const field = titleFieldOf(fields);
+  return isSensitive(field) ? idName(field, row.id) : recordTitle(fields, row, names);
+}
 
 /**
- * The words that name a record in a list or a dialog. A title never holds a sensitive value. A relation title reads the names of the
+ * The title of a record as DATA, the twin of `record_title` of the gateway (`studio_title_rule.json` holds the two
+ * equal). A screen draws `recordName`. A title never holds a sensitive value. A relation title reads the names of the
  * linked records (REL-R2, `relationText`). A record with no title text is named by its id.
  */
 export function recordTitle(
   fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
 ): string {
-  const key = titleKeyOf(fields);
-  const field = fields.find((f) => f.key === key);
-  const v = key && !isSensitive(field) ? row[key] : undefined;
+  const field = titleFieldOf(fields);
+  const v = field && !isSensitive(field) ? row[field.key] : undefined;
   const words = field?.type === "relation" ? displayValue(field, v, names) : typeof v === "string" ? v.trim() : "";
   return words || String(row.id ?? "");
 }

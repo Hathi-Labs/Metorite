@@ -128,9 +128,8 @@ def test_no_timer_is_carved_out_of_the_enable_loop() -> None:
     a box ends up with a backup service and no schedule.
 
     ⚠️ Scoped to the timer loop on purpose. `vps_apply.sh` legitimately
-    disables `acb-whatsapp-bridge` when `WHATSAPP_BRIDGE_ENABLED` is not 1.
-    That is a feature flag turning a SERVICE off. It is not a timer unwired
-    from its own enable loop.
+    disables `acb-whatsapp-bridge`, a SERVICE that the repo no longer ships
+    (FO-70d). It is not a timer unwired from its own enable loop.
     """
     text = _APPLY.read_text(encoding="utf-8")
     loop = text[text.index('for timer in "$APP_DIR"'):]
@@ -1435,8 +1434,7 @@ def test_only_the_nightly_unit_passes_offbox() -> None:
 def test_only_the_backup_unit_loads_the_offbox_key_file() -> None:
     """🔴 P1. The bucket key is PROJECT-WIDE. It lives in a root-only file
     that only acb-backup.service loads. acb-gateway (User=acb, with an
-    in-process Copilot CLI that inherits its env) and the WhatsApp bridge
-    must never load it."""
+    in-process Copilot CLI that inherits its env) must never load it."""
     key_file = "/etc/acb/backup-offbox.env"
     backup = (_UNITS_DIR / "acb-backup.service").read_text(encoding="utf-8")
     assert f"EnvironmentFile=-{key_file}" in backup
@@ -1448,9 +1446,8 @@ def test_only_the_backup_unit_loads_the_offbox_key_file() -> None:
             if ln.startswith("EnvironmentFile=") and "backup-offbox" in ln
         ]
         assert loaded == [], f"{unit.name} loads the off-box key file: {loaded}"
-    for name in ("acb-gateway.service", "acb-whatsapp-bridge.service"):
-        text = (_UNITS_DIR / name).read_text(encoding="utf-8")
-        assert "backup-offbox" not in text, f"{name} names the off-box key file"
+    gateway = (_UNITS_DIR / "acb-gateway.service").read_text(encoding="utf-8")
+    assert "backup-offbox" not in gateway, "acb-gateway.service names the off-box key file"
 
 
 @pytest.mark.parametrize(

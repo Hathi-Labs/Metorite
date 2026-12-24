@@ -156,6 +156,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
     ("routes/crm/products.py", "_viewer"): ["none"],
     ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
+    ("studio/data_publish.py", "finish"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
     ("routes/studio/invoke.py", "_check"): ["none"],
@@ -198,6 +199,13 @@ def _surface_sites(words: str) -> tuple[dict[str, list[str]], set[str]]:
                 app.add(name)
             if isinstance(n, ast.Attribute) and n.attr == "surface" and isinstance(n.ctx, ast.Store):
                 sites.setdefault(f"{name} sets", []).append(ast.unparse(n))
+            if isinstance(n, ast.Dict):
+                # SHARE-2c-2: `replace(v, **{"surface": ...})` carries the surface as a key of a dict.
+                for value in (ast.unparse(v) for k, v in zip(n.keys, n.values, strict=True)
+                              if isinstance(k, ast.Constant) and k.value == "surface"):
+                    sites.setdefault(name, []).append(f"a dict {value}")
+                    if value == "'app'":
+                        app.add(name)
             if not isinstance(n, ast.Call):
                 continue
             call = ast.unparse(n.func).rpartition(".")[2]
@@ -225,7 +233,7 @@ def _all_sites() -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]
             if "node_modules" in path.parts or path.name == "studio_access.py" or ".venv" in path.parts:
                 continue
             words = path.read_text(encoding="utf-8")
-            if not any(b in words for b in ("Viewer(", "row_viewer", "SURFACE_APP", "surface=")):
+            if not any(b in words for b in ("Viewer(", "row_viewer", "SURFACE_APP", "surface=", '"surface"', "'surface'")):
                 continue
             rel = path.relative_to(root).as_posix().removeprefix(f"{GATEWAY}/")
             found, places = _surface_sites(words)
@@ -266,6 +274,7 @@ def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof()
     "async def peek(db): return Viewer('a@b.c')", "x = _viewer.row_viewer(m, p, o, surface='app')",
     "def f(m): return Viewer(m, frozenset(), None, 'app')", "def f(v): return replace(v, surface='app')",
     "def f(out): out.surface = SURFACE_APP", "def f(): from s import Viewer as V",
+    "def f(v): return replace(v, **{'surface': 'app'})", "def f(v): return replace(v, **{'surface': where})",
     "def f(): return _Outcome(action='x', surface='app')", "def f(out): setattr(out, 'surface', 'app')",
     "async def f(db): await _run_read(db, m, p, r, b'', _Outcome(action='x', surface='app'))"])
 def test_the_scan_sees_a_new_place(bad: str) -> None:

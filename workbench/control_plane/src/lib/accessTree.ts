@@ -426,7 +426,8 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
   const studio: SummaryPart[] = release || f.scopes.includes("studio:write")
     ? [
         { text: release ? "build and publish" : "build", strong: true },
-        { text: release ? " your Studio apps" : " your Studio apps, and not publish them" },
+        // STU-MCP S3a: the scope also reads the data, so the line above Approve says it.
+        { text: release ? " your Studio apps, and read their records and files" : " your Studio apps, and not publish them" },
       ]
     : [];
   const parts: SummaryPart[] = [{ text: `${f.who} will ` }];

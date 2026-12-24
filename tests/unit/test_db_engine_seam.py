@@ -380,7 +380,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     # Task 4637: 2, after the GET verify fallback left. The two are the
     # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
@@ -878,6 +877,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "and each call of `expire_due` after it binds one organization with "
         "`tenant_session`. The loop starts only while "
         "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/studio/backups_loop.py",
+     "_organization_ids"):
+        "STU-MCP S3a (task 6507): which organizations the daily end of old "
+        "Studio data backups looks at. It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`data_backups.drop_expired`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a backup never outlives its life",
     ("apps/services/gateway/gateway/studio/files_sweep.py",
      "_organization_ids"):
         "STU-FILE slice 5 (task 5773): which organizations the daily sweep of "
