@@ -239,6 +239,33 @@ class TestTheDoubt:
         assert _doubts({None: [body]}, {"s": [bad], "t": [_said(None, "6000")]}) == [True, True]
         assert _doubts({None: [body]}, {"t": [second]}) == [True]
 
+    def test_a_scan_with_the_number_of_a_good_scan(self):
+        """MIQ-9o. The text gives no number. One scan agrees with it and gives PO-77, so
+        PO-77 with another amount is one more copy of that document."""
+        five, good, bad = _said(None, "5000"), _said("PO-77", "5000"), _said("PO 77", "6000")
+        assert _doubts({None: [five]}, {"s": [good], "t": [bad]}) == [False, True]
+        assert _doubts({None: [five]}, {"t": [bad], "s": [good]}) == [True, False]
+        assert _doubts({None: [five]}, {"s": [good], "t": [_said("77", "50")]}) == [False, True]
+        assert _doubts({None: [five]}, {"t": [bad]}, stored={"s": [good]}) == [True]
+        # One file that gives the number with two amounts says both on purpose.
+        assert _doubts({None: [five]}, {"s": [good, bad]}) == [False, False]
+        # Another number, another type, and two payments of one invoice.
+        assert _doubts({None: [five]}, {"s": [good], "t": [_said("PO-78", "6000")]}) \
+            == [False, False]
+        assert _doubts({None: [five]}, {"s": [good], "t": [_said("77", "6000", "invoice")]}) \
+            == [False, False]
+        for kind in (_PAID, "credit_note"):
+            assert _doubts({None: [_said(None, "5000", kind)]}, {
+                "s": [_said("INV-9", "5000", kind)], "t": [_said("INV 9", "6000", kind)]}) \
+                == [False, False]
+        # A good scan that does not agree with the text, and no text at all.
+        assert _doubts({None: [_said(None, "90")]}, {"s": [good], "t": [bad]}) == [False, False]
+        assert _doubts({}, {"s": [good], "t": [bad]}) == [False, False]
+        assert _doubts({}, {"t": [bad]}, stored={"s": [good]}) == [False]
+        # The text gives both amounts.
+        assert _doubts({None: [five, _said(None, "6000")]}, {"s": [good], "t": [bad]}) \
+            == [False, False]
+
     def test_a_scan_with_no_partner_is_as_today(self):
         five, six = _said(None, "5000"), _said(None, "6000")
         assert _doubts({}, {"s": [six]}) == [False]
@@ -1831,7 +1858,7 @@ class TestSentAgainOrOrderedAgain:
         {"sender": None}, {"box": "other"},
     ], ids=lambda over: next(iter(over)))
     async def test_a_form_alone_never_joins(self, b, over):
-        other = _mailbox(b.p, b.p.org_b, b.tag)
+        over, other = dict(over), _mailbox(b.p, b.p.org_b, b.tag)
         box = other if over.pop("box", None) else b.home
         sender = over.pop("sender", "Buyer@Acme.test")
         await b.write(b.mail(0), self.order("No. 77"))

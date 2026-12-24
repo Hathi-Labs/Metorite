@@ -920,10 +920,15 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9o): a double that the job stored before. No read repairs it. Two pooled mailboxes that each hold another form count two as well.
 - Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
 - ⚠️ Too low (MIQ-9o): one company has two series, such as "PO-77" and "0077" of two offices, or INV-7 and BILL-7. With one amount, the two orders count once.
-- ⚠️ Too low (MIQ-9o): the standing PO, the shared number and the invoicing service above now join across forms too. "INV-001" of one vendor and "1" of another, from one address and with one amount, count once.
+- Too low (MIQ-9o): two random codes that differ only in their zeros, such as A00B1 and A0B1, or only in a symbol, such as "PO-77*" and "PO-77". The company and the amount are equal.
+- Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 001" of the next, with one amount, count once.
+- Too low (MIQ-9o): a mail repeats PO-77 in another form and also places a new order with no number and the same amount. The new order gets no row, as with an equal spelling (MIQ-9j).
+- Not named (MIQ-9o): a scan whose number has another form of a clear order of another mail is a repeat. When it is a wrong read of a new order, the answer does not name it.
+- ⚠️ Too low (MIQ-9o): the standing PO, the shared number, the equal requests for parts and the invoicing service above now join across forms too. "INV-001" of one vendor and "1" of another, from one address and with one amount, count once.
 - ⚠️ Too low (MIQ-9o): two people at one host that `CONSUMER_DOMAINS` does not hold, such as a small mail provider. Their numbers "PO 1" and "1" with one amount count once. An equal spelling had this limit before.
 - Too low (MIQ-9o): the member dismissed "PO 77", and "PO-77" comes later with the same amount. It joins the dismissed row, as an equal spelling did before.
 - Too low (MIQ-9o): the job reads the mail with both spellings of INV-9 first, and a second equal payment of INV-9 later. The first mail now has one row, and the second mail joins it when the spelling is equal. Equal payments with one spelling had this limit before.
+- Too low (MIQ-9o): the first mail goes, and a later mail with another form left no trace. An equal spelling had this limit before.
 - Too low (MIQ-9o): a new version makes a fact join the row of ANOTHER source, and that source then loses its row. Task 6718 holds this case.
 - A fact with a number and no amount can still show two times in the list. No total holds it.
 

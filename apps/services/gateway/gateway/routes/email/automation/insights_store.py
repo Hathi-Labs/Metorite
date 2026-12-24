@@ -437,10 +437,6 @@ def _run_kind(ch: str) -> str:
     return "a" if unicodedata.category(ch)[0] in "LMN" else ""
 
 
-def _digits_behind(runs: list[str]) -> bool:
-    return any(run.isdecimal() for run in runs)
-
-
 def number_form(fact_type: str, ref: str) -> str:
     """The form of a number, only to compare it with another one of the same type
     (the table of ``mail_intelligence.md`` §6.2). Nothing stores it or shows it.
@@ -458,11 +454,11 @@ def number_form(fact_type: str, ref: str) -> str:
             run = "".join(str(unicodedata.decimal(c)) for c in run).lstrip("0") or "0"
         if kind:
             runs.append(run)
-    if not _digits_behind(runs):  # A word is no number, so it stays as it is.
+    if not any(run.isdecimal() for run in runs):  # A word is no number. It stays.
         return ref.lower()[:_FORM_CAP].strip()
     labels = [label.split() for label in (*_ANY_LABEL, *_LABELS.get(fact_type, ()))]
-    while cut := next((len(w) for w in labels
-                       if runs[:len(w)] == w and _digits_behind(runs[len(w):])), 0):
+    # A digit is always behind a label, because no label holds one.
+    while cut := next((len(w) for w in labels if runs[:len(w)] == w), 0):
         runs = runs[cut:]
     return " ".join(runs)[:_FORM_CAP].strip()
 
@@ -568,19 +564,25 @@ def doubt_scans(
     document already.
 
     A scan that equals a fact of the text is not in doubt. A scan with the number of
-    a fact of the text and another amount always is. For each other scan, a text fact
-    with its document already proves nothing (:func:`_has_its_document`)."""
+    a fact of the text and another amount always is. The same is true when the text has
+    no number, and ANOTHER file agrees with it and gives that number (MIQ-9o). For each
+    other scan, a text fact with its document already proves nothing
+    (:func:`_has_its_document`)."""
     texts = list(texts)
     read = [(source, fact, order_of(source, fact, scan=True))
             for source, facts in scans for fact in facts]
     known = [*texts, *(o for _s, _f, o in read if o is not None)]
     words = [t for t in texts if not t.scan]
+    # ⚠️ Only a file that agrees with the text gives its number. Two scans alone say
+    # nothing about each other.
+    proven = [o for o in known if any(_agree(o, t) for t in words)]
 
     def doubt(order: Order | None) -> bool:
         if order is None or any(_agree(order, t) for t in words):
             return False
-        return any(_one_number(order, t) or (
-            _misread(order, t) and not _has_its_document(t, order, known)) for t in words)
+        if any(o.source != order.source and _one_number(order, o) for o in proven):
+            return True
+        return any(_misread(order, t) and not _has_its_document(t, order, known) for t in words)
 
     marked: dict[str | None, list[Fact]] = {source: [] for source, _facts in scans}
     for source, fact, order in read:
@@ -767,7 +769,8 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # dismissed row goes last, because it is in no total.
 #
 # ``translate`` keeps the rows that Python reads few, also with 10,000 orders of one
-# amount. A number with a character outside ASCII always goes to Python.
+# amount. LIKE goes first only because it is much faster. A number with a character
+# outside ASCII always goes to Python.
 _FORMS_SQL = text(
     "SELECT g.dedupe_key, g.ref, k.same, k.here FROM email_insights g "
     "CROSS JOIN LATERAL (SELECT "
@@ -777,8 +780,8 @@ _FORMS_SQL = text(
     "AND g.amount = CAST(:amount AS numeric) AND g.fact_type = :fact_type "
     "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
     f"AND {_CLEAR.format(t='g')} "
-    "AND (translate(g.ref, CAST(:no_digit AS text), '') = CAST(:digits AS text) "
-    "OR octet_length(g.ref) <> char_length(g.ref)) "
+    "AND (octet_length(g.ref) <> char_length(g.ref) OR (g.ref LIKE :in_order "
+    "AND translate(g.ref, CAST(:no_digit AS text), '') = CAST(:digits AS text))) "
     "AND (g.dedupe_key = :key OR (k.same AND (k.here "
     f"OR g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[]))))) "
     "ORDER BY k.same DESC, "
@@ -919,10 +922,11 @@ async def _rows_of_number(db: Any, row: dict[str, Any], joins: dict[str, Any]) -
     """The stored rows that hold the order of *row*, a fact with a number and an
     amount. The best one is first (:data:`_FORMS_SQL`)."""
     form = number_form(row["fact_type"], row["ref"])
+    digits = re.sub(r"[^1-9]", "", form)
     found = (await db.execute(_FORMS_SQL, {
         **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
         "key": row["dedupe_key"], "no_digit": _NO_DIGIT,
-        "digits": re.sub(r"[^1-9]", "", form)})).fetchall()
+        "digits": digits, "in_order": "%" + "".join(f"{d}%" for d in digits)})).fetchall()
     return [r for r in found if number_form(row["fact_type"], r.ref) == form]
 
 
