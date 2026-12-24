@@ -14,7 +14,7 @@ Task: 6536. Act 1 is task 6662.
 |---|---|---|
 | 1. The saved versions of a draft: list and restore | BRAIN-4a, task 6662 | 🔨 BUILT, dark (2026-12-23) |
 | The repairs of act 1 before its flip | BRAIN-4b, task 6706 | 🔨 BUILT, dark (2026-12-23) |
-| 2. The run-as consent | BRAIN-4c | open, next |
+| 2. The run-as consent | BRAIN-4c, task 6719 | 🔨 BUILT, dark (2026-12-24) |
 
 ### Act 1, the saved versions
 
@@ -35,11 +35,29 @@ A restore changes the draft only. The live app changes at a publish.
 
 ### Act 2, the run-as consent
 
-A mode on the tools of the pack `studio-approvals`, over the two routes of STU-B6c-3. It adds no tool. It needs its own audit.
+An owner can name a member on an org or group install (`run_as`). A run of the app with no person in it then reads as that member, after the member consents. The member now answers in the chat too.
+
+**What a member sees.** The member asks "which apps run as me?". Mira lists the apps that name the member, with the scope, who named them and the answer now. The member then gives the consent, declines, or takes the consent back. One card shows each time.
+
+1. **No new tool.** `studio_list_approvals` adds the `run_as` keys. `studio_install_package` takes `act` `consent` or `withdraw`. A decline is a withdraw before a consent. No route changes.
+2. **The list.** A member with no `studio:publish` reads their own waits, and the refusal of the approvals moves to `approvals_refused`. The list shows 10 apps, the waits first, and counts the rest.
+3. **The flag.** Only `GET /studio/run-as/consent` checks `STUDIO_RUN_AS_CONSENT_ORGS`. So each write reads it first. With the flag off, no card shows and nothing is sent.
+4. **The card.** Code builds it from the reads of the call. It names the app, the scope, who named the member, and the member. It says that runs read with the access of the member. It says that the consent holds for later versions and has no end date. It says how to take the consent back.
+5. **The write.** Only `approved` writes. The tool reads the list again after the yes. A new namer, member, scope, time or state stops the write.
+6. **The misses.** No app, another member, another organization, another scope and the closed flag get one sentence.
+7. **The words.** The pack loads on "consent" and "as me" only beside an app of the member. The name of a Metorite app does not load it.
+
+**The limits.**
+
+- A race stays between the second read and the write. The route compares the member under its lock, and not the namer. So a person who names the same member again in that moment gets the consent.
+- The list holds the installs that the member sees now. A member who left the group cannot withdraw in the chat. The run already refuses that member.
+- An open page of the app shows the new answer after a reload.
+- A WhatsApp chat and a run with no person show no card, so nothing changes.
 
 ## Not in scope
 
 - Share, unshare, uninstall and the sidebar pin. Rows [SHARE-3a](SHARE-3a.md) and [SHARE-3b](SHARE-3b.md) hold them.
+- The choice of the run-as member, and a consent for each version.
 - The code right. Task 5031 holds answer (b), but [J7](J7.md) says that no chat tool writes it. Amend J7 first.
 - The CSV import. Its route takes only a direct click of a person, so it needs its own design.
 - The step label of the tool in the chat, and the refresh of an open Studio page after a restore. Both are frontend files.
@@ -51,7 +69,9 @@ A mode on the tools of the pack `studio-approvals`, over the two routes of STU-B
 3. Only `approved` sends the POST. Declined, timed out and no person present change nothing, and the answer says so.
 4. `draft_changed`, `revert_drops_live`, the 403 of the code right and the 404 of the flag change nothing. The answer carries the text of the server.
 5. Another member and another organization get the answer of an app that does not exist.
-6. The two revision routes are `COVERED` in `chat_parity.py`, and `DEBT_CEILING` of studio is 11. Act 2 takes it to 9.
+6. The two revision routes are `COVERED` in `chat_parity.py`, and `DEBT_CEILING` of studio was 11 after act 1.
+7. The two run-as rows are `COVERED`, and `DEBT_CEILING` of studio is 9.
+8. Only the named member changes the stamp and the audit row, after one card and a second read.
 
 ## Verify with
 
@@ -59,7 +79,8 @@ A mode on the tools of the pack `studio-approvals`, over the two routes of STU-B
 export METORITE_SCRATCH_SLOT=<slot>
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest -q tests/unit/test_studio_revision_tool.py tests/unit/test_studio_revision_tool_r8.py tests/unit/test_studio_revision_routes_r8.py
+timeout 900 uv run pytest -q tests/unit/test_studio_run_as_tool.py tests/unit/test_studio_run_as_tool_r8.py
 timeout 900 uv run pytest -q tests/unit/test_chat_parity.py tests/unit/test_tool_packs_choice.py tests/unit/test_tool_packs_registry.py tests/unit/test_studio_split_matrix.py tests/unit/test_read_tool_paging.py
 ```
 
-Fences (R7): `tests/unit/test_studio_revision_tool.py` and `tests/unit/test_studio_revision_tool_r8.py` (R8). Each file names its mutations.
+Fences (R7): `tests/unit/test_studio_revision_tool.py` and `tests/unit/test_studio_revision_tool_r8.py` (R8) for act 1, `tests/unit/test_studio_run_as_tool.py` and `tests/unit/test_studio_run_as_tool_r8.py` (R8) for act 2. Each file names its mutations.

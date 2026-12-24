@@ -8330,16 +8330,18 @@ async def studio_list_approvals() -> dict[str, Any]:
     Only a holder of studio:publish reads it. Each row gives the package id,
     the name, the version, the owner, who asked and when, the manifest hash
     and the start of the manifest. Use the package id and the version with
-    studio_approve or studio_reject.
+    studio_approve or studio_reject. Each member also gets run_as: the
+    installed apps that name the member to run as them, and the answer.
     """
+    waits = await _run_as_waits()
     try:
         reply, rows = await _pending_rows()
     except _Refused as exc:
-        return _refusal(str(exc))
+        return _with_run_as(_refusal(str(exc)), waits)
     if not reply.ok:
-        return _review_fail(reply, "read", _NOT_OPEN)
+        return _with_run_as(_review_fail(reply, "read", _NOT_OPEN), waits)
     if rows is None:
-        return _refusal(_APV_SHAPE)
+        return _with_run_as(_refusal(_APV_SHAPE), waits)
     from acb_skills.untrusted import UntrustedFrame
 
     every, shown = _shown_approvals(rows)
@@ -8348,7 +8350,7 @@ async def studio_list_approvals() -> dict[str, Any]:
     hidden = any("hidden" in row for row in shown)
     # The names, the owners and the manifests are text of other members, so the rows sit in a frame.
     frame = UntrustedFrame.new()
-    return _result(True, [], [], count=len(shown), truncated=cut,
+    return _result(True, [], [], **waits, count=len(shown), truncated=cut,
                    approvals=frame.wrap("STUDIO APPROVALS", _approvals_text(shown)),
                    note=frame.note(_APV_LIST_NOTE + (_APV_LIST_CUT if cut else "")
                                    + (_APV_LIST_NONE if every and not shown else "")
@@ -9915,7 +9917,8 @@ def _installed(reply: _Reply, pid: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 @annotate(read_only=False, destructive=False, idempotent=False, open_world=False)
-async def studio_install_package(package_id: str, scope: str) -> dict[str, Any]:
+async def studio_install_package(package_id: str, scope: str,
+                                 act: str = "install") -> dict[str, Any]:
     """Install the live version of your app for the whole organization or for one group.
 
     Call it only when the member asks, in this chat, to install that app at
@@ -9928,13 +9931,23 @@ async def studio_install_package(package_id: str, scope: str) -> dict[str, Any]:
     approval. Only the owner of the app installs, with studio:publish. The
     server checks each right, and a refusal gives its own text. Your own
     private install comes with each publish.
+
+    With act consent, the member lets an installed app that names them run as
+    them. With act withdraw, the member declines, or takes the consent back.
+    Take the id and the scope from run_as of studio_list_approvals. Each one
+    ALWAYS shows one card, and installs nothing.
     """
+    what = str(act or "").strip().lower()
+    if what not in ("install", *RUN_AS_ACTS):
+        return _refusal(_RUN_BAD_ACT)
     pid = _skill_path(package_id)
     if pid is None:
         return _refusal(_INS_NO_ID)
     at = _install_scope(scope)
     if at is None:
         return _refusal(_INS_BAD_SCOPE, status=422, code="bad_scope")
+    if what != "install":
+        return await _run_as_answer(pid, at, what == "consent")
     try:
         held, body = await _install_card(pid, at)
         if held is not None:
@@ -9956,6 +9969,207 @@ async def studio_install_package(package_id: str, scope: str) -> dict[str, Any]:
         out["note"] = _INS_VERSION_MOVED
         return out
     return _install_fail(reply, decision="approved")
+
+
+# ── The run-as consent (WS-STU BRAIN-4c, ai_studio_rows/BRAIN-4.md, act 2) ───
+#
+# An org or group install can name a member. A run of the app with no person in
+# it then reads as that member (``invoke.run_as_read``), after the member
+# consents. ``studio_list_approvals`` shows the installs that name the member.
+# ``studio_install_package`` with ``act`` ``consent`` or ``withdraw`` answers.
+#
+# * ⚠️ The list ``GET /studio/run-as/consent`` is the ONE gate of the flag
+#   ``STUDIO_RUN_AS_CONSENT_ORGS``: the POST and the DELETE do not check it. So
+#   each write reads the list first, and it stops when the list answers no row.
+# * Each write shows ONE card (:func:`_decide`) in every chat, from the row and
+#   the package read of this call, never from text of the model.
+# * After the yes, the tool reads the row again. A new namer, a new time or a
+#   new state stops the write. The route compares the MEMBER under its lock,
+#   but not the namer, so a change between that read and the write can pass.
+# * Each miss gives ONE sentence: no app, another member, another org, another
+#   scope and the closed flag read the same.
+#
+# Fences: ``tests/unit/test_studio_run_as_tool.py`` and its R8 twin.
+
+RUN_AS_ACTS = ("consent", "withdraw")
+#: The most installs that one list shows. A count tells the rest.
+MAX_RUN_AS_ROWS = 10
+
+_RUN_BAD_ACT = "act is install, consent or withdraw. Nothing changed."
+_RUN_MISS = ("No installed app with this id names you at this scope to run as you, or the consent "
+             "is not open for your organization. Nothing changed.")
+_RUN_UNREAD = "Your run-as consents could not be read. Nothing changed. Try again."
+_RUN_SHAPE = "The run-as consent answered in a shape that this tool cannot read. Nothing changed."
+_RUN_NO_NAME = "The name of the app could not be read, so no card showed. Nothing changed."
+_RUN_HIDDEN = ("The name of this app holds characters that no person sees, so no card showed. "
+               "Nothing changed.")
+_RUN_WONT_FIT = "The consent does not fit on one card. Nothing changed."
+_RUN_CHANGED = ("The app names you in another way than the card showed, so nothing changed. Call "
+                "this tool again for a new card, only when the member asks.")
+_RUN_MAYBE = "The {act} may have worked. List the approvals before you try again."
+_RUN_KEPT = "Nothing changed."
+_RUN_SAME = {True: "You consented to this already. Nothing changed.",
+             False: "You declined this already. Nothing changed."}
+_RUN_DONE = {True: "You consented. A run of this app with no person in it can now read as you.",
+             False: "Your answer is no. A run of this app with no person in it cannot read as you."}
+_RUN_CARD_NOTE = {True: "Approve to let this app run as you. Reject to change nothing.",
+                  False: "Approve to say no: this app does not run as you. Reject to change nothing."}
+_RUN_CARD_ROWS = {
+    True: (("means", "What it means: a run of this app with no person in it reads with your access."),
+           ("later", "Later versions: your consent also holds for later versions of this app."),
+           ("end", "End date: none."),
+           ("back", "To take it back: ask here to withdraw your consent for this app.")),
+    False: (("means", "What it means: a run of this app with no person in it cannot read with your "
+                      "access."),
+            ("back", "To change it: ask here to consent for this app."))}
+_RUN_LIST_NOTE = ("The run_as block holds the installed apps that name the member to run as them. A "
+                  "run of such an app with no person in it reads with the access of the member, "
+                  "after the member consents.")
+_RUN_LIST_UNREAD = "The apps that name the member to run as them could not be read."
+
+
+def _run_as_row(raw: Any) -> dict[str, Any] | None:
+    """One item of the list as the tool reads it, or None for another shape."""
+    if not isinstance(raw, dict) or _skill_path(raw.get("package_id")) is None:
+        return None
+    texts = all(isinstance(raw.get(k), str) and raw[k] for k in ("scope", "run_as"))
+    stamps = all(raw.get(k) is None or isinstance(raw[k], str) for k in ("set_by", "set_at"))
+    marks = all(isinstance(raw.get(k), bool) for k in ("consented", "declined"))
+    return raw if texts and stamps and marks else None
+
+
+def _run_as_scope(scope: str) -> str:
+    return ("the whole organization" if scope == "org"
+            else f"the group {_shown(scope.removeprefix('group:'))}")
+
+
+async def _run_as_named(pid: str, scope: str) -> dict[str, Any]:
+    """The install of *pid* at *scope* that names the member of the run, from
+    the list route. Raise :class:`_Refused` for each other case."""
+    reply = await _send("GET", f"/studio/run-as/consent?package={pid}", None, miss=_RUN_UNREAD)
+    if reply.status == 404:
+        raise _Refused(_RUN_MISS)
+    found = reply.data.get("items") if reply.ok and isinstance(reply.data, dict) else None
+    if not isinstance(found, list):
+        raise _Refused(_RUN_SHAPE if reply.ok else _RUN_UNREAD)
+    me = str(_current_user_email() or "").strip().lower()
+    for raw in found:
+        row = _run_as_row(raw)
+        if row is None:
+            raise _Refused(_RUN_SHAPE)
+        if (_skill_path(row["package_id"]) == pid and row["scope"] == scope and me
+                and row["run_as"].strip().lower() == me):
+            return row
+    raise _Refused(_RUN_MISS)
+
+
+async def _run_as_name(pid: str) -> str | None:
+    """The name of an app that the member sees, or None."""
+    found = await _pkg_get(f"/studio/packages/{pid}")
+    package = _package_of(found) if found.ok else {}
+    name = package.get("name")
+    return name if (_skill_path(package.get("id")) == pid and isinstance(name, str)
+                    and name.strip()) else None
+
+
+async def _run_as_answer(pid: str, scope: str, consent: bool) -> dict[str, Any]:
+    """Read, show the ONE card, read again, then send ONE write (BRAIN-4c)."""
+    asked: dict[str, Any] = {}
+    try:
+        row = await _run_as_named(pid, scope)
+        if row["consented"] if consent else row["declined"]:
+            return _result(True, [], [], package_id=pid, scope=scope, changed=False,
+                           consented=row["consented"], note=_RUN_SAME[consent])
+        name = await _run_as_name(pid)
+        if name is None:
+            return _refusal(_RUN_NO_NAME)
+        if _hidden_in([name, scope, row["set_by"], row["run_as"]]):
+            return _refusal(_RUN_HIDDEN)
+        rows = [("app", f"App: {_shown(name)}"),
+                ("package", f"Package: {pid}"),
+                ("scope", f"Installed for: {_run_as_scope(scope)}"),
+                ("by", f"Who named you: {_shown(row['set_by']) if row['set_by'] else 'not recorded'}"),
+                ("member", f"The member that it runs as: {_shown(row['run_as'])}"),
+                *_RUN_CARD_ROWS[consent]]
+        context = await _card(_RUN_CARD_NOTE[consent], rows, _RUN_WONT_FIT)
+        title = (f"Let the app {_title_name(name)} run as you?" if consent
+                 else f"Take back your consent for the app {_title_name(name)}?" if row["consented"]
+                 else f"Decline to let the app {_title_name(name)} run as you?")
+        decision = await _decide(title, "Only you can give this answer.", context)
+        asked = {"decision": decision}
+        if decision != "approved":
+            return _pkg_not_done(_RUN_KEPT, decision, context, rows)
+        if await _run_as_named(pid, scope) != row:
+            return _refusal(_RUN_CHANGED, **asked)
+        maybe = _RUN_MAYBE.format(act="consent" if consent else "withdraw")
+        # Each path is a literal, so the chat-parity fence reads the route (STU-K1d).
+        if consent:
+            reply = await _send("POST", f"/studio/packages/{pid}/install/run-as/consent",
+                                {"scope": scope}, "consent", maybe)
+        else:
+            reply = await _send("DELETE", f"/studio/packages/{pid}/install/run-as/consent",
+                                {"scope": scope}, "withdraw", maybe)
+    except _Refused as exc:
+        return _refusal(str(exc), **asked)
+    if reply.status >= 500:
+        return _refusal(maybe, status=reply.status, **asked)
+    if reply.status == 404:
+        return _refusal(_RUN_MISS, status=404, **asked)
+    if not reply.ok:
+        return _install_fail(reply, **asked)
+    if not isinstance(reply.data, dict) or reply.data.get("consented") is not consent:
+        return _refusal(maybe, status=reply.status, **asked)
+    return _result(True, [], [], package_id=pid, scope=scope, changed=True, consented=consent,
+                   note=_RUN_DONE[consent], **asked)
+
+
+async def _run_as_waits() -> dict[str, Any]:
+    """The keys that ``studio_list_approvals`` adds for the installs that name the
+    member, or {} when there are none or a switch is off (404). The rows that wait
+    come first. A read that fails says so, and never reads as "none"."""
+    from acb_skills.untrusted import UntrustedFrame
+
+    try:
+        reply = await _send("GET", "/studio/run-as/consent", None, miss=_RUN_LIST_UNREAD)
+    except _Refused as exc:
+        return {"run_as_note": str(exc)}
+    if reply.status in (403, 404):
+        return {}
+    found = reply.data.get("items") if reply.ok and isinstance(reply.data, dict) else None
+    if not isinstance(found, list):
+        return {"run_as_note": _RUN_LIST_UNREAD}
+    rows = sorted((r for r in map(_run_as_row, found) if r is not None),
+                  key=lambda r: r["consented"] or r["declined"])
+    if not rows:
+        return {}
+    first, left = first_names(rows, MAX_RUN_AS_ROWS)
+    shown = []
+    for row in first:
+        pid = str(_skill_path(row["package_id"]))
+        try:
+            name = await _run_as_name(pid)
+        except _Refused:
+            name = None
+        shown.append({
+            "package_id": pid, "name": None if name is None else _title_name(name),
+            "scope": _apv_text(row["scope"], 120), "named_by": _apv_text(row["set_by"], 120),
+            "named_at": _apv_text(row["set_at"], 40),
+            "answer": "consented" if row["consented"] else "declined" if row["declined"] else "waits"})
+    more = left or reply.data.get("truncated") is True
+    frame = UntrustedFrame.new()
+    return {"run_as_count": len(rows), "run_as_left_out": left,
+            "run_as": frame.wrap("STUDIO RUN AS", _approvals_text(shown)),
+            "run_as_note": frame.note(_RUN_LIST_NOTE + (" More apps name the member than this list "
+                                                        "shows." if more else ""))}
+
+
+def _with_run_as(out: dict[str, Any], waits: dict[str, Any]) -> dict[str, Any]:
+    """The answer *out* of the approvals with the keys of :func:`_run_as_waits`. A
+    member with no ``studio:publish`` still reads their own waits, so the refusal of
+    the approvals then moves to ``approvals_refused``."""
+    if out["ok"] or "run_as" not in waits:
+        return {**out, **waits}
+    return _result(True, [], [], approvals_refused=out["errors"][0]["message"], **waits)
 
 
 # ── The ask of an admin to connect (STU-I8b-2, task 3298) ───────────────────
