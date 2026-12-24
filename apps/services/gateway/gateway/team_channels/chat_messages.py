@@ -18,7 +18,8 @@ Rules that must stay true:
 * **``seq`` never leaves this module.** It counts over every org, so it would
   tell one company how much the others write. A caller pages by the id of a
   message, and :func:`_find` looks its pair up.
-* **The same message from two sources shows once** (§5): the same minute, kind
+* **The same message from two sources shows once** (§5), but for a file
+  (§7.15.6 item 7): the same minute, kind
   and text. The row that came in first shows, so a link to it stays good. Two
   equal messages of ONE source are two messages, and both show.
 * The search tests the words and the person OUTSIDE the ``LIMIT`` of each
@@ -132,7 +133,7 @@ def _first(also: str = "") -> str:
     """The id of the same message of another source, when that one came in
     first (§5), or NULL. *also* is one more clause on that first row ``t``.
 
-    A media message is never a double (§7.15.6 item 8). Two photos of one
+    A media message is never a double (§7.15.6 item 7). Two photos of one
     minute have an equal text, and a file belongs to its own message only.
 
     ``p`` is a row of a MATERIALIZED set. ``date_trunc`` is not leakproof, so a

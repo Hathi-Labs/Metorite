@@ -507,17 +507,18 @@ async def put_file(
 def _sync_get(key: str, max_bytes: int) -> bytes:
     try:
         obj = _CREDS.client().get_object(Bucket=_bucket(), Key=key)
+        if int(obj.get("ContentLength") or 0) > max_bytes:
+            obj["Body"].close()
+            raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
+        # The store can also stop in the middle of the body.
+        data = obj["Body"].read(max_bytes + 1)
+        obj["Body"].close()
     except ObjectStoreError:
         raise
     except Exception as exc:
         if _missing(exc):
             raise ObjectNotFound("no object at that key") from None
         raise _fail("get", exc) from None
-    if int(obj.get("ContentLength") or 0) > max_bytes:
-        obj["Body"].close()
-        raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
-    data = obj["Body"].read(max_bytes + 1)
-    obj["Body"].close()
     if len(data) > max_bytes:
         raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
     return data

@@ -11,7 +11,9 @@
 --
 --   * One nullable column with no default, so no row is written again.
 --   * The code before this file writes no `sent_at`. Its row then stands first
---     in the list. The flag TEAM_CHATS_FILES_ORGS is off, so there is no row.
+--     in the list, and a page that ends on it is the last page. The flag
+--     TEAM_CHATS_FILES_ORGS is off, so there is no row. It flips only when the
+--     code of this file runs (§10 of the spec).
 --   * No UPDATE of `team_channel_messages` changes `sent_at`, so the copy stays
 --     true.
 --

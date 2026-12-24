@@ -13,8 +13,10 @@ Rules that must stay true:
   opens no file after that.
 * **The session ends before the bucket is read.** A slow bucket then holds no
   connection of the database.
-* **A request holds a place** from before its session until its answer went out.
-  One file is 16 MB in memory, so :data:`PLACES` of them is the most.
+* **A request holds a place** from before its session until its last part went
+  out. One file is 16 MB in memory, so :data:`PLACES` of them is the most. The
+  answer goes in parts, because the server takes one large part at once and
+  keeps it for a slow reader. After :data:`SEND_S` the answer ends.
 * **A type that a browser can run never shows in the page.** ``files.type_of``
   names the types, and :data:`_SHOWN` picks the ones that may show.
 * **No name of a person is in a query**, because a URL stands in the access log.
@@ -43,54 +45,69 @@ _MAX_ID = 64
 
 # ── The places ──────────────────────────────────────────────────────────────
 
-#: The files that go out at one time, for one org and in the process. The
-#: gateway runs one worker, so the count of the process is the one of the box.
+#: The files that go out at one time, for one member, for one org and in the
+#: process. The gateway runs one worker, so the count of the process is the one
+#: of the box.
+PLACES_A_MEMBER = 2
 PLACES_AN_ORG = 4
 PLACES = 8
 #: The most seconds that a request waits for its place.
 PLACE_WAIT_S = 10.0
 _STEP_S = 0.05
 
-#: The files that go out now, by org. An org with none has no entry.
-_out: dict[str, int] = {}
+#: The most seconds of one answer. It is under the 180 seconds of the proxy.
+SEND_S = 120.0
+#: One part of an answer.
+_PART = 256 * 1024
+
+#: The org and the member of each file that goes out now.
+_out: list[tuple[str, str]] = []
 
 
 class _Place:
     """One place. It goes back once, by the first of :meth:`free` and the end of
     the object."""
 
-    def __init__(self, org: str) -> None:
-        _out[org] = _out.get(org, 0) + 1
-        self.free = weakref.finalize(self, _give_back, org)
+    def __init__(self, who: tuple[str, str]) -> None:
+        _out.append(who)
+        self.free = weakref.finalize(self, _out.remove, who)
 
 
-def _give_back(org: str) -> None:
-    left = _out.get(org, 0) - 1
-    if left > 0:
-        _out[org] = left
-    else:
-        _out.pop(org, None)
+def _full(who: tuple[str, str]) -> bool:
+    return (len(_out) >= PLACES or _out.count(who) >= PLACES_A_MEMBER
+            or sum(org == who[0] for org, _ in _out) >= PLACES_AN_ORG)
 
 
-async def _place(org: str) -> _Place:
+async def _place(org: str, member: str) -> _Place:
+    who = (org, member)
     loop = asyncio.get_running_loop()
     end = loop.time() + PLACE_WAIT_S
-    while _out.get(org, 0) >= PLACES_AN_ORG or sum(_out.values()) >= PLACES:
+    while _full(who):
         if loop.time() >= end:
             raise refuse(503, "busy", "Many files open right now. Try again in a moment.")
         await asyncio.sleep(_STEP_S)
-    return _Place(org)
+    return _Place(who)
 
 
 class _FileResponse(Response):
-    """The bytes of one file. The place goes back when they went out, or when
-    the reader stopped."""
+    """The bytes of one file, in parts. The server takes the next part when the
+    reader took the one before, or stopped. So the place goes back when only one
+    part can still wait."""
 
     place: _Place
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         try:
-            await super().__call__(scope, receive, send)
+            async with asyncio.timeout(SEND_S):
+                await send({"type": "http.response.start", "status": self.status_code,
+                            "headers": self.raw_headers})
+                for at in range(0, len(self.body), _PART):
+                    await send({"type": "http.response.body", "more_body": True,
+                                "body": self.body[at:at + _PART]})
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+        except TimeoutError:
+            # The answer is not complete, so the server closes the connection.
+            _log.info("team_chats.file_send_slow")
         finally:
             self.place.free()
 
@@ -182,7 +199,7 @@ async def _bytes(org: str, found: files.OpenedFile) -> bytes:
 
 async def _open(user: UserContext, chat_id: str, file_id: str) -> Response:
     org = str(user.organization_id)
-    place = await _place(org)
+    place = await _place(org, (user.email or "").lower())
     try:
         async with tenant_session() as db:
             channel = await readable(db, user, chat_id)

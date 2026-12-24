@@ -109,9 +109,6 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `too_large` | 413 | "This file is too big. Export the chat again, and choose Without media." |
 | `too_many_messages` | 413 | "This group has too many messages. We can take 100,000 at most." |
 | `no_messages` | 422 | "There are no WhatsApp messages in this file. Export the chat again, and choose the new file." |
-| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget, the end of the period or a Disconnect removes it. |
-| `no_bytes` | 409 | Metorite has the message and not the file. `state` says why: `too_large` (over 16 MB), `org_full` (the company is at its limit) or `failed`. |
-| `store_failed` | 503 | The bucket is off or does not answer. The log line is `team_chats.file_read_failed`. |
 | `no_file`, `bad_form` | 422, 400 | Choose the file from the phone first. Try again. |
 | `date_order_unknown` | 409 | "We need to know how this phone writes a date." The admin picks the order in the dialog. |
 | `bad_timezone`, `bad_date_order` | 422 | Change the time zone or the date, and try again. |
@@ -123,6 +120,15 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `zip_bad`, `zip_encrypted`, `zip_no_chat`, `zip_many_chats` | 422 | The file is damaged, has a password, holds no chat, or holds more than one chat. Export the group again. |
 | `unknown_reader`, `inactive_reader`, `no_readers` | 422 | A person on the list is not an active member, or the list is empty. |
 | `store_failed` | 503 | "That did not save. Try again in a minute." |
+
+The codes of the files of a group (`team_chats.md` §7.15.6). `team_chats.file_send_slow` means that a reader did not take a file in 120 seconds.
+
+| Code | Status | What it means |
+|---|---|---|
+| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget, the end of the period or a Disconnect removes it. |
+| `no_bytes` | 409 | Metorite has the message and not the file. `state` says why: `too_large` (over 16 MB), `org_full` (the company is at its limit) or `failed`. |
+| `store_failed` | 503 | The bucket is off or does not answer. The log line is `team_chats.file_read_failed`. |
+| `busy` | 503 | Too many files open at one time: 2 for a member, 4 for a company, 8 in total. Try again in a moment. |
 
 ## 6a. Connect WhatsApp: the settings and the door (TC-WA-1)
 

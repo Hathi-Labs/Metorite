@@ -27,6 +27,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -301,6 +302,22 @@ class _Stall:
 
     def free(self) -> None:
         self._go_on.set()
+
+
+async def test_a_store_that_stops_in_the_middle_of_a_body_is_a_store_error(
+        cfg, org_a, monkeypatch) -> None:
+    """FILES-2 (task 6748). The headers came, and then the read fails. The
+    caller gets the error of the seam, with no word of the client in it."""
+    class Client:
+        def get_object(self, **_kw: Any) -> dict[str, Any]:
+            def read(_n: int) -> bytes:
+                raise TimeoutError("read timed out at https://secret.example")
+            return {"ContentLength": 3, "Body": SimpleNamespace(read=read, close=lambda: None)}
+
+    monkeypatch.setattr(store, "_CREDS", SimpleNamespace(client=Client))
+    with pytest.raises(store.ObjectStoreError) as got:
+        await store.get_bytes(f"{ORG_A}/studio-files/{uuid.uuid4().hex}")
+    assert "secret.example" not in str(got.value)
 
 
 def _stalled_call(op: str, stall: _Stall, monkeypatch) -> Any:

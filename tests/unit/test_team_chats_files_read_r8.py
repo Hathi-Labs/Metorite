@@ -10,7 +10,8 @@ the signed door, and each read goes through the gateway app as a member.
 | F3 | a page misses or repeats a file | ``test_the_list_gives_each_file_once`` |
 | F4 | ``_first`` hides a media message | ``test_a_media_message_is_never_a_double`` |
 | F5 | the bucket is read inside the session | ``test_a_slow_bucket_holds_no_session`` |
-| F6 | a place does not go back, or there is no cap | ``test_the_places`` |
+| F6 | a place does not go back, or a cap is gone | ``test_the_places``, ``test_the_caps`` |
+| F9 | the body is the last message of the answer | ``test_a_slow_reader_holds_its_place`` |
 | F7 | a type that a browser runs shows in the page | ``test_the_headers_of_each_type`` |
 | F8 | the list reads no index | ``test_the_list_uses_its_index`` |
 
@@ -24,6 +25,7 @@ Without the database each R8 test SKIPS, and a skip is not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -93,6 +95,99 @@ def test_the_headers_of_each_type(mime, name, how, sandbox) -> None:
         assert 'filename="file.jpg"' in got["Content-Disposition"]
 
 
+@pytest.fixture
+def places(monkeypatch) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    monkeypatch.setattr(file_reads, "_out", out)
+    monkeypatch.setattr(file_reads, "PLACE_WAIT_S", 0.1)
+    return out
+
+
+async def _refused(org: str, member: str) -> bool:
+    try:
+        (await file_reads._place(org, member)).free()
+    except Exception as exc:
+        assert exc.detail["code"] == "busy"
+        return True
+    return False
+
+
+async def test_the_caps(places) -> None:
+    """2 for a member, 4 for an org and 8 for the process."""
+    held = [await file_reads._place("a", "x") for _ in range(2)]
+    assert (await _refused("a", "x"), await _refused("a", "y")) == (True, False)
+    held += [await file_reads._place("a", "y") for _ in range(2)]
+    assert (await _refused("a", "z"), await _refused("b", "x")) == (True, False)
+    held += [await file_reads._place("b", m) for m in ("x", "x", "y", "y")]
+    assert await _refused("c", "x"), "the ninth place"
+    held.pop().free()
+    assert not await _refused("c", "x")
+    held.clear()
+    assert places == [], "a place that nobody frees goes back with its object"
+
+
+async def _held_answer(size: int = 16 * 1024 * 1024) -> Any:
+    answer = file_reads._FileResponse(b"x" * size)
+    answer.place = await file_reads._place("a", "x")
+    return answer
+
+
+async def _until(done: Any) -> None:
+    async with asyncio.timeout(10):
+        while not done():
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("stops", [False, True])
+async def test_a_slow_reader_holds_its_place(places, stops) -> None:
+    """Through the real server and a real socket. The server takes a last
+    message at once, and then 16 MB waits in memory with no place."""
+    import uvicorn
+
+    answer = await _held_answer()
+    server = uvicorn.Server(uvicorn.Config(
+        answer, host="127.0.0.1", port=0, lifespan="off", log_config=None))
+    serving = asyncio.create_task(server.serve())
+    try:
+        await _until(lambda: server.started)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert b"content-length: 16777216" in head.lower()
+        await asyncio.sleep(0.5)
+        assert places == [("a", "x")], "the file still waits in memory"
+        if stops:
+            writer.transport.abort()
+        else:
+            assert len(await reader.read(-1)) == 16 * 1024 * 1024
+            writer.close()
+        await _until(lambda: places == [])
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(serving, 10)
+
+
+async def test_an_answer_ends_after_its_time(places, monkeypatch) -> None:
+    monkeypatch.setattr(file_reads, "SEND_S", 0.1)
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+        if len(sent) == 3:
+            await asyncio.Event().wait()
+
+    await (await _held_answer())({"type": "http"}, None, send)
+    assert places == [] and sent[-1]["more_body"] is True, "no end that looks whole"
+
+    async def gone(_message: Any) -> None:
+        raise OSError("the reader went away")
+
+    with pytest.raises(OSError):
+        await (await _held_answer(1))({"type": "http"}, None, gone)
+    assert places == []
+
+
 # ── The world ───────────────────────────────────────────────────────────────
 
 class Bucket(intake.Bucket):
@@ -137,7 +232,7 @@ def wa(ns, monkeypatch):  # noqa: F811 - a fixture
 
     monkeypatch.setattr(daily_cap, "reserve", reserve)
     monkeypatch.setattr(daily_cap, "used", used)
-    monkeypatch.setattr(file_reads, "_out", {})
+    monkeypatch.setattr(file_reads, "_out", [])
     _admin(ns.p, ns.a, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
                        "VALUES (CAST(:o AS uuid), 'connected', :d)", d=kit.DEVICE_A)
     yield ns
@@ -213,7 +308,7 @@ async def test_only_a_named_reader_gets_a_file(wa) -> None:
     _admin(wa.p, wa.a, "DELETE FROM team_channel_readers WHERE organization_id = CAST(:o AS uuid)")
     assert _code(await _files(wa, chat)) == "no_chat", "a former reader"
     assert _code(await _open(wa, chat, fid)) == "no_chat"
-    assert file_reads._out == {}
+    assert file_reads._out == []
 
 
 @_DB_GATE
@@ -283,7 +378,7 @@ async def test_a_file_with_no_bytes_and_a_bucket_that_fails(wa) -> None:
     key = next(iter(wa.bucket.objects))
     for secret in (kit.SECRET_TEXT, key, chat, "Offer.pdf", "Asha"):
         assert secret not in json.dumps(logs, default=str)
-    assert file_reads._out == {}
+    assert file_reads._out == []
 
 
 # ── The list ────────────────────────────────────────────────────────────────
@@ -357,31 +452,18 @@ async def test_a_slow_bucket_holds_no_session(wa, monkeypatch) -> None:
 @_DB_GATE
 async def test_the_places(wa, monkeypatch) -> None:
     """Four files of one org at one time. The next one waits, and then it is a
-    503. Each place goes back, also when the reader stops."""
+    503."""
     monkeypatch.setattr(file_reads, "PLACE_WAIT_S", 0.3)
     chat = await intake._link(wa)
     await _share(wa, "M1", PDF)
     fid = (await _files(wa, chat)).json()["files"][0]["id"]
-    held = [await file_reads._place(wa.a) for _ in range(file_reads.PLACES_AN_ORG)]
+    held = [await file_reads._place(wa.a, m) for m in ("x", "x", "y", "y")]
     got = await _open(wa, chat, fid)
     assert (got.status_code, _code(got), got.headers["retry-after"]) == (503, "busy", "5")
-    other = [await file_reads._place(wa.b) for _ in range(file_reads.PLACES_AN_ORG)]
-    assert sum(file_reads._out.values()) == file_reads.PLACES
-    other.clear()
     held.pop().free()
     assert (await _open(wa, chat, fid)).status_code == 200
     held.clear()
-    assert file_reads._out == {}
-
-    answer = file_reads._FileResponse(b"x")
-    answer.place = await file_reads._place(wa.a)
-
-    async def gone(_message: Any) -> None:
-        raise OSError("the reader went away")
-
-    with pytest.raises(OSError):
-        await answer({"type": "http", "method": "GET", "headers": []}, None, gone)
-    assert file_reads._out == {}
+    assert file_reads._out == []
 
 
 @_DB_GATE

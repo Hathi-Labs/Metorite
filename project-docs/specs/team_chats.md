@@ -1068,10 +1068,11 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 1. **One rule.** Both routes ask `readable(db, user, chat_id)`, the rule of the messages. No right widens it, so an admin who is no reader gets the 404. For a reader of the group, a file of another group, a removed file and an unknown id give one 404 with `no_file`.
 2. **`GET /team-chats/{id}/files`.** The files of one group, by the time of their message, newest first, 50 on a page.
    - It takes `kind`, `after` and `before` (two times, as in the search) and `before_id`, the id of the last file. It takes no name of a person, because a URL stands in the access log (§7.2). An unknown `before_id` gives the 404 `no_file`.
-   - The answer is `{"files": [file], "more": bool}`. A `file` holds `id`, `message_id`, `sent_at`, `sender`, `state`, `kind`, `mime`, `name` and `size`. The last four can be null. A filter by `kind` gives stored files only. No answer holds the key of the object or the bytes.
+   - The answer is `{"files": [file], "more": bool}`. A `file` holds `id`, `message_id`, `sent_at`, `sender`, `state`, `kind`, `mime`, `name` and `size`. `sender`, `kind`, `mime`, `name` and `size` can be null. A filter by `kind` gives stored files only. No answer holds the key of the object or the bytes.
    - The order needs the time of the message on the row of the file. Migration 830 adds `team_channel_files.sent_at`, and `files.put` copies it. The index is `(organization_id, channel_id, sent_at DESC, id DESC)`.
 3. **`GET /team-chats/{id}/files/{file_id}/content`.** The bytes.
-   - A request takes one of 4 places of the org and of 8 places in total before it opens a session. It gives the place back when the answer ends. After 10 seconds with no place, it gives 503 `busy`.
+   - A request takes a place before it opens a session: 2 for a member, 4 for an org and 8 in total. After 10 seconds with no place, it gives 503 `busy`. Two members with slow lines can hold all the places of their org, and two orgs can hold all 8.
+   - The answer goes in parts of 256 KB. The next part goes when the reader took the one before. The place goes back after the last part, or when the reader stops. An answer ends after 120 seconds.
    - One session checks the reader and reads the row. It ends before the bucket is read with `object_store.get_bytes`.
    - A file with no bytes gives 409 `no_bytes` with its `state`. An object that is gone gives 404 `no_file`. A bucket that is off or does not answer gives 503 `store_failed`.
    - The route answers no part of a file, and it never gives a URL of the bucket.
@@ -1090,7 +1091,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 4. After each cause of §7.15.4, the list and the content do not give the file.
 5. An HTML file and an SVG file come as a download of `application/octet-stream`. Each answer has the headers of item 4, and a PDF is `inline` with no Content-Security-Policy.
 6. An export row and the live row of one photo both show, made by the real parser and the real door. Only the live row holds the file. Two photos of one person in one minute each hold their own file. A live photo with the caption `<Media omitted>` shows beside an export row of the same minute. The search finds a file by its name, and its row holds `file`.
-7. The content route holds no session while it reads the bucket. A place goes back also when the reader stops.
+7. The content route holds no session while it reads the bucket. A slow reader holds its place until the last part. A place goes back also when the reader stops, and after the time limit.
 8. The pages of the list give each file one time, also with many files of one time. As the app role on 200,000 messages and 25,000 files, an EXPLAIN shows the index.
 9. The proxy passes a photo byte for byte with its headers, and a refusal as JSON (`route.test.ts`).
 10. A bucket that is off or fails gives 503, and each state with no bytes gives 409.
@@ -1144,7 +1145,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
-- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device and one file of 16 MB. Nobody measured a connected device yet.
+- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device and one file of 16 MB. Nobody measured a connected device yet.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
 - The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone. The test is: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
 
