@@ -8,6 +8,7 @@ Spec: ``project-docs/specs/team_chats.md`` §7.15.3 item 6. Code:
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import re
 import zipfile
@@ -59,7 +60,7 @@ _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 20
     (b"he\0llo", "note.txt", ("document", files.OCTETS)),
     (b"\xff\xfe\x00", "note.txt", ("document", files.OCTETS)),
     (b"unknown", None, ("document", files.OCTETS)),
-])
+], ids=itertools.count())
 def test_the_type_comes_from_the_bytes(data, name, expected) -> None:
     assert files.type_of(data, name) == expected
 

@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §7.15. Code:
 ``gateway/team_channels/files.py``, ``gateway/routes/team_chats/group_files.py``
-and ``gateway/routes/team_chats/wa_door.py``. Migration 824.
+and ``gateway/routes/team_chats/wa_door.py``. Migration 825.
 
 Each request goes through the REAL gateway app and a REAL Postgres, sealed and
 signed by ``_wa_door_kit.py``. The object store is a fake in memory.
@@ -16,12 +16,16 @@ Mutation table (R7).
 | M3 | ``_record`` skips the link, the device or the flag | ``test_a_change_during_the_put_leaves_no_row_and_no_object`` |
 | M4 | ``take`` keeps the object with no row | the same test |
 | M5 | ``apply_change`` keeps the file | ``test_each_cause_takes_the_file`` |
-| M6 | ``unlink_group`` or ``set_disconnected`` keeps the files | the same test |
+| M6 | ``unlink_group`` or the Disconnect keeps the files | the same test |
 | M7 | the trigger writes no key | ``test_the_sweep_deletes_the_object_of_each_removed_file`` |
 | M8 | the brake counts the drops | the same test |
 | M9 | the brake goes | ``test_the_sweep_keeps_many_orphans_and_a_young_one`` |
 | M10 | the caps go | ``test_a_file_over_a_cap_has_a_state_and_no_bytes`` |
 | M11 | the policy of the table goes | ``test_an_org_reads_no_file_of_another_org`` |
+| M12 | ``lock_channel`` goes | ``test_an_unlink_takes_the_group_first`` |
+| M15 | a Disconnect locks a group, or drops the files with the device row held | ``test_a_busy_group_stops_no_disconnect`` |
+| M13 | the guard of an org with no row goes | ``test_a_database_with_no_file_deletes_no_object`` |
+| M14 | the purge has no deadline or runs first | ``test_a_store_that_hangs_holds_no_teardown_and_no_answer`` |
 
 Run (real Postgres)::
 
@@ -98,6 +102,7 @@ class Bucket:
         self.objects: dict[str, tuple[bytes, datetime]] = {}
         self.during: Any = None
         self.put_fault = self.delete_fault = False
+        self.tries = 0
 
     async def put(self, app: str, data: bytes, *, organization_id: str, **_kw: Any) -> Any:
         assert self.on, "a put with the store off"
@@ -111,6 +116,7 @@ class Bucket:
 
     async def delete(self, key: str, *, organization_id: str) -> None:
         assert key.startswith(f"{organization_id}/team-chats/")
+        self.tries += 1
         if self.delete_fault:
             raise object_store.ObjectStoreError(kit.SECRET_TEXT)
         self.objects.pop(key, None)
@@ -354,8 +360,23 @@ async def _unlink(w: Any) -> None:
 
 
 async def _disconnect(w: Any) -> None:
-    async with kit.bound(w.dsn, w.a) as db:
-        assert await wa_link.set_disconnected(db)
+    """The route of the page, with a service that logs out."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.team_chats import whatsapp
+
+    async def fine(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(whatsapp.wa_control, "logout", fine)
+        patch.setattr(whatsapp, "_status", fine)
+        patch.setattr(whatsapp, "record_admin_change", lambda *_a: None)
+        async with tenant_engine_scope(w.dsn):
+            token = bind_tenant(w.a)
+            try:
+                await whatsapp._disconnect(SimpleNamespace(email=_email("admin")))
+            finally:
+                release_tenant(token)
 
 
 async def _archive(w: Any) -> None:
@@ -497,6 +518,84 @@ async def test_the_sweep_keeps_many_orphans_and_a_young_one(ns) -> None:
 
 
 @_DB_GATE
+async def test_a_database_with_no_file_deletes_no_object(ns) -> None:
+    """A reduced copy, or a restore that lost the rows: one old object stays."""
+    lone = ns.bucket.orphan(ns.a, timedelta(days=2))
+    assert await _sweep(ns) == 0 and set(ns.bucket.objects) == {lone}
+
+
+@_DB_GATE
+async def test_an_unlink_takes_the_group_first(ns) -> None:
+    """The order of the locks (§7.15.4). A removal of the group holds the group
+    and a file, and then it needs the link. With another order the two deadlock."""
+    from acb_common.db import tenant_session
+
+    cid = await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            other = asyncio.create_task(_unlink(ns))
+            await asyncio.sleep(0.4)
+            assert not other.done()
+            assert await files.drop_channel(db, cid) == 1
+            assert await wa_link.open_link(db, kit.GROUP, lock=True) is not None
+        await asyncio.wait_for(other, 10)
+    assert _rows(ns) == []
+
+
+@_DB_GATE
+async def test_a_busy_group_stops_no_disconnect(ns) -> None:
+    """An import holds the group for minutes. An ingest holds a file, and then
+    it needs the device row. The number is out already, so neither one may stop
+    the Disconnect or deadlock with it."""
+    from acb_common.db import tenant_session
+
+    cid = await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            await asyncio.wait_for(_disconnect(ns), 4)
+        assert _rows(ns) == []
+    kit.admin(ns.p, ns.a, "UPDATE team_chat_wa_devices SET state = 'connected', device_jid = :d "
+                          "WHERE organization_id = CAST(:o AS uuid)", d=kit.DEVICE_A)
+    await _send(ns)
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            assert await files.drop_channel(db, cid) == 1
+            other = asyncio.create_task(_disconnect(ns))
+            await asyncio.sleep(0.4)
+            await asyncio.wait_for(wa_link.touch(db, kit.DEVICE_A), 1)
+        await asyncio.wait_for(other, 10)
+    assert _rows(ns) == []
+
+
+@_DB_GATE
+async def test_a_disconnect_ends_when_its_files_stay(ns, monkeypatch, capsys) -> None:
+    """Three tries, one error line, and the number is out."""
+    await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    tries: list[int] = []
+
+    async def fault(_db: Any) -> int:
+        tries.append(1)
+        raise RuntimeError("SECRET")
+
+    monkeypatch.setattr(files, "drop_all", fault)
+    await _disconnect(ns)
+    assert len(tries) == 3 and len(_rows(ns)) == 1
+    async with kit.bound(ns.dsn, ns.a) as db:
+        assert (await wa_link.status(db)).state == "disconnected"
+    out = capsys.readouterr().out
+    assert "files_kept_after_disconnect" in out and "SECRET" not in out
+
+
+@_DB_GATE
 async def test_the_loop_sweeps_the_files_also_when_one_org_fails(ns, monkeypatch) -> None:
     from gateway.routes.whatsapp import org_events
 
@@ -509,27 +608,76 @@ async def test_the_loop_sweeps_the_files_also_when_one_org_fails(ns, monkeypatch
             raise object_store.ObjectStoreError("down")
         return 1
 
+    async def messages(_org: str) -> int:
+        seen.append("messages")
+        return 0
+
     seen: list[str] = []
+    monkeypatch.setattr(sweep, "sweep_org", messages)
     monkeypatch.setattr(org_events, "_organization_ids", orgs)
     monkeypatch.setattr(group_files, "sweep_objects", one)
     async with tenant_engine_scope(ns.dsn):
         await sweep.sweep_once()
-    assert seen == [ns.b, ns.a]
+    assert seen == ["messages", "messages", ns.b, ns.a]
 
 
-async def test_the_purge_of_an_org_takes_its_objects(monkeypatch) -> None:
-    """No later sweep visits the org, so the purge door deletes them."""
-    bucket, org, other = Bucket(), str(uuid.uuid4()), str(uuid.uuid4())
+@pytest.fixture
+def loose(monkeypatch):
+    """The bucket with no database."""
+    bucket = Bucket()
     monkeypatch.setattr(object_store, "enabled", lambda: bucket.on)
     monkeypatch.setattr(object_store, "delete", bucket.delete)
     monkeypatch.setattr(object_store, "list_keys", bucket.list)
+    return bucket
+
+
+async def test_the_purge_of_an_org_takes_its_objects(loose) -> None:
+    """No later sweep visits the org, so the purge door deletes them."""
+    org, other = str(uuid.uuid4()), str(uuid.uuid4())
     for _ in range(30):
-        bucket.orphan(org, timedelta(0))
-    kept = bucket.orphan(other, timedelta(0))
-    bucket.delete_fault = True
-    assert await group_files.purge_objects(org) == 0
-    bucket.delete_fault = False
-    assert await group_files.purge_objects(org) == 30 and set(bucket.objects) == {kept}
+        loose.orphan(org, timedelta(0))
+    kept = loose.orphan(other, timedelta(0))
+    loose.delete_fault = True
+    assert await group_files.purge_objects(org) == {"deleted": 0, "complete": False}
+    assert loose.tries == group_files.MAX_PURGE_FAILURES
+    loose.delete_fault = False
+    assert await group_files.purge_objects(org) == {"deleted": 30, "complete": True}
+    assert set(loose.objects) == {kept}
+    loose.on = False
+    assert await group_files.purge_objects(other) == {"deleted": 0, "complete": True}
+
+
+@pytest.mark.parametrize(("plans", "expected"), [
+    ([object()], ["mailboxes", "files"]), ([], ["files"])], ids=["mailboxes", "none"])
+async def test_a_store_that_hangs_holds_no_teardown_and_no_answer(
+    loose, monkeypatch, plans, expected,
+) -> None:
+    """The org row is gone, so the plans of the mailboxes live in memory only.
+    The teardown runs first, and the door still answers."""
+    from acb_auth import offboard
+    from gateway.routes import operator
+
+    order: list[str] = []
+
+    async def hang(*_a: Any, **_kw: Any) -> Any:
+        order.append("files")
+        await asyncio.sleep(60)
+
+    async def purge(**_kw: Any) -> dict[str, Any]:
+        return {"organization_id": str(uuid.uuid4()), "before_delete": plans}
+
+    async def teardown(*_a: Any, **_kw: Any) -> Any:
+        order.append("mailboxes")
+        return operator.TeardownCounts()
+
+    monkeypatch.setattr(operator, "_require_operator_token", lambda *_a: None)
+    monkeypatch.setattr(offboard, "purge_tenant_organization", purge)
+    monkeypatch.setattr(operator, "finish_teardowns", teardown)
+    monkeypatch.setattr(object_store, "list_keys", hang)
+    monkeypatch.setattr(group_files, "PURGE_WAIT_S", 0.05)
+    receipt = await operator.purge_organization("acme", "acme", None)
+    assert receipt["files"] == {"deleted": 0, "complete": False}
+    assert "mailboxes" in receipt and order == expected
 
 
 # ── The tenant and the log ──────────────────────────────────────────────────

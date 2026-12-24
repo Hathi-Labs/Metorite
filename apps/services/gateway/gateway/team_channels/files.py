@@ -1,6 +1,6 @@
 """The photos and the files of a linked WhatsApp group (FILES-1a, task 6748).
 
-Spec: ``project-docs/specs/team_chats.md`` §7.15. Migration 824.
+Spec: ``project-docs/specs/team_chats.md`` §7.15. Migration 825.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
 A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
@@ -207,11 +207,38 @@ DELETE FROM team_channel_files
    AND (CAST(:cid AS uuid) IS NULL OR channel_id = CAST(:cid AS uuid))
 """
 
+#: The keys that a file names, or that wait as a drop. One statement reads both
+#: tables, so a row that goes in the middle never makes its key an orphan.
 _NAMED_SQL = f"""
 SELECT object_key
   FROM team_channel_files
  WHERE organization_id = {_BOUND_ORG}
    AND object_key = ANY(CAST(:keys AS text[]))
+ UNION
+SELECT object_key
+  FROM team_channel_file_drops
+ WHERE organization_id = {_BOUND_ORG}
+   AND object_key = ANY(CAST(:keys AS text[]))
+"""
+
+_HOLDS_OBJECTS_SQL = f"""
+SELECT EXISTS (
+    SELECT 1 FROM team_channel_files
+     WHERE organization_id = {_BOUND_ORG}
+       AND object_key IS NOT NULL)
+"""
+
+#: One active group, when it holds a file.
+_LOCK_CHANNEL_SQL = f"""
+SELECT c.id
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.id = CAST(:cid AS uuid)
+   AND EXISTS (
+        SELECT 1 FROM team_channel_files f
+         WHERE f.organization_id = c.organization_id
+           AND f.channel_id = c.id)
+ FOR NO KEY UPDATE OF c
 """
 
 _DROPS_SQL = f"""
@@ -265,21 +292,35 @@ async def drop_deleted(db: Any, channel_id: Any, source: str, key: str) -> int:
     return int(result.rowcount or 0)
 
 
+async def lock_channel(db: Any, channel_id: str) -> None:
+    """Lock the group *channel_id*, when it holds a file. An unlink calls it
+    FIRST. An ingest and a removal of the group lock the group before a file or
+    a link, so none of them waits for an unlink that waits for them. A group
+    with no file is not locked, so an import does not hold up its unlink."""
+    await _execute(db, _LOCK_CHANNEL_SQL, {"cid": channel_id})
+
+
 async def drop_channel(db: Any, channel_id: str) -> int:
     """Delete each file of one group. The messages stay."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": channel_id})).rowcount or 0)
 
 
 async def drop_all(db: Any) -> int:
-    """Delete each file of the bound org. The messages stay."""
+    """Delete each file of the bound org. The messages stay. The caller holds no
+    lock on the device row: an ingest may hold a file and wait for that row."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": None})).rowcount or 0)
 
 
 async def named(db: Any, keys: Sequence[str]) -> set[str]:
-    """The keys of *keys* that a row names."""
+    """The keys of *keys* that a file names, or that wait as a drop."""
     if not keys:
         return set()
     return {str(r[0]) for r in (await _execute(db, _NAMED_SQL, {"keys": list(keys)})).all()}
+
+
+async def holds_objects(db: Any) -> bool:
+    """True when some file of the bound org is in the object store."""
+    return bool((await _execute(db, _HOLDS_OBJECTS_SQL, {})).scalar_one())
 
 
 async def drops(db: Any, limit: int) -> list[str]:

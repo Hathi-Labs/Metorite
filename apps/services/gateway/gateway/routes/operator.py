@@ -326,7 +326,14 @@ async def purge_organization(
     filters and rules, the Google grant, the Graph subscription and the Redis
     keys. The door waits ``TEARDOWN_WAIT_S`` at most, and the receipt carries
     the ``mailboxes`` counts. The plans never reach the receipt.
+
+    **The files of the WhatsApp groups (FILES-1a, team_chats.md §7.15.4).** Their
+    rows went with the org. LAST, after the teardown, the door deletes their
+    objects, for ``PURGE_WAIT_S`` at most. The receipt carries the ``files``
+    count, and ``complete`` is false when objects may stay.
     """
+    from gateway.routes.team_chats.group_files import purge_objects
+
     _require_operator_token(x_operator_token, "purge")
     if confirm != slug:
         raise HTTPException(
@@ -353,14 +360,10 @@ async def purge_organization(
         ) from exc
     plans: list[TeardownPlan] = receipt.pop("before_delete", None) or []
     org_id = receipt.get("organization_id")
-    if org_id:
-        # FILES-1a (team_chats.md §7.15.4): the rows went with the org, and no
-        # sweep visits it again. So its files in the object store go here.
-        from gateway.routes.team_chats.group_files import purge_objects
-
-        await purge_objects(org_id)
     if not plans or not org_id:
         receipt["mailboxes"] = TeardownCounts().model_dump()
+        if org_id:
+            receipt["files"] = await purge_objects(org_id)
         return receipt
     # EM-G11f1c (email_app_master_plan.md §12.3.13.9.2): the same teardown as
     # the member purge, after the commit. It goes LAST, after the log line,
@@ -372,6 +375,7 @@ async def purge_organization(
         org_id, plans, open_session=partial(_tenant_session, org_id),
         stop_loops=True, bump_owners=False)
     receipt["mailboxes"] = mailboxes.model_dump()
+    receipt["files"] = await purge_objects(org_id)
     return receipt
 
 

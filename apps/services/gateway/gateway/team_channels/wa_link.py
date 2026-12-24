@@ -421,11 +421,11 @@ async def touch(db: Any, device: str) -> None:
 async def set_disconnected(db: Any) -> bool:
     """Disconnect the device of the bound org: the state reads
     ``disconnected``, and the row forgets the JID. So no message of the old
-    device comes in after it. The history stays, and each photo and file of
-    the groups goes (§7.15.4). True when a row changed."""
-    changed = (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
-    await files.drop_all(db)
-    return changed
+    device comes in after it. The history stays. True when a row changed.
+
+    The caller deletes the files of the groups after the COMMIT of this one,
+    in a new transaction (``files.drop_all``, §7.15.4)."""
+    return (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
 
 
 async def status(db: Any, member_email: str | None = None) -> DeviceStatus:
@@ -545,6 +545,9 @@ async def unlink_group(db: Any, jid: str) -> bool:
     and each photo and file of the group goes (§7.15.4). True when a link
     ended."""
     group = store.group_jid(jid)
+    link = await open_link(db, group)
+    if link is not None:
+        await files.lock_channel(db, link[0])
     row = (await _execute(db, _UNLINK_SQL, {"jid": group})).first()
     if row is None:
         return False

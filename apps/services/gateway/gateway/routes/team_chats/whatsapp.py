@@ -46,7 +46,7 @@ from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from gateway.db import tenant_session
+from gateway.db import current_tenant, tenant_session
 from gateway.routes.admin._common import record_admin_change
 from gateway.routes.team_chats.core import (
     FEATURE,
@@ -59,7 +59,7 @@ from gateway.routes.team_chats.core import (
     write_session,
 )
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_admin, store, wa_control, wa_link
+from gateway.team_channels import chat_admin, files, store, wa_control, wa_link
 from gateway.team_channels.flags import team_chats_connect_allowed
 from gateway.team_channels.store import TeamChannelError
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
@@ -72,6 +72,8 @@ MAX_BODY_BYTES = 128 * 1024
 MAX_TITLE = 120
 #: The most open holes that the status shows. Each hole of one time is one.
 MAX_HOLES = 5
+#: The tries of a Disconnect to delete the files of the groups.
+FILE_DROP_TRIES = 3
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -401,10 +403,30 @@ async def unlink_whatsapp_group(
 
 # ── Disconnect ──────────────────────────────────────────────────────────────
 
+async def _drop_files() -> None:
+    """Delete each photo and file of the org, after the device row forgot its
+    JID (team_chats.md §7.15.4). No new file comes in after that commit.
+
+    It is its own transaction, because the number is out already. A fault here
+    must not undo that state, and it must not wait for an ingest that waits for
+    the device row. A fault that stays writes one error line for a person.
+    """
+    for left in range(FILE_DROP_TRIES - 1, -1, -1):
+        try:
+            async with write_session(turn=False) as db:
+                await files.drop_all(db)
+            return
+        except Exception as exc:
+            if not left:
+                _log.error("team_chats.files_kept_after_disconnect",
+                           organization_id=current_tenant(), error=type(exc).__name__)
+
+
 async def _disconnect(user: UserContext) -> dict[str, Any]:
     await wa_control.logout()
     async with write_session(turn=False) as db:
         await wa_link.set_disconnected(db)
+    await _drop_files()
     record_admin_change(user.email, "org.team_chat_wa_disconnected", "team_chat_wa:device")
     return await _status(user)
 

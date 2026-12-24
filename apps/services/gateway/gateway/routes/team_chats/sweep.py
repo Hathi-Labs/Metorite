@@ -15,9 +15,9 @@ Rules that must stay true:
   reads the period of the group again, so an admin who makes the period
   longer stops it at once. The SQL is in ``team_channels/chat_admin.py``. The
   package opens no session, so the loop is here.
-* The same pass deletes the objects of the files that went (FILES-1a, §7.15.4).
-  ``group_files.sweep_objects`` holds the rules. A fault of the object store
-  stops no delete of a message.
+* The same pass then deletes the objects of the files that went (FILES-1a,
+  §7.15.4). ``group_files.sweep_objects`` holds the rules. It runs after the
+  messages of every org, so a store that fails or hangs stops no delete there.
 * A log line holds counts and ids only.
 
 The gateway lifespan (``main.py``) starts it and stops it.
@@ -72,12 +72,15 @@ async def sweep_once() -> int:
     from gateway.routes.whatsapp.org_events import _organization_ids
 
     deleted = objects = 0
-    for org in await _organization_ids():
+    orgs = await _organization_ids()
+    for org in orgs:
         try:
             deleted += await sweep_org(org)
         except Exception as exc:
             _log.warning("team_chats.sweep_org_failed", organization_id=org,
                          error_type=type(exc).__name__)
+    # After the messages of EVERY org: a store that hangs delays no delete above.
+    for org in orgs:
         try:
             objects += await group_files.sweep_objects(org)
         except Exception as exc:
