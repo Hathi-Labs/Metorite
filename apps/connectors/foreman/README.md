@@ -31,7 +31,8 @@ Each command accepts `--json`.
 | `foreman allow <folder>` | Allows agents to edit files in the folder and its sub-folders. |
 | `foreman allow <folder> --commands` | Lets them run commands there too. Only a person can do this. |
 | `foreman allow --list` | Lists the allowed folders. |
-| `foreman disallow <folder>` | Removes a folder from the list. |
+| `foreman allow <folder> --project <id> --label <name>` | Binds the folder to one project of Metorite, for the sync. Only a person can do this. |
+| `foreman disallow <folder>` | Removes a folder and its project from the list. |
 | `foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] --job "text"` | Starts a job and returns its id at once. The job text can come on stdin. |
 | `foreman jobs [--all]` | Lists the running jobs, or all jobs. |
 | `foreman read <id> [--tail N]` | Shows the last lines of the output and the result. |
@@ -39,7 +40,8 @@ Each command accepts `--json`.
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
-| `foreman disconnect` | Deletes the saved token. |
+| `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. Nothing uses the token yet. |
+| `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
@@ -131,6 +133,22 @@ When Metorite does not answer, the watcher says so one time and tries again more
 - **Linux and macOS:** the file has mode 0600. Foreman refuses a link, another owner or a looser mode.
 - The file is `connection.json` in the Foreman home. Each program that runs as you can still read the token.
 - A job gets an MCP file that names a command, and that command prints the header for Metorite. So the token is in no argument, no environment value, no job file and no log.
+
+### The inputs of the sync (FORGE-7a)
+
+These commands save what the sync with Metorite needs. The sync itself does not run yet, so they start nothing.
+
+1. In Metorite, open **Connect a box**, turn on **Machine reporter**, and copy the token. Make it as the same member as the first token.
+2. Run `foreman connect --runner`, and paste the token at the prompt.
+3. Run `foreman allow <folder> --project <id> --label <name>` for each folder.
+
+- The runner token is in `connection-runner.json`, with the same protection as `connection.json`. No job gets this file.
+- Metorite answers no read of a runner token. So Foreman checks that the token is live and is a runner token. It cannot check whose token it is.
+- The label is a name of 1 to 80 characters with no `/` and no `\`. Metorite gets the label and the project id, and never the path.
+- One label names one folder. Foreman binds 32 folders at most.
+- The organization comes from the first token, so run `foreman connect` before you bind a folder.
+- A binding does not change the right to run commands. A plain `foreman allow <folder>` still takes that right away.
+- The sync sends a number for this machine. It is a hash of the number that the system gives and of the organization. Foreman never sends, saves or logs the number of the system.
 
 ### Which agents can do this
 
