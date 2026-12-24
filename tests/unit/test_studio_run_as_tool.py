@@ -502,6 +502,9 @@ async def test_a_refused_and_a_lost_write_say_what_is_true(gw: Gateway, card: Ca
     "consent to run the claims app as me", "withdraw my consent for the leave app",
     "which apps run as me?", "let the claims app run as me", "I consent to the claims app",
     "stop the claims app from running as me", "decline to let my claims app run as me",
+    "take my consent back from the leave app", "take back my consent from the leave app",
+    "decline the claims app", "Decline my claims app, please.",
+    "I do not want the claims app to run as me any more", "stop the leave app from running as me",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     """Mutation: drop ``references`` of the pack -> red."""
@@ -512,6 +515,10 @@ def test_the_words_load_the_pack(words: str) -> None:
     "consent to the terms of the contract", "draft a consent form for patients", "run as me",
     "withdraw my consent for the mailing list", "consent for the Tasks app",
     "let the CRM app run as me", "get consent for the app store listing",
+    "take back my leave request", "decline the meeting", "decline the claims app invoice",
+    "decline the calendar app", "decline the offer from the app developer",
+    "take my consent back from the clinic", "get consent from the client for the app",
+    "stop the leave app", "I do not want the claims app any more",
 ])
 def test_the_words_of_other_things_do_not_load_the_pack(words: str) -> None:
     """Mutation: a bare "consent" in the words of the pack -> red."""

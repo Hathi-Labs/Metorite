@@ -44,15 +44,16 @@ An owner can name a member on an org or group install (`run_as`). A run of the a
 3. **The flag.** Only `GET /studio/run-as/consent` checks `STUDIO_RUN_AS_CONSENT_ORGS`. So each write reads it first. With the flag off, no card shows and nothing is sent.
 4. **The card.** Code builds it from the reads of the call. It names the app, the scope, who named the member, and the member. It says that runs read with the access of the member. It says that the consent holds for later versions and has no end date. It says how to take the consent back, while the member still sees the app.
 5. **The write.** Only `approved` writes. The tool reads the list again after the yes. A new namer, member, scope, time or state stops a consent.
-   **A withdraw only takes a right away, so no rule of a consent stops it.** A name with a hidden character gives a plain note on the card, and the card still shows. A failed name read, a cut list, a bad row, a new namer or a new time does not stop it. Only two facts stop it. The list no longer names the member, or the flag is closed.
+   **A withdraw only takes a right away.** No rule of a consent stops it. A name with a hidden character gives a plain note on the card, and the card still shows. A failed name read, a cut list or a bad row does not stop it. A new namer or a new time does not stop it.
+   Only two facts stop it. The list no longer names the member, or the flag is closed.
 6. **The misses.** No app, another member, another organization, another scope and the closed flag get one sentence.
 7. **The words.** The pack loads on "consent" and "as me" only beside an app of the member. The name of a Metorite app does not load it.
 
 **The limits.**
 
 - A race stays between the second read and the write. The route compares the member under its lock, and not the namer. So a person who names the same member again in that moment gets the consent.
-- The list holds the installs that the member sees now. A member who left the group cannot take the consent back in the chat. The app reads the same list, so it cannot do it there either. The run refuses that member meanwhile.
-- ⚠️ The stamp stays on the install. When that member joins the group again, the old consent is live again, with no new question.
+- The list holds the installs that the member sees now. A member who left the group cannot take the consent back in the chat. The app reads the same list, so it cannot do it there either. Nothing is left to take back: [SHARE-4](SHARE-4.md) ends the consent when the member leaves the group. A member who joins again gets the question again.
+- The list holds active installs only. So neither the chat nor the app can take back the consent for a paused install. The run refuses a paused install. After the resume, the consent is live again and the member can take it back.
 - The run does not check `STUDIO_RUN_AS_CONSENT_ORGS`. So with the flag closed, an old consent stays live, and no surface can take it back.
 - An open page of the app shows the new answer after a reload.
 - A WhatsApp chat and a run with no person show no card, so nothing changes.
