@@ -1,7 +1,7 @@
 # Seat plans — one price per seat, AI included, sold worldwide (WS-PLN)
 
 - **Product:** Metorite · **Feature:** seat tiers, individual mode, many orgs per person and global sales · **Updated:** 2026-11-02 · **Owner:** vjvarada
-- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console, and nothing reads them yet. Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
+- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console, and nothing reads them yet. The price per currency of a credit pack is not in it: that is PLN-1b (task 6768). Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
 - **Verified against code on 2026-11-02 at `2d15a28a1`.** Each path in §2 was read on that commit. Re-verify each anchor at dispatch.
 - **Board:** WS-PLN in `work_plan.md` §2.1. **Decision:** D152. §10 lists each decision that it amends or keeps.
 - **Metorite:** project "Billing & Accounts", epic 1273, this spec task 1274. §11 gives the task of each slice.
@@ -54,7 +54,7 @@ Each row is a measured fact and what it means for this work.
 | The entitlement mask of `saas_multitenancy.md` §2.3 is designed and NOT built. | No code names `entitlement_mask` | PLN-9 is its first build, and it joins PKG-7 (task 1245). `EffectiveAccess` is at `acb_auth/permissions.py:375`. |
 | The payment seam takes one INR order. | `customer_console/payments.py`, `PaymentProvider`, `create_order(amount_paise=…)`, `"currency": "INR"` | ⚠️ The seam has no currency and no subscription. PLN-12 and PLN-41 widen it before a second rail can exist. |
 | `org_subscription` and `activate_subscription` exist, with `provider IN (razorpay, manual)`. | `customer_console/payments.py` | PLN-12 and PLN-41 extend that table by migration. A second subscription table is a defect. |
-| A credit is priced in rupees. | `infra/customer_console/017_credit_price.sql`, `inr_per_credit`, `usd_to_inr` | The credit stays an internal unit. A credit pack gets a price per currency (PLN-1). |
+| A credit is priced in rupees. | `infra/customer_console/017_credit_price.sql`, `inr_per_credit`, `usd_to_inr` | The credit stays an internal unit. A credit pack gets a price per currency (PLN-1b). |
 | `v1_compat._member_for` prefers a signed proof, and its last line still accepts an unsigned `x-cc-member`. | `gateway/routes/v1_compat.py`, `acb_auth/member_proof.py` | A member can still name another member. PLN-6 closes that fallback and proves each caller before any allowance binds. |
 | Three AI paths write no usage row. | H-287, task 517 | An allowance fed by `usage_event` would miss them. PLN-7 waits on task 517. |
 | `decide_member_cap` exists and nothing calls it on a proven member. | `customer_console/credits.py:679` | PLN-8 wires it. |
@@ -392,6 +392,7 @@ Nothing here charges anybody, and it can start now.
 | PLN-42 | 1321 | Country, currency and tax ID | HIGH | AGENT-SAFE | Task 507 for production | A new Indian org gets INR and Razorpay. A new foreign org gets USD and the global rail. An old org with a GSTIN keeps working. | `test_org_tax_identity_r8.py` |
 | PLN-46 | 1407 | Global readiness: no hard-coded ₹, `en-IN` or Kolkata | MEDIUM | AGENT-SAFE | PLN-42 | A US test org sees USD amounts, US dates and its own zone in the CRM, billing and Home. The fence refuses a new ₹ outside the operator console. | `test_no_rupee_literal.py` |
 | PLN-1 | 1280 | Catalog: tiers, prices per currency, limits, gates | HIGH | AGENT-SAFE | Task 507 for production | A second live tier for one member fails in the database. A replay changes nothing. Every `core` seat reads as Standard. | `test_customer_console_seat_tiers.py` |
+| PLN-1b | 6768 | A price per currency for a credit pack, as versioned rows | HIGH | AGENT-SAFE. The owner sets each USD price. | PLN-1 | A pack has a USD and an INR price. An UPDATE or a DELETE of a price row fails in the database. A replay changes nothing. | `test_customer_console_pack_price_r8.py` |
 
 Tasks outside WS-PLN feed this phase: task 507 (Console backup), task 517 (H-287, usage rows) and task 524 (price the rate card).
 
@@ -408,7 +409,7 @@ The mask stays dark behind `SEAT_MASK_ORGS`, default OFF.
 | PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
 | PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6 | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |
 | PLN-15 | 1326 | Storage numbers per tier, over the one object store | HIGH | AGENT-SAFE | PLN-1, task 701 | The quota of org A does not touch org B. A delete frees space at once. The nightly recount matches. | `test_storage_quota_r8.py` |
-| PLN-51 | 4483 | Storage packs on top of the tier allowance (D241.7, `front_office_apps.md` §2.8, FO-69). A pack raises the storage Limit of §6. It adds no fourth mechanism. It amends §6 ("Each mechanism reads the tier row"): a pack is per org, so the storage Limit reads the tier row plus the packs of the org. | HIGH | AGENT-SAFE with a test charge. OWNER-GATE: the first live charge. | PLN-1, PLN-15, task 701 | A full org gets a 413 with a "buy more storage" step. A test sale of a pack raises that org's limit only. Nothing is deleted. | `test_storage_packs_r8.py` |
+| PLN-51 | 4483 | Storage packs on top of the tier allowance (D241.7, `front_office_apps.md` §2.8, FO-69). A pack raises the storage Limit of §6. It adds no fourth mechanism. It amends §6 ("Each mechanism reads the tier row"): a pack is per org, so the storage Limit reads the tier row plus the packs of the org. | HIGH | AGENT-SAFE with a test charge. OWNER-GATE: the first live charge. | PLN-1, PLN-1b, PLN-15, task 701 | A full org gets a 413 with a "buy more storage" step. A test sale of a pack raises that org's limit only. Nothing is deleted. | `test_storage_packs_r8.py` |
 
 ### 11.3 Phase 3, the allowance, dark
 
@@ -444,7 +445,7 @@ Tests run against provider sandboxes. A live charge is OWNER-GATE (CLAUDE.md §3
 | Slice | Task | What | Risk | Gate | Blocked by | Done when | Fence |
 |---|---|---|---|---|---|---|---|
 | PLN-12 | 1291 | Widen the seam. Checkout, proration, one invoice line per tier | HIGH | AGENT-SAFE | PLN-2, PLN-3, tasks 513, 525, 528 | Each case passes on the Razorpay test account. The five money invariants (task 529) still hold. | `test_customer_console_payments.py` |
-| PLN-41 | 1320 | The global rail | HIGH | AGENT-SAFE | PLN-Q6, PLN-1, PLN-12, PLN-42 | Buy, upgrade, downgrade, a failed renewal and a refund each move the ledger once in the sandbox. A replayed webhook changes nothing. | One contract suite for both rails |
+| PLN-41 | 1320 | The global rail | HIGH | AGENT-SAFE | PLN-Q6, PLN-1, PLN-1b, PLN-12, PLN-42 | Buy, upgrade, downgrade, a failed renewal and a refund each move the ledger once in the sandbox. A replayed webhook changes nothing. | One contract suite for both rails |
 | PLN-44 | 1323 | Fraud controls and the trial | HIGH | AGENT-SAFE | PLN-41, PLN-7, PLN-9 | A signup with no card gets no AI. A second trial on one card is refused. A chargeback suspends AI within one minute. | `test_signup_abuse.py` |
 | PLN-43 | 1322 | Legal pack, export and delete | HIGH | Part A OWNER-GATE. Part B AGENT-SAFE. | PLN-Q6 | Export of org A holds no row of org B. Delete of org A leaves no row after the grace period, and it writes an audit row. | `test_org_export_delete_r8.py` |
 | PLN-47 | 1408 | The pricing page | LOW | AGENT-SAFE | PLN-1, PLN-42 | The page shows USD or INR by country and lists only what is live. | `test_marketing_site.py` |

@@ -96,10 +96,12 @@ CREATE TABLE IF NOT EXISTS seat_tier_version (
     -- The allowance as a multiple of the Standard allowance (1, 5, 10). The
     -- credit amount of 1x comes from the priced rate card (task 524).
     allowance_multiple       NUMERIC(8, 2) NOT NULL CHECK (allowance_multiple >= 0),
-    -- Feature keys the seat unlocks, and the AI tiers the seat may call.
+    -- `features` holds the feature keys that the seat unlocks. `ai_tiers` holds
+    -- the `tier_catalog` slugs that the seat may call. Each tier holds all the
+    -- keys of the tier below it.
     features                 JSONB NOT NULL DEFAULT '[]'::jsonb,
     ai_tiers                 JSONB NOT NULL DEFAULT '[]'::jsonb,
-    -- An optional ceiling per AI tier: {"<ai_tier>": <credits>}.
+    -- An optional ceiling per AI tier: {"<tier_catalog slug>": <credits>}.
     ai_tier_ceilings         JSONB NOT NULL DEFAULT '{}'::jsonb,
     storage_gb_per_seat      INT NOT NULL CHECK (storage_gb_per_seat >= 0),
     max_background_agents    INT NOT NULL CHECK (max_background_agents >= 0),
@@ -157,16 +159,22 @@ INSERT INTO seat_tier_version
 VALUES
     ('core', '2026-11-06T00:00:00Z', 1,
      '["chat","apps","mcp","dictation","meeting_notes","extra_usage","ai_studio_use_agents"]'::jsonb,
-     '["text"]'::jsonb, 30, 1, 10, 100),
+     '["tier-fast","tier-balanced","tier-powerful","tier-code","tier-vision",
+       "tier-stt","tier-tts","tier-embed"]'::jsonb, 30, 1, 10, 100),
     ('pro', '2026-11-06T00:00:00Z', 5,
      '["chat","apps","mcp","dictation","meeting_notes","extra_usage",
-       "deep_research","image_generation","voice_conversation","ai_studio_build_agents"]'::jsonb,
-     '["text","image"]'::jsonb, 250, 3, 100, 1000),
+       "deep_research","image_generation","voice_conversation",
+       "ai_studio_use_agents","ai_studio_build_agents"]'::jsonb,
+     '["tier-fast","tier-balanced","tier-powerful","tier-code","tier-vision",
+       "tier-stt","tier-tts","tier-embed","tier-image"]'::jsonb, 250, 3, 100, 1000),
     ('max', '2026-11-06T00:00:00Z', 10,
      '["chat","apps","mcp","dictation","meeting_notes","extra_usage",
        "deep_research","image_generation","voice_conversation",
-       "video_music_sound","early_access","ai_studio_build_agents","ai_studio_build_apps"]'::jsonb,
-     '["text","image","video"]'::jsonb, 1024, 10, 500, 5000)
+       "video_music_sound","early_access",
+       "ai_studio_use_agents","ai_studio_build_agents","ai_studio_build_apps"]'::jsonb,
+     '["tier-fast","tier-balanced","tier-powerful","tier-code","tier-vision",
+       "tier-stt","tier-tts","tier-embed",
+       "tier-image","tier-video","tier-music"]'::jsonb, 1024, 10, 500, 5000)
 ON CONFLICT (plan_slug, effective_from) DO NOTHING;
 
 INSERT INTO seat_tier_price

@@ -939,7 +939,7 @@ A hand-off slice with a migration (FO-8, FO-9 and the other hand-offs) follows t
 | FO-71 | A new transport kind on the team channel record of CH-TEAM-1. A kind CHECK widens, and no name changes | None planned |
 | FO-62 | The allow list table for each org. An org off the flag keeps the behaviour of today. For an org on the flag, an empty list refuses each host (`workflows_app.md` §16.6) | The flag goes when it is on for every org |
 | FO-67, FO-68 | Nullable references from an artifact to its original, its display copy, its video copy and its poster | None planned |
-| FO-69 | The pack rows of the PLN-1 catalog | None planned |
+| FO-69 | The pack rows of the PLN-1b catalog (task 6768) | None planned |
 
 ---
 

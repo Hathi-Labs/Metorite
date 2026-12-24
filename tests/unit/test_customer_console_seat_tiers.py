@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,12 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from tests.unit._customer_console_ladder import apply_ladder
+from tests.unit._customer_console_ladder import (
+    DEFAULT_DEPLOYMENT_LABEL,
+    apply_ladder,
+    ensure_deployment,
+    mint_deployment_key,
+)
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
@@ -278,6 +284,115 @@ def test_the_seeded_offer_matches_the_spec(eng):
             "SELECT plan_slug, allowance_multiple FROM seat_tier_current"
         )).all())
         assert [float(mult[s]) for s in ("core", "pro", "max")] == [1.0, 5.0, 10.0]
+
+
+def test_a_higher_tier_holds_all_that_the_tier_below_holds(eng):
+    """The rows are immutable, so a key that a tier misses stays missed."""
+    with eng.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT plan_slug, features, ai_tiers FROM seat_tier_current ORDER BY rank"
+        )).all()
+        known = set(conn.execute(text("SELECT slug FROM tier_catalog")).scalars())
+    assert [r[0] for r in rows] == ["core", "pro", "max"]
+    for low, high in pairwise(rows):
+        assert set(low[1]) < set(high[1]), (low[0], high[0])
+        assert set(low[2]) < set(high[2]), (low[0], high[0])
+    # The Router reads `tier_catalog` slugs. Max may call each one of the slate.
+    assert set(rows[-1][2]) <= known
+    assert "tier-image" not in rows[0][2] and "tier-video" not in rows[1][2]
+
+
+# ── The doors ───────────────────────────────────────────────────────────────
+
+_TOKEN = "test-operator-token"
+_OP = {"Authorization": f"Bearer {_TOKEN}"}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", _TOKEN)
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", "internal")
+    from customer_console.main import app
+    return TestClient(app)
+
+
+@pytest.fixture
+def org_with_pro_seats(client, eng):
+    """An org whose owner holds `core`, with two free `pro` seats."""
+    from customer_console import store
+
+    slug = f"tier-{uuid.uuid4().hex[:8]}"
+    owner = f"owner@{slug}.example"
+    with eng.begin() as conn:
+        ensure_deployment(conn)
+    r = client.post("/orgs/provision", headers=_OP, json={
+        "slug": slug, "name": "N", "owner_email": owner, "core_seats": 3,
+        "deployment_label": DEFAULT_DEPLOYMENT_LABEL})
+    assert r.status_code == 200, r.text
+    org_id = r.json()["organization_id"]
+    with eng.begin() as conn:
+        store.grant_seats(conn, org_id=org_id, plan_slug="pro", quantity=2, reason="test")
+    return {"slug": slug, "owner": owner, "id": org_id}
+
+
+def _plans_and_audits(eng, org_id: str) -> tuple[list[str], int]:
+    with eng.connect() as conn:
+        plans = conn.execute(text(
+            "SELECT plan_slug FROM seat_assignment WHERE organization_id = :o "
+            "AND released_at IS NULL ORDER BY plan_slug"), {"o": org_id}).scalars().all()
+        audits = conn.execute(text(
+            "SELECT count(*) FROM control_audit WHERE organization_id = :o "
+            "AND action = 'seat.assign'"), {"o": org_id}).scalar_one()
+    return list(plans), int(audits)
+
+
+def test_the_operator_door_refuses_a_second_tier_and_writes_nothing(client, eng, org_with_pro_seats):
+    org = org_with_pro_seats
+    before = _plans_and_audits(eng, org["id"])
+    r = client.post("/billing/seats", headers=_OP, json={
+        "org_slug": org["slug"], "email": org["owner"], "plan_slug": "pro"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["reason"] == "holds_another_tier"
+    assert _plans_and_audits(eng, org["id"]) == before
+
+
+def test_the_self_serve_door_refuses_a_second_tier_and_writes_nothing(client, eng, org_with_pro_seats):
+    from customer_console.auth import SEAT_ADMIN_CAPABILITY
+
+    org = org_with_pro_seats
+    with eng.begin() as conn:
+        dep = conn.execute(text("SELECT id FROM deployment WHERE label = :l"),
+                           {"l": DEFAULT_DEPLOYMENT_LABEL}).scalar_one()
+        key = mint_deployment_key(conn, deployment_id=str(dep), capabilities=[SEAT_ADMIN_CAPABILITY])
+    before = _plans_and_audits(eng, org["id"])
+    r = client.post("/registry/seats", headers={"Authorization": f"Bearer {key}"}, json={
+        "member_email": org["owner"], "plan_slug": "pro", "actor_email": org["owner"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["reason"] == "holds_another_tier"
+    assert _plans_and_audits(eng, org["id"]) == before
+
+
+def test_a_sign_in_of_a_pro_member_does_not_claim_a_new_seat(eng, org_with_pro_seats):
+    """The member holds only `pro`. The answer is "already held", and no row lands."""
+    from customer_console import main
+
+    org = org_with_pro_seats
+    with eng.connect() as conn:
+        trans = conn.begin()
+        try:
+            _, user = _org_and_user(conn)
+            _seat(conn, org["id"], user, "pro")
+            said = main._allocate_core_seat(
+                conn, org_id=org["id"], identity_id=user, seats_locked=False)
+            assert said == main._SEAT_ALREADY_HELD
+            held = conn.execute(text(
+                "SELECT plan_slug FROM seat_assignment WHERE user_identity_id = :u "
+                "AND released_at IS NULL"), {"u": user}).scalars().all()
+            assert held == ["pro"]
+        finally:
+            trans.rollback()
 
 
 def test_the_migration_is_expand_only():

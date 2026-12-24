@@ -7010,6 +7010,15 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
     }
 
 
+def _holds_another_tier() -> HTTPException:
+    """The 409 for a second seat tier (PLN-1). The seat doors run under
+    ``lock_seat_capacity`` after ``has_live_seat``, so a False from
+    ``try_assign_seat`` means that the member holds another tier."""
+    return HTTPException(
+        status_code=409, detail={"reason": "holds_another_tier", "buy_more": None}
+    )
+
+
 def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
     """Consume a Core seat for one person, idempotently. Raises 409 at the cap.
 
@@ -7070,14 +7079,16 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
 
     if held:
         return _SEAT_ALREADY_HELD
-    store.try_assign_seat(
+    took = store.try_assign_seat(
         conn,
         org_id=org_id,
         plan_slug=CORE_PLAN_SLUG,
         identity_id=identity_id,
         source="core",
     )
-    return _SEAT_ALLOCATED
+    # False under the lock means the member holds a higher tier. Nothing was
+    # written, so "allocated" would be false. PLN-2 (task 1281) counts per tier.
+    return _SEAT_ALLOCATED if took else _SEAT_ALREADY_HELD
 
 
 @app.get("/billing/summary")
@@ -7427,13 +7438,14 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
         if not held:
-            store.try_assign_seat(
+            if not store.try_assign_seat(
                 conn,
                 org_id=org_id,
                 plan_slug=req.plan_slug,
                 identity_id=identity_id,
                 source=req.source,
-            )
+            ):
+                raise _holds_another_tier()
             _audit(
                 conn,
                 org_id,
@@ -8360,13 +8372,15 @@ def assign_seat_admin(
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
+        took = store.try_assign_seat(
             conn,
             org_id=org_id,
             plan_slug=req.plan_slug,
             identity_id=target_id,
             source=req.source,
         )
+        if not took and not held:
+            raise _holds_another_tier()
         _audit(
             conn,
             org_id,

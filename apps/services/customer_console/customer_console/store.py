@@ -319,15 +319,16 @@ def has_live_seat(conn: Connection, *, org_id: str, plan_slug: str, identity_id:
 def try_assign_seat(
     conn: Connection, *, org_id: str, plan_slug: str, identity_id: str, source: str = "alacarte"
 ) -> bool:
-    """Assign a seat. Returns False when the member already holds one.
+    """Assign a seat. Returns False when nothing was written: the member holds
+    this plan, or holds another seat tier (PLN-1). A door that must tell the two
+    apart asks :func:`has_live_seat` first.
 
     ``ON CONFLICT DO NOTHING`` has no target on purpose. Two partial unique
     indexes can reject the insert: ``seat_assignment_live_uniq`` (the same plan
     twice) and ``seat_assignment_one_live_tier`` (a second seat tier, 042). That
     is what makes concurrent assignment safe: two requests for the same member
     race to INSERT, an index rejects the loser, and ``DO NOTHING`` turns the
-    rejection into "already had one" instead of an integrity error surfacing
-    as a 500.
+    rejection into False instead of an integrity error surfacing as a 500.
 
     The caller must still consult :func:`customer_console.seats.decide_assignment`
     for the cap — this function enforces *uniqueness*, not *capacity*.
