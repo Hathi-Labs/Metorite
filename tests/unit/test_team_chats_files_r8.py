@@ -14,7 +14,9 @@ Mutation table (R7).
 | M1 | ``asked`` skips the flag | ``test_off_the_flag_nothing_is_asked_for_and_the_door_is_shut`` |
 | M2 | ``asked`` skips the sender | ``test_a_file_with_the_id_of_another_person_is_not_asked_for`` |
 | M3 | ``_record`` skips the link, the device or the flag | ``test_a_change_during_the_put_leaves_no_row_and_no_object`` |
-| M4 | ``take`` keeps the object with no row | the same test |
+| M16 | ``_record`` compares no link id | the same test, ``_relink`` |
+| M17 | ``_record`` takes no shared lock on the device or the link | ``test_a_change_after_the_last_check_waits_and_takes_the_row`` |
+| M4 | ``take`` keeps the object with no row | ``test_a_change_during_the_put_leaves_no_row_and_no_object`` |
 | M5 | ``apply_change`` keeps the file | ``test_each_cause_takes_the_file`` |
 | M6 | ``unlink_group`` or the Disconnect keeps the files | the same test |
 | M7 | the trigger writes no key | ``test_the_sweep_deletes_the_object_of_each_removed_file`` |
@@ -400,6 +402,12 @@ async def _too_old(w: Any) -> None:
         assert await sweep.sweep_org(w.a) == 1
 
 
+async def _relink(w: Any) -> None:
+    """The group is linked again, so a file of the old link may not come in."""
+    await _unlink(w)
+    await _link(w)
+
+
 CAUSES = [_delete_message, _unlink, _disconnect, _archive, _forget, _too_old]
 
 
@@ -436,7 +444,7 @@ async def test_an_edit_keeps_the_file_and_a_new_link_brings_none(ns) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize("cause", [*CAUSES, "flag"])
+@pytest.mark.parametrize("cause", [*CAUSES, _relink, "flag"])
 async def test_a_change_during_the_put_leaves_no_row_and_no_object(ns, monkeypatch, cause) -> None:
     await _link(ns)
     await _say(ns)
@@ -453,29 +461,26 @@ async def test_a_change_during_the_put_leaves_no_row_and_no_object(ns, monkeypat
 
 
 @_DB_GATE
-async def test_an_unlink_waits_for_the_row_and_then_takes_it(ns) -> None:
-    """The lock of the link: an unlink that starts after the last check sees the
-    new row, because its delete is a statement of its own."""
-    cid = await _link(ns)
+@pytest.mark.parametrize("cause", [_unlink, _disconnect])
+async def test_a_change_after_the_last_check_waits_and_takes_the_row(ns, monkeypatch, cause) -> None:
+    """The shared locks of ``_record`` on the device and the link. A change that
+    starts between the last check and the write waits, and then sees the row.
+    Without its lock it ends first, and the file stays."""
+    await _link(ns)
     await _say(ns)
-    new = files.facts(PDF, None)
+    put, tasks = files.put, []
+
+    async def slow(*a: Any, **kw: Any) -> bool:
+        tasks.append(asyncio.create_task(cause(ns)))
+        await asyncio.sleep(0.4)
+        assert not tasks[0].done(), "the change did not wait"
+        return await put(*a, **kw)
+
+    monkeypatch.setattr(files, "put", slow)
     async with tenant_engine_scope(ns.dsn):
-        from acb_common.db import tenant_session
-
-        async def unlink() -> None:
-            async with tenant_session(ns.a) as db:
-                assert await wa_link.unlink_group(db, kit.GROUP)
-
-        async with tenant_session(ns.a) as db:
-            await group_files.ingest.lock_open(db, cid)
-            assert await wa_link.open_link(db, kit.GROUP, lock=True) is not None
-            want = (await files.wanted(db, cid, "trial", ["M1"]))["M1"]
-            other = asyncio.create_task(unlink())
-            await asyncio.sleep(0.4)
-            assert not other.done(), "the unlink did not wait"
-            assert await files.put(db, cid, want.message_id, "stored", new=new, content=PDF)
-        await asyncio.wait_for(other, 10)
-    assert _rows(ns) == []
+        await _send(ns)
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+    assert len(tasks) == 1 and _rows(ns) == []
 
 
 # ── The sweep ───────────────────────────────────────────────────────────────
@@ -661,7 +666,7 @@ async def test_a_store_that_hangs_holds_no_teardown_and_no_answer(
 
     async def hang(*_a: Any, **_kw: Any) -> Any:
         order.append("files")
-        await asyncio.sleep(60)
+        await asyncio.sleep(3600)
 
     async def purge(**_kw: Any) -> dict[str, Any]:
         return {"organization_id": str(uuid.uuid4()), "before_delete": plans}
@@ -675,7 +680,7 @@ async def test_a_store_that_hangs_holds_no_teardown_and_no_answer(
     monkeypatch.setattr(operator, "finish_teardowns", teardown)
     monkeypatch.setattr(object_store, "list_keys", hang)
     monkeypatch.setattr(group_files, "PURGE_WAIT_S", 0.05)
-    receipt = await operator.purge_organization("acme", "acme", None)
+    receipt = await asyncio.wait_for(operator.purge_organization("acme", "acme", None), 10)
     assert receipt["files"] == {"deleted": 0, "complete": False}
     assert "mailboxes" in receipt and order == expected
 
