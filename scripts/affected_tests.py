@@ -1693,10 +1693,22 @@ def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[st
             f"quick: no database, so the R8 tests in these {len(no_db)} files skip. "
             f"A skip is no check (scripts/dev_db.sh): {' '.join(no_db)}"
         )
+    if not any(a.startswith("--dist") for a in extra):
+        extra = ["--dist", "loadfile", *extra]  # one file on one worker, as in pr-check
     if not any(a.startswith(("-n", "--numprocesses")) for a in extra):
-        # One file on one worker, as in pr-check. -rf names a red test also after a long log.
-        extra = ["-n", str(QUICK_WORKERS), "--dist", "loadfile", "-rf", *extra]
+        extra = ["-n", str(QUICK_WORKERS), *extra]
     return picked, extra
+
+
+def parse(ap: argparse.ArgumentParser, argv: list[str] | None) -> tuple[argparse.Namespace, list[str]]:
+    args, extra = ap.parse_known_args(argv)
+    if args.quick and args.files:
+        # A loose value replaces the git diff, and then the changed tests do not run.
+        ap.error(
+            f"--quick reads the git diff and takes no file: {' '.join(args.files)}. "
+            "Give a pytest option in one word, with no `--` before it: -n2, -x."
+        )
+    return args, extra
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1714,7 +1726,7 @@ def main(argv: list[str] | None = None) -> int:
         "--quick", action="store_true", help="the changed tests and the fences that went red lately"
     )
     ap.add_argument("files", nargs="*", help="changed files (default: the diff against --base)")
-    args, extra = ap.parse_known_args(argv)
+    args, extra = parse(ap, argv)
 
     if args.r8:
         # No fail-open here. deploy.yml stops on an error or an empty list,

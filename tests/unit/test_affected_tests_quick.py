@@ -61,6 +61,19 @@ def test_the_command_runs_the_list_with_workers(monkeypatch: pytest.MonkeyPatch)
     assert seen["extra"][:4] == ["-n", str(sel.QUICK_WORKERS), "--dist", "loadfile"]
 
 
+def test_a_worker_count_of_the_caller_keeps_the_file_split() -> None:
+    assert sel.quick_plan([], ["-n8"])[1] == ["--dist", "loadfile", "-n8"]
+
+
+@pytest.mark.parametrize("argv", [["--", "-x"], ["-n", "0"], ["scripts/x.py"]])
+def test_quick_refuses_a_loose_value(argv: list[str], capsys: pytest.CaptureFixture) -> None:
+    """It would replace the git diff, and the changed tests would not run with no word of it."""
+    with pytest.raises(SystemExit) as stop:
+        sel.main(["--quick", "--run", "--dry-run", *argv])
+    assert stop.value.code == 2
+    assert "--quick reads the git diff" in capsys.readouterr().err
+
+
 def test_the_merge_keeps_the_newest_day_and_drops_old_slow_and_deleted_files(tree: Path) -> None:
     old = {A: "2026-12-10", B: "2026-11-01", "tests/unit/test_gone.py": "2026-12-23"}
     new = {A: "2026-12-23", C: "2026-12-23"}
