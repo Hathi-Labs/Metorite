@@ -10,6 +10,7 @@ import dataclasses
 from typing import Any
 
 import pytest
+from acb_common.studio_fields import FieldError
 from acb_common.studio_rules import parse_rules
 from gateway.studio import data_publish, objects_store
 from gateway.studio.objects_store import move_guard
@@ -169,3 +170,41 @@ def test_no_staged_record_changes_a_table_of_one_logic_module(staged) -> None:
     # A record that no import sent stays.
     data_publish._old_record(work, "other", "r3", body, None)
     assert [r.id for r in work.records] == ["r3"]
+
+
+_FLOW = parse_rules([{"name": "flow", "kind": "state_machine", "field": "s", "initial": "open",
+                      "moves": [{"from": "open", "to": "done"}]}])
+
+
+@pytest.mark.parametrize("data, before, want", [
+    ({}, None, "open"), ({"s": ""}, None, "open"), ({"s": "done"}, None, "done"),
+    ({}, {"t": 1}, "open"), ({"s": "old"}, {"s": "old"}, "old"), ({"s": "done"}, {"s": "old"}, "done"),
+])
+def test_a_migration_gives_each_sent_record_a_state(data, before, want) -> None:
+    """Without one, ``check_move`` refuses each later move of the record."""
+    assert objects_store.start_states(_FLOW, data, before, ())["s"] == want
+
+
+@pytest.mark.parametrize("data, before", [
+    ({}, {"s": "open"}), ({"s": None}, {"s": "old"}), ({"s": "no"}, None), ({"s": ["open"]}, None),
+    ({"s": "no"}, {"s": "open"}),
+])
+def test_a_migration_takes_no_state_away(data, before) -> None:
+    with pytest.raises(FieldError) as caught:
+        objects_store.start_states(_FLOW, data, before, ())
+    assert caught.value.field == "s"
+
+
+@pytest.mark.parametrize("before", [{}, {"s": "open"}, {"s": "SECRET"}])
+def test_a_hidden_state_gives_one_answer(before) -> None:
+    assert objects_store.start_states(_FLOW, {}, before, {"s"}) == {}
+
+
+def test_a_migration_holds_the_limit_of_files() -> None:
+    fields, _ = objects_store.manifest_object(
+        {"name": "a", "fields": [{"key": "f", "type": "file", "many": True}]}, None)
+    many = {"f": [{"id": str(i)} for i in range(objects_store.MAX_FILES_PER_FIELD + 1)]}
+    objects_store.check_file_counts(fields, many, many)
+    objects_store.check_file_counts(fields, {"f": many["f"][1:]}, None)
+    with pytest.raises(FieldError):
+        objects_store.check_file_counts(fields, many, {})

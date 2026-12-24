@@ -41,6 +41,7 @@ from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
     _import,
     _level,
     _object,
+    _problem,
     _total,
     world,
 )
@@ -378,6 +379,46 @@ def test_r8_the_store_fills_each_computed_value(world) -> None:  # noqa: F811
     rows = _data(world, "ord")
     assert [rows[r]["no"][-1] for r in (a, b, new, later)] == ["1", "2", "3", "4"]
     assert [(rows[r]["total"], rows[r]["twice"]) for r in (a, b, new)] == [(5, 10), (0, 0), (10, 20)]
+
+
+def test_r8_a_new_record_starts_in_the_first_state(world) -> None:  # noqa: F811
+    """A record with no state can never move. So a new one gets the first state, and one
+    that holds a state may not lose it or take a state that the rule does not know."""
+    def flow(d: Any) -> None:
+        o = _object(d, "invoice")
+        o["fields"].append({"key": "status", "type": "select", "required": True, "options": [
+            {"id": i, "label": i} for i in ("open", "done", "other")]})
+        o["rules"] = [{"name": "flow", "kind": "state_machine", "field": "status",
+                       "initial": "open", "moves": [{"from": "open", "to": "done"}]}]
+
+    async def move(rid: str, state: str) -> None:
+        async with tenant_session(world.a) as db:
+            await objects_store.update_record(
+                db, OWEN, (await objects_store.list_objects(db, world.pid))[0].id, rid,
+                {"status": state}, package_id=world.pid, viewer=Viewer(OWEN))
+
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, flow)
+        ids = _ok(await _import(world, bid, sha, [
+            {"data": {"title": "New"}}, {"id": world.r1, "data": {"title": "Old"}}]))["ids"]
+        bad = await _import(world, bid, sha, [{"data": {"title": "X", "status": "other"}}],
+                            key="import-2")
+        _ok(await _publish(world, sha, bid))
+        first = _data(world)
+        await move(ids[0], "done")
+        bid = (await _export(world))["backup_id"]
+        blank = await _import(world, bid, await _draft(world), [
+            {"id": ids[0], "data": {"title": "New"}}])
+        return ids, first, bad, blank
+
+    ids, first, bad, blank = _run(world, go)
+    assert [first[i]["status"] for i in ids] == ["open", "open"]
+    assert _data(world)[ids[0]]["status"] == "done"
+    assert _problem(bad) == (0, "status", "Field `status` takes one of the states that rule "
+                                          "`flow` declares.")
+    assert _problem(blank)[2] == ("Field `status` holds the state of the record, so it cannot "
+                                  "be empty.")
 
 
 def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811
