@@ -6827,7 +6827,7 @@ Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit ta
 The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
 
 1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
-2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands. (Done on 2026-12-24, task 4564: the count was 56, in four packs.)
 3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
 4. **D117 item 8 changes.** The eval rule of §10.6 takes the place of the OA-8e gate (RSA-Q4).
 5. **D99 item 3 changes (RSA-Q2).** An old chat with a retired specialist opens on the one assistant, with the pack of its app pinned.
@@ -7706,8 +7706,8 @@ and one thing that cannot be written until a second person exists.
 > each slice ships dark. **To set the flag on a box is an owner flip.** The grant
 > `enforcement-flip` does not cover it. The flip waits on the owner answers
 > RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
-> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
-> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
+> `specs/one_assistant_context.md` §10.6. The flag also turns on the four CRM packs of
+> RSA-2a, so it needs no `TOOL_PACKS` line. RSA-4 deletes the agents. It starts only after 7 days
 > with the flag at `*` and zero runs of them. `specs/one_assistant_context.md`
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.

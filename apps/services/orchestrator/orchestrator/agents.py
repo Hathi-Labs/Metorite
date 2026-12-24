@@ -126,9 +126,12 @@ PACK_DELEGATION_BULLETS: dict[str, str] = {
 # Fence: tests/unit/test_specialists_retired.py.
 RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "email-assistant": (),
-    "projects-assistant": (
-        ("(e.g. crm_assistant, projects_assistant).", "(e.g. crm_assistant)."),
+    # RSA-2a: CRM and Projects share one example line, and they always retire together
+    # (``tool_packs.RETIRED_OWNERS`` acts as one set). So the CRM entry takes out the line.
+    "crm-assistant": (
+        ("named after it (e.g. crm_assistant, projects_assistant).", "named after it."),
     ),
+    "projects-assistant": (),
     # RSA-2c: no text of the persona or of the docstring names this agent.
     "whatsapp-assistant": (),
 }
@@ -138,7 +141,13 @@ RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("    - Tasks, projects, the member's own task inbox and its triage, workload,\n"
          "      status and calendar blocks → \"projects-assistant\". Projects, My Tasks\n"
          "      and Calendar are one task store (D52, D53, D54).\n", ""),
-        ('e.g. "crm-assistant", "projects-assistant".', 'e.g. "crm-assistant".'),
+    ),
+    # RSA-2a: the head of the examples goes too, because no example stays.
+    "crm-assistant": (
+        ("    When to delegate (examples):\n"
+         "    - CRM records, pipeline and deal questions → \"crm-assistant\"\n", ""),
+        ('Exact registered name, e.g. "crm-assistant", "projects-assistant".',
+         "Exact registered name."),
     ),
     "whatsapp-assistant": (),
 }
