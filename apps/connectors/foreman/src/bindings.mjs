@@ -7,7 +7,7 @@
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { redact } from './connection.mjs';
 import { realFolder } from './safety.mjs';
-import { allowFolder, allowedFolders, bindings, clearOfForeman, commandsAllowed, ownProject, saveBindings, withLock } from './store.mjs';
+import { allowFolder, allowedFolders, bindings, clearOfForeman, commandFolders, ownProject, saveBindings, withLock } from './store.mjs';
 import { uuid } from './watch.mjs';
 
 /**
@@ -28,8 +28,11 @@ export function checkBinding(folder, { project, label }) {
  * Allow a folder and save its project. A folder has one project, and a second
  * call replaces it. A label names one folder of an organization.
  *
- * A folder where agents may run commands today keeps that right, because a
+ * A folder that holds the right to run commands itself keeps it, because a
  * binding is no choice about commands. A plain `foreman allow` still takes it away.
+ *
+ * A right that comes from a folder above is NOT copied: a copy would stay after
+ * the person takes the right from that folder. The new entry gives files only.
  * @param {string} folder @param {{label:string,projectId:string,organizationId:string,commands?:boolean}} o
  */
 export function bindFolder(folder, { label, projectId, organizationId, commands = false }) {
@@ -41,7 +44,7 @@ export function bindFolder(folder, { label, projectId, organizationId, commands 
     const twin = here.find((b) => b.label === label);
     if (twin) throw new Error(`The name "${label}" is the name of "${twin.folder}" already. Give another name after --label.`);
     if (here.length >= WIRE.FOLDERS_MAX) throw new Error(`Foreman can bind ${WIRE.FOLDERS_MAX} folders at most. Run foreman disallow on one of them first.`);
-    const may = commands || commandsAllowed(real);
+    const may = commands || commandFolders().includes(real);
     allowFolder(real, { commands: may });
     saveBindings([...rest, { folder: real, label, projectId, organizationId }]);
     return { folder: real, label, projectId, commands: may };

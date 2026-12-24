@@ -147,7 +147,8 @@ These commands save what the sync with Metorite needs. The sync itself does not 
 - The label is a name of 1 to 80 characters with no `/` and no `\`. Metorite gets the label and the project id, and never the path.
 - One label names one folder. Foreman binds 32 folders at most.
 - The organization comes from the first token, so run `foreman connect` before you bind a folder.
-- A binding does not change the right to run commands. A plain `foreman allow <folder>` still takes that right away.
+- A folder that holds the right to run commands keeps it when you bind it. A plain `foreman allow <folder>` still takes that right away.
+- A folder below it gets files only when you bind it. Give `--commands` if agents must run commands there.
 - The sync sends a number for this machine. It is a hash of the number that the system gives and of the organization. Foreman never sends, saves or logs the number of the system.
 
 ### Which agents can do this

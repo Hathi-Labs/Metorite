@@ -170,10 +170,15 @@ at('a binding keeps the right to run commands, and it never gives one', {}, asyn
   f.run(['allow', f.work, '--commands'], { env: PERSON });
   assert.equal(bind(f, f.work, 'Again').json.commands, true);
   assert.deepEqual(f.run(['allow', '--list', '--json']).json.commands, [f.work]);
-  // A folder below it has the right through it, and keeps it.
+  // A folder below it has the right through it. A binding does not copy that
+  // right, so a later revoke of the folder above cannot leave it behind.
   const inner = path.join(f.work, 'inner');
   fs.mkdirSync(inner);
-  assert.equal(bind(f, inner, 'Inner').json.commands, true);
+  assert.equal(bind(f, inner, 'Inner').json.commands, false);
+  assert.deepEqual(f.run(['allow', '--list', '--json']).json.commands, [f.work]);
+  f.run(['disallow', f.work]);
+  assert.deepEqual(f.run(['allow', '--list', '--json']).json.commands, []);
+  f.run(['allow', f.work, '--commands'], { env: PERSON });
   // A plain allow still takes the right away, and --commands gives it with the binding.
   f.run(['allow', f.work]);
   assert.equal(bind(f, f.work, 'Third').json.commands, false);
