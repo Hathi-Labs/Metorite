@@ -1603,7 +1603,7 @@ Each fence is advisory until its slice builds.
 
 ## 9d. Personal work: Done in the inbox, a task with no project, the two space names, and My tasks in the sidebar (2026-11-18)
 
-**Status:** 📋 SPEC. Nothing is built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
+**Status:** 🔨 MW-1 is built (task 3753, not merged). MW-2 to MW-4 are not built. The owner asked for this on 2026-11-18, in chat, with a capture of My tasks. The owner accepted the recommendations of §9d.5 the same day. Verified against `origin/main` at `f4c6ff08f`. Metorite: spec task 3759, slices MW-1 to MW-4 are tasks 3753 to 3756, and the demo is task 3757.
 
 ### 9d.1 The owner's asks
 
@@ -1702,7 +1702,7 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 
 ### 9d.6 Fences
 
-- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row. `tests/unit/test_chat_parity.py` stays green, because the request already exists.
+- MW-1: a vitest that the Done act calls the DONE path and that Undo restores the inbox row (`app/tasks/lib/inboxDone.test.ts`). `tests/unit/test_chat_parity.py` stays green, because the request already exists.
 - MW-2: a vitest of the chip-to-disposition rule. An R8 test that the create route stores the disposition that it takes.
 - MW-3: a vitest that each name and tip comes from its one constant, and that the rail draws no native `title`.
 - MW-4: `lib/nav.test.ts` (`LIVE_SET`), and a vitest of the active rule for `app=my-tasks`.
@@ -1945,7 +1945,7 @@ Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then 
 
 ## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
-**Status: ACTIVE, 2026-12-23. PJM-1 to PJM-6 are BUILT 2026-12-23 (tasks 6511 to 6515 and 6647, migrations 811, 815 and 817), dark behind `PROJECT_MEMBERS_ORGS`. The deletes of PJM-6 run with the flag off too. The switch-over of a company and the flip wait for the owner (§9g.4).** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-6 is BUILT 2026-12-23 (task 6647). Its deletes of old grants run with the flag off too. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 

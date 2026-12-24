@@ -2418,6 +2418,17 @@ Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
 `STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
 stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CHAT_RENDER_ORGS` lets Mira make the PDF of one Studio record from the
+chat (`ai_studio_rows/BRAIN-3.md`). The member approves one card first. The door
+then makes the PDF and writes it in a file field of the record. `*` lists every
+org, and the default is empty. Empty means that the door opens no card for a
+render, and the tool refuses `pdf_field`.
+
+The one reader of `STUDIO_CHAT_RENDER_ORGS` is
+`acb_common.studio_flags.chat_render_on`. The render also needs `STUDIO_ORGS`,
+`STUDIO_DOCUMENTS_ORGS` and `APP_REQUESTS_ORGS`. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -2571,8 +2582,18 @@ OWNER-GATE (`enforcement-flip`).
 ⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
 decides who may read a value, and SHARE-2c-1 decides where the value may go.
 Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
-from before SHARE-2c-2 can title a card with a value. Code from before SHARE-2a
-ignores the level, and it drops a grant that has `reveal`.
+from before SHARE-2c-2 can title a card with a value, and a save there can clear a
+hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
+has `reveal`.
+
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
+facts hold.
+
+- A saved view can store a filter value of a `personal` field. A change of a view can lose
+  a hidden condition.
+- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
+  That view then fails for each reader with no right.
+- The words for the builder do not explain a level.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no

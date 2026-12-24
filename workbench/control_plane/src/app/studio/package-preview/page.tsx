@@ -59,7 +59,7 @@ import { computedKeys } from "@/lib/studio/inlineEdit";
 import { relationTargets } from "@/lib/studio/relationPick";
 import {
   VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
-  previewControls, previewHref, recordTitle, tableFields,
+  previewControls, previewHref, readableDetail, recordName, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
 import { DRAFT_PAGE_LINE, draftDoorFor, pageDoorFor } from "@/lib/studio/draftFrame";
@@ -137,14 +137,15 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a draft has no records, so its page
   // reads the app's own samples. A live app keeps the real door. Each other org reads the real door, as on main.
   const codeFirst = useStudioCodeFirstOn();
-  const d = detail.data;
+  // SHARE-2c-2: the objects say which sensitive fields this member reads. With no level it is `detail.data`.
+  const d = useMemo(() => (detail.data ? readableDetail(detail.data) : undefined), [detail.data]);
   const door = useMemo(
     () => (d ? (look && d.access === "owner" ? draftDoorFor(pkg, d, codeFirst) : codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [look, codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
   );
   const draftLine = codeFirst && d?.draft && !look ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
-  const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
+  const object = d ? pickObject(d.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
   const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
@@ -289,7 +290,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Detail</h2>
               <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r, names) }))}
+                options={all.map((r) => ({ value: String(r.id), label: recordName(fields, r, names) }))}
                 onChange={(v) => { setPicked(v); setEditing(false); }} />
             </div>
             {record ? (
@@ -310,7 +311,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
                       {editing ? "Stop editing" : "Edit in form"}
                     </Button>
                     <DeleteRecordButton door={door} object={object.name} id={String(record.id)}
-                      title={recordTitle(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
+                      title={recordName(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
                   </div>
                 ) : null}
               </div>
