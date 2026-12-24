@@ -789,21 +789,30 @@ def test_r8_the_named_read_takes_only_the_named_people(world) -> None:  # noqa: 
 
     async def go() -> Any:
         async with tenant_session(world.a) as db:
-            await db.execute(text(store._AUDIENCE_PLAN_SQL))
-            plan = "\n".join(r[0] for r in (await db.execute(
-                text("EXPLAIN (ANALYZE, TIMING OFF) " + store._audience_sql(True)),
-                {"app": world.pid, "owner": OWEN, "after": None, "page": store.AUDIENCE_PAGE,
-                 "only": people})).all())
-            return plan, await store.read_audience(
-                db, app_id=world.pid, owner=OWEN, only=people)
+            ran: list[tuple[Any, Any]] = []
+            run = db.execute
 
-    plan, rows = _run(world, go)
+            async def execute(sql: Any, *a: Any) -> Any:
+                ran.append((sql, a))
+                return await run(sql, *a)
+
+            db.execute = execute
+            rows = await store.read_audience(db, app_id=world.pid, owner=OWEN, only=people)
+            groups = await store.read_groups_of(db, people)
+            _plan_setting, audience, members = ran
+            return rows, groups, ["\n".join(r[0] for r in (await run(
+                text(f"EXPLAIN (ANALYZE, TIMING OFF) {sql}"), *a)).all())
+                for sql, a in (audience, members)]
+
+    rows, groups, plans = _run(world, go)
+    assert {e: len(g) for e, g in groups.items()} == dict.fromkeys(people, 20)
     assert {p.email for p in rows.people} == set(people)
     assert {len(p.teams) for p in rows.people} == {20}
-    assert "Nested Loop" not in plan and "JIT:" not in plan, plan
-    [member] = [line for line in plan.splitlines() if "on org_group_member m" in line]
-    read = int(member.rsplit("rows=", 1)[1].split()[0].split(".")[0])
-    assert read == 200 and "loops=1)" in member, plan
+    for plan in plans:
+        assert "Nested Loop" not in plan and "JIT:" not in plan, plan
+        [member] = [line for line in plan.splitlines() if "on org_group_member m" in line]
+        read = int(member.rsplit("rows=", 1)[1].split()[0].split(".")[0])
+        assert read == 200 and "loops=1)" in member, plan
 
 
 def test_r8_the_check_and_the_share_keep_the_settings_of_the_connection(

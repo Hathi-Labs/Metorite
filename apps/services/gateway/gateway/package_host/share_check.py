@@ -298,8 +298,7 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
         text(_GUESTS_SQL), {"emails": list(emails)})).all()}
     rows = await read_audience(db, app_id=app, owner=owner, only=emails)
     ways = audience.reached(rows, owner, emails, share=install if act == SHARE else None)
-    held = {} if paused else await _roles(
-        db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()})
+    held = await _roles(db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()})
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]
