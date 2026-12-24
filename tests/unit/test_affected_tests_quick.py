@@ -1,13 +1,9 @@
-"""Fence for `scripts/affected_tests.py --quick`, the check before a push (task 2329).
-
-From 2026-12-18 to 2026-12-24, 98 of 603 finished pr-check runs were red. The largest
-group was cheap fences that read the source and want one line from the author. --quick
-runs the cheapest files of the picker's own selection.
-"""
+"""Fence for `scripts/affected_tests.py --quick`, the check before a push, and for its
+list `tests/red_fences.txt` that scripts/red_fences.py writes (task 2329)."""
 
 from __future__ import annotations
 
-import json
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -17,64 +13,39 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import affected_tests as sel  # noqa: E402
+import red_fences as red  # noqa: E402
 
 A, B, C = (f"tests/unit/test_{x}.py" for x in "abc")
+TODAY = dt.date(2026, 12, 24)
 
 
-def test_the_cheapest_files_run_and_the_rest_is_named() -> None:
-    keep, left = sel.quick_selection([A, B, C], [], {A: 50.0, B: 1.0, C: 2.0}, budget=10)
-    assert (keep, left) == ([B, C], [A])
-
-
-def test_a_changed_test_file_always_runs() -> None:
-    keep, left = sel.quick_selection([A, B, C], [A], {A: 50.0, B: 1.0, C: 2.0}, budget=10)
-    assert A in keep and sorted(keep + left) == [A, B, C]
-
-
-def test_a_file_with_no_record_runs() -> None:
-    assert sel.quick_selection([A, B], [], {A: 99.0}, budget=10) == ([B], [A])
-
-
-def _tree(tmp_path: Path) -> Path:
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
     d = tmp_path / "tests" / "unit"
     d.mkdir(parents=True)
-    (d / "test_a.py").write_text("def test_1(): pass\n", encoding="utf-8")
-    (d / "test_b.py").write_text(f"X = '{sel.R8_VARS[0]}'\n", encoding="utf-8")
-    (tmp_path / ".test_durations").write_text(
-        json.dumps({f"{A}::test_1": 1.5, f"{A}::test_2": 2.0, f"{B}::test_1": 1.0}), encoding="utf-8"
+    (tmp_path / A).write_text("def test_1(): pass\n", encoding="utf-8")
+    (tmp_path / B).write_text(f"X = '{sel.R8_VARS[0]}'\n", encoding="utf-8")
+    (tmp_path / C).write_text("def test_1(): pass\n", encoding="utf-8")
+    (tmp_path / "tests" / "red_fences.txt").write_text(
+        f"# a comment line\n2026-12-23 {A}\n2026-12-23 {B}\n2026-12-20 tests/unit/test_gone.py\n", encoding="utf-8"
     )
     return tmp_path
 
 
-def test_durations_are_summed_for_each_file(tmp_path: Path) -> None:
-    assert sel.file_durations(_tree(tmp_path)) == {A: 3.5, B: 1.0}
-    assert sel.file_durations(tmp_path / "none") == {}
+def test_quick_takes_the_changed_tests_and_the_list(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for v in sel.R8_VARS:
+        monkeypatch.setenv(v, "postgresql://x")
+    assert sel.quick_selection([C, "docs/x.md", "tests/unit/_helper.py"], tree) == ([A, B, C], [])
 
 
-def test_a_database_file_with_no_database_is_named_and_not_skipped_in_silence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = _tree(tmp_path)
+def test_a_database_file_with_no_database_is_named(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A skip is no check, so --quick says which files it cannot run."""
     for v in sel.R8_VARS:
         monkeypatch.delenv(v, raising=False)
-    keep, left = sel.quick([], [A, B], [], root)
-    assert (keep, left) == ([A], [B])
-    assert "1 files need a database and did not run" in capsys.readouterr().out
-    for v in sel.R8_VARS:
-        monkeypatch.setenv(v, "postgresql://x")
-    assert sel.quick([], [A, B], [], root) == ([A, B], [])
+    assert sel.quick_selection([C], tree) == ([A, C], [B])
 
 
-def test_a_full_diff_still_picks_the_cheap_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for v in sel.R8_VARS:
-        monkeypatch.setenv(v, "postgresql://x")
-    assert sel.quick(["uv.lock"], [], ["uv.lock"], _tree(tmp_path))[0] == [A, B]
-
-
-def test_the_command_runs_the_quick_list_and_not_the_tree(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """FULL with --run takes the whole tree. With --quick it must take the list."""
+def test_the_command_runs_the_list_with_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
 
     def fake(target: list[str], extra: list[str], args_file: Path) -> list[str]:
@@ -82,18 +53,52 @@ def test_the_command_runs_the_quick_list_and_not_the_tree(
         return ["true"]
 
     monkeypatch.setattr(sel, "pytest_command", fake)
-    monkeypatch.setattr(sel, "local_selection", lambda changed, base: ([], ["uv.lock"], []))
+    # A change of uv.lock makes the full selection run the whole tree. --quick must not.
     monkeypatch.setattr(sel, "changed_files", lambda base: ["uv.lock"])
     assert sel.main(["--quick", "--run", "--dry-run"]) == 0
     assert str(sel.TESTS) not in seen["target"]
     assert "tests/unit/test_flag_doc_sorted.py" in seen["target"]
     assert seen["extra"][:2] == ["-n", str(sel.QUICK_WORKERS)]
-    assert "FULL" not in capsys.readouterr().out
 
 
-def test_the_cheap_fences_that_went_red_most_fit_in_the_budget() -> None:
-    """On a FULL diff, the worst case for the budget. These were red on 6 to 11 runs."""
-    tree = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / sel.TESTS).rglob("test_*.py"))
-    keep, _ = sel.quick_selection(tree, [], sel.file_durations())
-    for name in ("flag_doc_sorted", "sort_fence_lists", "integration_kinds_chat_reach", "flag_registry"):
-        assert f"tests/unit/test_{name}.py" in keep, name
+def test_the_merge_keeps_the_newest_day_and_drops_old_slow_and_deleted_files(tree: Path) -> None:
+    old = {A: "2026-12-10", B: "2026-11-01", "tests/unit/test_gone.py": "2026-12-23"}
+    new = {A: "2026-12-23", C: "2026-12-23"}
+    assert red.merge(old, new, TODAY, {C: 99.0}, tree) == {A: "2026-12-23"}
+    assert red.merge({A: "2026-12-23"}, {A: "2026-12-01"}, TODAY, {}, tree) == {A: "2026-12-23"}
+
+
+def test_a_junit_file_gives_its_red_files(tmp_path: Path) -> None:
+    x = tmp_path / "j.xml"
+    x.write_text(
+        '<testsuites><testsuite>'
+        '<testcase classname="tests.unit.test_a.TestIt" name="t"><failure message="m"/></testcase>'
+        '<testcase classname="tests.unit.test_b" name="t"><error message="m"/></testcase>'
+        '<testcase classname="tests.unit.test_c" name="t"/>'
+        '<testcase classname="" name="t"><error message="m"/></testcase>'
+        "</testsuite></testsuites>", encoding="utf-8")
+    assert red.red_files(x) == {A, B}
+
+
+def test_the_real_list_is_cheap() -> None:
+    """About 45 s on 4 workers of a quiet box. When this goes over, lower MAX_SECONDS or KEEP_DAYS.
+    A listed file that a branch deletes is no fault: --quick drops it."""
+    rows = red.read_list()
+    seconds = sel.file_durations()
+    assert len(rows) >= 10
+    assert sum(seconds.get(n, 0.0) for n in rows) <= 400
+
+
+def test_the_nightly_pr_carries_the_list_and_survives_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import refresh_test_durations as nightly
+
+    def boom(argv: list[str]) -> int:
+        raise RuntimeError("gh is down")
+
+    monkeypatch.setattr(red, "main", boom)
+    assert nightly.refresh_red_fences() == "tests/red_fences.txt was not refreshed: RuntimeError"
+    calls: list[list[str]] = []
+    monkeypatch.setattr(nightly.subprocess, "run", lambda cmd, **_k: calls.append(cmd))
+    monkeypatch.setattr(nightly, "_gh", lambda *_a, **_k: "")
+    nightly._open_pr("2026-12-24", "note")
+    assert "tests/red_fences.txt" in next(c for c in calls if c[1] == "add")
