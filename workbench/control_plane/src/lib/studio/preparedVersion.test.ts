@@ -38,7 +38,7 @@ describe("the read", () => {
       installs: [{ scope: "org", version: 3, widens: ["Sends through `gmail.send`.", "Needs the connection `gmail` with the org account."] }] });
     expect(wide.installs[0].widens).toEqual(["Sends through “gmail.send”.", "Needs the connection “gmail” with the org account."]);
     // Two tables with one label stay apart.
-    const twins = parsed({ labels: { client: "Clients", customer: "clients ", visit: "Visit" }, removed_objects: ["client", "visit"] });
+    const twins = parsed({ labels: { client: "Clients", customer: "\u200bclients ", visit: "Visit" }, removed_objects: ["client", "visit"] });
     expect(twins.removedTables).toEqual(["Clients (client)", "Visit"]);
     expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
   });

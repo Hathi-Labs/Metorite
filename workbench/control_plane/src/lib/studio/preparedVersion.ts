@@ -10,6 +10,7 @@
  */
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
+import { cleanName } from "./manifestDiff";
 
 /** `label` is the words of the page for the table. */
 export interface TableMove { table: string; label: string; kept: number; changed: number; added: number; removed: number }
@@ -66,7 +67,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   // The press agrees to these lines, so a read without them opens no press.
   if (!list(raw.installs).filter(isObject).every((i) => Array.isArray(i.widens))) return null;
   const labels = isObject(raw.labels) ? raw.labels : {};
-  const labelOf = (table: string): string => text(labels[table]) ?? table;
+  const labelOf = (table: string): string => cleanName(labels[table]) || table;
   // Two tables can share a label, so each of them then shows its name too.
   const shared = (label: string): boolean => Object.keys(labels).filter((t) => labelOf(t).trim().toLowerCase() === label.trim().toLowerCase()).length > 1;
   const named = (table: string): string => (shared(labelOf(table)) ? `${labelOf(table)} (${table})` : labelOf(table));

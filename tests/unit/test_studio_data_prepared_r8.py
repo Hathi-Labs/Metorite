@@ -25,7 +25,7 @@ from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
-from gateway.studio import data_publish
+from gateway.studio import code_right, data_publish
 
 from tests.unit import test_studio_data_backup_r8 as backup
 from tests.unit import test_studio_file_upload_r8 as upload
@@ -67,6 +67,8 @@ from tests.unit.test_studio_file_upload_r8 import (
 from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
 
 pytestmark = _DB_GATE
+
+PLAIN = upload._user  # Before the fixture below gives OWEN the right to publish.
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +148,8 @@ def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa
     live, got, seen, done = _run(world, go)
     assert got["state"] == "prepared" and got["version"]["version"] == live + 1
     assert got["migrated"]["invoice"] == {"kept": 0, "changed": 1, "added": 0, "removed": 1}
-    assert seen["labels"]["invoice"] == "Bills"
+    # The version changes the label to "Bills". The owner knows the name of now.
+    assert seen["labels"]["invoice"] == "invoice"
     assert seen["migrated"] == got["migrated"] == done["migrated"]
     assert {i["scope"] for i in seen["installs"]} == {"org", OPS}
     assert not seen["needs_approval"] and not seen["data_changed"] and seen["can_install"]
@@ -388,6 +391,58 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     v = undo["version"]["version"]
     assert _installs(world) == {"org": v}
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
+
+
+def test_r8_a_restore_of_a_code_app_of_a_group_says_what_to_do(world, monkeypatch) -> None:  # noqa: F811
+    """The copy of the old version has no approval, and the gate of a group names that copy.
+    The restore takes it back, so its own text says the step."""
+    async def go() -> Any:
+        await _install(world, OPS)
+        bid, _, _ = await _prepare(world)
+        _ok(await _press(world, bid, _ok(await _read(world, bid))))
+        with world.p.admin_engine.begin() as c:
+            from sqlalchemy import text
+            c.execute(text("SET LOCAL session_replication_role = replica"))
+            c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'approved', "
+                           "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid)"),
+                      {"f": '{"lib/a.ts": "1"}', "p": world.pid})
+
+        async def may(*a: Any, **kw: Any) -> None:
+            return None
+        monkeypatch.setattr(code_right, "code_refusal", may)
+        mark = _state(world)
+        got = await _restore(world, bid, key="group-01", agent=False)
+        assert _state(world) == mark
+        # The step of the text works.
+        gone = await _call(world.a, OWEN, packages.uninstall_package, package_id=world.pid,
+                           request=_Body({"scope": OPS}))
+        assert not isinstance(gone, HTTPException), gone.detail
+        _ok(await _restore(world, bid, key="group-02", agent=False))
+        return got
+
+    got = _run(world, go)
+    _no(got, "approval_needed")
+    assert "Remove that install" in got.detail["message"]
+
+
+def test_r8_the_press_for_a_group_asks_for_a_person_with_the_right(world, monkeypatch) -> None:  # noqa: F811
+    """No approval of the org stands behind these two gates, so each one holds alone."""
+    async def go() -> Any:
+        await _install(world, OPS)
+        bid, _, _ = await _prepare(world)
+        seen = _ok(await _read(world, bid))
+        mark = _state(world)
+        out = [await _press(world, bid, seen, agent=True)]
+        with monkeypatch.context() as m:
+            m.setattr(backup, "_user", lambda org, email, grants=None: PLAIN(org, email, upload.STUDIO))
+            assert _ok(await _read(world, bid))["can_install"] is False
+            out.append(await _press(world, bid, seen))
+        assert _state(world) == mark
+        _ok(await _press(world, bid, seen))
+        return out
+
+    assert [got.status_code for got in _run(world, go)] == [403, 403]
+    assert _installs(world) == {OPS: _live(world)}
 
 
 def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811

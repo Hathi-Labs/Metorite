@@ -45,6 +45,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.files import file_response
 from gateway.routes.studio.packages import (
     AGENT_NAMES_TREE,
+    APPROVAL_REQUIRED,
     CONSENT_CHANGED,
     MOVE_WAIT_SECONDS,
     NEEDS_PERSON,
@@ -546,7 +547,10 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
     except HTTPException as exc:
         # The old version asks for more than the installed one, so its installer agrees again.
-        if not (isinstance(exc.detail, dict) and exc.detail.get("code") == CONSENT_CHANGED):
+        # Or it holds code, and its copy for a group has no approval. The refusal of the gate
+        # names that copy, which this transaction takes back.
+        code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if code not in (CONSENT_CHANGED, APPROVAL_REQUIRED):
             raise
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
 
@@ -581,8 +585,9 @@ async def read_prepared(package_id: str, backup_id: str,
                                  widens({}, version.manifest) if lines is None else lines})
             files = await store.version_files_sha256(db, user.email, pid, version.version)
             live = await store.live_version(db, pid)
-            labels = {o.name: o.label for o in await objects_store.list_objects(db, pid)}
-            labels |= {o["name"]: o.get("label") for o in version.manifest.get("objects") or []}
+            # The label of now wins, because the owner knows it. A new label could hide the table.
+            labels = {o["name"]: o.get("label") for o in version.manifest.get("objects") or []}
+            labels |= {o.name: o.label for o in await objects_store.list_objects(db, pid)}
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             needs = await store.approval_waits(
@@ -592,7 +597,7 @@ async def read_prepared(package_id: str, backup_id: str,
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
             "installs": installs, "removed_objects": waits["remove_objects"],
-            "migrated": waits["migrated"], "labels": {n: t for n, t in labels.items() if t},
+            "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             "stale_views": waits["stale_views"],
             "stale_workflows": waits["stale_workflows"], "data_changed": changed,
             "review_status": version.review_status, "needs_approval": needs,
