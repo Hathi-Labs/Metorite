@@ -16,7 +16,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import type { FieldSpec } from "./fieldCheck";
-import { detailFields, fieldSpecs, formFields, isLinesField, recordTitle, tableFields, titleKeyOf } from "./packagePreview";
+import { titleFieldOf } from "./fieldLevel";
+import { detailFields, fieldSpecs, formFields, isLinesField, recordTitle, tableFields } from "./packagePreview";
 import type { ObjectRow } from "./realDoor";
 import { pickSource, type RelationTarget } from "./relationPick";
 
@@ -75,7 +76,7 @@ describe("REL-R1: the title rule, shared with the gateway", () => {
   ) as { cases: { name: string; fields: FieldSpec[]; data: Record<string, unknown>; key: string | null; title: string | null; client?: string }[] };
   for (const c of table.cases) {
     it(c.name, () => {
-      expect(titleKeyOf(c.fields)).toBe(c.key);
+      expect(titleFieldOf(c.fields)?.key ?? null).toBe(c.key);
       expect(recordTitle(c.fields, { id: "the-id", ...c.data })).toBe(c.client ?? c.title ?? "the-id");
     });
   }
