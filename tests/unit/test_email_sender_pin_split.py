@@ -135,7 +135,10 @@ class _World:
             self.pins.append(params)
             self.teach(rule=params["rid"])
         elif "rejected_at IS NOT NULL" in sql:
-            one = None
+            # The guard of the upsert reads the rule and the value only, and
+            # not the kind of the pattern.
+            one = next((q for q in self.patterns if q.rejected_at is not None
+                        and q.rule_id == params["rid"]), None)
         elif "FROM email_rule_patterns" in sql:
             many = list(self.patterns)
         elif "SELECT name, system_type FROM email_rules" in sql:
@@ -417,21 +420,23 @@ async def test_an_act_of_the_member_during_the_ask_wins(
         "email.auto_learn_pin_not_written"]
 
 
-@pytest.mark.parametrize(("rule", "rejected", "pinned"), [
-    (_RULE["id"], False, False),  # "never this rule for this sender"
-    (_RULE["id"], True, True),    # the member took that back
-    ("r-other", False, True),     # it is about another rule
+@pytest.mark.parametrize(("rule", "exclude", "rejected", "pinned"), [
+    (_RULE["id"], True, False, False),  # "never this rule for this sender"
+    (_RULE["id"], True, True, False),   # rejected: the upsert refuses it too
+    (_RULE["id"], False, True, False),
+    ("r-other", True, False, True),     # it is about another rule
+    ("r-other", False, True, True),
 ])
 @pytest.mark.parametrize("caller", sorted(_CALLERS))
-async def test_an_exclude_saved_during_the_apply_refuses_the_pin(
-    caller, rule, rejected, pinned, monkeypatch, decide_env,  # noqa: F811
+async def test_a_no_saved_during_the_apply_refuses_the_pin(
+    caller, rule, exclude, rejected, pinned, monkeypatch, decide_env,  # noqa: F811
 ):
     """The job read its patterns before the apply, so it still matched the
-    rule. The first read of the learner sees the exclude and pays no ask."""
+    rule. The first read of the learner sees the "no" and pays no ask."""
     world, _state, asks = _env(monkeypatch, decide_env)
 
     async def _apply(*_a, **_kw):
-        world.teach(rule=rule, exclude=True)
+        world.teach(rule=rule, exclude=exclude)
         if rejected:
             world.patterns[-1].rejected_at = datetime.now(UTC)
         return ["LABEL"]
@@ -629,11 +634,13 @@ class TestTheSenderPinOnPostgres:
         assert [(r["source"], r["exclude"]) for r in self._pins(p, s.acc)] == [
             ("FIX", True)]
 
-    async def test_an_exclude_saved_during_the_apply_stays(
-        self, promoted, app_engine, monkeypatch, decide_env,  # noqa: F811
+    @pytest.mark.parametrize(("exclude", "rejected"), [
+        (True, False), (True, True), (False, True)])
+    async def test_a_no_saved_during_the_apply_stays(
+        self, exclude, rejected, promoted, app_engine, monkeypatch, decide_env,  # noqa: F811
     ):
-        """The Fix commits while the job applies the rule, after its pattern
-        read. The upsert of the learner would delete that row."""
+        """The member says no while the job applies the rule, after its pattern
+        read. The row stays as it is, and there is no ask."""
         _assert_non_priv(app_engine)
         p = promoted
         s = self._seed(p, before=_BAR - 1)
@@ -644,10 +651,12 @@ class TestTheSenderPinOnPostgres:
             with p.admin_engine.begin() as c:
                 c.execute(text(
                     "INSERT INTO email_rule_patterns (account_id, rule_id, "
-                    "pattern_type, value, exclude, source, organization_id) "
-                    "VALUES (CAST(:a AS uuid), CAST(:r AS uuid), 'FROM', :v, "
-                    "true, 'FIX', CAST(:o AS uuid))"),
-                    {"a": s.acc, "r": s.rule, "v": self._FROM, "o": p.org_b})
+                    "pattern_type, value, exclude, source, rejected_at, "
+                    "organization_id) VALUES (CAST(:a AS uuid), "
+                    "CAST(:r AS uuid), 'FROM', :v, :x, 'FIX', "
+                    "CASE WHEN :rej THEN now() END, CAST(:o AS uuid))"),
+                    {"a": s.acc, "r": s.rule, "v": self._FROM, "x": exclude,
+                     "rej": rejected, "o": p.org_b})
             return await real(*a, **kw)
 
         monkeypatch.setattr(runner_mod, "_apply_rule_actions", _apply)
@@ -657,7 +666,10 @@ class TestTheSenderPinOnPostgres:
                 await runner_mod._run_rules_job(s.acc, 50, False, "scheduler")
         assert asks == []
         assert [(r["source"], r["exclude"]) for r in self._pins(p, s.acc)] == [
-            ("FIX", True)]
+            ("FIX", exclude)]
+        assert _scalar(p.admin_engine, "SELECT rejected_at IS NOT NULL FROM "
+                       f"email_rule_patterns {_BY_ACCOUNT}", {"a": s.acc}
+                       ) is rejected
         _isolated(p, "email_executed_rules", s.acc, expect_b=_BAR)
 
     @pytest.mark.parametrize("same_moment", [False, True])

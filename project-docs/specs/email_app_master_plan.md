@@ -2775,6 +2775,8 @@ As built:
 
 A "never this rule" pattern of the sender refuses the pin at any time. The learner looks for it in the read block, before it pays for the ask, and again in the write block. The job reads the patterns before it applies the rule, so a Fix during the apply is newer than the match. Without this look, the upsert deleted that pattern.
 
+A rejected pattern of the sender for this rule, of either kind, refuses the pin in the same two blocks. `_upsert_rule_pattern` refuses it too, as before. So the read block saves an ask that could write nothing.
+
 **Two runs at once (item 8).** The rules job and "Process past emails" can ask about one sender at the same time, as before. Each run pays for its ask. The second write finds the pin and writes nothing. When both write at the same moment, `uq_email_rule_patterns` and the upsert leave one row.
 
 **Known limits of item 8.**

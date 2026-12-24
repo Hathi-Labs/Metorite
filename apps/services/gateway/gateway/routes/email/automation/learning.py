@@ -375,18 +375,19 @@ async def _sender_patterns(
     """Each FROM pattern of the sender, in any rule. Two reads differ when
     somebody taught, approved or rejected one between them.
 
-    None when a "never this rule" pattern of the sender is in force for the
-    rule of *pin*. The upsert drops the opposite pattern, so a pin would delete
-    what the member said. The classifier read its patterns before the apply, so
-    such a pattern can be newer than the match. A rejected one is not in force,
-    as in ``engine._load_rule_patterns``."""
+    None when the member already said no to this sender for the rule of *pin*:
+    a "never this rule" pattern, or a rejected pattern of either kind. The
+    upsert drops a "never this rule" pattern, so a pin would delete what the
+    member said. The classifier read its patterns before the apply, so such a
+    pattern can be newer than the match. The upsert refuses a rejected one, so
+    an ask about it is paid for nothing."""
     rows = (await db.execute(text(
         """SELECT rule_id, exclude, source, created_at, approved_at, rejected_at
              FROM email_rule_patterns
             WHERE account_id = :aid AND pattern_type = 'FROM'
               AND LOWER(value) = LOWER(:sender)"""
     ), {"aid": pin.account_id, "sender": pin.sender})).fetchall()
-    if any(r.exclude and r.rejected_at is None
+    if any((r.exclude or r.rejected_at is not None)
            and str(r.rule_id) == str(pin.rule["id"]) for r in rows):
         return None
     return frozenset(
@@ -406,8 +407,8 @@ async def learn_sender_pin(pin: SenderPin | None) -> None:
     again and compares the patterns of the sender. An act of the member in
     between wins: a Fix that pins the sender (``pin_sender``), an approval, a
     rejection or an undo. So does the pin of another run. A default Fix writes
-    no pattern, so it does not stop the pin. A "never this rule" pattern
-    refuses the pin in both blocks. When two runs write at the same time, the unique index
+    no pattern, so it does not stop the pin. A "never this rule" pattern or a
+    rejected one refuses the pin in both blocks. When two runs write at the same time, the unique index
     ``uq_email_rule_patterns`` and the upsert leave one row.
 
     It never raises. The rule result and the audit row are committed, and a
