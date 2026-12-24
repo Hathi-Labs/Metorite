@@ -214,7 +214,9 @@ wait_s=$((began - start))
 # A full memory limit must kill a test first. On 2026-12-24 the kernel took the systemd
 # manager of the user, and the lane keeper with it (task 6763). To raise the score needs no
 # root, and each process below the command inherits it. A higher score of the caller stays.
-OOM_ADJ="${HEAVY_OOM_ADJ:-500}"
+# tests/conftest.py gives 500 to a pytest run outside this queue. So the kernel takes that
+# run before a job that waited for its slot.
+OOM_ADJ="${HEAVY_OOM_ADJ:-300}"
 oom_first() {
   local now
   read -r now 2>/dev/null < /proc/self/oom_score_adj || return 0
@@ -235,6 +237,10 @@ wait "$child"; rc=$?
 # A trap ends `wait` early. Wait again until the command is gone, and keep its own code.
 while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
 ended=$(date +%s)
+# When the kernel kills one process of a scope, systemd stops the whole scope with TERM.
+if [ "$stopped" = 0 ] && { [ "$rc" = 143 ] || [ "$rc" = 137 ]; }; then
+  echo "heavy.sh: the system stopped this job (exit $rc), most often for lack of memory. It gave no verdict. Run it again." >&2
+fi
 
 clean() { printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-300; }
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \

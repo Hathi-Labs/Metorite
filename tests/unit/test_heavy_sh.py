@@ -504,29 +504,51 @@ def test_a_branch_that_conflicts_does_not_wait_for_a_slot(env, behind):
     assert log_rows(tmp) == []
 
 
-LINUX = pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")
+ADJ = Path("/proc/self/oom_score_adj")
+LINUX = pytest.mark.skipif(not ADJ.exists(), reason="Linux only")
 
 
 @LINUX
 def test_the_command_and_its_children_die_first_when_memory_is_full(env):
     """Task 6763: the kernel killed the systemd manager of the user, and not a test."""
     e, tmp, _ = env
-    out = tmp / "adj"
-    read = "cat /proc/self/oom_score_adj"
-    start(e, "bash", "-c", f"{read} > {out}; bash -c '{read}' >> {out}").wait(timeout=60)
-    own = int(Path("/proc/self/oom_score_adj").read_text())
-    assert [int(x) for x in out.read_text().split()] == [max(500, own)] * 2
+    out, more = tmp / "adj", str(int(ADJ.read_text()) + 7)
+    read = f"cat {ADJ}"
+    start(e, "bash", "-c", f"{read} > {out}; bash -c '{read}' >> {out}", HEAVY_OOM_ADJ=more).wait(timeout=60)
+    assert out.read_text().split() == [more, more]
 
 
 @LINUX
-def test_a_higher_score_of_the_caller_stays_and_a_refused_write_does_not_stop_the_command(env):
+@pytest.mark.parametrize("adj", ["-1000", "nonsense"])
+def test_a_higher_score_of_the_caller_stays_and_a_refused_write_does_not_stop_the_command(env, adj):
     e, tmp, _ = env
-    own = int(Path("/proc/self/oom_score_adj").read_text())
-    for i, adj in enumerate(("-1000", "nonsense")):
-        out = tmp / f"adj{i}"
-        job = start(e, "bash", "-c", f"cat /proc/self/oom_score_adj > {out}", HEAVY_OOM_ADJ=adj)
-        assert job.wait(timeout=60) == 0
-        assert int(out.read_text()) == own
+    out = tmp / "adj"
+    assert start(e, "bash", "-c", f"cat {ADJ} > {out}", HEAVY_OOM_ADJ=adj).wait(timeout=60) == 0
+    assert out.read_text() == ADJ.read_text()
+
+
+@LINUX
+def test_a_pytest_run_outside_the_queue_dies_before_a_queued_job(tmp_path):
+    """Else the kernel kills the jobs that waited for memory, and spares the others."""
+    from tests import conftest
+
+    default = int(HEAVY.read_text(encoding="utf-8").split("HEAVY_OOM_ADJ:-")[1].split("}")[0])
+    assert 0 < default < conftest.OOM_SCORE_ADJ
+    for before, after in (("0", str(conftest.OOM_SCORE_ADJ)), (str(default), str(default)), ("900", "900")):
+        f = tmp_path / "adj"
+        f.write_text(before + "\n", encoding="ascii")
+        conftest.die_first_when_memory_is_full(str(f))
+        assert f.read_text(encoding="ascii").strip() == after
+    conftest.die_first_when_memory_is_full(str(tmp_path / "missing"))
+    assert int(ADJ.read_text()) != 0, "this very run has no raised score"
+
+
+@pytest.mark.parametrize(("code", "said"), [("kill -TERM $$", True), ("kill -9 $$", True), ("exit 1", False)])
+def test_a_job_that_the_system_stops_says_so(env, code, said):
+    e, _, _ = env
+    job = start(e, "bash", "-c", code)
+    _, err = job.communicate(timeout=60)
+    assert ("lack of memory" in err) is said
 
 
 @pytest.mark.parametrize("_try", range(4))
