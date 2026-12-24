@@ -23,6 +23,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EMPTY_PREF,
   HIDE_TOAST,
+  HIDE_TOAST_HELP,
   MAX_OPEN,
   STEP_COPY,
   STEP_ORDER,
@@ -183,12 +184,12 @@ describe("Hide this list (§6)", () => {
     expect(next.hidden_at).toBe(NOW.toISOString());
     expect(cardView([step("connect_email")], next)).toBeNull();
   });
-  it("shows one toast with an Undo, and names no Help entry (HLP-1 is not built)", () => {
-    expect(HIDE_TOAST).not.toMatch(/Help/);
+  it("shows one toast with an Undo, which names the menu row that opens the list again (HLP-1)", () => {
+    expect(HIDE_TOAST_HELP).toMatch(/^Get started in the account menu/);
     expect(UNDO_LABEL).toBe("Undo");
     const text = code(src("GetStartedCard.tsx"));
     expect(text.match(/toast\.show\(/g)).toHaveLength(1);
-    expect(text).toMatch(/action: \{ label: UNDO_LABEL/);
+    expect(text).toMatch(/description: HIDE_TOAST_HELP,\s*action: \{ label: UNDO_LABEL/);
   });
   it("Undo clears hidden_at and keeps the rest, so the card comes back", () => {
     const hidden = hide(skip(EMPTY_PREF, "invite_team", NOW), NOW);

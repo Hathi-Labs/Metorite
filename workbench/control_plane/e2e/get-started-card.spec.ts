@@ -124,6 +124,35 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(card(page)).toHaveCount(0);
   });
 
+  test("Help → Get started brings a hidden card back, on My Day and from another page (HLP-1)", async ({ page }) => {
+    const hidden = { hidden_at: "2026-11-02T10:00:00Z", done_seen_at: null, skipped: {} };
+    const held: Held = { prefs: { setup: hidden }, puts: [] };
+    await setup(page, held);
+    const fromHelp = async () => {
+      await page.locator("[data-account-trigger]").click();
+      await page.getByRole("button", { name: "Get started", exact: true }).click();
+    };
+    const heldHidden = () => (held.prefs.setup as { hidden_at: string | null }).hidden_at;
+
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    await fromHelp();
+    await expect(card(page)).toBeVisible();
+    await expect(card(page).getByRole("heading", { name: "Get started" })).toBeFocused();
+    await expect.poll(heldHidden).toBeNull();
+    await page.reload();
+    await expect(card(page)).toBeVisible();
+
+    // From another page, the card mounts after the ask.
+    held.prefs = { setup: hidden };
+    await page.goto("/people/me");
+    await fromHelp();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(card(page)).toBeVisible();
+    await expect.poll(heldHidden).toBeNull();
+  });
+
   test("Skip takes one step off, and the count follows", async ({ page }) => {
     const held: Held = { prefs: {}, puts: [] };
     await setup(page, held);

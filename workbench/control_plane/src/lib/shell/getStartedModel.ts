@@ -233,12 +233,29 @@ export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
 
 /** The words of the one toast after "Hide this list". */
 export const HIDE_TOAST = "Get started list hidden.";
+/**
+ * Its second line (§6): where the list opens again (HLP-1). It names the row and
+ * not the Help group, because the phone menu is one list with no groups.
+ */
+export const HIDE_TOAST_HELP = "Get started in the account menu opens it again.";
+/** The toast when Help asked for the list and a read of it failed (HLP-1). */
+export const OPEN_FAILED = "The Get started list did not load. Try again.";
 /** The label of the one action of that toast. It brings the card back. */
 export const UNDO_LABEL = "Undo";
 
 /** The pref after Undo on the hide toast: the card comes back. */
 export function unhide(pref: SetupPref): SetupPref {
   return { ...pref, hidden_at: null };
+}
+
+/**
+ * What Help → Get started does (HLP-1). It clears `hidden_at` and no more: a
+ * skipped step stays skipped. `said` is true when no step is open, so the card
+ * says "You're set up" and the press always shows something.
+ */
+export function reopen(steps: readonly SetupStep[], pref: SetupPref): { next: SetupPref; said: boolean } {
+  const next = unhide(pref);
+  return { next, said: cardView(steps, next)?.mode !== "steps" };
 }
 
 const later = (a: string | null, b: string | null): string | null => {
