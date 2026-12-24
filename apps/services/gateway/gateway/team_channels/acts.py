@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -69,6 +71,7 @@ from gateway.team_channels.policy import CREATE_TASK
 from gateway.team_channels.store import (
     _BOUND_ORG,
     IMPORT_PREFIX,
+    REMOVED_PREFIX,
     WAL_PREFIX,
     _channel_uuid,
     resolve_channel,
@@ -144,7 +147,8 @@ _SETTLE_COLUMNS = f"organization_id::text AS organization_id, {_ACT_COLUMNS}"
 #: newer answer. Each org clause holds on its own where a role skips RLS.
 #: ``:groups`` and ``:others`` are the two flags. A group of Team chats asks the
 #: first one, also after its link ended: the asker said Yes, and nothing more
-#: goes to the group. An act of a shut channel stays out of the batch.
+#: goes to the group. A removed channel no longer says which kind it was, so either
+#: flag settles its act. An act of a shut channel stays out of the batch.
 _PARKED_SQL = f"""
 SELECT a.organization_id::text AS organization_id, a.id::text AS id,
        a.channel_id::text AS channel_id, a.asker,
@@ -159,7 +163,9 @@ SELECT a.organization_id::text AS organization_id, a.id::text AS id,
          ON c.organization_id = {_BOUND_ORG}
         AND c.id = a.channel_id
  WHERE a.organization_id = {_BOUND_ORG}
-   AND CASE WHEN c.kind = 'whatsapp_group'
+   AND CASE WHEN starts_with(c.provider_id, '{REMOVED_PREFIX}')
+            THEN CAST(:groups AS boolean) OR CAST(:others AS boolean)
+            WHEN c.kind = 'whatsapp_group'
                  AND (starts_with(c.provider_id, '{WAL_PREFIX}')
                       OR starts_with(c.provider_id, '{IMPORT_PREFIX}'))
             THEN CAST(:groups AS boolean) ELSE CAST(:others AS boolean) END
@@ -377,6 +383,22 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
                      project_id=project_id, write_digest=digest)
 
 
+#: What a name can hold beside its letters, marks and digits.
+_NAME_SIGNS = " .'-\u2019"
+_WEB_ADDRESS = re.compile(r"[^\W_]{2,}\.[^\W_]{2,}")
+
+
+def _shown_name(name: str) -> str:
+    """*name* as Mira can write it in a group. A new member has the address as
+    the name, and that never goes out. Neither does a web address or a sign that
+    WhatsApp formats, because Mira would say it as her own words."""
+    if "@" in name or "/" in name or _WEB_ADDRESS.search(name):
+        return ""
+    kept = "".join(c for c in " ".join(name.split())
+                   if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
+    return " ".join(kept.split())[:NAME_MAX].rstrip()
+
+
 def waiting_line(name: str, act: ParkedAct, org: str) -> str:
     """The line that says in the group that *act* waits, with the link of its
     card. The subject task is private, so the link shows another member nothing."""
@@ -385,7 +407,7 @@ def waiting_line(name: str, act: ParkedAct, org: str) -> str:
     from gateway.reach.push_message import task_url
     from gateway.routes.email.transport.oauth import _workbench_public_url
 
-    who = " ".join(name.split())[:NAME_MAX].rstrip()
+    who = _shown_name(name)
     ask = f"confirm in {branded('Metorite')}: "
     link = _workbench_public_url().rstrip("/") + task_url(act.subject_task_id, org)
     return (f"{who}, {ask}" if who else ask.capitalize()) + link

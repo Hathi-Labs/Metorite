@@ -221,7 +221,9 @@ async def _turn_on(db: Any, chat_id: str, asked: _Save, by: str, was_on: bool) -
     if not was_on and asked.notice_confirmed is not True:
         raise refuse(422, "no_notice", "Post the notice in the group, and tick the box.")
     kept = bool(held and was_on and policy.CREATE_TASK in held.actions)
-    tasks = kept if asked.tasks is None else asked.tasks
+    # The page hides the choice while the org has no cards, so no save can start it.
+    tasks = kept if asked.tasks is None else (
+        asked.tasks and (kept or decisions_allowed(current_tenant())))
     await policy.save_policy(
         db, chat_id, group_subject=policy.check_group_subject(GROUP_PREFIX + asked.team.strip()),
         scope=_scope(asked.share, tasks), actions=[policy.CREATE_TASK] if tasks else [],

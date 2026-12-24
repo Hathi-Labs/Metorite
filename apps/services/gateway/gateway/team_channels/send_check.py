@@ -37,7 +37,7 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
-from gateway.team_channels.acts import waiting_line
+from gateway.team_channels.acts import read_act, waiting_line
 from gateway.team_channels.answers import MAX_TEXT
 from gateway.team_channels.chat_admin import names_of
 from gateway.team_channels.policy import CRM_KINDS
@@ -157,10 +157,12 @@ async def _with_waiting(db: Any, run: Any, kept: str) -> str:
     """*kept* with one line for each act that the run parked (FO-76). The server
     writes the line after the check, because the check removes a link to a
     private task from the words of the model. The words give way to the link."""
-    if not run.parked:
+    # A rollback after the park took the act, and its card is not there.
+    acts = [act for act in run.parked if await read_act(db, act.act_id) is not None]
+    if not acts:
         return kept
     name = (await names_of(db, [run.asker])).get(run.asker.lower(), "")
-    lines = "\n".join(waiting_line(name, act, run.organization_id) for act in run.parked)
+    lines = "\n".join(waiting_line(name, act, run.organization_id) for act in acts)
     room = MAX_TEXT - len(lines) - 2
     return f"{kept[:max(room, 0)].rstrip()}\n\n{lines}".strip()
 

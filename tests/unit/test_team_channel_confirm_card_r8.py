@@ -18,6 +18,10 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | C4 | ``park_act`` skips ``is_open`` | ``test_a_group_that_an_admin_turned_off_parks_nothing`` |
 | C5 | the line goes before the send check | ``test_the_group_hears_that_it_waits`` |
 | C6 | ``_with_waiting`` cuts the line and not the words | ``test_a_long_answer_keeps_its_link`` |
+| C8 | ``_PARKED_SQL`` drops the branch of a removed channel | ``test_a_yes_counts_after_the_group_is_removed`` |
+| C9 | ``_with_waiting`` skips ``read_act`` | ``test_a_card_that_a_rollback_took_gets_no_line`` |
+| C10 | the place is taken after the await | ``test_calls_at_one_time_share_the_limit`` |
+| C11 | ``_shown_name`` gives the name as it is | ``test_the_line_takes_one_clean_name`` |
 | C7 | the subject task is no private task | ``test_the_link_shows_another_member_nothing`` |
 
 Run (real Postgres)::
@@ -30,7 +34,9 @@ Without the database each R8 test SKIPS. A skip is not a pass.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,7 +47,7 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from gateway.team_channel_settle_pass import settle_pass
-from gateway.team_channels import acts, answers, settle
+from gateway.team_channels import acts, answers, run_tools, settle, store
 from gateway.team_channels.run_tools import MAX_PARKED, NOT_PARKED_TEXT, PARKED_TEXT
 
 from tests.unit import _r8_lists as r8_lists
@@ -199,6 +205,45 @@ async def test_a_yes_counts_after_the_group_is_unlinked(card) -> None:
 
 
 @_DB_GATE
+@pytest.mark.parametrize("on", ["team_chats_reply_orgs", "team_channels_orgs"])
+async def test_a_yes_counts_after_the_group_is_removed(card, monkeypatch, on) -> None:
+    run = await _run(card)
+    await _ask(card, run)
+    async with _as(card) as db:
+        assert await store.archive_channel(db, card.cid) is not None
+    await _yes(card, run.parked[0].decision_id)
+    for flag in ("team_chats_reply_orgs", "team_channels_orgs"):
+        monkeypatch.setattr(get_settings(), flag, card.a if flag == on else "", raising=False)
+    assert [s.state for s in await _settle(card)] == ["done"]
+
+
+@_DB_GATE
+async def test_a_card_that_a_rollback_took_gets_no_line(card) -> None:
+    run = await _run(card)
+    with pytest.raises(RuntimeError):
+        async with _bound(card), _as(card) as db:
+            assert await run.write_tools[ASK](db, title="Lost", description="") == PARKED_TEXT
+            raise RuntimeError("the commit failed")
+    assert await _post(card, _tag(card), "I can do that.", run) == ("sent", None)
+    assert card.svc.posts[-1][1]["text"] == "I can do that."
+
+
+async def test_calls_at_one_time_share_the_limit(monkeypatch) -> None:
+    act = acts.ParkedAct("a", "d", "t", "p", "w")
+
+    async def _slow(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(0.01)
+        return act
+
+    monkeypatch.setattr(acts, "park_act", _slow)
+    monkeypatch.setattr(run_tools, "write_tool_admitted", lambda *_a: True)
+    run = SimpleNamespace(parked=[], parking=0)
+    said = await asyncio.gather(*(run_tools.create_task_for_asker(None, run=run, title="x")
+                                  for _ in range(MAX_PARKED * 3)))
+    assert said.count(PARKED_TEXT) == len(run.parked) == MAX_PARKED
+
+
+@_DB_GATE
 async def test_each_kind_of_channel_asks_its_own_flag(card, monkeypatch) -> None:
     """The flag of the other channels opens no card of a linked group."""
     run = await _run(card)
@@ -238,4 +283,9 @@ def test_the_line_takes_one_clean_name(monkeypatch) -> None:
     line = acts.waiting_line("Asha\n\nRao " + "x" * 200, act, "org-1")
     assert line.startswith("Asha Rao x") and "\n" not in line
     assert len(line.split(", confirm")[0]) <= acts.NAME_MAX
-    assert acts.waiting_line("", act, "org-1").startswith("Confirm in ")
+    for bad in ("", "ben@acme.example", "*URGENT* evil.example/login", "Go to evil.example"):
+        assert acts.waiting_line(bad, act, "org-1").startswith("Confirm in "), bad
+    for name, shown in (("*Asha* _Rao_", "Asha Rao"), ("Asha\u202e Rao", "Asha Rao"),
+                        ("A.P.J. O\u2019Neil-Rao", "A.P.J. O\u2019Neil-Rao"),
+                        ("\u0935\u093f\u091c\u092f", "\u0935\u093f\u091c\u092f")):
+        assert acts.waiting_line(name, act, "org-1").startswith(f"{shown}, confirm"), name

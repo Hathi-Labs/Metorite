@@ -3367,7 +3367,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 10. The caps hold: 6 answers in a minute for one group, 60 in an hour for one org, and one answer at a time for one group. Past a cap Mira stays silent. An `unsure` answer counts, and a refused one does not. Part 5 shows the words on the page of the group.
 11. An admin pauses the answers of the org or of one group. The pause applies to the next send, also when the claim stands already. So does an unlink, the flag, the switch of the group and a device that is away. Part 5 adds the two controls.
 12. Each post leaves an audit row with no text. The stored message of Mira has `from_bot` and the chosen id. A fault of that store never undoes `sent`. No insight comes from a message of Mira.
-13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and nothing cuts a longer one: it is refused.
+13. The text holds no button, no list and no mention of a person. It has 4,096 characters at most, and the send refuses a longer one. Part 6 makes the words of Mira shorter, so that its link fits.
 14. Two orgs can link one group. Each org reads and counts only its own answers.
 15. No log line holds the text, a name, a phone, a JID or an id of WhatsApp.
 
@@ -3420,7 +3420,8 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - The bell row of the decision plans the push (`reach/interrupt_push.py`, `PUSH_INTERRUPTS_ORGS`). Part 6 adds no second path.
 - The run keeps each card in `ChannelRun.parked`, 5 at most. `send_check` adds one line for each card after the check, and only for the answer to a tag. The line holds the name of the asker and the link, and no title. The words of Mira become shorter when the answer is too long.
 - The link opens a private task of the asker. Another member gets a 404, and so does an owner of the org.
-- A Yes counts also after an unlink, because the task is private and nothing more goes to the group.
+- A Yes counts also after an unlink, a remove, a pause, or a change of the settings. The task is private, and nothing more goes to the group. A removed group does not say its kind, so either flag settles its act.
+- The line holds a name, and never an address, a link of its own or a sign that WhatsApp formats. A card that a rollback took gets no line.
 - Mira posts no second message after the Yes. One tag gets one answer (part 3), so the task link does not go to the group. A later slice can add it.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group.

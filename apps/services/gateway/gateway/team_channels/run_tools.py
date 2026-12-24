@@ -248,6 +248,8 @@ class ChannelRun:
     #: Each act that this run parked. ``send_check`` adds one line for each to the
     #: answer in a linked group (FO-76). Only :func:`create_task_for_asker` adds one.
     parked: list[ParkedAct] = field(default_factory=list)
+    #: The places of ``parked`` that are taken, also by a call that still runs.
+    parking: int = 0
     write_tools: Mapping[str, Callable[..., Awaitable[str]]] = field(default_factory=dict)
 
     @property
@@ -401,12 +403,18 @@ async def create_task_for_asker(db: Any, *, run: ChannelRun, title: Any,
     from gateway.routes.projects.decisions import DecisionRefused
     from gateway.team_channels.acts import ActRefused, park_act
 
-    if len(run.parked) >= MAX_PARKED or not write_tool_admitted(run, "create_task_for_asker"):
+    if run.parking >= MAX_PARKED or not write_tool_admitted(run, "create_task_for_asker"):
         return NOT_PARKED_TEXT
+    # Before the first await: one step of the model can call this several times.
+    run.parking += 1
+    parked = None
     try:
         parked = await park_act(db, run, title=title, description=description)
     except (ActRefused, DecisionRefused):
         return NOT_PARKED_TEXT
+    finally:
+        if parked is None:
+            run.parking -= 1
     if parked is None:
         return NOT_PARKED_TEXT
     run.parked.append(parked)
