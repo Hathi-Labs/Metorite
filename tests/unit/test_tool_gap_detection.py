@@ -313,6 +313,31 @@ async def test_each_pick_writes_one_row_by_decision_3(monkeypatch, pick, answer,
     assert world.steps == ["gate", "catalog", "library", "ask", "record"]
 
 
+async def test_the_compose_check_offers_no_core_read(monkeypatch) -> None:
+    """BRAIN-8b: the skill route refuses a core read, so no gap offers one.
+    Mutation: drop the ``is_core_read`` filter of the hook -> red."""
+    core = [{**fk.knowledge_row("x", "Search the knowledge notes"), "id": i, "app": i.split(".")[0]}
+            for i in ("projects.list_tasks", "crm.list_deals")]
+    everything = frozenset({"feature:studio", "feature:knowledge", "feature:projects",
+                            "feature:crm", "studio", "knowledge", "projects", "crm"})
+    for rows, seen in ((core, []), ([*core, fk.knowledge_row("search", "Search the knowledge notes")],
+                                    ["knowledge.search"])):
+        found: list[list[str]] = []
+        real = tgp.nearest_rows
+
+        def spy(need: str, given: Any, _real: Any = real, _found: Any = found) -> Any:
+            got = _real(need, given)
+            _found.append(list(got))
+            return got
+
+        with monkeypatch.context() as m:
+            fk.install(m, rows=rows, features=everything, picks={"answer": ("none", 0.95)})
+            m.setattr(tgp, "nearest_rows", spy)
+            with fk.in_run():
+                await tgp.gap_hook(fk.NEED, [])
+        assert found == [seen]
+
+
 def test_decide_outcome_is_decision_3() -> None:
     """Pure. A pick that the question did not offer reads as ``unsure``."""
     d = tgp.decide_outcome

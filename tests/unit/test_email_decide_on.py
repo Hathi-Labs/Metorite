@@ -77,7 +77,12 @@ from tests.unit.test_email_automation_tenancy import (
     _seed_message,
     _seed_settings,
 )
-from tests.unit.test_email_decide_questions import _RULES, EMAIL, FakeDecide
+from tests.unit.test_email_decide_questions import (
+    _RULES,
+    EMAIL,
+    FakeDecide,
+    confirm_pin,
+)
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _seed_account
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -1104,7 +1109,7 @@ async def _cold(blocker: str = "LABEL"):
 
 
 async def _pin(db: Any = None):
-    return await lrn._ai_confirms_sender_pattern(
+    return await confirm_pin(
         db if db is not None else _site_db(), ACC, SENDER, PIN_RULE, message_id=MID)
 
 

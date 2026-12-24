@@ -320,6 +320,7 @@ import {
   buildRequest,
   clickSelect,
   describeOutcome,
+  soleProject,
   prune,
   visibleIds,
 } from "./lib/selection";
@@ -3408,6 +3409,7 @@ function ProjectsWorkspace() {
     setBulkBusy(true);
     setBulkNotice(null);
     try {
+      const before = tasks.filter((t) => picked.has(t.id));
       const outcome = await projectsApi.bulkEdit({
         ...request,
         task_ids: [...picked],
@@ -3422,6 +3424,7 @@ function ProjectsWorkspace() {
       // set ("these fifty: status, then owner, then tag"), and clearing after
       // each would make the second pass a re-selection.
       if (selected) await loadProject(selected);
+      taskUndo.bulkAssigned(request, before, outcome.results, () => refreshRef.current());
     } catch (err) {
       setBulkNotice(String((err as Error).message));
     } finally {
@@ -4231,7 +4234,7 @@ function ProjectsWorkspace() {
       // assignees PUT the panel uses. Not a create-payload field: one write
       // path for assignment, and the ordinary flow is the point.
       if (prefillAssignee) {
-        await projectsApi.setAssignees(created.id, [prefillAssignee]);
+        await taskUndo.assignNew(created, [prefillAssignee], () => refreshRef.current());
       }
       await loadProject(selected);
     } catch (err) {
@@ -5870,6 +5873,7 @@ function ProjectsWorkspace() {
         <BulkBar
           personLabels={personLabels}
           count={picked.size}
+          projectId={soleProject(tasks.filter((t) => picked.has(t.id)))}
           statuses={statuses}
           // The registry the two tag pickers suggest from — the same one the
           // task panel and the filter row read, so one tag is one colour and

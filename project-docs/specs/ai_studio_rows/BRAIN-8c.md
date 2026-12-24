@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE
 
-Task: 6541
+Task: 6612
 
 ## What
 

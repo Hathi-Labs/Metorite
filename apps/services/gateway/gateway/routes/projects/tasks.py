@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Annotated, Any, Literal, NoReturn
 
@@ -53,6 +53,7 @@ from gateway.routes.projects.agent_review import (
     settle_review,
 )
 from gateway.routes.projects.authority import (
+    admit_assignees,
     assert_may_delete_task,
     assert_may_move_task,
     attach_can_delete,
@@ -1425,6 +1426,8 @@ async def create_task(
             await assert_task_is_epic(db, getattr(row, "type_id", None))
             await save_contract(db, user, row, contract)
         result = await task_row(db, vis, row)
+        if assigned is not None and assigned.members_added:
+            result["members_added"] = assigned.members_added
 
     await emit("pm.task.created", {
         "task_id": task_id, "project_id": str(project_id), "title": title,
@@ -2134,6 +2137,7 @@ async def move_task_in(
     # the state a client cannot repair without knowing what it was trying to
     # do. One transaction or neither.
     notified: dict[str, list[str]] = {"notified": [], "skipped": []}
+    members_added: list[dict[str, str]] = []
     if payload.assignees is not None:
         wanted = {
             a.strip().lower() for a in payload.assignees if (a or "").strip()
@@ -2148,6 +2152,9 @@ async def move_task_in(
             )).fetchall()
         }
         added = wanted - current
+        # PJM-4 (rule 10), on the project that the task is in after the move.
+        members_added = await admit_assignees(
+            db, user, getattr(row, "project_id", None), added)
         for who in sorted(current - wanted):
             await db.execute(
                 text(
@@ -2227,6 +2234,8 @@ async def move_task_in(
         "notified": notified["notified"],
         "skipped": notified["skipped"],
     }
+    if members_added:
+        result["members_added"] = members_added
     if payload.include_subtasks:
         result["subtasks_moved"] = len(moved_ids)
         result["subtask_ids"] = moved_ids
@@ -2956,6 +2965,8 @@ class _Assigned:
     added: set[str]
     removed: set[str]
     notified: dict[str, list[str]]
+    #: PJM-4: the grants that the assign wrote (``authority.admit_assignees``).
+    members_added: list[dict[str, str]] = field(default_factory=list)
 
 
 async def _write_assignees(
@@ -3003,6 +3014,8 @@ async def _write_assignees(
     await _assert_agent_may_assign_here(db, user, project_id, added)
     # MCP-G2 fix round 1: BEFORE the insert, so the assignee arm cannot count.
     await _refuse_agent_assignees(db, user, task_id, added)
+    # PJM-4 (rule 10): a new assignee is a member first, or the write is refused.
+    members_added = await admit_assignees(db, user, project_id, added)
 
     for who in sorted(removed):
         await db.execute(
@@ -3040,7 +3053,8 @@ async def _write_assignees(
     # dispatched, never subscribed), and the rows survive a later
     # unassignment — having held the work is a reason to keep hearing.
     await ensure_watchers(db, task_id, sorted(added), by=actor(user))
-    return _Assigned(added=added, removed=removed, notified=notified)
+    return _Assigned(added=added, removed=removed, notified=notified,
+                     members_added=members_added)
 
 
 @router.put("/tasks/{task_id}/assignees")
@@ -3180,6 +3194,8 @@ async def set_assignees(
         # fix it.
         "not_notified": notified["skipped"],
     }
+    if assigned.members_added:
+        result["members_added"] = assigned.members_added
     # SW-45: the warning of a self-add outside the own apps, in mode `warn`.
     if scope_note is not None:
         apply_warning(result, scope_note)

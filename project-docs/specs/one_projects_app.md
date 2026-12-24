@@ -2065,6 +2065,13 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The doors** are the create of a task, the write of its assignees, the bulk act and the move with an assignee. An import, a recurrence and a workflow keep their rule of today.
 - **A signed agent never adds a member.** `tasks._refuse_agent_assignees` stands (MCP-G21).
 - A hand-over of the work of a person who leaves (D63) is not touched.
+- **One answer.** `authority.assign_scope` answers the picker, the chat card and each door. The chat card names who joins the project, and it refuses a plain member before the card.
+- **Undo** puts the assignees back first, and then removes the membership. A move from My tasks waits before it writes, so its Undo cancels both. An assign from the chat has no toast.
+- **Undo keeps a membership in use.** The person can get another task of the project by then, or be a project admin. A task that they held before the assign does not count. The toast then says that they stay in the project.
+- **Undo of a removal** puts the person back on the task and adds no member. A plain member cannot put back a person who is not in the project.
+- **My tasks and the People dashboard** have no Undo of an assign. They say who joined the project, and that Share removes a person.
+- **`my_tasks_delegate` and `my_tasks_organize`** ask with a card before a hand-over adds a person (D-OP-9). A hand-over that adds nobody has no card, as today.
+- **A task in a project that the caller does not see** keeps the rule of today in the picker and on the card. The write decides.
 
 **11. A new space** starts members-only, and no `org` grant is written. The creator of each new space, project and sub-project gets a grant with the role `admin`. A template does the same. A personal project gets its owner's grant, as today. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
 
